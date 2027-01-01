@@ -4246,11 +4246,19 @@ describe('ChatViewComponent — compact card gate (forced only)', () => {
       expect(openDisplay({ isRemoteClient: false }).sheet()).toBeNull();
     });
 
+    it('shows no sheet on the desktop after a pin either', () => {
+      const { dock, sheet } = openDisplay({ isRemoteClient: false });
+      dock.setPinned('tab-abc', true);
+      expect(sheet()).toBeNull();
+    });
+
     it('shows no sheet when the host supplies the dock (Command Center)', () => {
       const hostDock = new DisplayDockState();
       const { dock, sheet } = openDisplay({ isRemoteClient: true, hostDock });
       expect(dock).toBe(hostDock);
       expect(dock.tab('tab-abc').open).toBe(true);
+      expect(sheet()).toBeNull();
+      dock.setPinned('tab-abc', true);
       expect(sheet()).toBeNull();
     });
 
@@ -4337,6 +4345,18 @@ describe('ChatViewComponent — compact card gate (forced only)', () => {
         expect(sheet()).toBeNull();
         expect(inertChat()).toBeNull();
         expect(dock.tab('tab-abc').open).toBe(true);
+      });
+
+      it('keeps a pinned agent-opened column as a cover when the chat becomes narrow', () => {
+        const { dock, resize, sheet } = view(1200);
+        dock.requestAutoOpen('tab-abc', 'turn-1', 'id:chart');
+        dock.setPinned('tab-abc', true);
+        expect(sheet()).not.toBeNull();
+        resize(390);
+        expect(sheet()).not.toBeNull();
+        resize(1200);
+        resize(390);
+        expect(sheet()).not.toBeNull();
       });
 
       it('keeps a user-opened column as a cover when the chat becomes narrow', () => {
