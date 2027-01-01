@@ -314,8 +314,8 @@ export interface BotSessionHostPort {
     sessionId: string,
     retirementId?: string,
   ): Promise<void>;
-  /** Interrupts and retires a session before `sessionId` is bound, confirming termination. */
-  retireUnboundSession?(tabId: string): Promise<boolean>;
+  /** Only idle cleanup accepts an already inactive session as retired. */
+  retireUnboundSession?(tabId: string, mode?: 'idle'): Promise<boolean>;
   interruptTurn(sessionId: string): Promise<boolean>;
   end(sessionId: string): Promise<void>;
   contextUsage(sessionId: string): BotRolloverPrompt | null;

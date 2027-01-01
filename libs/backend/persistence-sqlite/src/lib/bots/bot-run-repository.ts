@@ -184,6 +184,8 @@ export interface BotRunAttachments {
 export interface EnqueueBotRunInput {
   conversationId: string;
   clientMessageId: string;
+  /** Owns a queued delegation until the claiming host takes over. */
+  queueOwner?: { readonly pid: number; readonly startedAt: number };
   mode?: BotMessageMode;
   kind?: BotRunKind;
   source: BotRunSource;

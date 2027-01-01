@@ -13,6 +13,7 @@ import { sql as sql0108 } from '../migrations/0108_bot_run_attachments';
 import { run as run0110 } from '../migrations/0110_bot_delegation_conversations';
 import type { SqliteDatabase } from '../sqlite-connection.service';
 import { SqliteBotRepository } from './sqlite-bot-repository';
+import { SQL_CLAIM_RUN } from './bot-run-queries';
 import type {
   BotConversationSnapshot,
   BotRunRepositoryErrorCode,
@@ -159,16 +160,30 @@ describe('SqliteBotRunRepository delegation conversations', () => {
     return result.run;
   }
 
-  function claim(conversationId: string): StoredBotRun {
-    const result = repo.claimNext({
+  function tryClaim(
+    conversationId: string,
+    policy: BotResolvedConfig['policy'],
+  ) {
+    return repo.claimNext({
       conversationId,
       expectedRevision: 1,
       botRevision: 1,
       botName: 'Bot',
-      config: CONFIG,
+      config: { ...CONFIG, policy },
       hostPid: 1,
       hostStartedAt: 1,
     });
+  }
+
+  function claim(conversationId: string): StoredBotRun {
+    const callerCap =
+      repo.findConversationById(conversationId)?.conversation.callerCap;
+    const result = tryClaim(
+      conversationId,
+      callerCap
+        ? { ...CONFIG.policy, delegated: true, callerCap }
+        : CONFIG.policy,
+    );
     if (result.status !== 'claimed') throw new Error(result.status);
     return result.run;
   }
@@ -329,6 +344,59 @@ describe('SqliteBotRunRepository delegation conversations', () => {
     expect(() => repo.tightenCallerCap(randomUUID(), cap())).toThrow(
       failure('not-found'),
     );
+  });
+
+  it('requires the delegation marker and the same caller at claim', () => {
+    const id = delegate('spawn-1').conversation.id;
+    const queued = enqueue(id);
+    for (const policy of [
+      CONFIG.policy,
+      { ...CONFIG.policy, callerCap: cap() },
+      { ...CONFIG.policy, delegated: true },
+      {
+        ...CONFIG.policy,
+        delegated: true,
+        callerCap: cap({ callerSessionId: 'caller-2' }),
+      },
+    ]) {
+      expect(() => tryClaim(id, policy)).toThrow(failure('invalid'));
+    }
+    expect(claim(id).id).toBe(queued.id);
+  });
+
+  it('leaves the run queued for a fresh claim when the cap tightened', () => {
+    const id = delegate('spawn-1').conversation.id;
+    const queued = enqueue(id);
+    const policy = { ...CONFIG.policy, delegated: true, callerCap: cap() };
+    const updated = repo.tightenCallerCap(id, cap({ attended: false }));
+
+    expect(tryClaim(id, policy)).toEqual({
+      status: 'refused',
+      reason: 'stale-revision',
+    });
+    expect(claim(id)).toMatchObject({
+      id: queued.id,
+      config: { policy: { delegated: true, callerCap: updated.callerCap } },
+    });
+  });
+
+  it('rejects an active delegation whose stored policy lost its caller', () => {
+    const id = delegate('spawn-1').conversation.id;
+    enqueue(id);
+    const run = claim(id);
+    if (!run.linkId) throw new Error('Expected a link');
+    const linkId = run.linkId;
+    repo.tightenCallerCap(id, cap({ level: 'plan' }));
+    expect(repo.activeOrLatestRun(linkId)?.id).toBe(run.id);
+    repo.settleRun({ runId: run.id, state: 'completed' });
+
+    // Simulate an older writer claiming a follow-up with a direct policy.
+    const queued = enqueue(id);
+    const result = raw
+      .prepare(SQL_CLAIM_RUN)
+      .run(linkId, 1, 'Bot', JSON.stringify(CONFIG), 1, 1, time, queued.id);
+    expect(result.changes).toBe(1);
+    expect(() => repo.activeOrLatestRun(linkId)).toThrow(failure('invalid'));
   });
 
   it('records usage and result without losing absent fields', () => {

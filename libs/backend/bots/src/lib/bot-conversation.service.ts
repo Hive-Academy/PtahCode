@@ -135,6 +135,10 @@ export class BotConversationService {
   private lastReconcileResult: BotReconcileResult | null = null;
   private disposed = false;
 
+  get hostIdentity(): BotHostIdentity {
+    return this.hostIdentityValue;
+  }
+
   constructor(private readonly deps: BotConversationDependencies) {
     this.now = deps.now ?? Date.now;
     this.newId = deps.newId ?? randomUUID;
@@ -352,7 +356,6 @@ export class BotConversationService {
       );
     }
 
-    if (!existing) input.admit?.();
     const attachments = {
       files: params.files ?? [],
       images: params.images ?? [],
@@ -367,12 +370,25 @@ export class BotConversationService {
         prompt: params.prompt,
         attachments,
         expectedStopGeneration: stopGeneration,
+        ...(input.admit ? { admit: input.admit } : {}),
       });
     } else {
+      // A duplicate may have arrived during the asynchronous runtime check.
+      if (
+        input.admit &&
+        !existing &&
+        !this.runRepository.findRunByClientMessageId(
+          target.conversationId,
+          params.clientMessageId,
+        )
+      ) {
+        input.admit();
+      }
       let enqueued;
       try {
         enqueued = this.runRepository.enqueue({
           conversationId: snapshot.conversation.id,
+          queueOwner: this.hostIdentityValue,
           clientMessageId: params.clientMessageId,
           mode: params.mode,
           source,
@@ -652,12 +668,20 @@ export class BotConversationService {
     target: BotPumpTarget,
     endingCallerRunId: string | null = null,
   ): ReturnType<BotRunPump['stop']> {
+    let stoppedByPump = false;
     try {
-      return await this.pump.stop(target);
-    } catch (error: unknown) {
-      // Cancelling the queue can fail after the active turn was stopped.
+      const result = await this.pump.stop(target);
+      stoppedByPump = result.stoppedRunId !== null;
+      return result;
+    } finally {
+      // A turn event can settle the run while stop waits for the lock.
+      // Cancelling the queue can also fail after the active turn was stopped.
       const { conversationId } = target;
-      if (endingCallerRunId && !this.unendedSessions.has(conversationId)) {
+      if (
+        !stoppedByPump &&
+        endingCallerRunId &&
+        !this.unendedSessions.has(conversationId)
+      ) {
         this.unendedSessions.set(conversationId, 'stopped');
         const run = this.runRepository.findRun(
           conversationId,
@@ -667,7 +691,6 @@ export class BotConversationService {
           this.unendedSessions.delete(conversationId);
         }
       }
-      throw error;
     }
   }
 
@@ -690,9 +713,9 @@ export class BotConversationService {
     try {
       await this.pump.failActiveRun(target, error);
     } catch (failure: unknown) {
-      // Nothing was settled, so no session waits for its end: drop the entry.
+      // Queued work can remain after settlement if cancelling it failed.
       const now = this.runRepository.findConversationById(conversationId);
-      if (recorded && (now?.activeRun || (now?.queued.length ?? 0) > 0)) {
+      if (recorded && now?.activeRun) {
         this.unendedSessions.delete(conversationId);
       }
       throw failure;

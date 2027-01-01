@@ -65,7 +65,7 @@ export const SQL_NEXT_RUN_SEQ =
   'SELECT COALESCE(MAX(sequence), 0) + 1 AS next_seq FROM bot_runs WHERE conversation_id = ?';
 export const SQL_INSERT_RUN = `INSERT INTO bot_runs (
   id, conversation_id, link_id, bot_id, bot_revision, bot_name, sequence, kind, trigger, source, channel, state, prompt, client_message_id, steers_run_id, steer_pending, resolved_config_json, host_pid, host_started_at, error_code, queued_at, started_at, ended_at
-) VALUES (?, ?, NULL, ?, NULL, ?, ?, ?, 'manual', ?, ?, 'queued', ?, ?, ?, ?, NULL, NULL, NULL, NULL, ?, NULL, NULL)`;
+) VALUES (?, ?, NULL, ?, NULL, ?, ?, ?, 'manual', ?, ?, 'queued', ?, ?, ?, ?, NULL, ?, ?, NULL, ?, NULL, NULL)`;
 export const SQL_INSERT_RUN_ATTACHMENT =
   'INSERT INTO bot_run_attachments (run_id, kind, ordinal, path, mime, bytes) VALUES (?, ?, ?, ?, ?, ?)';
 export const SQL_RUN_ATTACHMENTS =

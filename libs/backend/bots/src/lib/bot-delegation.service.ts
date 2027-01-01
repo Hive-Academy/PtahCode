@@ -238,7 +238,12 @@ export class BotDelegationService {
     const { conversations } = this.deps;
     await conversations.ready();
     const before = this.owned(conversationId, callerSessionId);
-    const stopped = await conversations.stopRuns(targetOf(before.conversation));
+    const target = targetOf(before.conversation);
+    const stopped = await conversations.stopRuns(
+      target,
+      before.activeRun?.id ?? null,
+    );
+    await conversations.endPendingSession(target, stopped.stoppedRunId);
     return {
       stoppedRunId: stopped.stoppedRunId,
       cancelled: stopped.cancelled.map(toBotRun),
@@ -310,12 +315,16 @@ export class BotDelegationService {
     assertBotCanRun(bot);
     // The live limits may have changed since the sender captured currentCap.
     const liveCap = this.resolveCap(callerSessionId, target.workspaceRoot);
-    try {
-      conversations.runRepository.tightenCallerCap(conversationId, currentCap);
-      conversations.runRepository.tightenCallerCap(conversationId, liveCap);
-    } catch (error: unknown) {
-      mapRunRepoError(error);
-    }
+    const tighten = (cap: BotCallerCap): void => {
+      try {
+        conversations.runRepository.tightenCallerCap(conversationId, cap);
+      } catch (error: unknown) {
+        mapRunRepoError(error);
+      }
+    };
+    tighten(currentCap);
+    const initialLimits = JSON.stringify(liveCap);
+    if (initialLimits !== JSON.stringify(currentCap)) tighten(liveCap);
     this.remember(callerSessionId, conversationId);
     return conversations.submit({
       target,
@@ -326,6 +335,8 @@ export class BotDelegationService {
       channel: 'lane',
       admit: () => {
         const now = this.owned(conversationId, callerSessionId);
+        const latest = this.resolveCap(callerSessionId, target.workspaceRoot);
+        if (JSON.stringify(latest) !== initialLimits) tighten(latest);
         if (now.activeRun === null && now.queued.length === 0) {
           this.assertWithinLimits(bot.id);
         }
@@ -469,6 +480,7 @@ export class BotDelegationService {
       if (existing !== null) repository.tightenCallerCap(conversation.id, cap);
       const enqueued = repository.enqueue({
         conversationId: conversation.id,
+        queueOwner: this.deps.conversations.hostIdentity,
         clientMessageId: params.clientMessageId,
         mode: 'queue',
         source: 'internal',

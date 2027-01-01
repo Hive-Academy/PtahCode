@@ -412,6 +412,8 @@ export class SqliteBotRunRepository implements BotRunRepository {
       );
       const now = this.now();
       const steerPending = steersRunId !== null ? 1 : 0;
+      const owner =
+        conversation.kind === 'delegation' ? input.queueOwner : undefined;
       this.db
         .prepare(sql.SQL_INSERT_RUN)
         .run(
@@ -427,6 +429,15 @@ export class SqliteBotRunRepository implements BotRunRepository {
           clientMessageId,
           steersRunId,
           steerPending,
+          owner === undefined
+            ? null
+            : codecs.parseOrInvalid(codecs.PositiveIntSchema, owner.pid),
+          owner === undefined
+            ? null
+            : codecs.parseOrInvalid(
+                codecs.NonNegativeIntSchema,
+                owner.startedAt,
+              ),
           now,
         );
       this.insertAttachments(id, attachments);
@@ -520,6 +531,16 @@ export class SqliteBotRunRepository implements BotRunRepository {
       }
       if (liveBot.revision !== expectedRevision) {
         return { status: 'refused', reason: 'stale-revision' };
+      }
+      if (conversation.kind === 'delegation') {
+        this.requireDelegationCaller(conversation, config);
+        // A follow-up can tighten the cap after the pump resolved the policy.
+        if (
+          JSON.stringify(config.policy.callerCap) !==
+          JSON.stringify(conversation.callerCap)
+        ) {
+          return { status: 'refused', reason: 'stale-revision' };
+        }
       }
 
       const now = this.now();
@@ -1215,7 +1236,30 @@ export class SqliteBotRunRepository implements BotRunRepository {
   activeOrLatestRun(linkId: string): StoredBotRun | null {
     const validId = codecs.parseOrInvalid(codecs.UuidSchema, linkId);
     const raw = this.db.prepare(sql.SQL_ACTIVE_OR_LATEST_BY_LINK).get(validId);
-    return raw === undefined ? null : codecs.decodeRun(raw);
+    if (raw === undefined) return null;
+    const run = codecs.decodeRun(raw);
+    if (run.state === 'starting' || run.state === 'running') {
+      const conversation = this.loadConversationById(run.conversationId);
+      if (conversation.kind === 'delegation') {
+        this.requireDelegationCaller(conversation, run.config);
+      }
+    }
+    return run;
+  }
+
+  // A later follow-up can tighten the cap, but the caller cannot change.
+  private requireDelegationCaller(
+    conversation: StoredBotConversation,
+    config: StoredBotRun['config'],
+  ): void {
+    if (
+      config?.policy.delegated !== true ||
+      !config.policy.callerCap ||
+      config.policy.callerCap.callerSessionId !==
+        conversation.callerCap?.callerSessionId
+    ) {
+      this.fail('invalid');
+    }
   }
 
   listUnsettledRuns(): StoredBotRun[] {

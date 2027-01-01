@@ -420,17 +420,15 @@ export class BotSessionHostAdapter implements BotSessionHostPort {
     }
   }
 
-  async retireUnboundSession(tabId: string): Promise<boolean> {
-    const record = this.deps.sessionLifecycle?.find(tabId);
-    const activeId = record?.realSessionId ?? tabId;
-    const isActive =
-      this.deps.sdkAdapter.isSessionActive(activeId as SessionId) ||
-      (activeId !== tabId &&
-        this.deps.sdkAdapter.isSessionActive(tabId as SessionId));
-    if (!isActive) {
-      return false;
-    }
+  async retireUnboundSession(tabId: string, mode?: 'idle'): Promise<boolean> {
     try {
+      const record = this.deps.sessionLifecycle?.find(tabId);
+      const activeId = record?.realSessionId ?? tabId;
+      const isActive =
+        this.deps.sdkAdapter.isSessionActive(activeId as SessionId) ||
+        (activeId !== tabId &&
+          this.deps.sdkAdapter.isSessionActive(tabId as SessionId));
+      if (!isActive) return mode === 'idle';
       await this.deps.sdkAdapter.interruptSession(
         activeId as SessionId,
         'user-stop',

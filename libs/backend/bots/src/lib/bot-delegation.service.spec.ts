@@ -541,6 +541,48 @@ describe('BotDelegationService', () => {
     expect(runState(live, liveRun)).toBe('queued');
   });
 
+  it('keeps live peer runs and runs enqueued during the startup owner check', async () => {
+    const { id } = stores.runRepo.openDelegationConversation({
+      botId: saveBot().id,
+      workspaceRoot: ROOT,
+      spawnId: 'peer',
+      tabId: randomUUID(),
+      callerCap: capOf('ask'),
+    }).conversation;
+    const queue = (pid: number) => {
+      const result = stores.runRepo.enqueue({
+        conversationId: id,
+        clientMessageId: randomUUID(),
+        source: 'internal',
+        channel: 'lane',
+        prompt: 'Preparing',
+        queueOwner: { pid, startedAt: 123 },
+      });
+      if (result.status !== 'enqueued') throw new Error(result.reason);
+      return result.run.id;
+    };
+    const live = queue(101);
+    const dead = queue(102);
+    let added = '';
+    const host: BotSessionHostPort = fake.host;
+    host.isProcessAlive = (pid, startedAt) => {
+      if (pid === 102) added = queue(101);
+      return pid === 101 && startedAt === 123;
+    };
+
+    await conversations.reconcile();
+
+    expect(runState(id, live)).toBe('queued');
+    expect(runState(id, dead)).toBe('cancelled');
+    expect(runState(id, added)).toBe('queued');
+
+    // The peer dies after this host has already finished its first reconcile.
+    host.isProcessAlive = () => false;
+    await conversations.reconcile();
+    expect(runState(id, live)).toBe('cancelled');
+    expect(runState(id, added)).toBe('cancelled');
+  });
+
   it('honours a lower permission of a repeated spawn id whose first run was not stored', async () => {
     const bot = saveBot({ approvalRules: { mode: 'auto' } });
     resolveCaller.mockReturnValue(accept(capOf('yolo')));
@@ -673,6 +715,43 @@ describe('BotDelegationService', () => {
     settle(second.conversationId, second.runId);
     await expect(followUp()).resolves.toBeDefined();
   });
+
+  it('admits only one concurrent steer to idle tasks with one slot left', async () => {
+    const bot = saveBot();
+    service = createDelegation({ maxParallel: 1, maxParallelTotal: 4 });
+    const first = await delegate(bot.id);
+    settle(first.conversationId, first.runId);
+    const second = await delegate(bot.id);
+    settle(second.conversationId, second.runId);
+
+    const results = await Promise.allSettled([
+      followUp(first.conversationId, 'steer'),
+      followUp(second.conversationId, 'steer'),
+    ]);
+    expect(results.filter((r) => r.status === 'rejected')).toMatchObject([
+      { reason: { code: 'BOT_DELEGATION_LIMIT' } },
+    ]);
+    expect(stores.runRepo.countDelegationRuns({ botId: bot.id })).toBe(1);
+  });
+
+  it.each(['queue', 'steer'] as const)(
+    'refuses a %s when the caller changes workspace during preflight',
+    async (mode) => {
+      const bot = saveBot();
+      const task = await delegate(bot.id);
+      settle(task.conversationId, task.runId);
+      const resolution = await fake.host.resolve();
+      fake.host.resolve.mockImplementationOnce(async () => {
+        resolveCaller.mockReturnValue(accept(capOf('ask'), '/workspace/other'));
+        return resolution;
+      });
+
+      await expect(followUp(task.conversationId, mode)).rejects.toMatchObject({
+        code: 'BOT_DELEGATION_CALLER_UNSUPPORTED',
+      });
+      expect(stores.runRepo.countRuns(bot.id).total).toBe(1);
+    },
+  );
 
   it('refuses archived and disabled bots, closed workspaces and slash commands', async () => {
     const cases: [Partial<BotDefinitionV2>, object, string][] = [
@@ -819,6 +898,19 @@ describe('BotDelegationService', () => {
         .callerCap,
     ).toEqual(
       capOf('plan', { deny: ['WebFetch', 'Edit', 'Bash'], attended: false }),
+    );
+  });
+
+  it('applies caller limits tightened during steer preflight', async () => {
+    const task = await delegate(saveBot().id);
+    const resolution = await fake.host.resolve();
+    fake.host.resolve.mockImplementationOnce(async () => {
+      resolveCaller.mockReturnValue(accept(capOf('plan', { deny: ['Bash'] })));
+      return resolution;
+    });
+    const { run } = await followUp(task.conversationId, 'steer');
+    expect(storedPolicy(run.id).callerCap).toEqual(
+      capOf('plan', { deny: ['WebFetch', 'Bash'] }),
     );
   });
 
@@ -1001,9 +1093,40 @@ describe('BotDelegationService', () => {
     expect(stopped.stoppedRunId).toBe(task.runId);
     expect(stopped.cancelled.map((run) => run.id)).toEqual([followUp.run.id]);
     expect(stopped.conversation.phase).toBe('idle');
+    const { tabId } = fake.started[0];
+    expect(fake.host.retireForRevision.mock.calls).toEqual([
+      [tabId, `sdk-${tabId}`, expect.any(String)],
+    ]);
     expect(
       stores.runRepo.findRun(other.conversationId, other.runId)?.state,
     ).toBe('running');
+  });
+
+  it('retires the session when the turn settles while stop waits for the lock', async () => {
+    const task = await delegate(saveBot().id);
+    const stopRuns = conversations.stopRuns.bind(conversations);
+    jest.spyOn(conversations, 'stopRuns').mockImplementationOnce((...args) => {
+      const pending = stopRuns(...args);
+      settle(task.conversationId, task.runId);
+      return pending;
+    });
+
+    const result = await service.stopById(task.conversationId, CALLER);
+    expect(result.stoppedRunId).toBeNull();
+    expect(runState(task.conversationId, task.runId)).toBe('stopped');
+    expect(fake.host.interruptTurn).not.toHaveBeenCalled();
+    expect(fake.host.retireForRevision).toHaveBeenCalledTimes(1);
+  });
+
+  it('retries a failed session retirement on a repeated manual stop', async () => {
+    const task = await delegate(saveBot().id);
+    fake.host.retireForRevision.mockRejectedValueOnce(new Error('busy'));
+    const stop = () => service.stopById(task.conversationId, CALLER);
+    await expect(stop()).rejects.toThrow('busy');
+    await expect(stop()).resolves.toMatchObject({ stoppedRunId: null });
+    await stop();
+    expect(fake.host.interruptTurn).toHaveBeenCalledTimes(1);
+    expect(fake.host.retireForRevision).toHaveBeenCalledTimes(2);
   });
 
   it('stops a task whose workspace was closed', async () => {
@@ -1190,6 +1313,7 @@ describe('BotDelegationService', () => {
 
     it('ends the session in the next attempt when the store failed after the run was settled', async () => {
       const task = await delegate(saveBot().id);
+      const next = await followUp(task.conversationId);
       jest.spyOn(stores.runRepo, 'cancelQueued').mockImplementationOnce(() => {
         throw new Error('store closed');
       });
@@ -1200,7 +1324,11 @@ describe('BotDelegationService', () => {
       ).toMatchObject(failedState);
       expect(fake.host.retireForRevision).not.toHaveBeenCalled();
 
-      await service.failDelegationsOfCaller(CALLER);
+      await expect(service.stopDelegationsOfCaller(CALLER)).resolves.toEqual({
+        stoppedRuns: 1,
+        failedConversationIds: [],
+      });
+      expect(runState(task.conversationId, next.run.id)).toBe('cancelled');
       expect(fake.host.retireForRevision).toHaveBeenCalledTimes(1);
     });
 
@@ -1275,7 +1403,9 @@ describe('BotDelegationService', () => {
       await service.failDelegationsOfCaller(CALLER);
       await flush();
 
-      expect(fake.host.retireUnboundSession.mock.calls).toEqual([[tabId]]);
+      expect(fake.host.retireUnboundSession.mock.calls).toEqual([
+        [tabId, 'idle'],
+      ]);
       expect(states).toEqual(['failed']);
       expect(fake.host.retireForRevision).not.toHaveBeenCalled();
     });

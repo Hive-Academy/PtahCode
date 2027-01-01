@@ -284,7 +284,7 @@ export class BotRunPump {
       }
       let boundSessionId = link.sessionId;
       if (boundSessionId === null) {
-        const retired = await this.safeRetireUnbound(link.tabId);
+        const retired = await this.safeRetireUnbound(link.tabId, 'idle');
         boundSessionId =
           this.findConversationOrThrow(target).activeLink?.sessionId ?? null;
         if (boundSessionId === null) return retired;
@@ -337,6 +337,7 @@ export class BotRunPump {
     readonly prompt: string;
     readonly attachments?: Partial<BotRunAttachments>;
     readonly expectedStopGeneration?: number;
+    readonly admit?: () => void;
   }): Promise<StoredBotRun> {
     if (this.disposed) {
       throw new BotDomainError(
@@ -435,6 +436,8 @@ export class BotRunPump {
         );
       }
 
+      // No await between admission and either insertion, even for idle tasks.
+      input.admit?.();
       const activeRun = snapshot.activeRun;
       if (activeRun === null) {
         const enqueued = this.enqueueSteerSafely({
@@ -1423,10 +1426,13 @@ export class BotRunPump {
     }
   }
 
-  private async safeRetireUnbound(tabId: string): Promise<boolean> {
+  private async safeRetireUnbound(
+    tabId: string,
+    mode?: 'idle',
+  ): Promise<boolean> {
     try {
       if (this.deps.sessionHost.retireUnboundSession) {
-        return await this.deps.sessionHost.retireUnboundSession(tabId);
+        return await this.deps.sessionHost.retireUnboundSession(tabId, mode);
       }
       return await this.deps.sessionHost.interruptTurn(tabId);
     } catch (error: unknown) {
@@ -1452,6 +1458,7 @@ export class BotRunPump {
     try {
       return this.deps.runRepository.enqueue({
         conversationId: input.conversationId,
+        queueOwner: this.deps.hostIdentity(),
         clientMessageId: input.clientMessageId,
         mode: 'queue',
         source: input.source,

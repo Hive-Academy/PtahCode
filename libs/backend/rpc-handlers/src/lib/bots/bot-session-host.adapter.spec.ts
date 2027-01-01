@@ -894,6 +894,22 @@ describe('BotSessionHostAdapter', () => {
     );
   });
 
+  it('accepts an inactive tab during idle cleanup but retries an unreadable tab', async () => {
+    const h = createHarness();
+    (h.deps.sdkAdapter.isSessionActive as jest.Mock)
+      .mockReturnValueOnce(false)
+      .mockImplementationOnce(() => {
+        throw new Error('Session state unavailable');
+      });
+    await expect(
+      h.adapter.retireUnboundSession('tab-missing', 'idle'),
+    ).resolves.toBe(true);
+    await expect(
+      h.adapter.retireUnboundSession('tab-unknown', 'idle'),
+    ).resolves.toBe(false);
+    expect(h.deps.sdkAdapter.interruptSession).not.toHaveBeenCalled();
+  });
+
   it('sanitizes raw exception messages containing local paths and logs timeout cleanup failures', async () => {
     const secretPath = '/Users/alice/private/secret-workspace/auth.json';
     const h = createHarness({
