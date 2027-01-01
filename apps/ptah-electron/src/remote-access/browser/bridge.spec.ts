@@ -3071,6 +3071,57 @@ describe('wake probe (A1)', () => {
       expect(tabA.overlayOpen()).toBe(false);
     });
 
+    it('a hidden tab refused with 4401 after another tab paired again waits until it is visible', () => {
+      window.localStorage.setItem(TOKEN_KEY, TOKEN);
+      const hostAuth = hostAuthFactory();
+      const tabA = loadTab();
+      hostAuth(tabA.socket);
+      setVisibilityState('hidden', tabA.doc);
+      tabA.doc.dispatchEvent(new Event('visibilitychange'));
+
+      // Tab B pairs again and is live; the host then refuses the old token of tab A.
+      const newToken = 'n'.repeat(43);
+      window.localStorage.setItem(TOKEN_KEY, newToken);
+      const tabB = loadTab();
+      authOkPing(tabB.socket);
+      tabA.socket.serverClose(4401, 'revoked');
+      jest.advanceTimersByTime(60_000);
+      expect(FakeSocket.instances).toHaveLength(2);
+      expect(tabB.socket.readyState).toBe(1);
+      expect(window.localStorage.getItem(TOKEN_KEY)).toBe(newToken);
+
+      // Visible again: one socket, at once, with the new token.
+      setVisibilityState('visible', tabA.doc);
+      tabA.dispatchWakeBurst();
+      expect(FakeSocket.instances).toHaveLength(3);
+      const resumedA = lastSocket();
+      authOkPing(resumedA);
+      expect(JSON.parse(resumedA.sent[0])).toMatchObject({ token: newToken });
+      expect(tabA.overlayOpen()).toBe(false);
+      jest.advanceTimersByTime(60_000);
+      expect(FakeSocket.instances).toHaveLength(3);
+    });
+
+    it('a tab stopped by 4411 stays stopped when it is hidden and shown again', () => {
+      window.localStorage.setItem(TOKEN_KEY, TOKEN);
+      const hostAuth = hostAuthFactory();
+      const tabA = loadTab();
+      hostAuth(tabA.socket);
+      const tabB = loadTab();
+      hostAuth(tabB.socket);
+
+      setVisibilityState('hidden', tabA.doc);
+      tabA.doc.dispatchEvent(new Event('visibilitychange'));
+      jest.advanceTimersByTime(60_000);
+      setVisibilityState('visible', tabA.doc);
+      tabA.dispatchWakeBurst();
+      jest.advanceTimersByTime(60_000);
+      expect(FakeSocket.instances).toHaveLength(2);
+      expect(tabA.overlayTitle()).toBe('Opened on another tab or device');
+      expect(tabA.retryButton()?.textContent).toBe('Retry');
+      expect(tabB.socket.readyState).toBe(1);
+    });
+
     it('a visible tab still reconnects by its retry timer without a wake event', async () => {
       window.localStorage.setItem(TOKEN_KEY, TOKEN);
       const tab = loadTab();

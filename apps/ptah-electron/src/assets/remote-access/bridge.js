@@ -1334,6 +1334,14 @@
     return undefined;
   }
 
+  /**
+   * The host keeps one connection per device: a hidden page that reconnects closes the tab in
+   * use. It waits with no socket and no retry timer, and onWake connects at once.
+   */
+  function connectUnlessHidden() {
+    if (document.visibilityState !== 'hidden') connect();
+  }
+
   function scheduleReconnect() {
     if (stopped) return;
     if (noteOutage()) {
@@ -1371,10 +1379,7 @@
           expireOutage();
           return;
         }
-        // The host keeps one connection per device: a hidden page that reconnects closes the
-        // tab in use. It waits here with no retry timer, and onWake connects at once.
-        if (document.visibilityState === 'hidden') return;
-        connect();
+        connectUnlessHidden();
       },
       Math.max(0, fireAt - Date.now()),
     );
@@ -1394,7 +1399,7 @@
     clearTimers();
     resetRetryState();
     showOverlay('reconnecting');
-    connect();
+    connectUnlessHidden();
   }
 
   function hasActiveSocket() {
@@ -1597,9 +1602,7 @@
     cancelSessionCheck();
     clearTimers();
     showOverlay('reconnecting');
-    // A hidden page waits for onWake (see armRetry).
-    if (document.visibilityState === 'hidden') return;
-    connect();
+    connectUnlessHidden();
   }
 
   function sendProbe() {
