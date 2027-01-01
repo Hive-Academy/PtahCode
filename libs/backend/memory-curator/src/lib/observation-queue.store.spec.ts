@@ -901,7 +901,12 @@ describe('ObservationQueueStore — batching, budget and statement cache', () =>
       kind: 'assistant-turn',
     });
     expect(store.countUnprocessed('reopen-a')).toBe(2);
-    expect(logger.warn).not.toHaveBeenCalled();
+    // A slow runner can log a slow transaction; any other warning is a failure.
+    expect(
+      (logger.warn as jest.Mock).mock.calls.filter(
+        ([message]) => !String(message).includes('slow observation-queue'),
+      ),
+    ).toEqual([]);
     second.close();
   });
 

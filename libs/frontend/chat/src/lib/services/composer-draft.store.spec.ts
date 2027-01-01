@@ -56,9 +56,10 @@ describe('ComposerDraftStore when storage access fails', () => {
 
   it.each([
     [
-      // Jest's jsdom global reports a throwing global getter as not defined.
+      // Jest's jsdom global reports a throwing global getter as not defined on
+      // Node 26, and as the denied getter itself on Node 24 (CI).
       'the localStorage getter',
-      'ReferenceError',
+      expect.stringMatching(/^(ReferenceError|SecurityError)$/),
       () => jest.spyOn(window, 'localStorage', 'get').mockImplementation(deny),
     ],
     [
