@@ -224,6 +224,10 @@ export async function reconcileScanPass(
       }
       const phases = await readPhases(deps, root, taskId);
       const phaseHold = heldState(phases);
+      // A held task is not looked up, so the late enrichment of an already
+      // recorded close-out (`recordMerge`) waits until the table is closed again.
+      // Accepted: a stored run that is still incomplete is resumed above, and a
+      // lookup per held task on every scan would cost more than it protects.
       if (phaseHold) {
         count(
           skipped,
