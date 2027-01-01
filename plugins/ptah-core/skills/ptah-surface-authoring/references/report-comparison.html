@@ -289,7 +289,8 @@ const DATA = {
   const list = (value, name) => {
     if (isMissing(value)) return [];
     if (!Array.isArray(value)) throw new Error(`${name} must be a list`);
-    return value;
+    // A hole in a list written by a script becomes undefined, so it gets a fault like any bad item.
+    return Array.from(value);
   };
   const need = (item, name, keys) => {
     if (!isObject(item)) throw new Error(`${name} must be an object`);

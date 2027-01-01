@@ -559,6 +559,25 @@ describe('page kit rendering', () => {
     expect(widths).toEqual(['100%']);
   });
 
+  it('shows a fault for a hole in a list that a script wrote', () => {
+    // JSON turns a hole into null, so only a DATA source text can hold one.
+    const source = `const DATA = ${JSON.stringify({
+      ...base,
+      sources: ['a'],
+      notChecked: [],
+      risks: [],
+    })
+      .replace('"sources":["a"]', '"sources":[,"a"]')
+      .replace('"notChecked":[]', '"notChecked":[,]')
+      .replace('"risks":[]', '"risks":[,]')};`;
+    const { text } = render('page-kit.html', source);
+    expect(text).toContain('DATA.risks[0]');
+    expect(text).toContain('DATA.sources[0]');
+    expect(text).toContain('DATA.notChecked[0]');
+    expect(text).not.toContain('No risk named');
+    expect(text).not.toContain('nothing named');
+  });
+
   it('omits a steps visual without steps', () => {
     const { document } = render('page-kit.html', {
       ...base,
