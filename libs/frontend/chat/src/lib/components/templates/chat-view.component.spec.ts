@@ -4432,6 +4432,12 @@ describe('ChatViewComponent — compact card gate (forced only)', () => {
             h.activeTabIdSig.set(tabId);
             h.fixture.detectChanges();
           },
+          resize: (width: number) => {
+            (
+              h.component as unknown as { _hostWidth: WritableSignal<number> }
+            )._hostWidth.set(width);
+            h.fixture.detectChanges();
+          },
           sheet: () => root.querySelector('ptah-remote-display-sheet'),
           inertChat: () => root.querySelector('.cs-shell > [inert]'),
           focusComposer: (): HTMLElement => {
@@ -4590,6 +4596,18 @@ describe('ChatViewComponent — compact card gate (forced only)', () => {
               'ptah-question-card[data-request-id="q-1"]',
             ),
           ).not.toBeNull();
+        });
+
+        it('shows the row when a pinned display covers the chat after a rotation', () => {
+          const { h, dock, resize, sheet, row } = covered(1200);
+          dock.requestAutoOpen('tab-abc', 'turn-1', 'id:chart');
+          h.questionRequestsSig.set([question('q-1', h.sessionId)]);
+          dock.setPinned('tab-abc', true);
+          expect(row()).toBe('');
+
+          resize(390);
+          expect(sheet()).not.toBeNull();
+          expect(row()).toBe('Ptah needs you: a question is waiting.');
         });
 
         it('shows a request that arrives while the sheet is open, only for this tab', () => {
