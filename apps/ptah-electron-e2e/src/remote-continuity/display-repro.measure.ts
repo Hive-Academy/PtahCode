@@ -946,6 +946,108 @@ async function remoteRun(size: Size): Promise<void> {
       await shot(page, `4-chip-${size}`);
     });
 
+    // Step 4b: the in-page display sheet at phone widths, in both themes.
+    if (size === 'phone') {
+      await step(`${size}:4b`, async () => {
+        const sheet: Record<string, unknown> = {};
+        r['step4b_sheet'] = sheet;
+        const probe = (): Promise<Record<string, unknown>> =>
+          page.evaluate(() => {
+            const el = document.querySelector('ptah-remote-display-sheet');
+            const box = (sel: string): unknown => {
+              const b = el?.querySelector(sel);
+              const r = b?.getBoundingClientRect();
+              return r
+                ? { w: Math.round(r.width), h: Math.round(r.height) }
+                : null;
+            };
+            const active = document.activeElement as HTMLElement | null;
+            const chat = document.querySelector('ptah-chat-view');
+            const inertHost = chat?.querySelector('[inert]');
+            return {
+              sheetShown: !!el,
+              role: el?.firstElementChild?.getAttribute('role') ?? null,
+              activeLabel:
+                active?.getAttribute('aria-label') ?? active?.tagName ?? null,
+              activeInSheet: !!(active && el?.contains(active)),
+              chatInert: !!inertHost,
+              inertOwner: inertHost
+                ? inertHost.tagName +
+                  '.' +
+                  String(inertHost.className).slice(0, 60) +
+                  (inertHost.hasAttribute('data-glass-surface')
+                    ? ' [chat column]'
+                    : '')
+                : null,
+              close: box('[aria-label="Close display"]'),
+              pin: box(
+                '[data-testid="remote-display-pin"], button[aria-pressed]',
+              ),
+              pills: box('.dp-pill'),
+              docOverflowX:
+                document.documentElement.scrollWidth > window.innerWidth,
+              text: (el as HTMLElement | null)?.innerText.slice(0, 160) ?? null,
+            };
+          });
+        const light = async (on: boolean): Promise<void> => {
+          await page.evaluate((mode) => {
+            const root = document.documentElement;
+            root.setAttribute('data-theme', mode ? 'anubis-light' : 'anubis');
+            root.setAttribute('data-theme-mode', mode ? 'light' : 'dark');
+          }, on);
+          await page.waitForTimeout(600);
+        };
+        const chipSel =
+          'ptah-chat-view [data-testid="ptah-ui-display-chip-open"]';
+        for (const width of [390, 360]) {
+          await page.setViewportSize({ width, height: 844 });
+          await page.waitForTimeout(500);
+          // The chip step left the sheet open at 390; reopen after a close.
+          if (!(await page.locator('ptah-remote-display-sheet').count())) {
+            await domClick(page, chipSel);
+            await page.waitForTimeout(800);
+          }
+          for (const mode of ['dark', 'light'] as const) {
+            await light(mode === 'light');
+            sheet[`chip-${width}-${mode}`] = await probe();
+            await shot(page, `v-chip-${width}-${mode}`);
+          }
+          await light(false);
+          // Escape closes the sheet; focus must return to a real element.
+          await page.keyboard.press('Escape');
+          await page.waitForTimeout(600);
+          sheet[`afterEscape-${width}`] = await probe();
+          // The report card opens the "not available" note.
+          const open = page
+            .locator('[data-testid="artifact-card-open"]:visible')
+            .first();
+          if ((await open.count()) > 0) {
+            await open.click({ timeout: 10_000 }).catch(() => undefined);
+            await page.waitForTimeout(800);
+            for (const mode of ['dark', 'light'] as const) {
+              await light(mode === 'light');
+              sheet[`note-${width}-${mode}`] = await probe();
+              await shot(page, `v-note-${width}-${mode}`);
+            }
+            await light(false);
+            const other = page.getByText('Show other displays').first();
+            if ((await other.count()) > 0) {
+              await other.click({ timeout: 5_000 }).catch(() => undefined);
+              await page.waitForTimeout(600);
+              sheet[`afterShowOther-${width}`] = await probe();
+              await shot(page, `v-after-other-${width}`);
+            }
+          } else {
+            sheet[`note-${width}`] = 'no visible artifact-card-open';
+          }
+          await page.keyboard.press('Escape');
+          await page.waitForTimeout(400);
+        }
+        sheet['hostWindows'] = (await windowsOf(host!.app)).length;
+        await page.setViewportSize({ width: 390, height: 844 });
+      });
+    }
+
     // Step 5: reload.
     await step(`${size}:5`, async () => {
       const t0 = await page.evaluate(() => Date.now());
