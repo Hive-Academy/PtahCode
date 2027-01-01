@@ -112,7 +112,7 @@ export function useLightPool(values, argv, isFile = () => false) {
     const files = argv.slice(7);
     return (
       argv[2] === '--config' &&
-      namedFile(argv[3], /^jest\.config\.(?:ts|cjs)$/, isFile, true) &&
+      namedFile(argv[3], /^jest\.config\.(?:ts|cjs|cts)$/, isFile, true) &&
       argv[4] === '--runInBand' &&
       argv[5] === '--coverage=false' &&
       argv[6] === '--runTestsByPath' &&

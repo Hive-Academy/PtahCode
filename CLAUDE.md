@@ -74,17 +74,17 @@ runs every suite, so do not run the full test target after each edit.
 - Before a push, also run `npm run preflight` on the committed tree (fast CI guards and whole-tree
   guard specs, about 60 s). The pre-push hook then runs only the fast guards (about 10 s) and
   runs the whole-tree specs itself when no pass is recorded for that HEAD.
-- CLI lanes do not run `npm run verify` or `nx`. Focused checks may opt in with
-  `node scripts/verify.mjs --exec --light --task <name> -- <command>`:
-  exact `npx jest --config <project>/jest.config.ts/cjs --runInBand --coverage=false --runTestsByPath <1-4 spec/test files>`,
-  `npx tsc --noEmit --project <project>/tsconfig.json` (`-p` also accepted), or
-  `npx eslint <1-8 source files>`. Name existing files; no directories, traversal, globs,
-  shell syntax, watch or extra options. Jest and tsc configs must be in a project subdirectory;
-  root configs (including `./` variants) fall back to heavy, as do other nonmatching commands. The
-  coordinating agent runs the inner loop, pushes and reads CI; repeat this rule in lane briefs.
-- Jest transpiles backend and frontend specs without type checking. Only backend, shared
-  and Electron projects have `typecheck-spec` in CI. Locally, run
-  `npx tsc --noEmit --project <project>/tsconfig.spec.json`.
+- CLI lanes do not run `npm run verify` or `nx`. Focused checks may opt in with `node scripts/verify.mjs --exec --light --task <name> -- <command>`.
+- Run focused Jest with `npx jest --config <project>/jest.config.ts --runInBand --coverage=false --runTestsByPath <1-4 spec/test files>`.
+  Config alternatives are `jest.config.cjs` and `jest.config.cts`. Light Jest requires `--runInBand`.
+- Check library source with `npx tsc --noEmit --project <project>/tsconfig.lib.json`.
+- Check app source, including Electron, with `npx tsc --noEmit --project <project>/tsconfig.app.json`.
+- Check specs separately with `npx tsc --noEmit --project <project>/tsconfig.spec.json`. All tsc commands also accept `-p`.
+  Jest transpiles backend/frontend specs without type checking. Backend, shared and Electron projects require the spec check locally and have `typecheck-spec` in CI.
+- Run focused lint with `npx eslint <1-8 source files>`.
+- Name existing files only. Do not use directories, traversal, globs, shell syntax, watch or extra options.
+- Jest and tsc configs must be in project subdirectories. Root configs (including `./`) and nonmatching commands stay heavy.
+- Avoid plain tsc on solution-only `tsconfig.json`. The coordinator runs the inner loop, pushes and reads CI. Repeat these rules in lane briefs.
 - A pull request is ready for review only when its CI checks pass. Report a failed, pending or
   unavailable CI check. Do not report it as a pass.
 - Do not start a check of a project while a lane edits files of that project.

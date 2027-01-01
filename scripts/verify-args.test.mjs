@@ -373,7 +373,11 @@ test('light requires subdirectory project configs even when root files exist', (
         );
       }
     }
-    for (const config of ['jest.config.ts', 'jest.config.cjs']) {
+    for (const config of [
+      'jest.config.ts',
+      'jest.config.cjs',
+      'jest.config.cts',
+    ]) {
       const argv = jest(['src/a.spec.ts'], prefix + config);
       assert.equal(
         useLightPool(lightExec, argv, () => true),
@@ -452,5 +456,83 @@ test('cwd, realpath and stat errors all fall back to heavy', () => {
       ),
       false,
     );
+  }
+});
+
+test('light accepts all four web cts configs with exact focused Jest arguments', () => {
+  const configs = [
+    'libs/web/core/jest.config.cts',
+    'libs/web/landing/jest.config.cts',
+    'libs/web/legal/jest.config.cts',
+    'libs/web/ui/jest.config.cts',
+  ];
+  const files = new Set([...existing, ...configs]);
+  for (const config of configs) {
+    const argv = jest(['src/a.spec.ts'], config);
+    const before = [...argv];
+    assert.equal(
+      useLightPool(lightExec, argv, (file) => files.has(file)),
+      true,
+    );
+    assert.deepEqual(argv, before);
+    assert.equal(
+      useLightPool({ exec: true }, argv, (file) => files.has(file)),
+      false,
+    );
+    assert.equal(
+      useLightPool(lightExec, argv, isFile),
+      false,
+      'missing config',
+    );
+    assert.equal(
+      useLightPool(lightExec, jest(['missing.spec.ts'], config), (file) =>
+        files.has(file),
+      ),
+      false,
+      'missing spec',
+    );
+  }
+});
+
+test('cts configs preserve root, unsafe path, broad run, worker and lookalike guards', () => {
+  const config = 'libs/web/core/jest.config.cts';
+  const commands = [
+    ...[
+      'jest.config.cts',
+      './jest.config.cts',
+      '../libs/web/core/jest.config.cts',
+      'libs/web/../core/jest.config.cts',
+      '/libs/web/core/jest.config.cts',
+      'libs/web/*/jest.config.cts',
+      'libs/web/core;echo/jest.config.cts',
+      'libs/web/core/jest.config.mts',
+      'libs/web/core/jest.config.js',
+      'libs/web/core/jest.config.cts.bak',
+      'libs/web/core/not-jest.config.cts',
+    ].map((file) => jest(['src/a.spec.ts'], file)),
+    jest([], config),
+    jest(Array(5).fill('src/a.spec.ts'), config),
+    jest(['src'], config),
+    jest(['src/*.spec.ts'], config),
+    jest(['../a.spec.ts'], config),
+    jest(['src/a.spec.ts'], config).filter((arg) => arg !== '--runTestsByPath'),
+    jest(['src/a.spec.ts'], config).filter((arg) => arg !== '--runInBand'),
+    ...['--watch', '--unknown', '--maxWorkers=2', '--runInBand=false'].map(
+      (flag) => [...jest(['src/a.spec.ts'], config), flag],
+    ),
+    ...['--maxWorkers=2', '--maxWorkers', '2'].map((flag) =>
+      jest(['src/a.spec.ts'], config).map((arg) =>
+        arg === '--runInBand' ? flag : arg,
+      ),
+    ),
+  ];
+  for (const argv of commands) {
+    const before = [...argv];
+    assert.equal(
+      useLightPool(lightExec, argv, () => true),
+      false,
+      argv.join(' '),
+    );
+    assert.deepEqual(argv, before);
   }
 });
