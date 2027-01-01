@@ -68,6 +68,10 @@ Also recorded after the final review (not fixed here):
   a CRLF file shows it; a malformed stored `capturedDate` fails a whole export; the duplicate check
   for memories lowercases ASCII only in SQL; an exported source address keeps host and path.
 
+- From the review of the unknown-path rule: a path with a space in a folder name is cut at the
+  space (`C:\Users\x\a b.txt` keeps ` b.txt`; the memory rule behaves the same); the rule also
+  matches a one-letter `a:/b` and a `/home/...` route inside brackets or quotes.
+
 Also deferred: `knowledge:addSource` on a base that an import still runs (not refused), and the
 size of `knowledge-rpc.handlers.spec.ts` (split it by area).
 
