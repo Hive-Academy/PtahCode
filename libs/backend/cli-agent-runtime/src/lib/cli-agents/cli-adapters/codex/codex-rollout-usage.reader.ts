@@ -231,12 +231,13 @@ export class CodexRolloutUsageCollector implements UsageCollector {
     const meta = firstLine.complete
       ? parseReplayLine(new TextDecoder().decode(firstLine.bytes))
       : null;
-    // An unfinished or unreadable first line can name another thread, so it proves no ownership.
+    // Like the previous reader, a first line that is unfinished or unreadable stays billable.
+    // Only a parsed session_meta that names another thread withholds the bill.
     const nativeMatch =
-      meta !== null &&
-      (meta.type !== 'session_meta' ||
-        !meta.payload?.id ||
-        meta.payload.id.toLowerCase() === threadId);
+      meta === null ||
+      meta.type !== 'session_meta' ||
+      !meta.payload?.id ||
+      meta.payload.id.toLowerCase() === threadId;
     const worktreePath =
       meta?.type === 'session_meta' &&
       meta.payload?.cwd &&

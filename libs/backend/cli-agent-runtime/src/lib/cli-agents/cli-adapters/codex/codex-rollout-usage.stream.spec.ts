@@ -916,7 +916,7 @@ describe('CodexRolloutUsageCollector', () => {
     },
   );
 
-  it('does not bill a rollout whose first line is incomplete at the 1 MiB cap', async () => {
+  it('still bills a rollout whose first line is incomplete at the 1 MiB cap', async () => {
     const replay = fixture([
       JSON.stringify({
         type: 'session_meta',
@@ -933,7 +933,7 @@ describe('CodexRolloutUsageCollector', () => {
       1024 * 1024,
     );
     expect(second.events).toMatchObject([
-      { billable: false, missingReason: 'unmatched-provider-event' },
+      { billable: true, missingReason: null },
     ]);
     expect(second.more).toBe(false);
   });
@@ -948,13 +948,13 @@ describe('CodexRolloutUsageCollector', () => {
     ],
     ['is malformed', '{"type":"session_meta","payload":{"id":"2222'],
   ])(
-    'does not bill a rollout whose complete session_meta line %s',
+    'still bills a rollout whose complete session_meta line %s',
     async (_name, line) => {
       const replay = fixture([line, count(1, 1)]);
       const result = await replay.collector.collect(file, null, 4096);
       expect(result.events[0]).toMatchObject({
-        billable: false,
-        missingReason: 'unmatched-provider-event',
+        billable: true,
+        missingReason: null,
       });
     },
   );
