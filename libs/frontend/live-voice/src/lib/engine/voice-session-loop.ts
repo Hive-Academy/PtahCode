@@ -141,6 +141,12 @@ interface StreamBlockEntry {
   readonly group: SpeechGroup;
   readonly epoch: number;
   cut: boolean;
+  /**
+   * The listener cut it: Stop, Skip, mute or barge-in. Such a block stays
+   * silent at the turn end, heard or not; any other cut with nothing heard
+   * reads the visible text instead.
+   */
+  userCut?: boolean;
   closed: boolean;
   /**
    * The sentences of this block that were queued for playback, in order, each
@@ -396,6 +402,8 @@ export class VoiceSessionLoop {
   private readonly streamBlocks = new Map<string, StreamBlockEntry>();
   private readonly failedSentenceIds = new Set<number>();
   private retryingDiscard = false;
+  /** True while a listener action (Stop, Skip, mute, barge-in) cuts speech. */
+  private userCutting = false;
   private nextFailureSeq = 0;
   private captionTimer: ReturnType<typeof setTimeout> | null = null;
   private readonly latencyMarks: VoiceLatencyMark[] = [];
@@ -992,8 +1000,12 @@ export class VoiceSessionLoop {
 
   public toggleOutputMute(): void {
     this.outputMuted = !this.outputMuted;
-    if (this.outputMuted) this.cutStreamBlocks();
-    this.playback.setMuted(this.outputMuted);
+    if (this.outputMuted)
+      this.cutByListener(() => {
+        this.cutStreamBlocks();
+        this.playback.setMuted(true);
+      });
+    else this.playback.setMuted(false);
     if (this.outputMuted && this.port.state.caption()?.role !== 'user')
       this.cutCaption();
     this.updateOutputState();
@@ -1009,7 +1021,20 @@ export class VoiceSessionLoop {
     predicate: (entry: StreamBlockEntry) => boolean = () => true,
   ): void {
     for (const entry of this.streamBlocks.values()) {
-      if (predicate(entry)) entry.cut = true;
+      if (!predicate(entry)) continue;
+      entry.cut = true;
+      if (this.userCutting) entry.userCut = true;
+    }
+  }
+
+  /** Runs a cut that the listener asked for, so the blocks it reaches know who cut them. */
+  private cutByListener(cut: () => void): void {
+    const was = this.userCutting;
+    this.userCutting = true;
+    try {
+      cut();
+    } finally {
+      this.userCutting = was;
     }
   }
 
@@ -1019,9 +1044,11 @@ export class VoiceSessionLoop {
    * turn that had speech when the user began. A later turn is still spoken.
    */
   private cancelSpeechGroup(group: SpeechGroup, newestTurn: number): void {
-    if (isReplyKey(group.key))
-      this.cancelReplyEpoch(this.replyEpochOf(group), newestTurn);
-    this.playback.invalidate(group);
+    this.cutByListener(() => {
+      if (isReplyKey(group.key))
+        this.cancelReplyEpoch(this.replyEpochOf(group), newestTurn);
+      this.playback.invalidate(group);
+    });
     if (this.port.state.caption()?.role !== 'user') this.cutCaption();
     this.updateOutputState();
   }
@@ -1072,15 +1099,17 @@ export class VoiceSessionLoop {
 
   /** Skips the current reply's audio; later queued speech still plays. */
   public interruptSpeech(): void {
-    this.playback.skipCurrent();
+    this.cutByListener(() => this.playback.skipCurrent());
     if (this.port.state.caption()?.role !== 'user') this.cutCaption();
     this.updateOutputState();
   }
 
   /** Stop work: every queued and active reply or status falls silent; mute is unchanged. */
   public silenceSpeech(): void {
-    this.cutStreamBlocks();
-    this.playback.skipAll();
+    this.cutByListener(() => {
+      this.cutStreamBlocks();
+      this.playback.skipAll();
+    });
     if (this.port.state.caption()?.role !== 'user') this.cutCaption();
     this.updateOutputState();
   }
@@ -1542,8 +1571,10 @@ export class VoiceSessionLoop {
       return 'dropped';
     }
     if (this.outputMuted) {
-      if (entry) entry.cut = true;
-      else {
+      if (entry) {
+        entry.cut = true;
+        entry.userCut = true;
+      } else {
         const mutedEpoch = this.replyEpoch();
         this.streamBlocks.set(blockKey, {
           group: {
@@ -1553,6 +1584,7 @@ export class VoiceSessionLoop {
           },
           epoch: mutedEpoch,
           cut: true,
+          userCut: true,
           closed: closesBlock,
           sentences: [],
         });
@@ -1777,6 +1809,9 @@ export class VoiceSessionLoop {
    * so the visible text is read, not lost.
    */
   private heardUnclosedBlock(text: string): { rest: string } | null {
+    // The listener cut a block of this turn: the turn stays silent, heard or not.
+    for (const entry of this.streamBlocks.values())
+      if (entry.userCut) return { rest: '' };
     const blocks = this.unclosedBlocks(text);
     for (const entry of this.streamBlocks.values()) {
       if (entry.closed) continue;
@@ -2998,7 +3033,9 @@ export class VoiceSessionLoop {
       }
       // It also cuts a newer reply that is still being synthesized and was not heard yet.
       if (control && this.playback.hasPending) {
-        this.cancelReplyEpoch(this.replyEpoch(), over.newestTurn);
+        this.cutByListener(() =>
+          this.cancelReplyEpoch(this.replyEpoch(), over.newestTurn),
+        );
         this.updateOutputState();
       }
       if (
@@ -3010,12 +3047,14 @@ export class VoiceSessionLoop {
         if (this.playback.hasPending)
           this.cancelSpeechGroup(overGroup, over.newestTurn);
         else
-          this.cutStreamBlocks(
-            (entry) =>
-              !entry.closed &&
-              isReplyKey(overGroup.key) &&
-              (entry.group.turn ?? 0) <= over.newestTurn &&
-              entry.epoch === this.replyEpochOf(overGroup),
+          this.cutByListener(() =>
+            this.cutStreamBlocks(
+              (entry) =>
+                !entry.closed &&
+                isReplyKey(overGroup.key) &&
+                (entry.group.turn ?? 0) <= over.newestTurn &&
+                entry.epoch === this.replyEpochOf(overGroup),
+            ),
           );
       }
     }

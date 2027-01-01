@@ -5756,26 +5756,102 @@ describe('VoiceSessionLoop', () => {
         });
       });
 
-      it('reads the visible text when the speech of the block was cut before it played', async () => {
-        const h = createHarness('hands-free');
-        await h.loop.start();
-        const token = armUserTurn(h);
-        h.loop.speakStreamChunk(
-          'm1:0',
-          'The deployment succeeded.',
-          false,
-          token,
-        );
-        // Cut in the same tick: the sentence has not started yet.
-        h.loop.silenceSpeech();
-        await flush();
-        h.loop.onTurnBoundary(UNCLOSED, token, true, {
-          blocks: [],
-          heardAny: true,
+      describe('cut before it played', () => {
+        const startBlock = async (): Promise<{
+          h: Harness;
+          token: number;
+        }> => {
+          const h = createHarness('hands-free');
+          await h.loop.start();
+          const token = armUserTurn(h);
+          h.loop.speakStreamChunk(
+            'm1:0',
+            'The deployment succeeded.',
+            false,
+            token,
+          );
+          // Same tick: the sentence has not started yet.
+          return { h, token };
+        };
+        const endTurn = async (h: Harness, token: number): Promise<void> => {
+          await flush();
+          h.loop.onTurnBoundary(UNCLOSED, token, true, {
+            blocks: [],
+            heardAny: true,
+          });
+          await flush();
+          await flush();
+        };
+
+        it('stays silent after Stop', async () => {
+          const { h, token } = await startBlock();
+          h.loop.silenceSpeech();
+          await endTurn(h, token);
+          expect(synthesizedTexts(h)).toEqual([]);
         });
-        await flush();
-        await flush();
-        expect(synthesizedTexts(h)).toContain(WRITTEN);
+
+        it('stays silent after Skip, and a later reply still speaks', async () => {
+          const { h, token } = await startBlock();
+          h.loop.interruptSpeech();
+          await endTurn(h, token);
+          expect(synthesizedTexts(h)).toEqual([]);
+          const next = armUserTurn(h);
+          expect(
+            h.loop.speakStreamChunk('m2:0', 'A later reply.', true, next),
+          ).toBe('spoken');
+          await flush();
+          await flush();
+          expect(synthesizedTexts(h)).toEqual(['A later reply.']);
+        });
+
+        it('stays silent after mute, even when the listener unmutes before the turn ends', async () => {
+          const { h, token } = await startBlock();
+          h.loop.toggleOutputMute();
+          h.loop.toggleOutputMute();
+          await endTurn(h, token);
+          expect(synthesizedTexts(h)).toEqual([]);
+        });
+
+        it('stays silent when the listener mutes before the block streams', async () => {
+          const h = createHarness('hands-free');
+          await h.loop.start();
+          const token = armUserTurn(h);
+          h.loop.toggleOutputMute();
+          h.loop.speakStreamChunk(
+            'm1:0',
+            'The deployment succeeded.',
+            false,
+            token,
+          );
+          h.loop.toggleOutputMute();
+          await flush();
+          h.loop.onTurnBoundary(UNCLOSED, token, true, {
+            blocks: [],
+            heardAny: true,
+          });
+          await flush();
+          await flush();
+          expect(synthesizedTexts(h)).toEqual([]);
+        });
+
+        it('stays silent after a spoken Stop over the queued sentence', async () => {
+          const { h, token } = await startBlock();
+          h.frame('start');
+          endUtteranceClip = clip('a');
+          h.frame('end');
+          await h.transcribe('a', 'Stop');
+          expect(h.loop['playback'].hasPending).toBe(false);
+          await endTurn(h, token);
+          // Its sentence was already being made; nothing else, no visible text.
+          expect(synthesizedTexts(h)).toEqual(['The deployment succeeded.']);
+        });
+
+        it('reads the visible text when something other than the listener dropped it', async () => {
+          const { h, token } = await startBlock();
+          h.loop['playback'].discardGroups(() => true);
+          await endTurn(h, token);
+          expect(synthesizedTexts(h)).toContain(WRITTEN);
+        });
       });
 
       it('stays silent when the block was heard and then cut by Skip', async () => {
@@ -5802,7 +5878,7 @@ describe('VoiceSessionLoop', () => {
         expect(synthesizedTexts(h)).toEqual(['The deployment succeeded.']);
       });
 
-      it('reads the visible text when a sentence failed before Skip cut the block', async () => {
+      it('stays silent when a sentence failed and Skip then cut the block', async () => {
         const h = createHarness('hands-free');
         await h.loop.start();
         const token = armUserTurn(h);
@@ -5832,7 +5908,7 @@ describe('VoiceSessionLoop', () => {
         );
         await flush();
         await flush();
-        expect(synthesizedTexts(h)).toContain(WRITTEN);
+        expect(synthesizedTexts(h)).not.toContain(WRITTEN);
       });
 
       it('reads the block itself when a reply holds only a block that never closed', async () => {
