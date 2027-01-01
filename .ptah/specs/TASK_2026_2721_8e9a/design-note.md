@@ -94,9 +94,11 @@ Applied by the exporter, again by the importer (a file is untrusted input):
 4. Name, description, titles, reasons: `redactLocalPaths`. This is the regex of the handler's
    `display()` moved into `display-redaction.ts`, and `display()` now calls it, so both use one
    rule.
-5. Body text: known local roots are removed (the source's root path, the workspace root and the
-   home folder), each replaced by `[path]`. The generic `display()` regex is NOT applied to
-   bodies, because it would turn `/api/users` in code samples into `[path]`.
+5. Body text replaces known roots with `[path]` and masks file URLs, drives, shares and
+   absolute paths from other machines. Bare POSIX paths can also be routes. The heuristic
+   keeps single words, API routes, HTTP examples and Markdown links unless they name a
+   home path or contain traversal. Other multi-segment paths and filenames are masked.
+   Spaces delimit path tokens, so a filename with spaces may be only partly masked.
 
 ### Size cap and versioning
 

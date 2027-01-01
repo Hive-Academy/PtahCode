@@ -122,6 +122,57 @@ describe('the exchange redactor', () => {
     expect(text).toContain('GET /api/users/1');
   });
 
+  it('removes absolute paths outside known roots and keeps punctuation', () => {
+    const { text } = redact.body(
+      'See /var/log/customer-a/service.log, "/custom-mount/tenant/private" ' +
+        '(/etc/passwd) and file:///custom/path.',
+    );
+    expect(text).toBe('See [path], "[path]" ([path]) and file://[path].');
+    expect(redact.body(text).text).toBe(text);
+  });
+
+  it('keeps routes, web URLs, relative paths and known-root suffixes', () => {
+    const sample =
+      '/api/users GET /api/users/1 https://example.test/var/log/a.txt ' +
+      'guides/a.md ./docs/b.md [path]/a';
+    expect(redact.body(sample).text).toBe(sample);
+    expect(redact.body('file:///api/users').text).toBe('file://[path]');
+  });
+
+  it('redacts paths in angle brackets and keeps closing tags', () => {
+    const { text } = redact.body(
+      '<div></var/log/customer-a/service.log> </home/other/private.txt></div>',
+    );
+    expect(text).toBe('<div><[path]> <[path]></div>');
+  });
+
+  it('keeps code delimiters, bare words and explicit route examples', () => {
+    const sample =
+      '<b>ok</b> /* note */ /** docs */ /\\d+/g a /b /health /graphql ' +
+      'GET /v1/users POST /auth/login /api /api?x=1 /API/users ' +
+      "app.get('/users/:id') [x](/docs/guide)";
+    expect(redact.body(sample).text).toBe(sample);
+    expect(redact.body('/file.txt /api/../../home/other/key').text).toBe(
+      '[path] [path]',
+    );
+  });
+
+  it('redacts paths after ordinary verbs in prose', () => {
+    const { text } = redact.body(
+      'delete /var/log/customer-a/service.log and get /etc/passwd',
+    );
+    expect(text).toBe('delete [path] and get [path]');
+  });
+
+  it('redacts explicit file URLs even when they look like routes', () => {
+    const { text } = redact.body(
+      'FILE:///etc/passwd file://host/Users/bob/x file:////server/share/secret ' +
+        'file:/api/users file:///api/users',
+    );
+    expect(text).toBe(Array(5).fill('file://[path]').join(' '));
+    expect(redact.body(text).text).toBe(text);
+  });
+
   it('reduces unsafe relative paths and keeps safe ones', () => {
     expect(redact.relativePath('guides/./a.md')).toBe('guides/a.md');
     expect(redact.relativePath('../../etc/a.md')).toBe('a.md');
