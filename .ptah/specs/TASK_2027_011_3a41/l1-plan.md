@@ -26,9 +26,9 @@ so they have no vendor switch.
 - Workspace: the root is `worktreeMainRoot(cwd) ?? cwd`. The mapping helper moves from
   `cli-agent-runtime` to `platform-core` (the injector is in `agent-sdk`, which cannot import
   `cli-agent-runtime`); `maskHomeDirectory` moves there too.
-- Today `buildBlock(query, undefined)` searches every workspace. It now returns an empty block
-  without a root. The recall result is also filtered to memories whose stored root equals the
-  mapped root.
+- Recall reads the memories of the open workspace only: without a root it returns an empty
+  block. The recall result is also filtered to memories whose stored root equals the mapped
+  root.
 - Stored memories of a worktree child: the `workspace_root` written for a memory is mapped to
   the main checkout at the single insert point (not in the trigger payload, because the
   payload root also finds the session file on disk). Rows already stored under a deleted
@@ -54,5 +54,4 @@ so they have no vendor switch.
 
 ## Not in L1
 
-Remote memory RPC changes (dropped), external MCP callers (read only report to the front
-desk), L2 to R1.
+Changes to memory RPCs and to tool access (handled elsewhere), L2 to R1.
