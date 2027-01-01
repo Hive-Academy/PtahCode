@@ -4896,6 +4896,42 @@ describe('MessageSenderService', () => {
       expect(tabsSignal()[0].messages[0].sessionId).toBeUndefined();
     });
 
+    it('does not revive the first turn when its reply comes after Stop', async () => {
+      openBot();
+      let answer: (reply: unknown) => void = () => undefined;
+      rpcCall.mockReturnValue(
+        new Promise((resolve) => {
+          answer = resolve;
+        }),
+      );
+
+      const sending = service.send('hello', { tabId: TAB, idleOnly: true });
+      await new Promise((resolve) => setTimeout(resolve, 0));
+      expect(methods()).toEqual(['chat:continue']);
+      // What Stop does for a tab whose turn has no session yet.
+      service.beginStopForTab(TAB);
+      answer(rpcSuccess({ success: true, sessionId: SESSION as SessionId }));
+      const outcome = await sending;
+      service.endStopForTab(TAB);
+
+      expect(outcome).toEqual({ success: true });
+      expect(tabManager.attachSession).toHaveBeenCalledWith(TAB, SESSION);
+      expect(tabManager.markStreaming).not.toHaveBeenCalled();
+      expect(tabManager.markTabStreaming).not.toHaveBeenCalled();
+      expect(tabManager.markTabIdle).toHaveBeenCalledWith(TAB);
+    });
+
+    it('starts the turn of a first send that no Stop touched', async () => {
+      openBot();
+      rpcCall.mockResolvedValue(
+        rpcSuccess({ success: true, sessionId: SESSION as SessionId }),
+      );
+
+      await service.send('hello', { tabId: TAB, idleOnly: true });
+
+      expect(tabManager.markStreaming).toHaveBeenCalledWith(TAB);
+    });
+
     it('uses the bound session, validates nothing and sends none of the chat settings', async () => {
       openBot(SESSION);
       rpcCall.mockResolvedValue(rpcSuccess({ success: true }));

@@ -2511,6 +2511,15 @@ export class MessageSenderService {
         this.sessionManager.setStatus('loaded');
         return { success: true };
       }
+      // Stop reached the host while this turn was being prepared, and the
+      // reply still says the message was accepted. The turn it announces is
+      // the one that Stop ended, and no later event would idle the tab again.
+      if (bot && flight.cancelled === 'stop') {
+        this.tabManager.markLoaded(activeTabId);
+        this.tabManager.markTabIdle(activeTabId);
+        this.sessionManager.setStatus('loaded');
+        return { success: true };
+      }
       this.sessionManager.setStatus('streaming');
       this.tabManager.markStreaming(activeTabId);
       this.tabManager.markTabStreaming(activeTabId);

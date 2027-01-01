@@ -30,6 +30,7 @@ import {
 } from './follow-up-queue.service';
 import { SessionLoaderService } from './session-loader.service';
 import { KnowledgeInjectionStore } from '../knowledge-injection.store';
+import { sessionKeyForTab } from '../message-sender.service';
 
 interface AbortTarget {
   readonly tabId: string;
@@ -90,16 +91,19 @@ export class ConversationService {
     this.messageFinalization.clearPendingPromptsForSession(tabId, sessionId);
   }
 
+  /**
+   * A bot tab has no session until its first reply, but its first turn can
+   * already run: the tab id then names the session, as it does for the send.
+   */
   private activeAbortTarget(): AbortTarget | null {
     const tab = this.tabManager.activeTab();
-    return tab?.claudeSessionId
-      ? { tabId: tab.id, sessionId: tab.claudeSessionId }
-      : null;
+    const sessionId = tab ? sessionKeyForTab(tab) : null;
+    return tab && sessionId ? { tabId: tab.id, sessionId } : null;
   }
 
   private tabForTarget(target: AbortTarget): TabState | null {
     const tab = this.tabManager.findTabByIdAcrossWorkspaces(target.tabId)?.tab;
-    return tab?.claudeSessionId === target.sessionId ? tab : null;
+    return tab && sessionKeyForTab(tab) === target.sessionId ? tab : null;
   }
 
   /**

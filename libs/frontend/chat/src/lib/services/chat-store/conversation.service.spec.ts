@@ -262,6 +262,56 @@ describe('ConversationService', () => {
       ).toHaveBeenCalledWith('tab-1', 'sess-1');
     });
 
+    describe('a bot tab before its first reply', () => {
+      const TAB = '11111111-1111-4111-8111-111111111111';
+      const bot = {
+        botId: 'helper',
+        botName: 'Helper',
+        workspaceRoot: '/repo',
+        conversationId: 'conversation-1',
+      };
+
+      it('stops the first turn with the tab id as the session', async () => {
+        tabsSignal.set([
+          makeTab({ id: TAB, claudeSessionId: null, status: 'streaming', bot }),
+        ]);
+        activeTabIdSignal.set(TAB);
+        rpcCall.mockResolvedValue({ success: true });
+
+        await service.abortCurrentMessage();
+
+        expect(rpcCall).toHaveBeenCalledWith('chat:abort', {
+          sessionId: TAB,
+          source: 'stop-button',
+        });
+        expect(followUps.beginStop).toHaveBeenCalledWith(TAB);
+        expect(followUps.takeHeldForStop).toHaveBeenCalledWith(TAB, TAB);
+      });
+
+      it('idles the tab locally when the host cannot stop the first turn', async () => {
+        tabsSignal.set([
+          makeTab({ id: TAB, claudeSessionId: null, status: 'streaming', bot }),
+        ]);
+        activeTabIdSignal.set(TAB);
+        rpcCall.mockResolvedValue({ success: false, error: 'no run' });
+
+        await service.abortCurrentMessage();
+
+        expect(tabManager.markTabIdle).toHaveBeenCalledWith(TAB);
+      });
+
+      it('still sends no abort for an ordinary tab without a session', async () => {
+        tabsSignal.set([
+          makeTab({ id: TAB, claudeSessionId: null, status: 'streaming' }),
+        ]);
+        activeTabIdSignal.set(TAB);
+
+        await service.abortCurrentMessage();
+
+        expect(rpcCall).not.toHaveBeenCalled();
+      });
+    });
+
     it('keeps a replacement session pending record when an older abort RPC succeeds', async () => {
       tabsSignal.set([
         makeTab({
@@ -888,7 +938,11 @@ describe('ConversationService', () => {
       const forget = jest.spyOn(store, 'forgetSession');
 
       for (const listener of Array.from(closedTabListeners)) {
-        listener({ tabId: 'tab-1', sessionId: 'session-1', kind: 'forceClose' });
+        listener({
+          tabId: 'tab-1',
+          sessionId: 'session-1',
+          kind: 'forceClose',
+        });
         // A tab that never had a session has nothing to forget.
         listener({ tabId: 'tab-2', sessionId: null, kind: 'close' });
       }
