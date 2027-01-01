@@ -264,6 +264,26 @@ describe('VscodeIDECapabilities file check', () => {
       );
     });
 
+    it.each([
+      ['getHover', 'vscode.executeHoverProvider'],
+      ['getTypeDefinition', 'vscode.executeTypeDefinitionProvider'],
+      ['getSignatureHelp', 'vscode.executeSignatureHelpProvider'],
+    ] as const)(
+      'reads %s in the recorded worktree',
+      async (method, command) => {
+        const target = path.join(outside, 'notes.ts');
+        mockExecuteCommand.mockResolvedValueOnce(undefined as never);
+        await runWithMcpRequestContext(
+          { callerSessionId: 'sess-1', callerSessionRoot: outside },
+          () => capabilities.lsp[method](target, 0, 0),
+        );
+        expect(mockExecuteCommand.mock.calls[0]?.slice(0, 2)).toEqual([
+          command,
+          expect.objectContaining({ fsPath: target }),
+        ]);
+      },
+    );
+
     it('keeps a relative path in a virtual workspace the session was opened in', async () => {
       mockWorkspace.workspaceFolders = [folder('/virtual/repo', 'vscode-vfs')];
       await runWithMcpRequestContext(

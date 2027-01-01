@@ -27,9 +27,9 @@ import {
 } from './workspace-read-guard';
 
 /**
- * Resolve local paths against canonical workspace folders. Only definition and
- * reference lookups supply the roots the host recorded for the caller (its lane
- * directory or session workspace) as extra read roots. Relative paths use the
+ * Resolve local paths against canonical workspace folders. Only the read lookups
+ * supply the roots the host recorded for the caller (its lane directory or
+ * session workspace) as extra read roots; code actions and edits do not. Relative paths use the
  * first of them and require an open workspace.
  * Virtual workspace paths have no local canonical form and are checked lexically,
  * so a recorded root inside a virtual folder is not an extra root.
@@ -176,7 +176,7 @@ export class VscodeIDECapabilities implements IIDECapabilities {
       col: number,
     ): Promise<HoverInfo | null> => {
       try {
-        const uri = await resolveFilePath(file);
+        const uri = await resolveFilePath(file, getCallerReadRoots());
         const position = new vscode.Position(line, col);
 
         const hovers = await vscode.commands.executeCommand<vscode.Hover[]>(
@@ -235,7 +235,7 @@ export class VscodeIDECapabilities implements IIDECapabilities {
       col: number,
     ): Promise<Location[]> => {
       try {
-        const uri = await resolveFilePath(file);
+        const uri = await resolveFilePath(file, getCallerReadRoots());
         const position = new vscode.Position(line, col);
 
         const typeDefinitions = await vscode.commands.executeCommand<
@@ -272,7 +272,7 @@ export class VscodeIDECapabilities implements IIDECapabilities {
       col: number,
     ): Promise<SignatureHelp | null> => {
       try {
-        const uri = await resolveFilePath(file);
+        const uri = await resolveFilePath(file, getCallerReadRoots());
         const position = new vscode.Position(line, col);
 
         const signatureHelp =

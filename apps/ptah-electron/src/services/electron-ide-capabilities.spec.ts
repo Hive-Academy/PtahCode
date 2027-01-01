@@ -961,6 +961,39 @@ describe('ElectronIDECapabilities', () => {
           ).toEqual([{ file: `${other}/src/widget.ts`, line: 0, column: 13 }]);
         });
 
+        it.each(['alias', 'real path'])(
+          'follows an import when the folder was opened through a symlink and the cursor is named by its %s',
+          async (spelling) => {
+            const alias = `${tmp}/ws-alias`;
+            await nodeFs.symlink(nodePath.join(tmp, 'ws'), alias, 'junction');
+            try {
+              const nested = await checkout(`${root}/wt-alias`);
+              const { cap } = buildOnDisk(
+                emptyReader(),
+                undefined,
+                [alias],
+                alias,
+                [nested],
+              );
+              const named = spelling === 'alias' ? alias : root;
+
+              for (const dir of [named, `${named}/wt-alias`]) {
+                expect(
+                  await cap.lsp.getDefinition(`${dir}/src/consumer.ts`, 2, 21),
+                ).toEqual([
+                  expect.objectContaining({ file: `${dir}/src/widget.ts` }),
+                ]);
+              }
+              // The tolerant spelling check still stops at the folder.
+              expect(
+                await cap.lsp.getDefinition(`${named}/src/leak.ts`, 1, 21),
+              ).toEqual([]);
+            } finally {
+              await nodeFs.unlink(alias);
+            }
+          },
+        );
+
         it('never follows an import out of the caller root', async () => {
           const caller = await checkout(`${tmp}/wt-leak`);
           await nodeFs.copyFile(`${root}/src/leak.ts`, `${caller}/src/leak.ts`);
@@ -1115,6 +1148,28 @@ describe('ElectronIDECapabilities', () => {
         expect(result).toEqual([]);
         expect(realpath).not.toHaveBeenCalledWith('//other/share/notes.ts');
         expect(fs.readFile).not.toHaveBeenCalled();
+      });
+
+      it('tells a missing workspace file from one outside the workspace', async () => {
+        const { cap } = buildOnDisk(emptyReader());
+        const lookup = cap.lsp.getDefinitionReport;
+        if (!lookup) throw new Error('getDefinitionReport is not implemented');
+
+        for (const inside of ['src/gone.ts', `${root}/gone/deep/a.ts`]) {
+          await expect(lookup(inside, 0, 0)).rejects.toThrow(/does not exist/);
+        }
+        // Outside, the answer never says whether the file exists.
+        for (const outside of [
+          `${tmp}/outside/gone.ts`,
+          `${tmp}/outside/notes.ts`,
+          '../outside/gone.ts',
+          'gone/../../outside/gone.ts',
+          `${root}/linked/gone.ts`,
+        ]) {
+          await expect(lookup(outside, 0, 0)).rejects.toThrow(
+            /is outside the workspace/,
+          );
+        }
       });
 
       it('names the refusal in the definition report', async () => {

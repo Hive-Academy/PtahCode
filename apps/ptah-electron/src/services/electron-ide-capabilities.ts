@@ -765,15 +765,26 @@ export class ElectronIDECapabilities implements IIDECapabilities {
   /**
    * First existing file for an extensionless module path, probing the module
    * file suffixes in order. Returns null when no candidate exists, or when the
-   * module lies outside the lookup root either lexically (a `../../..`
+   * module lies outside the lookup root either by its directory (a `../../..`
    * import) or physically (a junction or symlink inside the workspace that
-   * points outside it) — checked BEFORE the file is read.
+   * points outside it) — checked BEFORE the file is read. The directory is
+   * also compared by real path, because the cursor and the root can spell a
+   * folder that was opened through a symlink differently.
    */
   private async findModuleFile(
     modulePath: string,
     lookupRoot: string,
   ): Promise<ModuleFile | null> {
-    if (!isInsideDirectory(modulePath, lookupRoot)) return null;
+    if (
+      !isInsideDirectory(modulePath, lookupRoot) &&
+      (isUncPath(modulePath) ||
+        !(await this.directoryResolvesInside(
+          parentDirectory(modulePath),
+          lookupRoot,
+        )))
+    ) {
+      return null;
+    }
     for (const suffix of MODULE_FILE_SUFFIXES) {
       const candidate = `${modulePath}${suffix}`;
       if (!(await this.fs.exists(candidate))) continue;
@@ -1331,9 +1342,55 @@ export class ElectronIDECapabilities implements IIDECapabilities {
         ? await this.lookupRootOf(caller, host)
         : (caller ?? host);
     if (lookupRoot !== undefined) return { path: resolved, lookupRoot };
+    if (await this.isMissingInside(resolved, [...hostRoots, ...callerRoots])) {
+      return { unavailable: `${file} does not exist or cannot be resolved` };
+    }
     return {
       unavailable: `${file} is outside the workspace; only files inside an open workspace folder can be read`,
     };
+  }
+
+  /**
+   * Whether `filePath` has no real path while its nearest existing directory
+   * lies in one of `roots`. False for every path that leads outside them, so
+   * the answer never tells whether a file outside the workspace exists.
+   */
+  private async isMissingInside(
+    filePath: string,
+    roots: readonly string[],
+  ): Promise<boolean> {
+    const target = toForwardSlashes(path.normalize(filePath));
+    const candidates = isUncPath(filePath)
+      ? roots.filter((root) => isInsideDirectory(target, root))
+      : roots;
+    if (candidates.length === 0 || (await this.canonicalPath(target))) {
+      return false;
+    }
+    let dir = parentDirectory(target);
+    while (dir !== '' && !(await this.canonicalPath(dir))) {
+      dir = parentDirectory(dir);
+    }
+    if (dir === '') return false;
+    for (const root of candidates) {
+      if (await this.directoryResolvesInside(dir, root)) return true;
+    }
+    return false;
+  }
+
+  /** Whether the real path of `dir` is the real path of `root` or inside it. */
+  private async directoryResolvesInside(
+    dir: string,
+    root: string,
+  ): Promise<boolean> {
+    const [realDir, realRoot] = await Promise.all([
+      this.canonicalPath(dir),
+      this.canonicalPath(root),
+    ]);
+    if (!realDir || !realRoot) return false;
+    return (
+      comparablePath(realDir) === comparablePath(realRoot) ||
+      isInsideDirectory(realDir, realRoot)
+    );
   }
 
   /** The first of `roots` that holds `filePath`, or undefined. */
@@ -1370,7 +1427,7 @@ export class ElectronIDECapabilities implements IIDECapabilities {
     let dir = realCaller;
     while (isInsideDirectory(dir, realHost)) {
       if (await this.fs.exists(`${dir}/.git`)) return dir;
-      dir = dir.slice(0, dir.lastIndexOf('/'));
+      dir = parentDirectory(dir);
     }
     return host;
   }
@@ -1665,6 +1722,11 @@ function comparablePath(p: string): string {
   return windows || process.platform === 'win32'
     ? normalized.toLowerCase()
     : normalized;
+}
+
+/** The parent of a `/`-separated path; `''` above its first segment. */
+function parentDirectory(p: string): string {
+  return p.slice(0, Math.max(0, p.lastIndexOf('/')));
 }
 
 /** A UNC (`//server/share`) or device (`//?/`) path, in either separator. */
