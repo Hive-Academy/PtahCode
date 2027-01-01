@@ -15,7 +15,11 @@
 #
 # Workflow:
 #   1. Push to release/electron (release-only branch, fed by a single PR from
-#      main) OR trigger manually with a bump type.
+#      main) OR trigger manually with a bump type. A push that is the merge of
+#      a pull request made by the Sync Release Branch workflow publishes
+#      nothing (see the `gate` job); start Publish Electron by hand after it,
+#      on the branch release/electron (a run from another branch publishes
+#      that branch's code).
 #   2. Auto-bumps the version (computed in prepare, patched locally in build jobs)
 #   3. Checks if the version tag already exists (prevents duplicate releases)
 #   4. Builds for all 3 platforms in parallel
@@ -90,6 +94,16 @@ on:
   schedule:
     - cron: '23 4 * * 1'
 
+# KNOWN LIMIT: a run that the `gate` job ends without publishing (the merge of
+# a sync pull request) is still a run of this workflow, so it takes the pending
+# place of an older pending release run in the same group (GitHub keeps at most
+# one pending run per group and cancels the older one). A job-level group does
+# not move this: the run itself is already queued. `queue: max` is documented
+# for the `concurrency` key (up to 100 pending runs, first in first out), but
+# the documentation does not say which plans have it or whether a skipped job
+# takes part, and it would change how releases queue; it is not set here.
+# If a release run is pending behind a running one, start the release again by
+# hand after a sync merge.
 concurrency:
   # Must match Resolve release mode: a schedule event or a dry-run input of
   # 'true' is dry-run.
@@ -108,13 +122,124 @@ env:
   NX_PARALLEL: 2
 
 jobs:
-  prepare:
+  # Decides, for a push, whether the pushed commit may publish. Every other job
+  # depends on this one through `prepare`, so a decision other than "proceed"
+  # (an end without publishing, or an error) stops the whole run.
+  #
+  # The decision never reads the commit message. It reads the pull request that
+  # the pushed commit merged (read-only, GITHUB_TOKEN with pull-requests: read,
+  # no checkout and no other secret):
+  #   * exactly one merged pull request, from a branch of THIS repository named
+  #     like a sync branch (`sync/release-electron-<digits>-<digits>`) into
+  #     release/electron: the run ends here without publishing and says so;
+  #   * exactly one other merged pull request: publishing goes on;
+  #   * a failed lookup, no pull request or several, even after five tries 5 s apart (about 20 s):
+  #     the job fails. Nothing is published. Start Publish Electron by hand on
+  #     the branch release/electron if the push is a release. Never publish on doubt.
+  # A manual start and the weekly schedule skip the lookup, as before. A commit
+  # that starts with `chore(release):` (the version bump) is skipped as before.
+  # Any other event fails the job. Note: GitHub counts an open pull request as
+  # merged when its head becomes part of the base, so while a sync pull request
+  # is open, merge or close it before a release pull request is merged. Two
+  # matches fail the gate, and a direct push that completes the open sync pull
+  # request is judged as that sync pull request.
+  gate:
     runs-on: ubuntu-latest
-    # Skip version-bump commits to prevent infinite loop
+    # A hung lookup must fail the gate, not hold the publish concurrency group.
+    # A timeout is a failed gate (prepare and every later job are skipped); the
+    # run then has no step summary, so read the job log.
+    timeout-minutes: 5
     if: >-
       github.event_name == 'workflow_dispatch' ||
       github.event_name == 'schedule' ||
       !startsWith(github.event.head_commit.message, 'chore(release):')
+    permissions:
+      contents: read
+      pull-requests: read
+    outputs:
+      proceed: ${{ steps.lookup.outputs.proceed }}
+    steps:
+      - name: Decide whether this push may publish
+        id: lookup
+        env:
+          GH_TOKEN: ${{ github.token }}
+          EVENT_NAME: ${{ github.event_name }}
+          REPO: ${{ github.repository }}
+          SHA: ${{ github.sha }}
+          # The sync workflow names its branch
+          # sync/release-<target>-<run_id>-<run_attempt>; keep both in step.
+          SYNC_HEAD_PATTERN: '^sync/release-electron-[0-9]+-[0-9]+$'
+          BASE_BRANCH: release/electron
+          LOOKUP_ATTEMPTS: '5'
+          LOOKUP_SLEEP_SECONDS: '5'
+        run: |
+          set -euo pipefail
+          stop() {
+            echo "::error::$1 Nothing was published. Start Publish Electron by hand on the branch release/electron if this push is a release."
+            {
+              echo "### :x: Publish Electron stopped before any build"
+              echo
+              echo "$1 Nothing was published. Start Publish Electron by hand on the branch release/electron if this push is a release."
+            } >> "$GITHUB_STEP_SUMMARY"
+            exit 1
+          }
+
+          case "$EVENT_NAME" in
+            push) ;;
+            workflow_dispatch | schedule)
+              echo "proceed=true" >> "$GITHUB_OUTPUT"
+              exit 0
+              ;;
+            *) stop "Unexpected event '$EVENT_NAME'." ;;
+          esac
+
+          ATTEMPT=1
+          while true; do
+            REASON=""
+            if PULLS="$(gh api --paginate "repos/$REPO/commits/$SHA/pulls?per_page=100" \
+              | jq -c --arg sha "$SHA" '
+                  select(type == "array") | .[]
+                  | select(.merged_at != null and .merge_commit_sha == $sha)
+                  | {number, repo: .head.repo.full_name, head: .head.ref, base: .base.ref}')"; then
+              COUNT="$(printf '%s' "$PULLS" | grep -c . || true)"
+              if [ "$COUNT" = "1" ]; then
+                break
+              fi
+              REASON="found $COUNT merged pull requests for $SHA, expected exactly one."
+            else
+              REASON="Could not look up the pull request of $SHA."
+            fi
+            if [ "$ATTEMPT" -ge "$LOOKUP_ATTEMPTS" ]; then
+              stop "$REASON"
+            fi
+            ATTEMPT=$((ATTEMPT + 1))
+            sleep "$LOOKUP_SLEEP_SECONDS"
+          done
+
+          NUMBER="$(jq -r '.number' <<<"$PULLS")"
+          IS_SYNC=0
+          jq -e --arg repo "$REPO" --arg base "$BASE_BRANCH" --arg p "$SYNC_HEAD_PATTERN" \
+            '.repo == $repo and .base == $base and (.head | test($p))' <<<"$PULLS" >/dev/null || IS_SYNC=$?
+          if [ "$IS_SYNC" -eq 0 ]; then
+            echo "proceed=false" >> "$GITHUB_OUTPUT"
+            {
+              echo "### :information_source: No publish run for a sync merge"
+              echo
+              echo "$SHA is the merge of pull request #$NUMBER, made by the Sync Release Branch workflow. Nothing was published. Start Publish Electron by hand on the branch release/electron when a release is wanted."
+            } >> "$GITHUB_STEP_SUMMARY"
+          elif [ "$IS_SYNC" -eq 1 ]; then
+            echo "proceed=true" >> "$GITHUB_OUTPUT"
+            echo "$SHA is the merge of pull request #$NUMBER, which is not a sync pull request. Publishing goes on." >> "$GITHUB_STEP_SUMMARY"
+          else
+            stop "Could not tell whether pull request #$NUMBER is a sync pull request (jq exit $IS_SYNC)."
+          fi
+
+  prepare:
+    needs: gate
+    runs-on: ubuntu-latest
+    # Skipped, with every job after it, when the gate skipped (version-bump
+    # commit), failed, or decided not to proceed.
+    if: needs.gate.outputs.proceed == 'true'
     outputs:
       version: ${{ steps.bump.outputs.new_version }}
       tag: ${{ steps.bump.outputs.tag }}
