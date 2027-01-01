@@ -107,11 +107,13 @@
   const PEER_RECHECK_MS = 100;
   const PEER_YIELD_MS = 30000;
   /**
-   * How long a hidden page answers for a link that has not signed in. The host closes such a
+   * How long any page answers for a link that has not signed in. The host closes such a
    * socket after 5 s, but a dead link reports no close. The same bound caps a socket that hangs
    * in CONNECTING, which held the other page for about 2 min, at 15 s.
    */
   const PEER_LINK_BOUND_MS = 15000;
+  /** Without application pings, two quiet yield intervals leave the link unverified. */
+  const LEGACY_PEER_QUIET_MS = 2 * PEER_YIELD_MS;
   const SESSION_TIMEOUT_MS = 10000;
   const TOO_BIG_RELOAD_DELAY_MS = 2000;
   /** A requested reload that has not replaced the page after this long needs a Reload button. */
@@ -139,6 +141,11 @@
       body: 'The connection dropped. Ptah tries again automatically. Actions that were in progress may have failed.',
       action: null,
       busy: true,
+    },
+    'peer-unverified': {
+      title: 'Cannot verify the other tab',
+      body: 'This version of Ptah on your computer cannot confirm whether the other tab is still connected. Select Retry to use this tab instead. This may disconnect the other tab.',
+      action: 'retry',
     },
     'cannot-open-live': {
       title: 'Cannot open the live connection to Ptah',
@@ -533,6 +540,7 @@
   let goId = null;
   /** When connect() created the current socket. */
   let linkStartedAt = 0;
+  let lastInboundAt = 0;
   let reloadTimer = null;
   /** Time of the last reload request and the timer that checks it (see reloadPage). */
   let reloadRequestedAt = null;
@@ -786,6 +794,8 @@
       }
       return;
     }
+    if (typeof frame.type === 'string' && frame.type)
+      lastInboundAt = Date.now();
     if (frame.type === FRAME_TYPES.pong) {
       onPongFrame(frame);
       return;
@@ -911,6 +921,7 @@
       return;
     }
     authed = true;
+    lastInboundAt = Date.now();
     if (peerChannel) {
       peerChannel.postMessage({ t: 'authed', sentAt: Date.now() });
     }
@@ -975,6 +986,11 @@
     const token = readToken();
     if (!token) {
       goToPair(null);
+      return;
+    }
+    // A first connection can hang without ever raising a close event.
+    if (noteOutage()) {
+      expireOutage();
       return;
     }
     const scheme = window.location.protocol === 'https:' ? 'wss://' : 'ws://';
@@ -1389,16 +1405,17 @@
       (typeof event.data.sentAt !== 'number' ||
         event.data.sentAt >= peerAskStartedAt)
     ) {
-      yieldToPeer();
+      if (event.data.unverified === true) stop('peer-unverified');
+      else yieldToPeer();
     } else if (
       kind === 'authed' &&
-      hidden &&
       !stopped &&
       socket &&
       socket.readyState === 0 &&
-      event.data.sentAt >= linkStartedAt
+      event.data.sentAt >= linkStartedAt &&
+      (hidden || event.data.sentAt - linkStartedAt >= PEER_LINK_BOUND_MS)
     ) {
-      // A newer peer signed in while this hidden connection was delayed. Detach
+      // A newer peer signed in while this connection was delayed. Detach
       // before closing so late open/message/close events cannot authenticate or retry it.
       // Once open, auth is in flight and the host may already have accepted it.
       const pending = socket;
@@ -1409,7 +1426,8 @@
       } catch {
         // The socket may already be closing.
       }
-      yieldToPeer();
+      if (hidden) yieldToPeer();
+      else stop('opened-elsewhere');
     }
   }
 
@@ -1419,14 +1437,19 @@
       socket !== null &&
       socket.readyState <= 1 &&
       (authed || Date.now() - linkStartedAt < PEER_LINK_BOUND_MS);
-    if (peerChannel && started && !stopped && (!hidden || linked)) {
+    if (peerChannel && started && !stopped && linked) {
+      // Native WebSocket heartbeats are invisible to the page. An RPC would
+      // extend the device's idle lifetime. Leave a quiet legacy owner alone.
+      const unverified =
+        authed &&
+        !supportsPing &&
+        Date.now() - lastInboundAt >= LEGACY_PEER_QUIET_MS;
       // Echo the ask time: a delayed reply must not look newer than its request.
-      peerChannel.postMessage({ t: 'here', sentAt: askedAt });
-      // Nothing else checks the link of a hidden page: a dead one must stop answering.
-      // This ask still gets an answer and only starts the probe, so the waiting page connects
-      // at its next ask, 30 s later: after about 61 s at most, not 30 s (34-59 s measured in
-      // a real browser with a dead link that reports no close).
-      if (hidden) sendProbe();
+      peerChannel.postMessage({ t: 'here', sentAt: askedAt, unverified });
+      // On a ping-capable host this ask starts the probe. A waiting page can
+      // take over at the next ask, about 61 s after a silent drop in the worst
+      // case with unthrottled timers (34–59 s measured).
+      sendProbe();
     }
     // Two hidden pages in their last ask window: the lower number connects, the other yields.
     // An ask without a number (first ask, or an older page) is not compared.
@@ -1464,8 +1487,8 @@
   /**
    * The host keeps one connection per device, so a hidden page that connects closes the tab in
    * use. It first asks the other pages, twice, so that two hidden pages do not both connect.
-   * The channel and the pairing store are both per origin: an answer means that a live page of
-   * this pairing is here. The last ask carries a random number, so that of two pages whose
+   * The channel and the pairing store are both per origin. A peer can report a connection
+   * it cannot verify. The last ask carries a random number, so that of two pages whose
    * windows end together only one connects. The messages carry no token, device id or text.
    */
   function connectOrYield(isRecheck) {
