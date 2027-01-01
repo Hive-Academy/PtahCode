@@ -78,7 +78,7 @@ import { GlobalConfigActionsComponent } from '../../molecules/global-config-acti
         ptahIconButton
         size="lg"
         label="More actions"
-        class="relative min-w-[44px] min-h-[44px] max-[479.98px]:!min-h-10 max-[479.98px]:!min-w-10"
+        class="relative min-w-[44px] min-h-[44px] max-[479.98px]:!h-10 max-[479.98px]:!min-h-10 max-[479.98px]:!w-10 max-[479.98px]:!min-w-10"
         data-testid="compact-more-menu-button"
         aria-haspopup="menu"
         [attr.aria-expanded]="menuOpen()"

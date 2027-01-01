@@ -52,7 +52,11 @@ import { ShellMoreMenuComponent } from './shell-more-menu.component';
 
     /* Phone width (below 480 px): 40 px targets in a row of 40 px minimum
        height (the bar is 41 px with its bottom border), so the title bar costs
-       one row of height and not more. */
+       one row of height and not more. The size class of each button sets its
+       height and width too, so width and height are set here, not only the
+       minimums. The button stylesheet sets the touch-target width and height
+       below 640 px with more weight than these selectors, so they use
+       !important. */
     @media (max-width: 479.98px) {
       :host
         ::ng-deep
@@ -66,8 +70,10 @@ import { ShellMoreMenuComponent } from './shell-more-menu.component';
         ptah-command-center-voice-indicator
         button:is(.btn, #ptah-button),
       :host ::ng-deep ptah-command-center-voice-indicator button {
-        min-width: 40px;
-        min-height: 40px;
+        width: 40px !important;
+        height: 40px !important;
+        min-width: 40px !important;
+        min-height: 40px !important;
       }
     }
   `,
@@ -83,7 +89,7 @@ import { ShellMoreMenuComponent } from './shell-more-menu.component';
           ptahIconButton
           size="lg"
           label="Back to welcome"
-          class="min-w-[44px] min-h-[44px] shrink-0 max-[479.98px]:!min-h-10 max-[479.98px]:!min-w-10"
+          class="min-w-[44px] min-h-[44px] shrink-0 max-[479.98px]:!h-10 max-[479.98px]:!min-h-10 max-[479.98px]:!w-10 max-[479.98px]:!min-w-10"
           data-test="config-back-to-welcome"
           (click)="backClicked.emit()"
         >
@@ -100,7 +106,7 @@ import { ShellMoreMenuComponent } from './shell-more-menu.component';
           ptahIconButton
           size="lg"
           label="Open navigation"
-          class="min-w-[44px] min-h-[44px] shrink-0 max-[479.98px]:!min-h-10 max-[479.98px]:!min-w-10"
+          class="min-w-[44px] min-h-[44px] shrink-0 max-[479.98px]:!h-10 max-[479.98px]:!min-h-10 max-[479.98px]:!w-10 max-[479.98px]:!min-w-10"
           data-testid="compact-nav-menu-button"
           [attr.aria-expanded]="navDrawer.isOpen()"
           [attr.aria-controls]="navDrawer.isOpen() ? drawerPanelId : null"
