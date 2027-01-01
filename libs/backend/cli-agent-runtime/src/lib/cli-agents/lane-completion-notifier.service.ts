@@ -33,6 +33,8 @@
  * chooses when to call that tool; nothing chooses when a process exits.
  */
 import { isAbsolute, relative, resolve } from 'path';
+import type { PlatformPath } from 'path';
+import * as nodePath from 'path';
 import { inject, injectable } from 'tsyringe';
 import { SessionHandoffAckStore } from '../session-children/session-handoff-ack.store';
 import { deliveryTarget } from '../session-children/session-handoff-lineage';
@@ -221,12 +223,25 @@ function resolvedTaskFolder(target: DeliverableTarget): string | undefined {
   return isAbsolute(taskFolder) ? resolve(taskFolder) : resolve(workingDirectory, taskFolder);
 }
 
-/** True when `path` is the task folder or lies below it (a relative check, not a string prefix). */
+/**
+ * True when `candidate` is `base` or lies below it. A relative check, not a string prefix: a
+ * sibling that only starts with the same name is outside, a `..` segment leaves the folder, and
+ * the path module decides letter case, separators and drive letters (`path.win32` on Windows).
+ */
+export function isPathInside(
+  base: string,
+  candidate: string,
+  api: PlatformPath = nodePath,
+): boolean {
+  const rel = api.relative(base, candidate);
+  if (rel === '') return true;
+  if (api.isAbsolute(rel)) return false; // another drive
+  return rel !== '..' && !rel.startsWith(`..${api.sep}`);
+}
+
 function isInsideTaskFolder(target: DeliverableTarget, path: string): boolean {
   const base = resolvedTaskFolder(target);
-  if (!base) return false;
-  const rel = relative(base, path);
-  return rel === '' || (!rel.startsWith('..') && !isAbsolute(rel));
+  return base !== undefined && isPathInside(base, path);
 }
 
 /**

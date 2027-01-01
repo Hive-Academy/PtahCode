@@ -19,7 +19,7 @@ import {
   writeFileSync,
 } from 'fs';
 import { tmpdir } from 'os';
-import { join, resolve } from 'path';
+import { join, posix, resolve, win32 } from 'path';
 
 import {
   AgentId,
@@ -40,6 +40,7 @@ import {
   buildSessionChildCompletionEnvelope,
   sessionChildVerdictOf,
   checkLaneDeliverable,
+  isPathInside,
 } from './lane-completion-notifier.service';
 import type {
   SessionChildCompletionSubject,
@@ -176,6 +177,24 @@ function createHarness(
     envelope: () => sendMessageToSession.mock.calls[0]?.[1],
   };
 }
+
+describe('isPathInside', () => {
+  it('follows the platform rules for case, separators and drives', () => {
+    expect(isPathInside('/ws/t/TASK_1', '/ws/t/TASK_1/a.md', posix)).toBe(true);
+    expect(isPathInside('/ws/t/TASK_1', '/ws/t/TASK_1', posix)).toBe(true);
+    expect(isPathInside('/ws/t/TASK_1', '/ws/t/TASK_10/a.md', posix)).toBe(false);
+    expect(isPathInside('/ws/t/TASK_1', '/ws/t/TASK_1/../TASK_2/a.md', posix)).toBe(false);
+    expect(isPathInside('/ws/t/TASK_1', '/ws/t/TASK_1/..foo/a.md', posix)).toBe(true);
+    // POSIX is case-sensitive.
+    expect(isPathInside('/ws/t/TASK_1', '/ws/t/task_1/a.md', posix)).toBe(false);
+    // Windows: letter case and separators do not matter, another drive is outside.
+    expect(isPathInside('C:\\ws\\t\\TASK_1', 'c:\\WS\\T\\task_1\\a.md', win32)).toBe(true);
+    expect(isPathInside('C:\\ws\\t\\TASK_1', 'C:/ws/t/TASK_1/sub/a.md', win32)).toBe(true);
+    expect(isPathInside('C:\\ws\\t\\TASK_1', 'C:\\ws\\t\\TASK_10\\a.md', win32)).toBe(false);
+    expect(isPathInside('C:\\ws\\t\\TASK_1', 'D:\\ws\\t\\TASK_1\\a.md', win32)).toBe(false);
+    expect(isPathInside('C:\\ws\\t\\TASK_1', 'C:\\ws\\t\\TASK_1\\..\\TASK_2\\a.md', win32)).toBe(false);
+  });
+});
 
 describe('LaneCompletionNotifier.signal', () => {
   it('delivers a held closing report inside one completion envelope', async () => {
@@ -818,6 +837,30 @@ describe('LaneCompletionNotifier.signal', () => {
       expect(result.signal?.verdict).toBe('delivered');
       expect(result.signal?.deliverables[0]).not.toHaveProperty('foundOutsideTaskFolder');
       expect(h.envelope()).not.toContain('check by hand');
+    });
+
+    it('treats an absolute task folder and the entry spellings like the relative form', async () => {
+      const run = async (taskFolder: string, entry: string, files: Record<string, number>) => {
+        const h = createHarness({ files });
+        const result = await h.notifier.signal(createInfo({ taskFolder, deliverables: [entry] }));
+        return result.signal?.deliverables[0];
+      };
+      // Absolute task folder, entry that names it: the file is inside, so no flag.
+      expect(
+        await run('/ws/.ptah/specs/TASK_1', '.ptah/specs/TASK_1/review.md', { '/ws/.ptah/specs/TASK_1/review.md': 9 }),
+      ).not.toHaveProperty('foundOutsideTaskFolder');
+      // An entry with `..` that the task folder itself resolves to is the preferred place: not a fallback.
+      expect(
+        await run('.ptah/specs/TASK_1', '../TASK_2/review.md', { '/ws/.ptah/specs/TASK_2/review.md': 9 }),
+      ).not.toHaveProperty('foundOutsideTaskFolder');
+      // An entry with `..` found only through the working directory, outside the task folder, is flagged.
+      expect(
+        await run('.ptah/specs/TASK_1', '../../notes.md', { '/notes.md': 9 }),
+      ).toMatchObject({ foundOutsideTaskFolder: true });
+      // An entry with `..` that stays inside the task folder is inside.
+      expect(
+        await run('.ptah/specs/TASK_1', 'sub/../review.md', { '/ws/.ptah/specs/TASK_1/review.md': 9 }),
+      ).not.toHaveProperty('foundOutsideTaskFolder');
     });
 
     it('does not let a sibling folder with the same prefix pass for the task folder', async () => {
