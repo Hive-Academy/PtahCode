@@ -72,7 +72,7 @@ async function probeProcessScope(): Promise<string | undefined> {
 
 let knownOwnStartTime: Promise<string | undefined> | undefined;
 
-/** Test seam: forget the cached identity of this process. */
+/** Test seam: forget the cached identity of this process. Only specs call it. */
 export function resetOwnProcessStartTimeForTests(): void {
   knownOwnStartTime = undefined;
 }
@@ -83,8 +83,8 @@ export function resetOwnProcessStartTimeForTests(): void {
  * The identity of this process cannot change, and every worktree mutation
  * needs it, while a failed read stops the mutation. So it is read once, the
  * read is shared by calls that arrive together, and one failed read is
- * repeated: the first PowerShell start on a Windows machine can pass the 5 s
- * limit. A failure is not kept, so the next call reads again.
+ * repeated at once: a cold first PowerShell start on Windows may exceed the
+ * 5 s limit. A failure is not kept, so the next call reads again.
  */
 export function readProcessStartTime(pid: number): Promise<string | undefined> {
   if (pid !== process.pid) return probeProcessStartTime(pid);

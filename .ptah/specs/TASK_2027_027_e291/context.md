@@ -1,6 +1,9 @@
 # Cache and retry the own start time read of the worktree lease
 
 ## Problem
+The cause below is the leading hypothesis, not a proven fact: the readable error text was
+never seen.
+
 Every worktree mutation takes a lease (`withWorktreeMutationLease`). The lease needs the start
 time of this process. On Windows the read starts `powershell.exe` with a 5 s limit, and any
 failure returns `undefined`. The lease then throws "Cannot establish worktree lease owner
@@ -19,10 +22,18 @@ text was not printed at that time.
 `readProcessStartTime(pid)` for this process:
 - reads it once and keeps a successful value (it cannot change during the process);
 - shares one read between calls that arrive together (two sessions that start at once);
-- repeats a failed read once, and keeps no failure.
+- repeats a failed read one time, without a delay (so the worst case of one caller is about
+  10 s), and keeps no failure.
 The read of another process is unchanged.
 
 ## Proof
 `process-start-time.spec.ts` (Windows branch with a mocked `execFile`): 4 of 9 cases fail on the
 old code, all 9 pass now. The specs of the lease and of the managed worktree still pass.
 A real Windows run is the proof of the fix itself.
+
+## Limits
+- If the failure does not come from a slow first PowerShell start (for example the probe output
+  does not match), this change does nothing. The next failure of the spec prints the error text.
+- On macOS `ps lstart` has a resolution of one second. The own value is now taken once at the
+  first lease and kept, while other processes read it fresh. A clock jump between the two reads
+  could make a live ticket look reused. This is untested and unlikely.
