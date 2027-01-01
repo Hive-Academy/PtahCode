@@ -87,6 +87,7 @@ export * from './lib/types/session-budget.types';
 export * from './lib/types/agent-turn-usage.types';
 export * from './lib/types/agent-action.types';
 export * from './lib/utils/agent-budget-policy';
+export * from './lib/utils/task-phase-table';
 export * from './lib/types/advanced-settings.types';
 export * from './lib/types/remote-setting-keys';
 export * from './lib/type-guards/guards';

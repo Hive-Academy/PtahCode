@@ -1746,11 +1746,22 @@ describe('TasksStore — workspace awareness', () => {
     TestBed.tick();
     await flush();
     const detailB = {
-      id: 'B', folderName: 'B', artifacts: ['context.md'],
-      entries: [{ name: 'context.md', kind: 'file' }, { name: 'prototype', kind: 'directory' }],
+      id: 'B',
+      folderName: 'B',
+      artifacts: ['context.md'],
+      entries: [
+        { name: 'context.md', kind: 'file' },
+        { name: 'prototype', kind: 'directory' },
+      ],
     };
-    const folderB = { taskId: 'B', directory: 'prototype', state: 'ready', entries: [] };
-    rpcCall.mockResolvedValueOnce(ok({ task: detailB }))
+    const folderB = {
+      taskId: 'B',
+      directory: 'prototype',
+      state: 'ready',
+      entries: [],
+    };
+    rpcCall
+      .mockResolvedValueOnce(ok({ task: detailB }))
       .mockResolvedValueOnce(ok(folderB))
       .mockResolvedValueOnce(ok({ file: 'context.md', content: '# Before' }));
     await store.openTask('B');
@@ -1771,7 +1782,8 @@ describe('TasksStore — workspace awareness', () => {
       async (method: string, params: { workspaceRoot: string }) => {
         if (method === 'tasks:get') return ok({ task: detailB });
         if (method === 'tasks:listFolderEntries') return ok(folderB);
-        if (method === 'tasks:getArtifact') return ok({ file: 'context.md', content: '# After' });
+        if (method === 'tasks:getArtifact')
+          return ok({ file: 'context.md', content: '# After' });
         const id = params.workspaceRoot === wsB.path ? 'B' : taskId;
         return ok(makeBoard({ done: [makeTask(id, 'done')] }));
       },
@@ -1782,7 +1794,9 @@ describe('TasksStore — workspace awareness', () => {
     expect(store.openFile()).toBe('context.md');
     expect(store.folderDirectory()).toBe('prototype');
     expect(store.documentContent()).toBe('# After');
-    expect(rpcCall.mock.calls.filter(([method]) => method === 'tasks:board')).toHaveLength(2);
+    expect(
+      rpcCall.mock.calls.filter(([method]) => method === 'tasks:board'),
+    ).toHaveLength(2);
     expect(rpcCall).toHaveBeenCalledWith('tasks:board', {
       workspaceRoot: wsA.path,
     });
@@ -4228,6 +4242,8 @@ describe('TasksStore — PR scan status (0a.7)', () => {
         'no-branch': 0,
         'invalid-frontmatter': 1,
         'ineligible-status': 0,
+        'open-phases': 0,
+        'phases-unreadable': 0,
       },
     };
     rpcCall.mockResolvedValue(ok(answer));
@@ -4715,7 +4731,9 @@ describe('TasksStore — sibling worktree rows', () => {
         });
         // The host starts its TTL when the initial scan finishes. A change
         // immediately afterwards stays invisible to cached requests for 60s.
-        const initial = boardWithSiblings([siblingRow], { backlog: [withCopies] });
+        const initial = boardWithSiblings([siblingRow], {
+          backlog: [withCopies],
+        });
         const changed = boardWithSiblings([
           makeTask(siblingRow.id, 'done', { worktree: WORKTREE }),
         ]);
@@ -4730,7 +4748,9 @@ describe('TasksStore — sibling worktree rows', () => {
         await loading;
         expect(store.columns().backlog[0].siblingCopies).toEqual([WORKTREE]);
         rpcCall.mockClear();
-        rpcCall.mockImplementation(async () => ok(Date.now() < cacheExpires ? initial : changed));
+        rpcCall.mockImplementation(async () =>
+          ok(Date.now() < cacheExpires ? initial : changed),
+        );
 
         await jest.advanceTimersByTimeAsync(59_999);
         expect(rpcCall).not.toHaveBeenCalled();
@@ -4768,7 +4788,8 @@ describe('TasksStore — sibling worktree rows', () => {
         rpcCall.mockResolvedValueOnce(err('Task title conflict'));
         await store.createTask({ title: 'Conflicting task', type: 'FEATURE' });
         rpcCall.mockClear();
-        rpcCall.mockResolvedValueOnce(ok(board))
+        rpcCall
+          .mockResolvedValueOnce(ok(board))
           .mockResolvedValueOnce(err('scan failed'))
           .mockRejectedValueOnce(new Error('transport failed'));
         for (let tick = 1; tick <= 3; tick++) {
@@ -5023,7 +5044,12 @@ describe('TasksStore — sibling worktree rows', () => {
       };
       const multiCopySibling = makeTask('TASK_2026_900', 'in_progress', {
         worktree: WORKTREE,
-        siblingCopies: [duplicateOfPrimary, WORKTREE_B, duplicateOfB, worktreeC],
+        siblingCopies: [
+          duplicateOfPrimary,
+          WORKTREE_B,
+          duplicateOfB,
+          worktreeC,
+        ],
       });
       rpcCall.mockResolvedValue(ok(boardWithSiblings([multiCopySibling])));
       await store.loadBoard();
@@ -5791,7 +5817,9 @@ describe('TasksStore — archived rows and restore', () => {
       expect.objectContaining({ timeout: expect.any(Number) }),
     );
     expect(store.archivedCount()).toBe(1);
-    expect(store.actionMessage()).toContain('chore/task-hygiene-20261209-120000');
+    expect(store.actionMessage()).toContain(
+      'chore/task-hygiene-20261209-120000',
+    );
     expect(store.actionMessage()).toContain('pending merge');
     expect(store.actionMessage()).not.toContain('Restored');
     expect(store.error()).toBeNull();
@@ -5920,7 +5948,9 @@ describe('TasksStore — archived rows and restore', () => {
     });
     expect(store.actionMessage()).toContain(restoreReply.targetBranch);
     expect(store.actionMessage()).toContain('pending merge');
-    expect(store.actionMessage()).toContain('Board refresh failed: Index scan failed');
+    expect(store.actionMessage()).toContain(
+      'Board refresh failed: Index scan failed',
+    );
     expect(store.error()).toContain(restoreReply.targetBranch);
     expect(store.error()).toContain('Index scan failed');
   });
