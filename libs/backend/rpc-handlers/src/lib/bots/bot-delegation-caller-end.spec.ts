@@ -331,14 +331,30 @@ describe('stopDelegationsWhenCallerEnds', () => {
     expect(s.fail).not.toHaveBeenCalled();
   });
 
-  it('stops retrying when the runs ended on their own', async () => {
+  it('skips the first stop when the runs ended during the grace period', async () => {
     const s = watch('tab-1');
-    s.stop.mockResolvedValue(FAILED);
+    s.end();
+    s.active.clear();
+    await afterEverything();
+    expect(s.stop).not.toHaveBeenCalled();
+    expect(s.fail).not.toHaveBeenCalled();
+  });
+
+  it('retries session cleanup after the last run has settled', async () => {
+    const s = watch('tab-1');
+    s.stop.mockResolvedValueOnce(FAILED).mockResolvedValueOnce({
+      stoppedRuns: 0,
+      failedConversationIds: [],
+    });
     s.end();
     await afterGrace();
     s.active.clear();
+    await afterRetry(0);
+    expect(s.stop.mock.calls).toEqual([['tab-1'], ['tab-1']]);
+
+    s.end();
     await afterEverything();
-    expect(s.stop).toHaveBeenCalledTimes(1);
+    expect(s.stop).toHaveBeenCalledTimes(2);
     expect(s.fail).not.toHaveBeenCalled();
   });
 

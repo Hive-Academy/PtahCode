@@ -120,6 +120,8 @@ export function stopDelegationsWhenCallerEnds(
   const stopFor = async (id: string, attempt: number): Promise<void> => {
     try {
       if (!hasOwnerlessRuns(id)) return;
+      // Stopping can settle the last run before its session ends.
+      unfinished.add(id);
       const { failedConversationIds } = await deps
         .delegation()
         .stopDelegationsOfCaller(id);
