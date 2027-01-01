@@ -1,4 +1,11 @@
 import { lstatSync, readdirSync, readFileSync } from 'node:fs';
+import { createRequire } from 'node:module';
+
+const { createIgnoredPredicate } = createRequire(import.meta.url)('./git-ignored.cjs');
+
+// Git-ignored files (.DS_Store, Thumbs.db) are not in a clean checkout, so the
+// gate leaves them out. A new file that git does not ignore is still checked.
+const isIgnored = createIgnoredPredicate(process.cwd(), ['plugins', '.claude']);
 
 // Drift in agent-lanes/SKILL.md, session-handoff/SKILL.md and
 // ptah-surface-authoring/references/ptah-ui.md predates TASK_2026_2576.
@@ -29,6 +36,7 @@ function isDirectory(path, required = false) {
 function entries(root) {
   return readdirSync(root, { withFileTypes: true })
     .filter((entry) => {
+      if (isIgnored(`${root}/${entry.name}`)) return false;
       if (entry.isFile() || entry.isDirectory()) return true;
       const reason = entry.isSymbolicLink() ? 'Symlink not allowed' : 'Unsupported entry';
       fail(`${reason}: ${root}/${entry.name}`);

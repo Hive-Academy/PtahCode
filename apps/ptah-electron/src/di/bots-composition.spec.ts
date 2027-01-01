@@ -670,13 +670,13 @@ describe('Electron bots composition (B10)', () => {
       'registerBotsServices(container, {',
       'new BotsRpcHandlers(',
     );
-    // Conversation changes are pushed to the renderer, not polled.
+    // Conversation changes are pushed to the bot tabs of the chat, not polled.
     expectInOrder(
       helper,
       'registerBotsServices(container, {',
       'onConversationChanged: createBotConversationChangedBroadcaster(container)',
     );
-    // Bot record changes are pushed too, for a conversation panel that is open.
+    // Bot record changes are pushed too, for the same bot tabs.
     expectInOrder(
       helper,
       'const onBotChanged = createBotChangedBroadcaster(container)',

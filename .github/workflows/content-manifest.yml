@@ -23,6 +23,8 @@ on:
       - '.claude/commands/**'
       - 'scripts/validate-skill-mirrors.mjs'
       - 'scripts/validate-skill-mirrors.test.mjs'
+      - 'scripts/git-ignored.cjs'
+      - 'scripts/git-ignored.test.mjs'
       - 'libs/backend/agent-generation/templates/agents/**'
       - 'content-manifest.json'
       - 'scripts/generate-content-manifest.js'
@@ -64,7 +66,7 @@ jobs:
       # drift still fails and an allowlisted one still passes.
       - name: Self-test the mirror gate
         if: ${{ !cancelled() && steps.setup.outcome == 'success' }}
-        run: node --test scripts/validate-skill-mirrors.test.mjs
+        run: node --test scripts/validate-skill-mirrors.test.mjs scripts/git-ignored.test.mjs
 
       - name: Check skill and command mirrors for drift
         # Runs even when the manifest check above failed, so one pull request

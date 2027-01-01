@@ -795,6 +795,23 @@ describe('CommandCenterVoiceService', () => {
       expect(spokenTexts(rpc)).toEqual(['The build passed.']);
     });
 
+    it('reads the plain reply of a backend-started turn that has no spoken block', async () => {
+      const { rpc, pulses, tabId } = await start();
+      const plain =
+        'The build passed. All twelve tests are green and the lane is done.';
+      pulses.set([
+        {
+          tabId,
+          seq: 1,
+          classification: 'success',
+          lastAssistantMessage: plain,
+        },
+      ]);
+      await flushTurn();
+      // The speech is cut into sentences, but nothing of the reply is dropped.
+      expect(spokenTexts(rpc).join(' ')).toBe(plain);
+    });
+
     it.each([
       ['aborted_streaming', false],
       ['aborted_tools', false],

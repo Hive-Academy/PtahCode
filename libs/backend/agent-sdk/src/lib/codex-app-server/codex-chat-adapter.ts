@@ -23,6 +23,7 @@ import {
   type CodexSelection,
   type CodexRuntime,
   type CodexThreadIdentity,
+  type CodexThreadLimits,
   type CodexTurnInput,
 } from '@ptah-extension/codex-runtime';
 import {
@@ -188,6 +189,8 @@ export interface CodexChatAdapterPorts {
     readonly resume?: CodexThreadIdentity;
     /** Resolved MCP secrets for this open only; never stored, logged or persisted. */
     readonly secrets?: CodexMcpSecrets;
+    /** Usage limits for this open; they never change the profile fingerprint. */
+    readonly threadLimits?: CodexThreadLimits;
     /** Electron main chat waits for its authenticated Ptah catalog before turn/start. */
     readonly awaitPtahCatalog?: (signal: AbortSignal) => Promise<boolean>;
     /** Releases only this open's Ptah credential, including failed pre-stage opens. */
@@ -370,7 +373,11 @@ export class CodexChatAdapter implements NativeChatAdapter {
     private readonly ports: CodexChatAdapterPorts,
     private readonly turnState: Pick<
       SessionTurnStateRegistry,
-      'markGenerating' | 'settleTurn' | 'recordFailure' | 'forceIdle' | 'openTurn'
+      | 'markGenerating'
+      | 'settleTurn'
+      | 'recordFailure'
+      | 'forceIdle'
+      | 'openTurn'
     >,
     private readonly sessionIdResolvedRegistry?: Pick<
       SessionIdResolvedCallbackRegistry,
@@ -1031,6 +1038,9 @@ export class CodexChatAdapter implements NativeChatAdapter {
     preserveTurnSettings: boolean,
   ): Promise<CodexContext> {
     const runtime = this.runtimeForScope(scope, consumer);
+    const limits = prepared.threadLimits
+      ? { threadLimits: prepared.threadLimits }
+      : undefined;
     if (prepared.apiLaunch) {
       const { selection, apiCredential } = prepared.apiLaunch;
       return runtime.open(
@@ -1041,16 +1051,17 @@ export class CodexChatAdapter implements NativeChatAdapter {
         {
           apiCredential,
           preserveTurnSettings,
+          ...limits,
         },
       );
     }
-    return preserveTurnSettings
+    return preserveTurnSettings || limits
       ? runtime.open(
           prepared.profile,
           prepared.resume,
           prepared.secrets,
           undefined,
-          { preserveTurnSettings },
+          { preserveTurnSettings, ...limits },
         )
       : runtime.open(prepared.profile, prepared.resume, prepared.secrets);
   }
@@ -1520,8 +1531,7 @@ export class CodexChatAdapter implements NativeChatAdapter {
         ...(this.turnLifecycle
           ? {
               turnLifecycle: {
-                turnEnded: (event) =>
-                  this.turnLifecycle?.emitTurnEnded(event),
+                turnEnded: (event) => this.turnLifecycle?.emitTurnEnded(event),
                 turnFailed: (event) =>
                   this.turnLifecycle?.emitTurnFailed(event),
               },

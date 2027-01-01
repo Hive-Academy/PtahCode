@@ -8,6 +8,7 @@ import {
   untracked,
 } from '@angular/core';
 import {
+  BotTabStateStore,
   CommandCenterSendLockService,
   TabManagerService,
   type TerminalTurnPulse,
@@ -34,21 +35,32 @@ import {
   voiceReplySource,
 } from '@ptah-extension/live-voice';
 import { stripSpokenBlock } from '@ptah-extension/shared';
-import type { StreamingState } from '@ptah-extension/chat-types';
+import type {
+  BotTabBinding,
+  StreamingState,
+  TabState,
+} from '@ptah-extension/chat-types';
 import { ChatStore } from '../chat.store';
 import { fileForSend, imageForSend } from '../composer-attachments.service';
 import {
   type ComposerDraft,
   ComposerDraftStore,
 } from '../composer-draft.store';
-import { SessionFolderUnavailableStore } from '../message-sender.service';
+import { ComposerRestoreService } from '../composer-restore.service';
+import {
+  BOT_ROLLOVER_COMMAND,
+  SessionFolderUnavailableStore,
+} from '../message-sender.service';
 import { CloudSpeechConsentService } from './cloud-speech-consent.service';
 import { ChatVoiceSession } from './chat-voice-session';
 
 /** The mounted composer of a tab. Without one, the registry uses the stored draft. */
 export interface ChatVoiceComposer {
-  /** Sends `text` with the composer's attachments. False: nothing was sent. */
-  send(text: string): Promise<boolean>;
+  /**
+   * Sends `text` with the composer's attachments. `source` is 'voice' when the
+   * draft holds transcribed speech. False: nothing was sent.
+   */
+  send(text: string, source: DraftSource): Promise<boolean>;
   /** Takes the draft back when its voice session is gone. */
   takeDraft(text: string): void;
   /** Some speech of an ended voice session could not be transcribed. */
@@ -82,8 +94,10 @@ export class ChatVoiceRegistry {
   private readonly voiceOwner = inject(VoiceOwnerService);
   private readonly sendLock = inject(CommandCenterSendLockService);
   private readonly drafts = inject(ComposerDraftStore);
+  private readonly restore = inject(ComposerRestoreService);
   private readonly consent = inject(CloudSpeechConsentService);
   private readonly folders = inject(SessionFolderUnavailableStore);
+  private readonly botState = inject(BotTabStateStore);
   private readonly appState = inject(AppStateManager, { optional: true });
 
   private readonly host = inject(VSCodeService);
@@ -661,8 +675,8 @@ export class ChatVoiceRegistry {
     let sent: boolean;
     try {
       sent = composer
-        ? await composer.send(text)
-        : await this.sendStored(tabId, text);
+        ? await composer.send(text, source)
+        : await this.sendStored(tabId, text, source);
     } catch {
       // degradation-audit: reported — the draft is kept and the stage offers Retry send
       sent = false;
@@ -687,21 +701,57 @@ export class ChatVoiceRegistry {
   }
 
   /** Sends for a tab whose composer is not on screen, with its stored attachments. */
-  private async sendStored(tabId: string, text: string): Promise<boolean> {
+  private async sendStored(
+    tabId: string,
+    text: string,
+    source: DraftSource,
+  ): Promise<boolean> {
     const tab = this.tabs.findTabByIdAcrossWorkspaces(tabId)?.tab;
     if (!tab || tab.attachedBinding || this.sendLock.isHeld(tabId))
       return false;
     if (this.folders.forTab(tabId) !== null) return false;
+    if (this.botState.unavailability(tab) !== null) return false;
     const stored = this.drafts.get(tabId);
+    if (!tab.bot) return this.deliverStored(tab, text, source, stored);
+    // A rollover can replace the tab while the message is on its way. The new
+    // tab must not get the stored draft then: its attachments are being sent.
+    const endSubmit = stored && this.botState.beginSubmit(tabId, stored);
+    let sent = false;
+    try {
+      sent = await this.deliverStored(tab, text, source, stored);
+      return sent;
+    } finally {
+      endSubmit?.();
+      if (!sent)
+        this.returnDraftToReplacedBotTab(tab.bot, tabId, {
+          text,
+          files: stored?.files ?? [],
+          images: stored?.images ?? [],
+        });
+    }
+  }
+
+  /** False: the message was refused and its draft must be kept. */
+  private async deliverStored(
+    tab: TabState,
+    text: string,
+    source: DraftSource,
+    stored: ComposerDraft | undefined,
+  ): Promise<boolean> {
+    const tabId = tab.id;
     const outcome = await this.chat.sendOrQueueMessage(text, {
       tabId,
       files: stored?.files.length ? stored.files.map(fileForSend) : undefined,
       images: stored?.images.length
         ? stored.images.map(imageForSend)
         : undefined,
+      // Typed text that live voice holds is no voice message.
+      ...(source === 'voice' && { voice: true as const }),
     });
     // The tab moves to a new chat: nothing was sent.
     if (outcome?.keepDraft) return false;
+    // Other chats keep a failed prompt as its bubble, like the composer does.
+    if (tab.bot && outcome?.success === false) return false;
     // The missing folder is the other failure that withdraws the message.
     if (this.folders.forTab(tabId) !== null) return false;
     if (this.drafts.get(tabId) === stored) this.drafts.clear(tabId);
@@ -710,6 +760,24 @@ export class ChatVoiceRegistry {
       for (const composer of this.composers.get(tabId) ?? [])
         composer.dropAttachments(stored);
     return true;
+  }
+
+  /**
+   * A refused message whose tab a rollover replaced: the voice session ended
+   * with the old tab, so the text goes to the new one. A refused `/rollover`
+   * has nothing left to do there.
+   */
+  private returnDraftToReplacedBotTab(
+    bot: BotTabBinding,
+    sentFromTabId: string,
+    draft: ComposerDraft,
+  ): void {
+    if (this.tabs.findTabByIdAcrossWorkspaces(sentFromTabId)) return;
+    if (draft.text.trim() === BOT_ROLLOVER_COMMAND) return;
+    const tab = this.tabs.findBotTabByConversation(bot.conversationId);
+    if (!tab) return;
+    this.restore.restore(tab.id, [draft.text]);
+    this.restore.restoreAttachments(tab.id, draft.files, draft.images);
   }
 
   /** The approval or question that waits in a tab. `answer` exists when speech can answer it. */

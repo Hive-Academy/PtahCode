@@ -2,7 +2,12 @@ import { TestBed } from '@angular/core/testing';
 import { signal } from '@angular/core';
 import { EffortSelectorComponent } from './effort-selector.component';
 import { EffortStateService } from '@ptah-extension/core';
-import { TabManagerService } from '@ptah-extension/chat-state';
+import {
+  BotTabStateStore,
+  TabManagerService,
+} from '@ptah-extension/chat-state';
+import type { BotTabBinding } from '@ptah-extension/chat-types';
+import type { BotConversation } from '@ptah-extension/shared';
 import { KeyboardNavigationService } from '@ptah-extension/ui';
 import { SESSION_CONTEXT } from '../../../tokens/session-context.token';
 
@@ -13,6 +18,7 @@ interface TabStub {
   sessionStats?: { sessionId: string; piSetEffort: boolean };
   overrideEffort?: unknown;
   agentOrigin?: { effort?: string };
+  bot?: BotTabBinding;
 }
 
 describe('EffortSelectorComponent per-session effort', () => {
@@ -81,6 +87,33 @@ describe('EffortSelectorComponent per-session effort', () => {
     tabs.set([{ id: 'tile' }]);
     expect(component.effortAvailable()).toBe(true);
     expect(component.effectiveEffort()).toBe('medium');
+  });
+
+  it('is read-only on a bot tab and shows the effort of the active run', () => {
+    const bot: BotTabBinding = {
+      botId: 'bot-1',
+      botName: 'Reviewer',
+      workspaceRoot: '/ws',
+      conversationId: 'conversation-1',
+    };
+    createComponent(null);
+    tabs.set([{ id: 'tab-bot', bot }]);
+    activeTabId.set('tab-bot');
+    const fixture = TestBed.createComponent(EffortSelectorComponent);
+    fixture.detectChanges();
+
+    const pill = (fixture.nativeElement as HTMLElement).querySelector(
+      '[aria-disabled="true"]',
+    );
+    expect(pill?.getAttribute('title')).toBe('Set in the bot editor');
+    // The global effort ('medium') does not apply to the bot.
+    expect(fixture.componentInstance.effectiveEffort()).toBe('');
+
+    TestBed.inject(BotTabStateStore).set({
+      id: bot.conversationId,
+      activeRun: { config: { effort: 'high' } },
+    } as unknown as BotConversation);
+    expect(fixture.componentInstance.effectiveEffort()).toBe('high');
   });
 
   describe('main panel (SESSION_CONTEXT absent)', () => {

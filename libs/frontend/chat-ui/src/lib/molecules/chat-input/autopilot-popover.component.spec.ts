@@ -104,6 +104,31 @@ describe('AutopilotPopoverComponent', () => {
     return fixture.componentInstance;
   }
 
+  it('is read-only with a reason while the mode is managed elsewhere', async () => {
+    const popover = await create(true, TAB_SESSION);
+    popover.toggleDropdown();
+    expect(popover.isOpen()).toBe(true);
+
+    fixture.componentRef.setInput('managedReason', 'Set in the bot editor');
+    fixture.componentRef.setInput('managedLabel', 'Ask');
+    fixture.detectChanges();
+
+    const chip = (fixture.nativeElement as HTMLElement).querySelector(
+      '[data-testid="composer-approval-chip"]',
+    ) as HTMLButtonElement;
+    expect(popover.isOpen()).toBe(false);
+    expect(chip.disabled).toBe(false);
+    expect(chip.getAttribute('aria-disabled')).toBe('true');
+    expect(chip.title).toBe('Set in the bot editor');
+    expect(chip.getAttribute('aria-label')).toBe(
+      'Approval mode: Ask. Set in the bot editor',
+    );
+    expect(chip.textContent?.trim()).toBe('Ask');
+
+    chip.click();
+    expect(popover.isOpen()).toBe(false);
+  });
+
   it.each([true, false])(
     'restricts only Full Auto when isRemoteClient is %s',
     async (isRemoteClient) => {

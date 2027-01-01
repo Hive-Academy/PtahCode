@@ -49,6 +49,12 @@ import {
   TabLookupResult,
   insertTabAfter,
 } from './tab-workspace-partition.service';
+import {
+  buildBotTab,
+  type OpenBotTabRequest,
+  type OpenBotTabResult,
+  type RebindBotTabRequest,
+} from './bot-tab';
 import { closeBackgroundTab } from './tab-cross-partition-close';
 import { LiveModelStatsPayload } from './tab-state.types';
 import { contextFillStats, liveContextStats } from './live-context-stats';
@@ -195,6 +201,11 @@ export interface ClosedTabEvent {
    * sets it; absent or false means no stream abort was dispatched by the close.
    */
   readonly streamAbortDispatched?: boolean;
+  /**
+   * The tab that took this one's place (`rebindBotTab`). Unsent input of the
+   * closed tab belongs there.
+   */
+  readonly replacedByTabId?: string;
 }
 
 function modelWithoutContext(model: string): LiveModelStatsPayload {
@@ -1043,6 +1054,144 @@ export class TabManagerService {
     return id;
   }
 
+  /**
+   * Open the chat tab of a bot under the tab id the host gave its session.
+   *
+   * Idempotent on the tab id and on bot + workspace. The second case can
+   * return a tab that still has the ids of an earlier session; the caller
+   * then follows up with {@link rebindBotTab}.
+   *
+   * A new tab goes into the active tab set, so the caller first switches to
+   * the bot's workspace. An open tab in a background workspace is returned but
+   * not focused, because focus here never switches the workspace.
+   */
+  openBotTab(
+    request: OpenBotTabRequest,
+    options: { focus?: boolean } = {},
+  ): OpenBotTabResult {
+    const { tabId, bot } = request;
+    const focus = options.focus ?? true;
+    const existing =
+      this.findTabByIdAcrossWorkspaces(tabId)?.tab ??
+      this.findBotTab(bot.botId, bot.workspaceRoot);
+
+    if (existing) {
+      // A tab restored with a malformed binding came back as an ordinary chat,
+      // and the host refuses an ordinary send for a bot tab id.
+      if (!existing.bot) this.updateTabInternal(existing.id, { bot });
+      if (focus && this._tabs().some((tab) => tab.id === existing.id)) {
+        this.switchTab(existing.id);
+      }
+      return { tabId: existing.id, status: 'exists' };
+    }
+
+    const tab = buildBotTab(request, this._tabs().length);
+    this._tabs.update((tabs) => [...tabs, tab]);
+    const activePath = this.workspacePartition.activeWorkspacePath;
+    if (tab.claudeSessionId && activePath) {
+      this.workspacePartition.registerSessionForWorkspace(
+        tab.claudeSessionId,
+        activePath,
+      );
+    }
+    if (focus) this.switchTab(tab.id);
+    else this.saveTabState();
+    return { tabId: tab.id, status: 'created' };
+  }
+
+  /** The open tab of a bot in one workspace, in any workspace partition. */
+  findBotTab(botId: string, workspaceRoot: string): TabState | null {
+    return this.findTabInPanel(
+      ({ bot }) => bot?.botId === botId && bot.workspaceRoot === workspaceRoot,
+    );
+  }
+
+  /** The open tab of a bot conversation, in any workspace partition. */
+  findBotTabByConversation(conversationId: string): TabState | null {
+    return this.findTabInPanel(
+      ({ bot }) => bot?.conversationId === conversationId,
+    );
+  }
+
+  /**
+   * Replace the tab of a bot conversation after the host moved it to a new
+   * session. The new tab is empty and takes over position, title and focus.
+   *
+   * An unchanged tab id is never a new session: the host mints a tab id per
+   * session, and a first turn only fills in the session id. Replacing the tab
+   * then would erase a running transcript.
+   *
+   * @returns true when the tab was replaced.
+   */
+  rebindBotTab(request: RebindBotTabRequest): boolean {
+    const { conversationId, newTabId, newSessionId } = request;
+    const previous = this.findBotTabByConversation(conversationId);
+    if (!previous?.bot || this.locateTabInPanel(newTabId)) return false;
+
+    const next: TabState = {
+      ...buildBotTab(
+        {
+          tabId: newTabId,
+          sessionId: newSessionId,
+          bot: previous.bot,
+          title: previous.title,
+        },
+        previous.order,
+      ),
+      viewMode: previous.viewMode,
+    };
+    const backgroundPath =
+      this.locateTabInPanel(previous.id)?.workspacePath ?? null;
+
+    if (backgroundPath !== null) {
+      // Removal gives focus to the tab that takes over the index, so inserting
+      // directly after the old tab keeps both position and focus.
+      this.workspacePartition.addTabToWorkspace(
+        backgroundPath,
+        next,
+        previous.id,
+      );
+      this.workspacePartition.removeBackgroundTab(previous.id, backgroundPath);
+    } else {
+      this._tabs.update((tabs) =>
+        tabs.map((tab) => (tab.id === previous.id ? next : tab)),
+      );
+      if (this._activeTabId() === previous.id) this._activeTabId.set(next.id);
+      if (previous.claudeSessionId) {
+        this.workspacePartition.unregisterSession(previous.claudeSessionId);
+      }
+      const activePath = this.workspacePartition.activeWorkspacePath;
+      if (next.claudeSessionId && activePath) {
+        this.workspacePartition.registerSessionForWorkspace(
+          next.claudeSessionId,
+          activePath,
+        );
+      }
+      this.saveTabState();
+    }
+
+    this.markTabIdle(previous.id);
+    // `forceClose` cleans up per-tab state without sending `chat:abort`: the
+    // host already ended the old session, and an abort could stop the bot.
+    this.emitTabClosed({
+      tabId: previous.id,
+      sessionId: previous.claudeSessionId,
+      kind: 'forceClose',
+      replacedByTabId: next.id,
+    });
+    return true;
+  }
+
+  private findTabInPanel(
+    predicate: (tab: TabState) => boolean,
+  ): TabState | null {
+    return (
+      this._tabs().find(predicate) ??
+      this.workspacePartition.findBackgroundTabs(predicate)[0] ??
+      null
+    );
+  }
+
   /** Mark a normal tab as a workflow without changing its session transport. */
   setWorkflow(tabId: string, workflow: WorkflowKind): void {
     if (!isWorkflowKind(workflow)) return;
@@ -1791,6 +1940,8 @@ export class TabManagerService {
   resetTabToFresh(tabId: string): void {
     const tab = this._tabs().find((t) => t.id === tabId);
     if (!tab) return;
+    // The host owns the session of a bot tab: only a rollover starts a new one.
+    if (tab.bot) return;
 
     this.abortStreamingForTab(tabId, ABORT_REASON_TAB_RESET);
     this._streamingTabIds.update((set) => {

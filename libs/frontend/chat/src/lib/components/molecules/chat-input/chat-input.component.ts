@@ -29,10 +29,13 @@ import {
   MicOff,
   Pause,
   Play,
+  RefreshCw,
 } from 'lucide-angular';
+import type { BotTabBinding } from '@ptah-extension/chat-types';
 import type { EffortLevel } from '@ptah-extension/shared';
 import { ChatStore } from '../../../services/chat.store';
 import {
+  BOT_ROLLOVER_COMMAND,
   SESSION_FOLDER_UNAVAILABLE_CODE,
   SessionFolderUnavailableStore,
 } from '../../../services/message-sender.service';
@@ -42,6 +45,7 @@ import {
   CommandCenterSendLockService,
   SessionMcpStatusRegistry,
   TabManagerService,
+  BotTabStateStore,
   delegateFirstProviderSupported,
   knownDelegateFirstProviderFor,
   validCommandCenterOrigin,
@@ -75,6 +79,7 @@ import {
   type ChatVoiceComposer,
   ChatVoiceRegistry,
 } from '../../../services/chat-voice/chat-voice-registry.service';
+import { DelegateFirstHintService } from '../../../services/chat-voice/delegate-first-hint.service';
 import {
   SessionGitStatsStore,
   sessionBranch,
@@ -92,6 +97,7 @@ import {
   resolveDockKeydown,
   VoiceOrbComponent,
   type ClipSlotId,
+  type DraftSource,
   type VoiceMicMode,
 } from '@ptah-extension/live-voice';
 import {
@@ -116,6 +122,12 @@ import { EffortSelectorComponent } from './effort-selector.component';
 import { McpStatusChipComponent } from '../mcp-status-chip.component';
 import { McpServerStatusService } from '../mcp-server-status.service';
 import { PeerSessionSendComponent } from '../peer-session-send';
+import {
+  BOT_MANAGED_SETTING_REASON,
+  botApprovalLabel,
+  botDisplayName,
+  botUnavailableText,
+} from '../bot-tab-banner/bot-tab-labels';
 import { ComposerAttachMenuComponent } from '../composer-controls/composer-attach-menu.component';
 import {
   chatVoiceOrb,
@@ -125,6 +137,24 @@ import {
 
 /** Main chat lists the workspace command catalogue behind `/`. */
 const DISCOVERY_COMMANDS: ComposerCommandSource = { state: 'discovery' };
+
+/** The host accepts one command in a bot conversation and refuses the rest. */
+const BOT_COMMANDS: ComposerCommandSource = {
+  state: 'ready',
+  groups: [
+    {
+      label: 'Bot',
+      commands: [
+        {
+          name: 'rollover',
+          description: 'Start a new session with a summary of this one',
+          scope: 'builtin',
+          icon: RefreshCw,
+        },
+      ],
+    },
+  ],
+};
 
 /** Per-instance suffix for the textarea id (several composers can mount). */
 let nextComposerId = 0;
@@ -404,11 +434,14 @@ let nextTrayId = 0;
                   [store]="session.store"
                   [answersQuestion]="voice.answersQuestion()"
                   [readsWrittenReply]="session.blocklessReplies() >= 3"
+                  [delegateOffer]="delegateHintOffer()"
                   [draftId]="inputId"
                   [keptText]="session.textBeforeCapture()"
                   [showModes]="voice.micModesAvailable"
                   [announce]="!isCompact()"
                   (action)="onVoiceAction($event)"
+                  (delegateEnable)="onDelegateHintEnable()"
+                  (delegateDismiss)="onDelegateHintDismiss()"
                   (modeChange)="onVoiceModeChange($event)"
                   (retryClip)="onFailedClip($event, true)"
                   (removeClip)="onFailedClip($event, false)"
@@ -416,9 +449,9 @@ let nextTrayId = 0;
               }
               <!-- Textarea + Suggestions Dropdown -->
               <div class="relative">
-                <label class="sr-only" [attr.for]="inputId"
-                  >Message the orchestrator</label
-                >
+                <label class="sr-only" [attr.for]="inputId">{{
+                  messageLabel()
+                }}</label>
                 <!-- Auto-resize is pure CSS (field-sizing: content), so typing never
                forces a document layout. The min-height is the 60 px resting
                field (design-spec §2.2, which field-sizing ignores); it grows
@@ -434,10 +467,17 @@ let nextTrayId = 0;
                       ? 'Command Center voice owns this session — sends held'
                       : attachedReadOnly()
                         ? 'Session is attached to messaging — read-only'
-                        : 'Ask the orchestrator to plan, build or review...'
+                        : (botUnavailableReason() ??
+                          (isBotTab()
+                            ? messageLabel()
+                            : 'Ask the orchestrator to plan, build or review...'))
                   "
                   [value]="currentMessage()"
-                  [readonly]="attachedReadOnly() || voiceSending()"
+                  [readonly]="
+                    attachedReadOnly() ||
+                    botUnavailableReason() !== null ||
+                    voiceSending()
+                  "
                   [class.opacity-60]="attachedReadOnly()"
                   (input)="handleInput($event)"
                   (keydown)="composerInput.handleKeyDown($event)"
@@ -477,6 +517,7 @@ let nextTrayId = 0;
                     #suggestionsDropdown
                     [overlayOrigin]="textareaOrigin()!"
                     [suggestions]="composerInput.filteredSuggestions()"
+                    [groups]="composerInput.suggestionGroups()"
                     [isLoading]="composerInput.isLoadingSuggestions()"
                     [errorMessage]="composerInput.filePickerError()"
                     (suggestionSelected)="
@@ -542,8 +583,10 @@ let nextTrayId = 0;
                   class="ptah-composer-toolbar-start flex items-center gap-1 min-w-0 flex-1"
                   [id]="trayId + '-start'"
                 >
+                  <!-- The host has no box, so the dimming goes on the button. -->
                   <ptah-composer-attach-menu
-                    class="compact:[&_button]:min-h-11 compact:[&_button]:min-w-11"
+                    class="compact:[&_button]:min-h-11 compact:[&_button]:min-w-11 [&[inert]_button]:opacity-50"
+                    [attr.inert]="botUnavailableReason() !== null ? '' : null"
                     (pickFiles)="handleAttachFiles()"
                     (pickImages)="handleAttachImages()"
                   />
@@ -553,9 +596,13 @@ let nextTrayId = 0;
                   <ptah-autopilot-popover
                     class="min-w-0"
                     [sessionId]="tabSessionId()"
+                    [managedReason]="botManagedReason()"
+                    [managedLabel]="botApproval()"
                   />
 
-                  @if (!isCommandCenterTab() && !isChildOrAgentTab()) {
+                  @if (
+                    !isCommandCenterTab() && !isChildOrAgentTab() && !isBotTab()
+                  ) {
                     <label
                       class="inline-flex items-center gap-1.5 h-7 px-1.5 rounded-md text-xs text-base-content-muted select-none min-w-0 flex-shrink compact:min-h-11"
                       [class.hover:text-base-content]="
@@ -677,9 +724,8 @@ let nextTrayId = 0;
                     />
                   </div>
 
-                  <!-- Stop Button (streaming only), same 28 px circle as Send.
-                 Gated on the same busy predicate the dispatcher queues on, so
-                 a queued send always has a Stop to drain it. Exactly one Stop
+                  <!-- Stop button, same 28 px circle as Send.
+                 Available during generation and bot work. Exactly one Stop
                  exists at a time: while folded it lives on the compact bar,
                  because this card is then inert and clipped to zero height,
                  so a Stop left here keeps a layout box nothing can click. -->
@@ -707,6 +753,7 @@ let nextTrayId = 0;
                     [disabled]="
                       !canSend() ||
                       attachedReadOnly() ||
+                      botUnavailableReason() !== null ||
                       commandCenterHeld() ||
                       sessionFolderUnavailable() !== null
                     "
@@ -871,6 +918,7 @@ export class ChatInputComponent implements OnInit, OnDestroy {
     optional: true,
   });
   readonly autopilotState = inject(AutopilotStateService);
+  private readonly botTabState = inject(BotTabStateStore);
   private readonly vscodeService = inject(VSCodeService);
   private readonly gitStore = inject(SessionGitStatsStore);
   /** Textarea behaviour: `/` and `@` suggestions, paste, drop, keys, voice. */
@@ -894,8 +942,8 @@ export class ChatInputComponent implements OnInit, OnDestroy {
   readonly authMethodLabel = this.authState.authMethodLabel;
 
   /**
-   * Stop-button visibility. Reads `isTabBusyGenerating` — the SAME predicate
-   * `MessageDispatchService` uses to decide send-vs-queue.
+   * Stop-button visibility. Include the dispatcher's busy predicate and bot
+   * work that can be stopped before the first stream event.
    *
    * This used to read `tabManager.isTabStreaming()` (the `_streamingTabIds`
    * spinner set) alone, which is only one of that predicate's three sources.
@@ -912,6 +960,15 @@ export class ChatInputComponent implements OnInit, OnDestroy {
     // Resolved across workspaces, like the dispatcher: a canvas tile or a tab
     // parked in a background workspace is absent from `tabs()`.
     const tab = this.tabManager.findTabByIdAcrossWorkspaces(tabId)?.tab ?? null;
+    if (tab?.bot) {
+      const phase = this.botTabState.snapshotForTab(tab)?.phase;
+      if (
+        phase === 'working' ||
+        phase === 'rolling-over' ||
+        this.botTabState.isRolloverPending(tab.bot.conversationId)
+      )
+        return true;
+    }
     return isTabBusyGenerating({
       status: tab?.status,
       streamingState: tab?.streamingState,
@@ -1057,6 +1114,28 @@ export class ChatInputComponent implements OnInit, OnDestroy {
     return tab?.agentOrigin != null || tab?.isChildSession === true;
   });
 
+  /** The tab is the chat of a bot; its run settings belong to the bot. */
+  protected readonly isBotTab = computed(() => !!this.resolvedTab()?.bot);
+  protected readonly messageLabel = computed(() => {
+    const tab = this.resolvedTab();
+    const snapshot = this.botTabState.snapshotForTab(tab);
+    return `Message ${botDisplayName(tab, snapshot) ?? 'the orchestrator'}`;
+  });
+  protected readonly botManagedReason = computed(() =>
+    this.isBotTab() ? BOT_MANAGED_SETTING_REASON : null,
+  );
+  /** Why this bot takes no messages, or null. Makes the composer read-only. */
+  protected readonly botUnavailableReason = computed(() => {
+    const reason = this.botTabState.unavailability(this.resolvedTab());
+    return reason && botUnavailableText(reason);
+  });
+  /** Known only while a run of the bot is active. */
+  protected readonly botApproval = computed(() => {
+    const config = this.botTabState.snapshotForTab(this.resolvedTab())
+      ?.activeRun?.config;
+    return config ? botApprovalLabel(config.policy.mode) : 'Set by bot';
+  });
+
   private readonly knownDelegateFirstProvider = computed(() =>
     knownDelegateFirstProviderFor(this.resolvedTab(), {
       selectedPtahCliAgentId: this.ptahCliState?.selectedAgentId?.(),
@@ -1083,11 +1162,33 @@ export class ChatInputComponent implements OnInit, OnDestroy {
     () => this.resolvedTab()?.delegateFirst === true,
   );
 
+  private readonly delegateHint = inject(DelegateFirstHintService);
+
+  /** The one-time offer of Delegate first while live voice runs in this chat. */
+  protected readonly delegateHintOffer = computed(() =>
+    this.delegateHint.offerFor(
+      this.resolvedTab(),
+      this.knownDelegateFirstProvider(),
+    ),
+  );
+
+  protected onDelegateHintEnable(): void {
+    const tabId = this.composerTabId();
+    if (tabId) this.tabManager.setDelegateFirst(tabId, true);
+    this.onDelegateHintDismiss();
+  }
+
+  protected onDelegateHintDismiss(): void {
+    this.delegateHint.dismiss();
+    this.textareaRef()?.nativeElement.focus({ preventScroll: true });
+  }
+
   protected onDelegateFirstChange(event: Event): void {
     if (
       this.delegateFirstUnsupported() ||
       this.isCommandCenterTab() ||
-      this.isChildOrAgentTab()
+      this.isChildOrAgentTab() ||
+      this.isBotTab()
     ) {
       return;
     }
@@ -1101,6 +1202,9 @@ export class ChatInputComponent implements OnInit, OnDestroy {
         this.draftTabId = tabId;
         this.saveDraft();
       }
+    }
+    if (enabled && this.voiceSession() && this.delegateHintOffer()) {
+      this.delegateHint.dismiss();
     }
     this.tabManager.setDelegateFirst(tabId, enabled);
   }
@@ -1502,7 +1606,7 @@ export class ChatInputComponent implements OnInit, OnDestroy {
       const tabId = this.composerTabId();
       if (!tabId) return;
       const composer: ChatVoiceComposer = {
-        send: (text) => this.sendVoiceDraft(text),
+        send: (text, source) => this.sendVoiceDraft(text, source),
         visible: () => this.voiceInView(),
         takeDraft: (text) => {
           // Text typed since the last sync is newer than the voice draft.
@@ -1533,11 +1637,12 @@ export class ChatInputComponent implements OnInit, OnDestroy {
   }
 
   /** The voice draft goes out as an ordinary message with the attachments shown here. */
-  private sendVoiceDraft(text: string): Promise<boolean> {
+  private sendVoiceDraft(text: string, source: DraftSource): Promise<boolean> {
     // The last clip can have landed after the latest sync.
     this.syncedText = text;
     if (this._currentMessage() !== text) this.showDraft(text);
-    return this.sendMessage();
+    // Live voice also holds text that was only typed; that is no voice message.
+    return this.sendMessage(source === 'voice');
   }
 
   public openCommandCenter(): void {
@@ -1900,6 +2005,8 @@ export class ChatInputComponent implements OnInit, OnDestroy {
    */
   readonly cardClasses = computed(() => {
     const base = `chat-composer-column chat-composer-card ${COMPOSER_CARD_CLASS}`;
+    // The user's own approval mode does not apply to a bot.
+    if (this.isBotTab()) return `${base} ${COMPOSER_CARD_BORDER_CLASS}`;
     if (
       this.autopilotState.agentPlanMode() ||
       this.autopilotState.permissionLevel() === 'plan'
@@ -2034,11 +2141,12 @@ export class ChatInputComponent implements OnInit, OnDestroy {
   }
 
   /** False when nothing was sent and the draft is kept. */
-  private async sendMessage(): Promise<boolean> {
+  private async sendMessage(fromVoice = false): Promise<boolean> {
     // Composer is read-only while the session is attached to a messaging
     // binding — block sends; the user must "Resolve back to webview" first.
     if (
       this.attachedReadOnly() ||
+      this.botUnavailableReason() !== null ||
       this.commandCenterHeld() ||
       this.sessionFolderUnavailable() !== null ||
       this.attachments.pendingReads() > 0
@@ -2080,6 +2188,11 @@ export class ChatInputComponent implements OnInit, OnDestroy {
     const peerOpenAtSend = this.peerSendState.isOpen();
     const inFlight = { tabId: sendingTabId, draft: submitted };
     this.sendsInFlight.add(inFlight);
+    const sendingBot = this.resolvedTab()?.bot;
+    const endBotSubmit =
+      sendingBot && sendingTabId
+        ? this.botTabState.beginSubmit(sendingTabId, submitted)
+        : undefined;
 
     try {
       const sendAttachments = this.attachments.toSendOptions();
@@ -2088,9 +2201,14 @@ export class ChatInputComponent implements OnInit, OnDestroy {
         {
           ...sendAttachments,
           ...(!normalizedContent && { authoredText: '' }),
+          // A bot run records the voice channel; other chats ignore it.
+          ...(fromVoice && { voice: true as const }),
           tabId: this._sessionContext?.() ?? undefined,
         },
       );
+      if (sendingBot && sendingTabId && outcome?.success === false) {
+        this.returnDraftToReplacedBotTab(sendingBot, sendingTabId, submitted);
+      }
       // When the session folder is unavailable, or the tab moves to a new chat,
       // no bubble holds the prompt; keep the draft so the user does not lose it.
       if (
@@ -2149,7 +2267,26 @@ export class ChatInputComponent implements OnInit, OnDestroy {
       return false;
     } finally {
       this.sendsInFlight.delete(inFlight);
+      endBotSubmit?.();
     }
+  }
+
+  /**
+   * A rollover replaced the tab while its message was on the way, and the
+   * message was then refused. The old tab is gone, so its text goes to the new
+   * one; a refused `/rollover` has nothing left to do there.
+   */
+  private returnDraftToReplacedBotTab(
+    bot: BotTabBinding,
+    sentFromTabId: string,
+    draft: ComposerDraft,
+  ): void {
+    if (this.tabManager.findTabByIdAcrossWorkspaces(sentFromTabId)) return;
+    if (draft.text.trim() === BOT_ROLLOVER_COMMAND) return;
+    const tab = this.tabManager.findBotTabByConversation(bot.conversationId);
+    if (!tab) return;
+    this.composerRestore.restore(tab.id, [draft.text]);
+    this.composerRestore.restoreAttachments(tab.id, draft.files, draft.images);
   }
 
   /**
@@ -2193,7 +2330,9 @@ export class ChatInputComponent implements OnInit, OnDestroy {
       text: this._currentMessage,
       textarea: this.textareaRef,
       dropdown: this.dropdownRef,
-      commands: signal(DISCOVERY_COMMANDS).asReadonly(),
+      commands: computed(() =>
+        this.isBotTab() ? BOT_COMMANDS : DISCOVERY_COMMANDS,
+      ),
       commandScope: computed(() => {
         const tab = this.resolvedTab();
         const sessionId =
@@ -2205,12 +2344,13 @@ export class ChatInputComponent implements OnInit, OnDestroy {
         };
       }),
       fileMode: signal<ComposerFileMode>('reference').asReadonly(),
-      prompts: true,
+      prompts: computed(() => !this.isBotTab()),
       // Read-only while attached to messaging or held by Command Center:
       // Enter must not send (handleSend checks the same gates).
       submit: () => {
         if (
           this.attachedReadOnly() ||
+          this.botUnavailableReason() !== null ||
           this.commandCenterHeld() ||
           this.sessionFolderUnavailable() !== null
         ) {

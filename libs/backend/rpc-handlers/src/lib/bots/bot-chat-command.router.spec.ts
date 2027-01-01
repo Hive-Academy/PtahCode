@@ -1,13 +1,27 @@
 import 'reflect-metadata';
 import { resolve } from 'node:path';
+import { DatabaseSync, type SQLInputValue } from 'node:sqlite';
 import * as ts from 'typescript';
-import type { BotConversation, BotRun } from '@ptah-extension/shared';
-import { RpcUserError } from '@ptah-extension/vscode-core';
-import { BotDomainError } from '@ptah-extension/bots';
-import { createMockLogger } from '@ptah-extension/shared/testing';
 import type {
-  BotConversationSnapshot,
-  StoredBotSessionLink,
+  BotConversation,
+  BotDefinitionV2,
+  BotRun,
+} from '@ptah-extension/shared';
+import { RpcUserError } from '@ptah-extension/vscode-core';
+import {
+  BotConversationService,
+  BotDomainError,
+  type BotHostEvent,
+  type BotSessionHostPort,
+} from '@ptah-extension/bots';
+import { createMockLogger } from '@ptah-extension/shared/testing';
+import {
+  MIGRATIONS,
+  SqliteBotRepository,
+  SqliteBotRunRepository,
+  type BotConversationSnapshot,
+  type SqliteDatabase,
+  type StoredBotSessionLink,
 } from '@ptah-extension/persistence-sqlite';
 import {
   BOT_CHAT_METHOD_CLASSES,
@@ -133,7 +147,12 @@ function fakeConversation() {
 
 function setup(
   inspection: BotOwnershipInspection = botInspection(),
-  options: Pick<BotChatCommandRouterDependencies, 'source'> = {},
+  options: Partial<
+    Pick<
+      BotChatCommandRouterDependencies,
+      'source' | 'newId' | 'resolveConversation'
+    >
+  > = {},
 ) {
   const service = fakeConversation();
   const history = {
@@ -1384,5 +1403,219 @@ describe('BotChatCommandRouter — queued item ids', () => {
       }),
     ).resolves.toEqual({ kind: 'handled', result: { withdrawn: false } });
     expect(service.withdraw).not.toHaveBeenCalled();
+  });
+});
+
+describe('BotChatCommandRouter — message id of chat:continue', () => {
+  const GENERATED_ID = '55555555-6666-4777-8888-999999999999';
+
+  it('refuses a message id that is not a UUID instead of replacing it', async () => {
+    const { router, service } = setup();
+    await expect(
+      routeAny(router, 'chat:continue', BOT_IDS, {
+        ...ROUTED['chat:continue'],
+        clientMessageId: 'msg_1700000000000_abc1234',
+      }),
+    ).rejects.toMatchObject({ errorCode: 'INVALID_PARAMS' });
+    expect(service.message).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ['generates an id for a message without one', undefined, GENERATED_ID],
+    ['passes a UUID through', CLIENT_MSG_ID, CLIENT_MSG_ID],
+  ])('%s', async (_label, clientMessageId, expected) => {
+    const { router, service } = setup(botInspection(), {
+      newId: () => GENERATED_ID,
+    });
+    await routeAny(router, 'chat:continue', BOT_IDS, {
+      ...ROUTED['chat:continue'],
+      clientMessageId,
+    });
+    expect(service.message).toHaveBeenCalledWith(
+      expect.objectContaining({ clientMessageId: expected }),
+      'ui',
+      'tab',
+    );
+  });
+
+  it.each([
+    ['completed', null, { settled: true }],
+    ['steered', null, { settled: true }],
+    ['steered', run(), { queueState: 'admitted' }],
+    ['running', run(), { queueState: 'admitted' }],
+  ] as const)(
+    'answers the retry of a %s run by what still streams (row %#)',
+    async (state, activeRun, expected) => {
+      const { router, service } = setup();
+      service.message.mockResolvedValueOnce({
+        run: run({ state }),
+        conversation: conversation({ activeRun }),
+      });
+      await expect(
+        routeAny(router, 'chat:continue', BOT_IDS, ROUTED['chat:continue']),
+      ).resolves.toEqual({
+        kind: 'handled',
+        result: { success: true, sessionId: BOT_SESSION, ...expected },
+      });
+    },
+  );
+});
+
+describe('BotChatCommandRouter — retry after a lost reply', () => {
+  const HOST_SESSION = '99999999-aaaa-4bbb-8ccc-dddddddddddd';
+  let raw: DatabaseSync;
+
+  beforeEach(() => {
+    raw = new DatabaseSync(':memory:');
+  });
+  afterEach(() => raw.close());
+
+  function openDatabase(): SqliteDatabase {
+    raw.exec('PRAGMA foreign_keys = ON');
+    for (const version of [84, 105, 108]) {
+      const migration = MIGRATIONS.find((entry) => entry.version === version);
+      if (!migration?.sql) throw new Error(`Migration ${version} missing`);
+      raw.exec(migration.sql);
+    }
+    return {
+      exec: (text) => raw.exec(text),
+      prepare: (text) => {
+        const stmt = raw.prepare(text);
+        const values = (params: unknown[]) => params as SQLInputValue[];
+        return {
+          run: (...params: unknown[]) => {
+            const result = stmt.run(...values(params));
+            return {
+              changes: Number(result.changes),
+              lastInsertRowid: result.lastInsertRowid,
+            };
+          },
+          get: (...params: unknown[]) => stmt.get(...values(params)),
+          all: (...params: unknown[]) => stmt.all(...values(params)),
+          iterate: (...params: unknown[]) => stmt.iterate(...values(params)),
+        };
+      },
+      pragma: (text) => raw.exec(`PRAGMA ${text}`),
+      close: () => raw.close(),
+      get open() {
+        return raw.isOpen;
+      },
+      get inTransaction() {
+        return raw.isTransaction;
+      },
+      transaction: (fn) => fn,
+    };
+  }
+
+  function realConversation() {
+    const db = openDatabase();
+    const logger = { debug: jest.fn() };
+    const botRepository = new SqliteBotRepository({ db }, logger);
+    const runRepository = new SqliteBotRunRepository({ db }, logger);
+    const bot: BotDefinitionV2 = {
+      schemaVersion: 2,
+      id: BOT_ID,
+      revision: 1,
+      name: 'Helper',
+      description: '',
+      instructions: 'Follow instructions.',
+      scope: { kind: 'workspace', workspaceRoot: WORKSPACE },
+      runtime: { kind: 'default' },
+      memoryScope: { kind: 'private' },
+      skills: [],
+      toolRequirements: { allow: [], deny: [] },
+      triggers: [],
+      approvalRules: { mode: 'ask' },
+      enabled: true,
+      createdAt: 1000,
+      updatedAt: 1000,
+      archivedAt: null,
+      origin: { kind: 'manual' },
+    };
+    botRepository.save(bot, null);
+    const listeners = new Set<(event: BotHostEvent) => void>();
+    const start = jest.fn(async () => ({
+      started: true as const,
+      sessionId: HOST_SESSION,
+    }));
+    const send = jest.fn(async () => ({ sent: true as const }));
+    const sessionHost: BotSessionHostPort = {
+      resolve: async () => ({
+        ok: true,
+        runtime: 'claude-sdk',
+        providerId: 'claude-cli',
+        model: 'claude-sonnet-4-6',
+        hostDeny: [],
+      }),
+      start,
+      send,
+      retireForRevision: async () => undefined,
+      retireUnboundSession: async () => true,
+      interruptTurn: async () => true,
+      end: async () => undefined,
+      contextUsage: () => null,
+      summarize: async () => ({ ok: true, text: 'Handoff summary' }),
+      subscribe: (listener) => {
+        listeners.add(listener);
+        return () => listeners.delete(listener);
+      },
+      isTurnActive: () => true,
+    };
+    const service = new BotConversationService({
+      botRepository,
+      runRepository,
+      workspaceAuthorization: { authorize: async (root) => root },
+      sessionHost,
+    });
+    const { router } = setup(botInspection(), {
+      resolveConversation: () => service,
+    });
+    return {
+      router,
+      service,
+      start,
+      send,
+      emit: (event: BotHostEvent) =>
+        listeners.forEach((listener) => listener(event)),
+    };
+  }
+
+  const runCount = (): number =>
+    Number(
+      (raw.prepare('SELECT COUNT(*) AS n FROM bot_runs').get() as { n: number })
+        .n,
+    );
+
+  it('starts exactly one host run for a retry with the same message id', async () => {
+    const { router, service, start, send, emit } = realConversation();
+    const target = { botId: BOT_ID, workspaceRoot: WORKSPACE };
+    const attempt = () =>
+      routeAny(
+        router,
+        'chat:continue',
+        { tabId: BOT_TAB },
+        ROUTED['chat:continue'],
+      );
+
+    await attempt(); // The host accepted it, but its reply never arrived.
+    await expect(attempt()).resolves.toMatchObject({
+      result: { success: true, queueState: 'admitted' },
+    });
+    const running = (await service.status(target)).conversation?.activeRun;
+    emit({
+      type: 'turn-settled',
+      sessionId: HOST_SESSION,
+      runId: running?.id,
+      outcome: 'completed',
+    });
+    await new Promise((settled) => setTimeout(settled, 15));
+    await expect(attempt()).resolves.toMatchObject({
+      result: { success: true, settled: true },
+    });
+
+    expect(start).toHaveBeenCalledTimes(1);
+    expect(send).not.toHaveBeenCalled();
+    expect(runCount()).toBe(1);
+    service.dispose();
   });
 });

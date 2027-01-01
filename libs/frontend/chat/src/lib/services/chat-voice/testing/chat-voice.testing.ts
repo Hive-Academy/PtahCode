@@ -135,6 +135,8 @@ export interface VoiceTab {
   status: string;
   claudeSessionId?: string;
   lastTerminalReason?: string;
+  delegateFirst?: boolean;
+  providerId?: string;
   messages?: { id: string; role: string; streamingState?: unknown }[];
   /** The flat events of the turn that streams. */
   streamingState?: unknown;

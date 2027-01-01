@@ -11,6 +11,7 @@ import {
   ChangeDetectionStrategy,
 } from '@angular/core';
 import { MarkdownModule } from 'ngx-markdown';
+import { SpokenBlockStreamFilter } from '@ptah-extension/live-voice';
 import {
   SurfaceMarkdownPipe,
   StreamingMarkdownRenderer,
@@ -21,6 +22,7 @@ import {
   SURFACE_ACTIVE,
   SurfaceRouterService,
 } from '@ptah-extension/core';
+import { BotTabLauncherService } from '../../../services/bot-tab-launcher.service';
 import { INCREMENTAL_STREAMING_PRESENTATION_ENABLED } from '../../../services/scroll-dirty.service';
 import { LucideAngularModule, Info } from 'lucide-angular';
 import { InlineAgentBubbleComponent } from './inline-agent-bubble.component';
@@ -48,7 +50,6 @@ import { ScheduleWakeupChipComponent } from './schedule-wakeup-chip.component';
 import { BotDraftCardComponent } from '../../molecules/bot-draft-card/bot-draft-card.component';
 import { parseBotDraftToolResult } from '../../molecules/bot-draft-card/bot-draft-card.helpers';
 import {
-  stripSpokenBlock,
   isWorkflowTool,
   isTaskManagementTool,
   isMonitorTool,
@@ -266,9 +267,9 @@ function scheduleFrame(cb: () => void): FrameHandle {
             dir="auto"
             [class.exec-fade-in]="!isFinalizing()"
           >
-            <!-- renderedContent() is the throttled mirror of node().content:
+            <!-- renderedContent() is the throttled text without voice metadata:
                  at most one new string per painted frame while the node
-                 streams, and the exact final string the moment it settles.
+                 streams, and the final Markdown the moment it settles.
                  Any HTML from AI text reaches the DOM only after DOMPurify:
                  through ngx-markdown when settled, per block while streaming. -->
             @if (incrementalStreamingEnabled && rendersIncrementally()) {
@@ -365,8 +366,8 @@ function scheduleFrame(cb: () => void): FrameHandle {
                 [isError]="botDraftFailed()"
                 [nodeError]="node().error"
                 [toolOutput]="node().toolOutput"
-                (talkToBot)="openBot($event.botId, true)"
-                (openInBots)="openBot($event.botId, false)"
+                (talkToBot)="talkToBot($event.botId)"
+                (openInBots)="openBot($event.botId)"
               />
             </div>
           }
@@ -721,6 +722,7 @@ export class ExecutionNodeComponent {
   );
   private readonly logger = inject(LoggingService);
   private readonly streamingMarkdown = new StreamingMarkdownRenderer();
+  private readonly spokenBlocks = new SpokenBlockStreamFilter();
   private readonly _streamingBlocks = signal<readonly StreamingMarkdownBlock[]>(
     [],
   );
@@ -732,10 +734,7 @@ export class ExecutionNodeComponent {
     effect(() => {
       const content = this.node().content ?? '';
       if (!this.surfaceActive()) {
-        this.pendingFrame?.cancel();
-        this.pendingFrame = null;
-        this.frameGeneration++;
-        this.pendingContent = content;
+        this.cancelFrame(content);
         return;
       }
 
@@ -759,29 +758,36 @@ export class ExecutionNodeComponent {
       });
     });
 
-    this.destroyRef.onDestroy(() => {
-      this.frameGeneration++;
-      this.pendingFrame?.cancel();
-      this.pendingFrame = null;
-      this.pendingContent = null;
-    });
+    this.destroyRef.onDestroy(() => this.cancelFrame());
+  }
+
+  private cancelFrame(pending: string | null = null): void {
+    this.frameGeneration++;
+    this.pendingFrame?.cancel();
+    this.pendingFrame = null;
+    this.pendingContent = pending;
+  }
+
+  private visible(content: string, mode: 'filter' | 'finish'): string {
+    if (this.node().type !== 'text' || this.isAgentSummaryContent())
+      return content;
+    return this.spokenBlocks[mode](content);
   }
 
   /** Drop any queued frame and render `content` on this tick. */
   private publishNow(content: string): void {
-    this.frameGeneration++;
-    this.pendingFrame?.cancel();
-    this.pendingFrame = null;
-    this.pendingContent = null;
-    this._renderedContent.set(content);
+    this.cancelFrame();
+    this._renderedContent.set(this.visible(content, 'finish'));
     this._streamingBlocks.set([]);
     this._streamingTail.set('');
   }
 
   private publishStreaming(content: string): void {
-    this._renderedContent.set(content);
+    // A blank line inside a voice block must never reach the Markdown splitter.
+    const visible = this.visible(content, 'filter');
+    this._renderedContent.set(visible);
     if (this.incrementalStreamingEnabled) {
-      const { blocks, tail, failed } = this.streamingMarkdown.render(content);
+      const { blocks, tail, failed } = this.streamingMarkdown.render(visible);
       if (failed) {
         // Reported once per message: the renderer sets `failed` only on the
         // render that stops it. The text stays visible as plain text and the
@@ -793,7 +799,7 @@ export class ExecutionNodeComponent {
         );
       }
       this._streamingBlocks.set(blocks);
-      this._streamingTail.set(stripSpokenBlock(tail));
+      this._streamingTail.set(tail);
     }
   }
 
@@ -886,13 +892,16 @@ export class ExecutionNodeComponent {
     );
   });
 
-  /** Opens the Bots page at one bot; `talk` opens its conversation. */
-  protected openBot(botId: string, talk: boolean): void {
+  /** Opens the bot as a chat tab of this workspace. */
+  protected talkToBot(botId: string): void {
+    void this.injector.get(BotTabLauncherService).openFromChat(botId);
+  }
+
+  /** Opens the Bots page at one bot. */
+  protected openBot(botId: string): void {
     void this.injector
       .get(SurfaceRouterService)
-      .navigateToSurface('bots', [], {
-        queryParams: talk ? { botId, mode: 'talk' } : { botId },
-      })
+      .navigateToSurface('bots', [], { queryParams: { botId } })
       .then((result) => {
         if (result === 'failed') {
           this.logger.error('ExecutionNode', 'Could not open the Bots page');

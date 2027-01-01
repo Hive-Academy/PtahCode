@@ -70,6 +70,9 @@ export function mergeInspectorRequests(
   sources: InspectorRequestSources,
 ): readonly InspectorRequest[] {
   const ownerById = new Map<string, SessionAgent>();
+  const mainName =
+    sources.roster.find((agent) => agent.key === ORCHESTRATOR_OWNER_KEY)
+      ?.name ?? ORCHESTRATOR_NAME;
   for (const agent of sources.roster) {
     if (agent.key === ORCHESTRATOR_OWNER_KEY) continue;
     for (const id of agent.openRequestIds) ownerById.set(id, agent);
@@ -78,7 +81,7 @@ export function mergeInspectorRequests(
     const agent = ownerById.get(id);
     return agent
       ? { key: agent.key, name: agent.name }
-      : { key: ORCHESTRATOR_OWNER_KEY, name: ORCHESTRATOR_NAME };
+      : { key: ORCHESTRATOR_OWNER_KEY, name: mainName };
   };
 
   const merged = new Map<string, InspectorRequest>();

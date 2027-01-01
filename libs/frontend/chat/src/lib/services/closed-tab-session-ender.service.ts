@@ -25,6 +25,8 @@ import type { SessionId } from '@ptah-extension/shared';
  *     gets `chat:tab-closed` instead, so it drops only this tab's binding
  *     and stream-end record rather than stranding them for a later
  *     offline-parent-delivery resume to target.
+ *   - A bot tab takes the same path: the host reads `tab-close` as a release
+ *     of the tab, so the bot keeps working.
  *
  * Root singleton, instantiated eagerly by the shells. Both RPCs are
  * fire-and-forget: `closeTab` never waits for them and a failure is logged,

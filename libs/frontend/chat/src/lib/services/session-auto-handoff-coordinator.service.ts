@@ -203,6 +203,11 @@ export class SessionAutoHandoffCoordinatorService {
       const budget = tab.sessionBudget;
       if (!budget || !reachesAutoHandoffStage(budget.stage)) continue;
       if (typeof sessionId !== 'string') continue;
+      // A bot continues through its own rollover, never the hand-off skill.
+      if (tab.bot) {
+        this.logSkip(sessionId, 'bot tab', tab.id);
+        continue;
+      }
       if (budget.sessionId !== sessionId) {
         this.logSkip(sessionId, 'session id mismatch', tab.id);
         continue;
@@ -469,7 +474,7 @@ export class SessionAutoHandoffCoordinatorService {
   ): { readonly budget: SessionBudgetState } | null {
     const tab = this.tabManager.findTabByIdAcrossWorkspaces(tabId)?.tab ?? null;
     const budget = tab?.sessionBudget ?? null;
-    if (!tab || !budget) return null;
+    if (!tab || !budget || tab.bot) return null;
     if (tab.claudeSessionId !== sessionId) return null;
     if (budget.sessionId !== sessionId) return null;
     if (budget.autoHandoff !== true) return null;

@@ -47,18 +47,51 @@ const ROOT = 'd:/workspace';
 describe('worktreePath boundary', () => {
   it('rejects relative paths on every task operation before touching collaborators', async () => {
     const { tasks, writer, index } = build();
-    expect(TaskCreateArgsSchema.safeParse({ title: 'Task', type: 'FEATURE', worktreePath: '../other' }).success).toBe(false);
-    expect(TaskUpdateArgsSchema.safeParse({ taskId: 'TASK_2026_400', status: 'done', worktreePath: '../other' }).success).toBe(false);
-    expect(TaskGetArgsSchema.safeParse({ taskId: 'TASK_2026_400', worktreePath: '../other' }).success).toBe(false);
-    expect(await tasks.create({ title: 'Task', type: 'FEATURE', worktreePath: '../other' })).toMatchObject({ ok: false, code: 'INVALID_ARGS' });
-    expect(await tasks.list({ worktreePath: '../other' })).toMatchObject({ ok: false, code: 'INVALID_ARGS' });
-    expect(await tasks.check({ worktreePath: '../other' })).toMatchObject({ ok: false });
+    expect(
+      TaskCreateArgsSchema.safeParse({
+        title: 'Task',
+        type: 'FEATURE',
+        worktreePath: '../other',
+      }).success,
+    ).toBe(false);
+    expect(
+      TaskUpdateArgsSchema.safeParse({
+        taskId: 'TASK_2026_400',
+        status: 'done',
+        worktreePath: '../other',
+      }).success,
+    ).toBe(false);
+    expect(
+      TaskGetArgsSchema.safeParse({
+        taskId: 'TASK_2026_400',
+        worktreePath: '../other',
+      }).success,
+    ).toBe(false);
+    expect(
+      await tasks.create({
+        title: 'Task',
+        type: 'FEATURE',
+        worktreePath: '../other',
+      }),
+    ).toMatchObject({ ok: false, code: 'INVALID_ARGS' });
+    expect(await tasks.list({ worktreePath: '../other' })).toMatchObject({
+      ok: false,
+      code: 'INVALID_ARGS',
+    });
+    expect(await tasks.check({ worktreePath: '../other' })).toMatchObject({
+      ok: false,
+    });
     expect(writer.create).not.toHaveBeenCalled();
     expect(index.list).not.toHaveBeenCalled();
   });
 
   it('does not count worktreePath alone as a metadata update', () => {
-    expect(TaskUpdateArgsSchema.safeParse({ taskId: 'TASK_2026_400', worktreePath: 'C:\\repo' }).success).toBe(false);
+    expect(
+      TaskUpdateArgsSchema.safeParse({
+        taskId: 'TASK_2026_400',
+        worktreePath: 'C:\\repo',
+      }).success,
+    ).toBe(false);
   });
 });
 
@@ -122,6 +155,7 @@ function build(
       getWriter: () => writer as unknown as TaskSpecWriterLike,
       getIndex: () => index as unknown as TaskSpecIndexLike,
       getWorkspaceRoot: () => ROOT,
+      readPhaseState: async () => 'none',
       onStatusTransition,
       onTaskCreated,
       logger: { error: jest.fn(), debug },
@@ -348,7 +382,10 @@ describe('ptah_task_create — caller session linking', () => {
     const onTaskCreated = jest.fn();
     const { tasks } = build([], undefined, jest.fn(), onTaskCreated);
 
-    const result = await tasks.create({ title: 'Created anonymously', type: 'FEATURE' });
+    const result = await tasks.create({
+      title: 'Created anonymously',
+      type: 'FEATURE',
+    });
 
     expect(result.ok).toBe(true);
     expect(onTaskCreated).not.toHaveBeenCalled();
@@ -412,19 +449,33 @@ describe('ptah_task_update', () => {
     ['in_review', 'sdk', false],
     ['done', 'sdk', false],
     ['backlog', undefined, false],
-  ] as const)('emits only committed start transitions with a caller (%s, %s)', async (from, sessionId, emits) => {
-    const notify = jest.fn();
-    const { tasks, writer, index } = build([], undefined, notify);
-    const taskId = 'TASK_2026_181';
-    writer.updateMetadata.mockResolvedValueOnce({
-      success: true, task: summary({ id: taskId, status: 'in_progress' }),
-      previousStatus: from, committedStatus: 'in_progress',
-    });
-    await expect(tasks.update({ taskId, status: 'in_progress' }, sessionId)).resolves.toMatchObject({ ok: true });
-    expect(notify).toHaveBeenCalledTimes(Number(emits));
-    if (emits) expect(notify).toHaveBeenCalledWith({ taskId, sessionId, workspaceRoot: ROOT, from, to: 'in_progress' });
-    expect(index.getDetail).not.toHaveBeenCalled();
-  });
+  ] as const)(
+    'emits only committed start transitions with a caller (%s, %s)',
+    async (from, sessionId, emits) => {
+      const notify = jest.fn();
+      const { tasks, writer, index } = build([], undefined, notify);
+      const taskId = 'TASK_2026_181';
+      writer.updateMetadata.mockResolvedValueOnce({
+        success: true,
+        task: summary({ id: taskId, status: 'in_progress' }),
+        previousStatus: from,
+        committedStatus: 'in_progress',
+      });
+      await expect(
+        tasks.update({ taskId, status: 'in_progress' }, sessionId),
+      ).resolves.toMatchObject({ ok: true });
+      expect(notify).toHaveBeenCalledTimes(Number(emits));
+      if (emits)
+        expect(notify).toHaveBeenCalledWith({
+          taskId,
+          sessionId,
+          workspaceRoot: ROOT,
+          from,
+          to: 'in_progress',
+        });
+      expect(index.getDetail).not.toHaveBeenCalled();
+    },
+  );
 
   it('still accepts a status-only call and routes it through updateMetadata', async () => {
     const { tasks, writer } = build();
@@ -482,10 +533,13 @@ describe('ptah_task_update', () => {
       error: { code: 'TASK_CONFLICT', message: 'changed on disk' },
     });
 
-    const result = await tasks.update({
-      taskId: 'TASK_2026_181',
-      status: 'in_progress',
-    }, 'sdk');
+    const result = await tasks.update(
+      {
+        taskId: 'TASK_2026_181',
+        status: 'in_progress',
+      },
+      'sdk',
+    );
 
     expect(result.ok).toBe(false);
     if (result.ok) throw new Error('expected a refusal');
@@ -854,7 +908,11 @@ describe('ptah_task_list — paging and summary rows', () => {
 
   it('includes archived tasks by default to preserve agent inventory semantics and honours explicit showArchived: false (Finding 6)', async () => {
     const harness = build([
-      summary({ id: 'TASK_2026_001', status: 'backlog', created: '2026-10-02' }),
+      summary({
+        id: 'TASK_2026_001',
+        status: 'backlog',
+        created: '2026-10-02',
+      }),
       summary({
         id: 'TASK_2026_002',
         status: 'cancelled',
@@ -1462,7 +1520,6 @@ describe('ptah_task_list — r2 cursor contract', () => {
   });
 });
 
-
 describe('ptah_task_create deadlines', () => {
   beforeEach(() => jest.useFakeTimers());
   afterEach(() => jest.useRealTimers());
@@ -1472,7 +1529,9 @@ describe('ptah_task_create deadlines', () => {
     index.ensureStarted.mockImplementation(() => new Promise(() => undefined));
     const pending = tasks.create({ title: 'Cold index', type: 'FEATURE' });
     await jest.advanceTimersByTimeAsync(1_000);
-    await expect(Promise.race([pending, Promise.resolve('unsettled')])).resolves.toMatchObject({
+    await expect(
+      Promise.race([pending, Promise.resolve('unsettled')]),
+    ).resolves.toMatchObject({
       ok: true,
       task: { id: 'TASK_2026_400' },
       requestId: expect.stringMatching(/^req_/),
@@ -1498,7 +1557,12 @@ describe('ptah_task_create deadlines', () => {
   it('logs per-step durations and the index start outcome at readiness end', async () => {
     const info = jest.fn();
     const writer = {
-      create: jest.fn().mockResolvedValue({ success: true, task: summary({ id: 'TASK_2026_400' }) }),
+      create: jest
+        .fn()
+        .mockResolvedValue({
+          success: true,
+          task: summary({ id: 'TASK_2026_400' }),
+        }),
       updateMetadata: jest.fn(),
     };
     const index = {
@@ -1510,13 +1574,26 @@ describe('ptah_task_create deadlines', () => {
       getWriter: () => writer as unknown as TaskSpecWriterLike,
       getIndex: () => index as unknown as TaskSpecIndexLike,
       getWorkspaceRoot: () => ROOT,
-      logger: { info, warn: jest.fn(), error: jest.fn(), debug: jest.fn() } as never,
+      readPhaseState: async () => 'none',
+      logger: {
+        info,
+        warn: jest.fn(),
+        error: jest.fn(),
+        debug: jest.fn(),
+      } as never,
     });
-    const pending = tasks.create({ title: 'Traced', type: 'FEATURE', requestId: 'trace-1' });
+    const pending = tasks.create({
+      title: 'Traced',
+      type: 'FEATURE',
+      requestId: 'trace-1',
+    });
     await jest.advanceTimersByTimeAsync(1_000);
-    await expect(Promise.race([pending, Promise.resolve('unsettled')])).resolves.toMatchObject({ ok: true });
+    await expect(
+      Promise.race([pending, Promise.resolve('unsettled')]),
+    ).resolves.toMatchObject({ ok: true });
     const end = info.mock.calls.find(
-      ([message, meta]) => message === '[tasks] task create phase' && meta?.event === 'end',
+      ([message, meta]) =>
+        message === '[tasks] task create phase' && meta?.event === 'end',
     );
     expect(end?.[1]).toMatchObject({
       requestId: 'trace-1',
@@ -1534,11 +1611,13 @@ describe('ptah_task_create deadlines', () => {
       indexPending: true,
     });
 
-    await expect(tasks.create({
-      title: 'Pending index',
-      type: 'FEATURE',
-      requestId: 'pending-index',
-    })).resolves.toMatchObject({
+    await expect(
+      tasks.create({
+        title: 'Pending index',
+        type: 'FEATURE',
+        requestId: 'pending-index',
+      }),
+    ).resolves.toMatchObject({
       ok: true,
       task: { id: 'TASK_2026_400' },
       requestId: 'pending-index',
@@ -1547,7 +1626,10 @@ describe('ptah_task_create deadlines', () => {
         'The task may take a moment to appear in ptah_task_list. Reuse the returned task id or retry with the same requestId.',
       ),
     });
-    await expect(tasks.list({})).resolves.toMatchObject({ ok: true, tasks: [] });
+    await expect(tasks.list({})).resolves.toMatchObject({
+      ok: true,
+      tasks: [],
+    });
   });
 
   it('preserves the supplied request ID and writer timeout details', async () => {
@@ -1557,14 +1639,32 @@ describe('ptah_task_create deadlines', () => {
     writer.create.mockResolvedValueOnce({
       success: false,
       requestId,
-      error: { code: 'TASK_CREATE_TIMEOUT', message: 'Timed out', phase: 'localScan', deadlineMs, outcome: 'no-claim' },
+      error: {
+        code: 'TASK_CREATE_TIMEOUT',
+        message: 'Timed out',
+        phase: 'localScan',
+        deadlineMs,
+        outcome: 'no-claim',
+      },
     });
-    await expect(tasks.create({ title: 'Scan timeout', type: 'FEATURE', requestId }))
-      .resolves.toMatchObject({ ok: false, code: 'TASK_CREATE_TIMEOUT', phase: 'localScan', deadlineMs, requestId, outcome: 'no-claim' });
+    await expect(
+      tasks.create({ title: 'Scan timeout', type: 'FEATURE', requestId }),
+    ).resolves.toMatchObject({
+      ok: false,
+      code: 'TASK_CREATE_TIMEOUT',
+      phase: 'localScan',
+      deadlineMs,
+      requestId,
+      outcome: 'no-claim',
+    });
     expect(writer.create).toHaveBeenCalledWith(
       ROOT,
       { title: 'Scan timeout', type: 'FEATURE' },
-      expect.objectContaining({ requestId, preClaimDeadlineMs: expect.any(Number), responseDeadlineMs: expect.any(Number) }),
+      expect.objectContaining({
+        requestId,
+        preClaimDeadlineMs: expect.any(Number),
+        responseDeadlineMs: expect.any(Number),
+      }),
     );
   });
 });
@@ -1592,18 +1692,36 @@ describe('default-root guard (D15, 0f.7)', () => {
 
   function guarded(getSessionWorktree?: jest.Mock) {
     const writer = {
-      create: jest.fn().mockResolvedValue({ success: true, task: summary({ id: 'TASK_2026_400' }) }),
-      updateMetadata: jest.fn().mockResolvedValue({ success: true, task: summary({ id: 'TASK_2026_400' }) }),
+      create: jest
+        .fn()
+        .mockResolvedValue({
+          success: true,
+          task: summary({ id: 'TASK_2026_400' }),
+        }),
+      updateMetadata: jest
+        .fn()
+        .mockResolvedValue({
+          success: true,
+          task: summary({ id: 'TASK_2026_400' }),
+        }),
     };
     const index = {
       ensureStarted: jest.fn().mockResolvedValue(undefined),
-      list: jest.fn().mockResolvedValue({ tasks: [], excluded: [], excludedCount: 0, specsDirExists: true }),
+      list: jest
+        .fn()
+        .mockResolvedValue({
+          tasks: [],
+          excluded: [],
+          excludedCount: 0,
+          specsDirExists: true,
+        }),
       getDetail: jest.fn().mockResolvedValue(summary({ id: 'TASK_2026_400' })),
     };
     const tasks = buildTasksNamespace({
       getWriter: () => writer as unknown as TaskSpecWriterLike,
       getIndex: () => index as unknown as TaskSpecIndexLike,
       getWorkspaceRoot: () => root,
+      readPhaseState: async () => 'none',
       ...(getSessionWorktree ? { getSessionWorktree } : {}),
     });
     return { tasks, writer, index };
@@ -1612,7 +1730,10 @@ describe('default-root guard (D15, 0f.7)', () => {
   it('refuses create without worktreePath when the session is linked to another worktree', async () => {
     const lookup = jest.fn().mockResolvedValue(worktree);
     const { tasks, writer } = guarded(lookup);
-    const result = await tasks.create({ title: 'Misplaced', type: 'FEATURE' }, 'session-1');
+    const result = await tasks.create(
+      { title: 'Misplaced', type: 'FEATURE' },
+      'session-1',
+    );
     expect(result).toMatchObject({
       ok: false,
       code: 'WORKTREE_REQUIRED',
@@ -1624,7 +1745,10 @@ describe('default-root guard (D15, 0f.7)', () => {
 
   it('refuses update without worktreePath and forwards the WORKTREE_REQUIRED code', async () => {
     const { tasks, writer } = guarded(jest.fn().mockReturnValue(worktree));
-    const result = await tasks.update({ taskId: 'TASK_2026_400', status: 'done' }, 'session-1');
+    const result = await tasks.update(
+      { taskId: 'TASK_2026_400', status: 'done' },
+      'session-1',
+    );
     expect(result).toMatchObject({ ok: false, code: 'WORKTREE_REQUIRED' });
     expect(writer.updateMetadata).not.toHaveBeenCalled();
   });
@@ -1632,15 +1756,27 @@ describe('default-root guard (D15, 0f.7)', () => {
   it('consults the lookup even without a caller id so the binding can resolve it', async () => {
     const lookup = jest.fn().mockReturnValue(worktree);
     const { tasks } = guarded(lookup);
-    await expect(tasks.create({ title: 'Anonymous', type: 'FEATURE' })).resolves.toMatchObject({ code: 'WORKTREE_REQUIRED' });
+    await expect(
+      tasks.create({ title: 'Anonymous', type: 'FEATURE' }),
+    ).resolves.toMatchObject({ code: 'WORKTREE_REQUIRED' });
     expect(lookup).toHaveBeenCalledWith(undefined);
   });
 
   it('lets create and update through when worktreePath is given explicitly', async () => {
     const lookup = jest.fn().mockReturnValue(worktree);
     const { tasks, writer } = guarded(lookup);
-    await expect(tasks.create({ title: 'Explicit', type: 'FEATURE', worktreePath: root }, 'session-1')).resolves.toMatchObject({ ok: true });
-    await expect(tasks.update({ taskId: 'TASK_2026_400', status: 'done', worktreePath: root }, 'session-1')).resolves.toMatchObject({ ok: true });
+    await expect(
+      tasks.create(
+        { title: 'Explicit', type: 'FEATURE', worktreePath: root },
+        'session-1',
+      ),
+    ).resolves.toMatchObject({ ok: true });
+    await expect(
+      tasks.update(
+        { taskId: 'TASK_2026_400', status: 'done', worktreePath: root },
+        'session-1',
+      ),
+    ).resolves.toMatchObject({ ok: true });
     expect(lookup).not.toHaveBeenCalled();
     expect(writer.create).toHaveBeenCalledTimes(1);
     expect(writer.updateMetadata).toHaveBeenCalledTimes(1);
@@ -1648,15 +1784,25 @@ describe('default-root guard (D15, 0f.7)', () => {
 
   it('stays inactive when the linked worktree is the workspace root itself', async () => {
     const { tasks, writer } = guarded(jest.fn().mockResolvedValue(root));
-    await expect(tasks.create({ title: 'In root', type: 'FEATURE' }, 'session-1')).resolves.toMatchObject({ ok: true });
-    expect(writer.create).toHaveBeenCalledWith(root, expect.anything(), expect.anything());
+    await expect(
+      tasks.create({ title: 'In root', type: 'FEATURE' }, 'session-1'),
+    ).resolves.toMatchObject({ ok: true });
+    expect(writer.create).toHaveBeenCalledWith(
+      root,
+      expect.anything(),
+      expect.anything(),
+    );
   });
 
   it('stays inactive when the session has no linked worktree or the store is unbound', async () => {
     for (const lookup of [jest.fn().mockResolvedValue(null), undefined]) {
       const { tasks } = guarded(lookup);
-      await expect(tasks.create({ title: 'Plain', type: 'FEATURE' }, 'session-1')).resolves.toMatchObject({ ok: true });
-      await expect(tasks.update({ taskId: 'TASK_2026_400', status: 'done' }, 'session-1')).resolves.toMatchObject({ ok: true });
+      await expect(
+        tasks.create({ title: 'Plain', type: 'FEATURE' }, 'session-1'),
+      ).resolves.toMatchObject({ ok: true });
+      await expect(
+        tasks.update({ taskId: 'TASK_2026_400', status: 'done' }, 'session-1'),
+      ).resolves.toMatchObject({ ok: true });
     }
   });
 
@@ -1664,7 +1810,10 @@ describe('default-root guard (D15, 0f.7)', () => {
     const lookup = jest.fn().mockRejectedValue(new Error('store down'));
     const { tasks, writer } = guarded(lookup);
 
-    const createResult = await tasks.create({ title: 'Store down', type: 'FEATURE' }, 'session-1');
+    const createResult = await tasks.create(
+      { title: 'Store down', type: 'FEATURE' },
+      'session-1',
+    );
     expect(createResult).toMatchObject({
       ok: false,
       code: 'WORKTREE_REQUIRED',
@@ -1687,9 +1836,14 @@ describe('default-root guard (D15, 0f.7)', () => {
 
   it('refuses with WORKTREE_REQUIRED when the linked worktree cannot be resolved on disk', async () => {
     const missingWorktree = path.join(base, 'gone');
-    const { tasks, writer } = guarded(jest.fn().mockReturnValue(missingWorktree));
+    const { tasks, writer } = guarded(
+      jest.fn().mockReturnValue(missingWorktree),
+    );
 
-    const createResult = await tasks.create({ title: 'Stale link', type: 'FEATURE' }, 'session-1');
+    const createResult = await tasks.create(
+      { title: 'Stale link', type: 'FEATURE' },
+      'session-1',
+    );
     expect(createResult).toMatchObject({
       ok: false,
       code: 'WORKTREE_REQUIRED',
@@ -1712,22 +1866,43 @@ describe('default-root guard (D15, 0f.7)', () => {
 
   it('refuses with WORKTREE_REQUIRED when workspace root canonicalization fails for a linked session', async () => {
     const writer = {
-      create: jest.fn().mockResolvedValue({ success: true, task: summary({ id: 'TASK_2026_400' }) }),
-      updateMetadata: jest.fn().mockResolvedValue({ success: true, task: summary({ id: 'TASK_2026_400' }) }),
+      create: jest
+        .fn()
+        .mockResolvedValue({
+          success: true,
+          task: summary({ id: 'TASK_2026_400' }),
+        }),
+      updateMetadata: jest
+        .fn()
+        .mockResolvedValue({
+          success: true,
+          task: summary({ id: 'TASK_2026_400' }),
+        }),
     };
     const index = {
       ensureStarted: jest.fn().mockResolvedValue(undefined),
-      list: jest.fn().mockResolvedValue({ tasks: [], excluded: [], excludedCount: 0, specsDirExists: true }),
+      list: jest
+        .fn()
+        .mockResolvedValue({
+          tasks: [],
+          excluded: [],
+          excludedCount: 0,
+          specsDirExists: true,
+        }),
       getDetail: jest.fn().mockResolvedValue(summary({ id: 'TASK_2026_400' })),
     };
     const tasks = buildTasksNamespace({
       getWriter: () => writer as unknown as TaskSpecWriterLike,
       getIndex: () => index as unknown as TaskSpecIndexLike,
       getWorkspaceRoot: () => path.join(base, 'missing-root'),
+      readPhaseState: async () => 'none',
       getSessionWorktree: jest.fn().mockReturnValue(worktree),
     });
 
-    const result = await tasks.update({ taskId: 'TASK_2026_400', status: 'done' }, 'session-1');
+    const result = await tasks.update(
+      { taskId: 'TASK_2026_400', status: 'done' },
+      'session-1',
+    );
     expect(result).toMatchObject({
       ok: false,
       code: 'WORKTREE_REQUIRED',
@@ -1740,8 +1915,12 @@ describe('default-root guard (D15, 0f.7)', () => {
     const lookup = jest.fn().mockReturnValue(worktree);
     const { tasks } = guarded(lookup);
     await expect(tasks.list({})).resolves.toMatchObject({ ok: true });
-    await expect(tasks.get({ taskId: 'TASK_2026_400' })).resolves.not.toMatchObject({ code: 'WORKTREE_REQUIRED' });
-    await expect(tasks.check({})).resolves.not.toMatchObject({ code: 'WORKTREE_REQUIRED' });
+    await expect(
+      tasks.get({ taskId: 'TASK_2026_400' }),
+    ).resolves.not.toMatchObject({ code: 'WORKTREE_REQUIRED' });
+    await expect(tasks.check({})).resolves.not.toMatchObject({
+      code: 'WORKTREE_REQUIRED',
+    });
     expect(lookup).not.toHaveBeenCalled();
   });
 });

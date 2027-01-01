@@ -37,6 +37,7 @@ jest.mock('ngx-markdown', () => {
 
 import { TestBed, ComponentFixture } from '@angular/core/testing';
 import { By } from '@angular/platform-browser';
+import { marked } from 'marked';
 import { ExecutionNodeComponent } from './execution-node.component';
 import {
   FILE_LINK_OPENER,
@@ -159,6 +160,47 @@ describe('ExecutionNodeComponent — incremental streaming DOM', () => {
 
     streamFrame('<!-- spoken: hidden -->\nVisible\n<!-- spoken: closing');
     expect(root().textContent?.trim()).toBe('Visible');
+  });
+
+  it('filters before the Markdown splitter can commit part of a voice block', () => {
+    const before = 'Visible.\n\n';
+    const spoken = '<!-- spoken: private\n\nsecond paragraph -->';
+    for (let end = 1; end <= spoken.length; end++) {
+      streamFrame(before + spoken.slice(0, end));
+      expect(root().textContent?.trim()).toBe('Visible.');
+    }
+    streamFrame(before + spoken + '\n\nAnswer.');
+    expect(tail()?.textContent).toBe('Answer.');
+    expect(root().textContent).not.toContain('second paragraph');
+    streamFrame('Replacement.\n\nOpen.');
+    expect(root().textContent).not.toContain('Visible.');
+    expect(tail()?.textContent).toBe('Open.');
+  });
+
+  it('keeps split fenced examples and inline examples after block rendering', () => {
+    const code = '```html\n<!-- spoken: example -->\n```';
+    streamFrame('``');
+    streamFrame('```html\n<!--');
+    expect(root().textContent).toContain('<!--');
+    streamFrame(code + '\n\nInline `<!-- spoken: quote -->`.\n\nVisible.');
+    expect(root().textContent).toContain('<!-- spoken: example -->');
+    expect(root().textContent).toContain('<!-- spoken: quote -->');
+    expect(tail()?.textContent).toBe('Visible.');
+  });
+
+  it('releases an unfinished comment as visible Markdown on settle', () => {
+    const text = '<!-- spoken: hidden -->\nVisible.\n<!--';
+    streamFrame(text);
+    expect(root().textContent?.trim()).toBe('Visible.');
+    fixture.componentRef.setInput('node', makeNode(text, 'complete'));
+    fixture.componentRef.setInput('isStreaming', false);
+    fixture.detectChanges();
+
+    const markdown = fixture.debugElement.query(By.css('markdown'));
+    const { data } = markdown.componentInstance as { data: string };
+    const html = marked.parse(data, { async: false });
+    const document = new DOMParser().parseFromString(html, 'text/html');
+    expect(document.body.textContent?.trim()).toBe('Visible.\n<!--');
   });
 
   it('renders HTML in the open tail as text, never as elements', () => {

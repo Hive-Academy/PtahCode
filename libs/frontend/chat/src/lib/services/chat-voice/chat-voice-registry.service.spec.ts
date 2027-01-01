@@ -8,6 +8,7 @@ jest.mock('ngx-markdown', () => ({
 }));
 
 import {
+  BotTabStateStore,
   ConfirmationDialogService,
   CommandCenterSendLockService,
   TabManagerService,
@@ -22,7 +23,9 @@ import {
 import { QUEUED_STREAMING_STATE } from '@ptah-extension/chat-streaming';
 import { CaptureError, PcmCapture } from '@ptah-extension/live-voice';
 import { ChatStore } from '../chat.store';
+import { BotTabSyncService } from '../bot-tab-sync.service';
 import { ComposerDraftStore } from '../composer-draft.store';
+import { ComposerRestoreService } from '../composer-restore.service';
 import { SessionFolderUnavailableStore } from '../message-sender.service';
 import {
   type ChatVoiceComposer,
@@ -359,6 +362,176 @@ describe('ChatVoiceRegistry', () => {
     expect(await session?.loop.finishDraft()).toBe('failed');
     expect(session?.store.draft().text).toBe('keep');
     expect(drafts.get('a')?.text).toBe('keep');
+  });
+
+  describe('a bot tab with no composer on screen', () => {
+    const bot = {
+      botId: 'bot-1',
+      botName: 'Helper',
+      workspaceRoot: '/ws',
+      conversationId: 'conversation-1',
+    };
+    async function openBot() {
+      const harness = setup();
+      harness.tabs.tabs.update((all) =>
+        all.map((tab) => (tab.id === 'a' ? { ...tab, bot } : tab)),
+      );
+      harness.drafts.save('a', { text: 'keep', files: [], images: [] });
+      await harness.registry.turnOn('a', () => 'keep');
+      return harness;
+    }
+
+    it.each(['disabled', 'archived', 'deleted'] as const)(
+      'sends nothing and keeps the draft while the bot is %s',
+      async (reason) => {
+        const { registry, chat, drafts } = await openBot();
+        TestBed.inject(BotTabStateStore).markUnavailable(
+          bot.conversationId,
+          reason,
+        );
+        const session = registry.activeFor('a');
+        expect(await session?.loop.finishDraft()).toBe('failed');
+        expect(session?.store.sendError()).toBe('failed');
+        expect(chat.sendOrQueueMessage).not.toHaveBeenCalled();
+        expect(drafts.get('a')?.text).toBe('keep');
+      },
+    );
+
+    it('marks a spoken message as voice, and a typed one not', async () => {
+      const { registry, chat, rpc } = await openBot();
+      const session = registry.activeFor('a');
+      if (!session) throw new Error('live voice is off');
+      expect(await session.loop.finishDraft()).toBe('sent');
+      await speakClip(session);
+      rpc.transcriptions[0]('spoken');
+      await flush();
+      expect(await session.loop.finishDraft()).toBe('sent');
+      const [typed, spoken] = chat.sendOrQueueMessage.mock.calls;
+      expect(typed[0]).toBe('keep');
+      expect(typed[1]).not.toHaveProperty('voice');
+      expect(spoken).toEqual([
+        'spoken',
+        expect.objectContaining({ voice: true }),
+      ]);
+    });
+
+    describe('replaced by a rollover while its message is on the way', () => {
+      const files = [{ path: '/ws/a.ts', name: 'a.ts' }] as never[];
+      const images = [
+        { id: 'i', name: 'a.png', data: 'x', mediaType: 'image/png' },
+      ] as never[];
+
+      /** Speaks a message, moves the bot to tab `next`, then runs `settle`. */
+      async function rollOver(
+        settle: (reply: {
+          resolve: (value: unknown) => void;
+          reject: (error: Error) => void;
+        }) => void,
+        words = 'spoken',
+      ) {
+        const harness = setup();
+        const { tabs, chat, rpc, registry, drafts } = harness;
+        Object.assign(tabs, {
+          activeTabId: () => 'b',
+          activeWorkspacePath: '/ws',
+          findBotTabByConversation: () =>
+            tabs.tabs().find((tab) => 'bot' in tab) ?? null,
+          rebindBotTab: ({ newTabId }: { newTabId: string }) => {
+            tabs.tabs.update((all) =>
+              all.map((tab) => ('bot' in tab ? { ...tab, id: newTabId } : tab)),
+            );
+            tabs.close('a');
+            return true;
+          },
+        });
+        Object.assign(harness.appState, { requestCanvasTab: jest.fn() });
+        tabs.tabs.update((all) =>
+          all.map((tab) => (tab.id === 'a' ? { ...tab, bot } : tab)),
+        );
+        drafts.save('a', { text: '', files, images });
+        await registry.turnOn('a', () => '');
+        const session = registry.activeFor('a');
+        if (!session) throw new Error('live voice is off');
+        await speakClip(session);
+        rpc.transcriptions[0](words);
+        await flush();
+        let endSend: () => void = () => undefined;
+        chat.sendOrQueueMessage.mockReturnValueOnce(
+          new Promise((resolve, reject) => {
+            endSend = () => settle({ resolve, reject });
+          }),
+        );
+        const finished = session.loop.finishDraft();
+        await flush();
+        expect(chat.sendOrQueueMessage).toHaveBeenCalledWith(
+          words,
+          expect.objectContaining({
+            files: [expect.anything()],
+            images: [expect.anything()],
+          }),
+        );
+        TestBed.inject(BotTabSyncService).apply({
+          id: bot.conversationId,
+          activeLink: { tabId: 'next', sessionId: 'sn' },
+          phase: 'idle',
+        } as never);
+        await flush();
+        expect(tabs.findTabByIdAcrossWorkspaces('a')).toBeNull();
+        endSend();
+        await finished;
+        await flush();
+        const restore = TestBed.inject(ComposerRestoreService);
+        return {
+          draft: drafts.get('next'),
+          text: restore.pendingFor('next'),
+          attachments: restore.pendingAttachmentsFor('next'),
+        };
+      }
+
+      it('leaves nothing in the new tab when the message was accepted', async () => {
+        expect(
+          await rollOver(({ resolve }) => resolve({ success: true })),
+        ).toEqual({ draft: undefined, text: null, attachments: null });
+      });
+
+      it('returns the words and attachments of a refused message to the new tab', async () => {
+        expect(
+          await rollOver(({ resolve }) => resolve({ success: false })),
+        ).toEqual({
+          draft: undefined,
+          text: 'spoken',
+          attachments: { files, images },
+        });
+      });
+
+      it('returns them too when the send throws', async () => {
+        expect(
+          await rollOver(({ reject }) => reject(new Error('no host'))),
+        ).toEqual({
+          draft: undefined,
+          text: 'spoken',
+          attachments: { files, images },
+        });
+      });
+
+      it('does not return a refused /rollover', async () => {
+        expect(
+          await rollOver(
+            ({ resolve }) => resolve({ success: false }),
+            '/rollover',
+          ),
+        ).toEqual({ draft: undefined, text: null, attachments: null });
+      });
+    });
+
+    it('keeps the draft when the host refuses the message', async () => {
+      const { registry, chat, drafts } = await openBot();
+      chat.sendOrQueueMessage.mockResolvedValueOnce({ success: false });
+      const session = registry.activeFor('a');
+      expect(await session?.loop.finishDraft()).toBe('failed');
+      expect(session?.store.draft().text).toBe('keep');
+      expect(drafts.get('a')?.text).toBe('keep');
+    });
   });
 
   describe('a request that waits for the user', () => {
@@ -1215,7 +1388,7 @@ describe('ChatVoiceRegistry', () => {
           expect(registry.activeFor('a')).toBe(session);
           rpc.transcriptions[0]('and spoken');
           await flush();
-          expect(entry.send).toHaveBeenCalledWith('typed and spoken');
+          expect(entry.send).toHaveBeenCalledWith('typed and spoken', 'voice');
           expect(session.store.captureOpen()).toBe(false);
           expect(session.store.voiceError()).toBeNull();
         },

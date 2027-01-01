@@ -29,8 +29,28 @@ No product code changes until the user approves the plan and the design.
 
 ## Progress
 
-| Step | State |
-|---|---|
-| Plan | revision 3, waiting for user approval |
-| Design mockup | with the user for approval |
-| Independent plan review | three rounds; findings folded into revision 3 |
+| Phase | PR | State | Batches |
+| --- | --- | --- | --- |
+| Plan and design | - | approved (plan revision 3, mockup approved, three plan reviews) | - |
+| G25-1 router and admission (send admission, router) | #2212 | merged | - |
+| G25-2 attachments and channel | #2216 | merged | - |
+| G25-3 bot tab (tab model, composer rules, banner, launcher, push feed) | - | in review; five fix rounds done | tab model, composer, banner, launcher, push feed, fix rounds 1-4 |
+| G25-6 old panel removed, Talk opens the chat tab | - | in review | panel removal, Talk button |
+| G25-4 start points (picker group "Bots", `@bot`, voice phrase with confirm chip, voice commands "stop" and "send now") | - | not started; owner: the coordinator of this task, after the merge | - |
+| G25-5 phone and second host (remote registry, "another window" state) | - | not started; owner: the coordinator of this task, after the merge | - |
+
+## Follow-ups (owner: the coordinator of this task, after the merge)
+
+- m1: the replacement tab's transcript can miss the moved message when it arrives before the history
+  reply; the loaded history carries the host run id, so a merge must match by run id.
+- m2: Command Center owner entries after a move are unreachable today; a warning is logged.
+- m3: a direct send whose reply arrives after the old tab is gone can lose its user bubble (use
+  `findBotTabByConversation`).
+- m4: a late rollover reply can leave a stale phase, active run or queue in the banner until the
+  next push (display only; the snapshot has no order field).
+- m5: the small items: attach button uses `inert` (a11y), image paste into an unavailable bot's
+  tray, a fast delivery reported as unconfirmed, the tab chip title does not follow a rename,
+  typed text sent while live voice holds the draft is recorded as voice, a deliberate repeat of the
+  same text after a lost reply can be absorbed once, a queued send resent idle gets a new id, the
+  submission fingerprint keeps attachment data, and the narration draft keeps its voice source
+  after a full edit.

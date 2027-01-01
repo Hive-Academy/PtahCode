@@ -29,17 +29,19 @@
       </span>
       <time class="ml-auto shrink-0 text-xs text-base-content-muted tabular-nums" [attr.datetime]="iso(latest().timestamp)">{{ time(latest().timestamp) }}</time>
     </button>
-    <div data-testid="lane-event-actions" class="pointer-events-none flex shrink-0 items-center gap-0.5 rounded bg-base-200 opacity-0 shadow-none transition-opacity duration-200 group-hover:pointer-events-auto group-hover:opacity-100 group-focus-within:pointer-events-auto group-focus-within:opacity-100 motion-reduce:transition-none">
-      <button type="button" ptahIconButton size="xs" label="Branch conversation from this message"
-        data-testid="lane-event-branch" (click)="branchRequested.emit(lastMessageId())">
-        <lucide-angular [img]="BranchIcon" class="h-3.5 w-3.5" aria-hidden="true" />
-      </button>
-      <button type="button" ptahIconButton size="xs" [label]="isSessionActive() ? 'Rewind file changes to this message' : 'Rewind unavailable — session is not active'"
-        [disabled]="!isSessionActive()" [attr.aria-disabled]="!isSessionActive()"
-        data-testid="lane-event-rewind" (click)="requestRewind()">
-        <lucide-angular [img]="RewindIcon" class="h-3.5 w-3.5" aria-hidden="true" />
-      </button>
-    </div>
+    @if (historyActions()) {
+      <div data-testid="lane-event-actions" class="pointer-events-none flex shrink-0 items-center gap-0.5 rounded bg-base-200 opacity-0 shadow-none transition-opacity duration-200 group-hover:pointer-events-auto group-hover:opacity-100 group-focus-within:pointer-events-auto group-focus-within:opacity-100 motion-reduce:transition-none">
+        <button type="button" ptahIconButton size="xs" label="Branch conversation from this message"
+          data-testid="lane-event-branch" (click)="branchRequested.emit(lastMessageId())">
+          <lucide-angular [img]="BranchIcon" class="h-3.5 w-3.5" aria-hidden="true" />
+        </button>
+        <button type="button" ptahIconButton size="xs" [label]="isSessionActive() ? 'Rewind file changes to this message' : 'Rewind unavailable — session is not active'"
+          [disabled]="!isSessionActive()" [attr.aria-disabled]="!isSessionActive()"
+          data-testid="lane-event-rewind" (click)="requestRewind()">
+          <lucide-angular [img]="RewindIcon" class="h-3.5 w-3.5" aria-hidden="true" />
+        </button>
+      </div>
+    }
   </div>
   <div data-testid="lane-event-second-line" class="mt-1.5 flex min-w-0 items-center gap-1.5 overflow-hidden whitespace-nowrap pl-[50px] text-xs leading-5 text-base-content-muted">
     <span data-testid="lane-event-summary" class="min-w-0 flex-1 truncate" [title]="summary()">{{ summary() }}</span>

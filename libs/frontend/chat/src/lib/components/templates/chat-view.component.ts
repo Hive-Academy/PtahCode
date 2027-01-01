@@ -54,6 +54,7 @@ import {
 } from '../molecules/notifications/install-scope-migration-notice.component';
 import { CompactSessionCardComponent } from '../molecules/compact-session/compact-session-card.component';
 import { AgentOriginBannerComponent } from '../molecules/agent-origin-banner/agent-origin-banner.component';
+import { BotTabBannerComponent } from '../molecules/bot-tab-banner/bot-tab-banner.component';
 import { HarnessProposalBannerComponent } from '../molecules/harness-proposal-banner/harness-proposal-banner.component';
 import { HarnessChatProposalStore } from '../../services/harness-chat-proposal.store';
 import { SessionInspectorStore } from '../../services/session-inspector';
@@ -72,6 +73,7 @@ import { ProviderSessionResumeNoticeService } from '../../services/provider-sess
 import { TranscriptRetentionService } from '../../services/transcript-retention.service';
 import { SessionLoaderService } from '../../services/chat-store/session-loader.service';
 import { FollowUpQueueService } from '../../services/chat-store/follow-up-queue.service';
+import { sessionKeyForTab } from '../../services/message-sender.service';
 import { SessionHistoryReplayer } from '../../services/chat-store/session-history-replayer.service';
 import { HistoryPagingService } from '../../services/chat-store/history-paging.service';
 import {
@@ -230,6 +232,7 @@ const VIEW_PANEL_KEY = '';
     SidebarTabComponent,
     CompactSessionCardComponent,
     AgentOriginBannerComponent,
+    BotTabBannerComponent,
     HarnessProposalBannerComponent,
     PtahButtonDirective,
     RemoteDisplaySheetComponent,
@@ -284,8 +287,12 @@ export class ChatViewComponent implements OnDestroy {
     optional: true,
   });
   /** Hides the VS Code Agents sidebar where panelists render elsewhere. */
-  protected readonly hideAgentSidebar =
+  private readonly hideAgentSidebar =
     inject(HIDE_AGENT_SIDEBAR, { optional: true }) ?? false;
+  /** A bot tab has no agent list: agents belong to the user's own sessions. */
+  protected readonly agentSidebarHidden = computed(
+    () => this.hideAgentSidebar || this.resolvedBot() !== null,
+  );
   private readonly _tabManager = inject(TabManagerService);
   private readonly _appState = inject(AppStateManager);
   private readonly _conversationRegistry = inject(ConversationRegistry);
@@ -451,6 +458,10 @@ export class ChatViewComponent implements OnDestroy {
   protected hasOlderHistory(tabId: string): boolean {
     const tab = this._tabManager.findTabByIdAcrossWorkspaces(tabId)?.tab;
     return typeof tab?.olderHistoryCursor === 'string';
+  }
+
+  protected isBotTab(tabId: string): boolean {
+    return !!this._tabManager.findTabByIdAcrossWorkspaces(tabId)?.tab.bot;
   }
 
   protected isOlderHistoryLoading(tabId: string): boolean {
@@ -809,6 +820,8 @@ export class ChatViewComponent implements OnDestroy {
     if (event.defaultPrevented) return;
     // The dock can be open without a sheet; Escape must not close it unseen.
     if (this.showsDisplayInPage() && this.remoteDisplay() === null) return;
+    // A bot tab has no agent list, so Escape never closes an agent panel.
+    if (this.agentSidebarHidden()) return;
     if (this.isOverlay() && this.panelOpen()) {
       event.preventDefault();
       this.closeAgentPanel();
@@ -816,11 +829,11 @@ export class ChatViewComponent implements OnDestroy {
   }
 
   /**
-   * Session-scoped agents for the embedded panel. Empty when the host hides
-   * the Agents list, so the badge and the agent auto-open stay inert.
+   * Session-scoped agents for the embedded panel. Empty when the Agents list is
+   * hidden, so the badge and the agent auto-open stay inert.
    */
   readonly sessionAgents = computed(() => {
-    if (this.hideAgentSidebar) return [];
+    if (this.agentSidebarHidden()) return [];
     const sid = this.resolvedSessionId();
     if (!sid) {
       if (this._sessionContext) return [];
@@ -1205,6 +1218,11 @@ export class ChatViewComponent implements OnDestroy {
     { equal: (a, b) => a === b },
   );
 
+  /** The bot of the shown tab, or null for an ordinary chat. */
+  protected readonly resolvedBot = computed(
+    () => this.resolvedActiveTab()?.bot ?? null,
+  );
+
   /**
    * Title of the agent-started tab's parent while it is open in this
    * workspace's tab set, or null when it is gone (the banner says so and
@@ -1419,12 +1437,14 @@ export class ChatViewComponent implements OnDestroy {
    * The budget banner shows on the active tab of the main panel, idle or
    * streaming: the wrap-up message queues like any typed one while a turn runs.
    * The banner itself decides the stage (handoff or limit, not dismissed).
+   * A bot tab never shows it: the bot banner gives the rollover advice.
    */
   protected readonly showSessionBudgetBanner = computed(() => {
     const tab = this.resolvedActiveTab();
     const tabId = this.resolvedTabId();
     return (
       this.resolvedSessionBudget() !== null &&
+      this.resolvedBot() === null &&
       this.mainPanelShowing() &&
       (tab?.status === 'loaded' || tab?.status === 'streaming') &&
       tabId !== null &&
@@ -1435,10 +1455,13 @@ export class ChatViewComponent implements OnDestroy {
   /**
    * Cheap gate for the deferred provider banner (TASK_2026_2626): a writable
    * chat with a session and no running turn. The banner decides the rest.
+   * A bot tab never shows it: a bot keeps its own provider and continues
+   * through /rollover.
    */
   protected readonly showProviderSwitch = computed(
     () =>
       !this.readOnly &&
+      this.resolvedBot() === null &&
       !!this.resolvedActiveTab()?.claudeSessionId &&
       !this.resolvedIsStreaming(),
   );
@@ -1556,6 +1579,18 @@ export class ChatViewComponent implements OnDestroy {
   });
 
   /**
+   * The id the host lists this view's queued messages under. A bot tab has no
+   * session until its first turn; the host then finds its queue by the tab id.
+   * A computed, so a tab update that keeps the id asks the host nothing.
+   */
+  private readonly queueSessionKey = computed(() => {
+    const sessionId = this.resolvedSessionId();
+    if (sessionId) return sessionId;
+    const tab = this.resolvedActiveTab();
+    return tab?.bot ? sessionKeyForTab(tab) : null;
+  });
+
+  /**
    * Requests whose cards the remote display sheet can cover. Permissions with
    * an inline tool card count too, so this reads all prompts routed to the tab
    * and not only {@link resolvedUnmatchedPermissions}.
@@ -1582,9 +1617,9 @@ export class ChatViewComponent implements OnDestroy {
     // missed (after a reload or another window), so their cards show.
     effect(() => {
       const tabId = this.resolvedTabId();
-      const sessionId = this.resolvedSessionId();
-      if (!tabId || !sessionId) return;
-      untracked(() => void this._followUps.reconcile(tabId, sessionId));
+      const sessionKey = this.queueSessionKey();
+      if (!tabId || !sessionKey) return;
+      untracked(() => void this._followUps.reconcile(tabId, sessionKey));
     });
     effect((onCleanup) => {
       const tabId = this.resolvedTabId();
