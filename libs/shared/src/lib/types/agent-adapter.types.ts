@@ -162,6 +162,12 @@ export type CompactionStartCallback = (data: {
    * pre-compaction header stats during the compaction window.
    */
   preTokens: number;
+  /**
+   * The tab that owns the session, when the adapter knows it. The event is sent
+   * with it so the renderer shows it in that tab and never binds it to another
+   * tab that happens to be open and fresh.
+   */
+  tabId?: string;
 }) => void;
 
 /**

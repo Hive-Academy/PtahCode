@@ -52,7 +52,18 @@ const MAX_IMAGE_BASE64_BYTES = 4 * Math.ceil(MAX_IMAGE_SIZE_BYTES / 3);
 export const CODEX_OUTBOUND_FRAME_BYTES =
   TURN_IMAGE_COUNT * MAX_IMAGE_BASE64_BYTES + 4 * 1024 * 1024;
 const OUTBOUND_FRAME_BYTES = CODEX_OUTBOUND_FRAME_BYTES;
-const INBOUND_FRAME_BYTES = 16 * 1024 * 1024;
+/**
+ * One inbound frame. Codex keeps user images inline (as data URLs) and returns
+ * a user message item with the same image parts (`ThreadItem.userMessage.content`
+ * is `UserInput[]`), so an accepted turn can come back at about its own size in
+ * `item/started`, `item/completed` and a history read. The limit is the outbound
+ * frame plus 8 MiB for the item fields and other text, so a turn that we accept
+ * never ends the process on its way back. The read buffer starts small, grows
+ * only for a frame that needs it, and returns to its start size.
+ * Not covered: a history read of many image turns in one frame.
+ */
+export const CODEX_INBOUND_FRAME_BYTES = OUTBOUND_FRAME_BYTES + 8 * 1024 * 1024;
+const INBOUND_FRAME_BYTES = CODEX_INBOUND_FRAME_BYTES;
 /**
  * Bytes that may wait for the pipe: one largest frame plus 4 MiB of small
  * frames behind it. A refused write tears the process down for every turn,

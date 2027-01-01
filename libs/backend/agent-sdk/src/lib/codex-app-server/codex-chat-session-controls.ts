@@ -27,10 +27,18 @@ export type TrackedSession = Session & {
 
 interface SessionControlsDependencies {
   readonly sessions: Map<SessionId, TrackedSession>;
-  readonly opening: Map<string, { cancelled: boolean; abortController: AbortController }>;
+  readonly opening: Map<
+    string,
+    { cancelled: boolean; abortController: AbortController }
+  >;
   readonly ports: Pick<
     CodexChatAdapterPorts,
-    'sessions' | 'callbacks' | 'publish' | 'logger' | 'persistChildUserLevel' | 'notifyLevelChange'
+    | 'sessions'
+    | 'callbacks'
+    | 'publish'
+    | 'logger'
+    | 'persistChildUserLevel'
+    | 'notifyLevelChange'
   >;
   session(id: SessionId): TrackedSession;
   unsupported(operation: string): never;
@@ -59,6 +67,7 @@ export class CodexChatSessionControls {
       trigger,
       timestamp: Date.now(),
       preTokens,
+      ...(session.tabId ? { tabId: session.tabId } : {}),
     });
   }
 
@@ -167,7 +176,10 @@ export class CodexChatSessionControls {
     if (accepted) session.blocked = false;
     return accepted;
   }
-  async interruptSession(id: SessionId, cause?: SessionEndCause): Promise<void> {
+  async interruptSession(
+    id: SessionId,
+    cause?: SessionEndCause,
+  ): Promise<void> {
     const hardStop = cause === 'parent-stop' || cause === 'user-stop';
     const opening = this.deps.opening.get(id);
     if (opening) {
@@ -271,7 +283,10 @@ export class CodexChatSessionControls {
     this.deps.ports.notifyLevelChange?.(session.id, permissionLevel, source);
     if (source !== 'user') return;
     try {
-      await this.deps.ports.persistChildUserLevel?.(session.id, permissionLevel);
+      await this.deps.ports.persistChildUserLevel?.(
+        session.id,
+        permissionLevel,
+      );
     } catch (error) {
       // degradation-audit: reported - the live level applies; only its persistence failed.
       this.deps.ports.logger.warn(

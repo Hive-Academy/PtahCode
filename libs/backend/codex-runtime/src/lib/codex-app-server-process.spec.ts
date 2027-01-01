@@ -32,6 +32,7 @@ import type {
 } from './codex-runtime-ports';
 import type { CodexExecutionProfile } from './codex-runtime.types';
 import {
+  CODEX_INBOUND_FRAME_BYTES,
   CodexAppServerProcess,
   CodexHomeMismatchError,
   CodexProcessFailureError,
@@ -1346,7 +1347,10 @@ describe('CodexAppServerProcess', () => {
     const pending = runtime.request('turn/interrupt', ids);
     const rejected = expect(pending).rejects.toThrow('invalid protocol frame');
     if (kind === 'oversize')
-      child.stdout.emit('data', Buffer.alloc(16 * 1024 * 1024 + 1, 65));
+      child.stdout.emit(
+        'data',
+        Buffer.alloc(CODEX_INBOUND_FRAME_BYTES + 1, 65),
+      );
     if (kind === 'malformed')
       child.stdout.emit('data', Buffer.from('secret-invalid-json\n'));
     if (kind === 'invalid-utf8')
@@ -1364,8 +1368,36 @@ describe('CodexAppServerProcess', () => {
     if (kind === 'oversize')
       expect(logger.debug).toHaveBeenCalledWith(
         'Codex process failure',
-        expect.objectContaining({ byteSize: 16 * 1024 * 1024 + 1 }),
+        expect.objectContaining({ byteSize: CODEX_INBOUND_FRAME_BYTES + 1 }),
       );
+  });
+
+  it('accepts the echo of the largest turn it sends, images included', async () => {
+    await start();
+    // The server returns the user message with the same inline images.
+    const image = 'data:image/png;base64,' + 'A'.repeat(7 * 1024 * 1024);
+    const frame = {
+      method: 'item/started',
+      params: {
+        ...ids,
+        startedAtMs: 1,
+        item: {
+          type: 'userMessage',
+          id: 'user-item',
+          content: [
+            { type: 'text', text: 'look' },
+            ...Array.from({ length: 4 }, () => ({ type: 'image', url: image })),
+          ],
+        },
+      },
+    };
+    const bytes = Buffer.byteLength(JSON.stringify(frame));
+    expect(bytes).toBeGreaterThan(16 * 1024 * 1024);
+    expect(bytes).toBeLessThan(CODEX_INBOUND_FRAME_BYTES);
+    child.send(frame);
+    expect(onNotification).toHaveBeenCalledTimes(1);
+    expect(child.stdin.writableEnded).toBe(false);
+    expect(child.killed).toBe(false);
   });
 
   it('accepts an inbound notification larger than the outbound frame cap', async () => {

@@ -3599,6 +3599,7 @@ it.each([7, 0, undefined])(
         trigger: 'manual',
         timestamp: expect.any(Number),
         preTokens: lastRequestTotalTokens,
+        tabId,
       });
     }
     expect(published).toEqual([
@@ -3663,6 +3664,7 @@ it.each([
         timestamp: expect.any(Number),
         trigger: 'auto',
         preTokens,
+        tabId,
       });
     }
     expect(callbacks.compaction).toHaveBeenCalledTimes(1);
