@@ -332,6 +332,24 @@ describe('reconcileScanPass', () => {
       expect(deps.reconcile).toHaveBeenCalledTimes(1);
     });
 
+    it('logs a held list again when an earlier log call threw', async () => {
+      const deps = setup([
+        { id: taskId, frontmatterValid: true, status: 'in_review' },
+      ]);
+      deps.readPhaseState.mockResolvedValue({
+        state: 'open',
+        unprotected: false,
+      });
+      deps.logger.warn.mockImplementationOnce(() => {
+        throw new Error('logger down');
+      });
+      await expect(reconcileScanPass(deps, root)).rejects.toThrow(
+        'logger down',
+      );
+      await reconcileScanPass(deps, root);
+      expect(deps.logger.warn).toHaveBeenCalledTimes(2);
+    });
+
     it('schedules a recheck while a task is held, and none otherwise', async () => {
       const held = setup([
         { id: taskId, frontmatterValid: true, status: 'in_progress' },

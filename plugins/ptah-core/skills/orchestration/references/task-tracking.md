@@ -105,14 +105,16 @@ list of related PRs that has a phase column (give that column another name). A t
 column is not a phase table. The check does not know code fences, so a phase table in a
 fence counts: do not put an example phase table in `context.md`; link to this section instead.
 
-The task stays `in_progress` while any row is open, whatever the number of PRs. Close-out
-reads the phase table in the `context.md` of the open workspace: while a row is open or the table
-is unreadable, the reconcile scan holds the task back and `ptah_task_close_out` refuses it
-(`open-phases` or `phases-unreadable`). The task board does not read the table yet and still shows
-a task with a merged PR as `done`. Until it does:
+The task stays `in_progress` while any row is open, whatever the number of PRs. An installed app
+that contains the phase hold reads the phase table in the `context.md` of the open workspace: while
+a row is open or the table is unreadable, its reconcile scan holds the task back and
+`ptah_task_close_out` refuses it (`open-phases` or `phases-unreadable`). An older installed app
+does not hold anything, and the task board does not read the table yet: it still shows a task with
+a merged PR as `done`. So the steps below apply in every case:
 
-1. A program task must have no session link when a PR from a linked branch merges. The phase table
-   holds close-out back, but a table that is missing or not yet in the open workspace does not. An
+1. A program task must have no session link when a PR from a linked branch merges. The phase hold
+   protects a task only in an app that contains it and only for a table that is in the open
+   workspace; an older app, or a table that is missing or not yet there, protects nothing. An
    agent cannot keep the task unlinked: creating it in the session's worktree links it, and so
    does every later edit of a file in its task folder. So the user removes the link in the session
    organization editor after the first edit and before any PR from a linked branch merges. The

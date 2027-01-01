@@ -185,10 +185,11 @@ main agent, every subagent and every CLI lane. Repeat them in any task prompt yo
   list (do not copy an example phase table into `context.md`; link to the skill). A phase table
   means `in_progress` until every row is `merged`, `cancelled` or
   `dropped`, whatever the number of PRs. A changed `task.md` that says `in_review` fails the PR
-  check while a row is open or a phase table is not in that form. While a row is open or the
-  table is unreadable, the reconcile scan holds the task back and `ptah_task_close_out` refuses
-  it. The task board still reads a merged PR as the end of the task, so until it knows phases (a
-  follow-up) use this procedure: the program task has no PR branch of its own, and the user
+  check while a row is open or a phase table is not in that form. An installed app that contains
+  the phase hold holds the task back in the reconcile scan and refuses it in
+  `ptah_task_close_out` while a row is open or the table is unreadable; an older installed app
+  does not, and the task board still reads a merged PR as the end of the task. So follow this
+  procedure in every case: the program task has no PR branch of its own, and the user
   removes its session link before any PR from a linked branch merges (the skill's
   `references/task-tracking.md` says why); each PR is delivered by its own child task
   (`parent:` the program task), which links to the program table and does not copy it; a commit

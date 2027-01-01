@@ -93,8 +93,10 @@ function logWhenChanged(
     return;
   }
   if (lastLogged.get(key) === text) return;
-  lastLogged.set(key, text);
+  // Remember the list only after the line went out; a logger that throws or drops
+  // the call must not suppress the next one.
   deps.logger.warn(message, meta);
+  lastLogged.set(key, text);
 }
 
 function count(counts: Record<string, number>, key: string): void {
