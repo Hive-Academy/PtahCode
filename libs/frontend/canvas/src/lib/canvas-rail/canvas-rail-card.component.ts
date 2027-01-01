@@ -595,7 +595,9 @@ export const SPLIT_ALREADY_FOCUSED_REASON =
                   "
                   (click)="startRename()"
                 >
-                  <span>Rename</span>
+                  <span [class.opacity-60]="!!renameBlockedReason()"
+                    >Rename</span
+                  >
                   @if (renameBlockedReason(); as reason) {
                     <span
                       [id]="'rail-rename-reason-' + tabId()"

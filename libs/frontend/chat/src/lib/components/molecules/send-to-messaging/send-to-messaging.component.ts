@@ -113,7 +113,6 @@ const RESULT_BASE_CLASS =
               type="button"
               role="menuitem"
               class="btn btn-ghost btn-sm h-auto min-h-8 w-full flex-col items-start justify-center py-1 text-left font-normal"
-              [class.opacity-60]="!canHandOff()"
               [attr.aria-disabled]="canHandOff() ? null : 'true'"
               [title]="triggerTooltip()"
               aria-haspopup="listbox"
@@ -121,7 +120,9 @@ const RESULT_BASE_CLASS =
               (click)="canHandOff() && togglePicker()"
               data-testid="tile-send-to-messaging-btn"
             >
-              <span>{{ HANDOFF_LABEL }}</span>
+              <span [class.opacity-60]="!canHandOff()">{{
+                HANDOFF_LABEL
+              }}</span>
               @if (unavailableReason(); as reason) {
                 <span
                   class="max-w-full truncate text-xs text-base-content-muted"

@@ -1169,6 +1169,8 @@ describe('CanvasRailCardComponent', () => {
       expect(action.textContent).toContain(
         'A bot chat has the name of its bot.',
       );
+      // Only the label is dimmed: the reason has to stay readable.
+      expect(action.querySelector('.opacity-60')?.textContent).toBe('Rename');
       action.click();
       fixture.detectChanges();
       expect(query(host, '[role="menu"]')).not.toBeNull();
