@@ -1065,7 +1065,7 @@ describe('SessionRpcHandlers', () => {
       );
 
       it.each([false, true])(
-        'ignores Claude files for native or unknown runtimes (same ID present: %s)',
+        'ignores Claude files for native runtimes (same ID present: %s)',
         async (collision) => {
           const h = makeHarness();
           const codexId = uuidForRow(35);
@@ -1093,14 +1093,6 @@ describe('SessionRpcHandlers', () => {
                 workspaceId: WORKSPACE,
                 providerSession: { profile: 'antigravity' },
               },
-            },
-            {
-              ...makeMetadata({ sessionId: uuidForRow(37) }),
-              providerId: 'openai-codex',
-            },
-            {
-              ...makeMetadata({ sessionId: uuidForRow(39) }),
-              providerId: 'unknown-provider',
             },
             {
               ...makeMetadata({ sessionId: uuidForRow(40) }),
@@ -1135,10 +1127,53 @@ describe('SessionRpcHandlers', () => {
         },
       );
 
+      // Resume runs every row without a native binding on the Claude SDK,
+      // whatever its provider id now means to a new session.
+      it.each([
+        ['a proxy-era Codex row', 'openai-codex'],
+        ['a row whose custom provider was removed', 'removed-custom-provider'],
+      ])(
+        'reports the Claude transcript state of %s',
+        async (_label, providerId) => {
+          const h = makeHarness();
+          const keptId = uuidForRow(37);
+          const prunedId = uuidForRow(39);
+          h.metadataStore.getForWorkspace.mockResolvedValue([
+            { ...makeMetadata({ sessionId: keptId }), providerId },
+            { ...makeMetadata({ sessionId: prunedId }), providerId },
+          ]);
+          stubProjectsDir([keptId]);
+          h.handlers.register();
+
+          const result = await call<{
+            sessions: Array<{ id: string; hasTranscript?: boolean }>;
+          }>(h, 'session:list', { workspacePath: WORKSPACE });
+
+          expect(
+            result.sessions.map(({ id, hasTranscript }) => [id, hasTranscript]),
+          ).toEqual([
+            [keptId, true],
+            [prunedId, false],
+          ]);
+        },
+      );
+
       it('skips Claude directory scans for a native-only page', async () => {
         const h = makeHarness();
+        const row = makeMetadata();
         h.metadataStore.getForWorkspace.mockResolvedValue([
-          { ...makeMetadata(), providerId: 'openai-codex' },
+          {
+            ...row,
+            providerId: 'openai-codex',
+            codexExecution: {
+              version: 1,
+              sessionId: SessionId.from(row.sessionId),
+              runtime: 'codex-app-server',
+              providerId: 'openai-codex',
+              workspaceId: WORKSPACE,
+              codex: { normalizedHome: '/home/codex' },
+            },
+          },
         ]);
         stubProjectsDir([]);
         h.handlers.register();
@@ -1409,6 +1444,32 @@ describe('SessionRpcHandlers', () => {
             expect.any(Object),
           );
         });
+
+        it.each(['openai-codex', 'removed-custom-provider'])(
+          'counts the Claude transcript of an unbound %s row',
+          async (providerId) => {
+            const h = makeHarness({
+              transcriptLines: [userPrompt('prompt'), assistant('reply')],
+            });
+            const id = uuidForRow(84);
+            h.metadataStore.getForWorkspace.mockResolvedValue([
+              { ...makeMetadata({ sessionId: id }), providerId },
+            ]);
+            stubProjectsDir([id]);
+            mockStat.mockResolvedValue(fileStats as never);
+            h.handlers.register();
+
+            await call<ListResult>(h, 'session:list', {
+              workspacePath: WORKSPACE,
+            });
+            await settleWarm();
+            const warm = await call<ListResult>(h, 'session:list', {
+              workspacePath: WORKSPACE,
+            });
+
+            expect(countOf(warm, id)).toBe(2);
+          },
+        );
 
         it('returns a cold page at once with 0 and never waits for the reader', async () => {
           const h = makeHarness();

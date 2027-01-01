@@ -21,9 +21,6 @@ import {
 import { SessionHandoffCloser } from './session-handoff-closer';
 import {
   claudeProjectDir,
-  getAnthropicProvider,
-  isClaudeConnectionProviderId,
-  providerRuntimeFor,
   CHILD_TAB_CLOSE_SKIP_REASONS,
   HANDOFF_CLOSE_BLOCKER_CODES,
   type HandoffCloseBlockerCode,
@@ -115,6 +112,7 @@ import { z } from 'zod';
 import { CHAT_TOKENS } from '../chat/tokens';
 import { TurnChangeSetStore } from '../chat/change-set/turn-change-set.store';
 import { resolveResumeWorkingDirectory } from '../chat/session/resume-working-directory';
+import { storedNativeBinding } from '../chat/session/chat-runtime-profile.service';
 import { removeCarryOverCopy } from '../chat/session/chat-carry-over-file';
 import {
   resolveSessionFolder,
@@ -273,23 +271,15 @@ const RewindActivationSchema = ChatResumeParamsSchema.pick({
   systemPrompt: true,
 });
 
-/** Only Claude SDK history can be checked against the Claude projects directory. */
+/**
+ * Only Claude SDK history can be checked against the Claude projects directory.
+ * As on resume, the native binding decides, not the provider id: old rows can
+ * name a provider that is now native or no longer registered. A native thread
+ * record with no binding is damaged native data, so it is not checked either.
+ */
 function usesClaudeTranscript(row: SessionMetadata): boolean {
-  if (
-    row.codexExecution ||
-    row.codexThread ||
-    row.providerSessionExecution ||
-    row.providerSessionThread
-  ) {
-    return false;
-  }
-  // Legacy SDK rows predate provider IDs. An unrecognized provider, however,
-  // cannot be classified by providerRuntimeFor's default Claude fallback.
   return (
-    row.providerId === undefined ||
-    isClaudeConnectionProviderId(row.providerId) ||
-    (getAnthropicProvider(row.providerId) !== undefined &&
-      providerRuntimeFor(row.providerId) === 'claude-sdk')
+    !storedNativeBinding(row) && !row.codexThread && !row.providerSessionThread
   );
 }
 
