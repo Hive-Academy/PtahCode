@@ -29,6 +29,7 @@ import {
 } from '@ptah-extension/memory-curator';
 import {
   PLATFORM_TOKENS,
+  checkoutMemoryRoot,
   type IWorkspaceProvider,
 } from '@ptah-extension/platform-core';
 import {
@@ -93,8 +94,6 @@ import {
   MemoryStatsParamsSchema,
 } from './memory-rpc.schema';
 import { assertBackgroundPinSaveable } from './background-pin-save-guard';
-
-const WorkspaceRootSchema = z.string().min(1).optional();
 
 /**
  * Compile-time parity between the curator's run reasons and the wire union
@@ -200,7 +199,10 @@ export class MemoryRpcHandlers {
     @inject(PLATFORM_TOKENS.WORKSPACE_PROVIDER)
     private readonly workspaceProvider: IWorkspaceProvider,
     @inject(BackgroundEligibilityService)
-    private readonly backgroundEligibility: Pick<BackgroundEligibilityService, 'decideRole'>,
+    private readonly backgroundEligibility: Pick<
+      BackgroundEligibilityService,
+      'decideRole'
+    >,
     /**
      * The code index's live coverage (TASK_2026_559 Batch 24b r1 B2): a purge
      * deletes indexed rows behind the indexer's back, so it invalidates that
@@ -262,6 +264,18 @@ export class MemoryRpcHandlers {
     return this.workspaceProvider.getWorkspaceRoot() ?? null;
   }
 
+  /** Only an open folder represents a checkout. Other explicit keys are literal. */
+  private curatedRoot(root: string | undefined): string | undefined {
+    if (root === undefined) return undefined;
+    if (typeof root !== 'string' || !root.trim()) {
+      throw new RpcUserError('Invalid memory workspaceRoot', 'INVALID_PARAMS');
+    }
+    const folder = this.workspaceProvider
+      .getWorkspaceFolders()
+      ?.find((open) => open === root);
+    return folder === undefined ? root : checkoutMemoryRoot(folder);
+  }
+
   /**
    * `memory.enabled`, the memory pause switch, re-read on every call so a
    * write from the tray, the CLI or a hand edit is honoured at once. A
@@ -316,7 +330,7 @@ export class MemoryRpcHandlers {
         params: MemoryListParams | undefined,
       ): Promise<MemoryListResult> => {
         const r = this.store.list({
-          workspaceRoot: params?.workspaceRoot ?? undefined,
+          workspaceRoot: this.curatedRoot(params?.workspaceRoot ?? undefined),
           tier: params?.tier,
           limit: params?.limit,
           offset: params?.offset,
@@ -338,9 +352,7 @@ export class MemoryRpcHandlers {
         if (!params || typeof params.query !== 'string') {
           return { hits: [], bm25Only: false };
         }
-        const workspaceRoot = WorkspaceRootSchema.safeParse(
-          (params as { workspaceRoot?: unknown }).workspaceRoot,
-        ).data;
+        const workspaceRoot = this.curatedRoot(params.workspaceRoot);
         const r = await this.withSearchDeadline(
           () =>
             this.search.searchRich(
@@ -482,7 +494,9 @@ export class MemoryRpcHandlers {
         const { scope, workspaceRoot: requestedRoot, ...filters } = validated;
         // Below this line `undefined` means "no workspace filter" and `null`
         // means "unscoped rows only"; the two must not be merged.
-        const workspaceRoot = this.resolveReadScope(scope, requestedRoot);
+        const resolved = this.resolveReadScope(scope, requestedRoot);
+        const workspaceRoot =
+          resolved === null ? null : this.curatedRoot(resolved);
         const started = performance.now();
         const result = await this.store.graphSnapshot(
           { ...filters, workspaceRoot },
@@ -526,7 +540,9 @@ export class MemoryRpcHandlers {
           scope: validated.scope,
           workspaceRoot: workspaceRoot ?? null,
         });
-        const curated = this.store.stats(workspaceRoot);
+        const curated = this.store.stats(
+          workspaceRoot === null ? null : this.curatedRoot(workspaceRoot),
+        );
         const codeIndex = this.codeSymbols.count(workspaceRoot);
         return {
           core: curated.core,
@@ -609,20 +625,21 @@ export class MemoryRpcHandlers {
             'INVALID_PARAMS',
           );
         }
-        if (
-          validated.workspaceRoot === null ||
-          validated.workspaceRoot === undefined
-        ) {
+        const requested = validated.workspaceRoot;
+        const workspaceRoot = this.curatedRoot(requested ?? undefined);
+        if (!requested || !workspaceRoot) {
           throw new RpcUserError(
             'memory:purgeBySubjectPattern requires an explicit workspaceRoot; cross-workspace purge is not permitted.',
             'INVALID_PARAMS',
           );
         }
+        // An open worktree grants access to its exact shared partition only.
+        // Containment still applies exclusively to the original host folders.
         if (
-          !isAuthorizedWorkspace(
-            validated.workspaceRoot,
-            this.workspaceProvider,
-          )
+          !isAuthorizedWorkspace(requested, this.workspaceProvider) &&
+          !this.workspaceProvider
+            .getWorkspaceFolders()
+            ?.some((open) => checkoutMemoryRoot(open) === requested)
         ) {
           throw new RpcUserError(
             'Workspace not authorized',
@@ -633,7 +650,7 @@ export class MemoryRpcHandlers {
           const deleted = this.store.purgeBySubjectPattern(
             validated.pattern,
             validated.mode,
-            validated.workspaceRoot,
+            workspaceRoot,
           );
           this.logger.info('[memory] purgeBySubjectPattern complete', {
             pattern: validated.pattern,

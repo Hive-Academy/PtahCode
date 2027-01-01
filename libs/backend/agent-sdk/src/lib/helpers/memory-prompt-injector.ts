@@ -27,9 +27,8 @@
  *   - no tool_response_text, no JSONL excerpt
  *   - session-start and recall text is cleaned by `memory-block-renderer`
  *     (credentials, home paths, tags, line breaks) and capped in bytes
- *   - ordinary reads use one workspace, never all of them: the main checkout
- *     when the root is in a linked git worktree. Bot reads use the partition
- *     of their access unchanged.
+ *   - ordinary reads use the checkout and, only in a linked worktree, its
+ *     own legacy rows. Bot reads use the partition of their access unchanged.
  */
 
 import { injectable, inject } from 'tsyringe';
@@ -47,7 +46,6 @@ import {
   RRF_SEARCH_K,
   MIN_SOURCE_WEIGHT,
   assertAdmitted,
-  workspaceScope,
   type AdmittedBotAccess,
   type IBotMemoryAccess,
   type IMemoryReader,
@@ -134,6 +132,44 @@ export interface CorpusSummary {
   readonly count: number;
 }
 
+/**
+ * Only a verified linked worktree has a second key. Keep checkout rows first
+ * and fill spare slots from that worktree's pre-sharing rows, without moving
+ * them or exposing them to the main checkout or other worktrees.
+ */
+async function readWorkspaceRows<T>(
+  logger: Logger,
+  workspaceRoot: string,
+  memoryRoot: string,
+  limit: number,
+  read: (root: string, count: number) => Promise<readonly T[]>,
+  id: (row: T) => string,
+): Promise<{ rows: readonly T[]; checkoutCount: number }> {
+  const rows = await read(memoryRoot, limit);
+  if (memoryRoot === workspaceRoot) return { rows, checkoutCount: rows.length };
+  const unique = new Map<string, T>();
+  const append = (page: readonly T[]): void => {
+    for (const row of page) {
+      if (unique.size === limit) break;
+      const key = id(row);
+      if (!unique.has(key)) unique.set(key, row);
+    }
+  };
+  append(rows);
+  const checkoutCount = unique.size;
+  if (checkoutCount < limit) {
+    try {
+      append(await read(workspaceRoot, limit - checkoutCount));
+    } catch (err: unknown) {
+      // degradation-audit: optional-capability - the checkout read succeeded.
+      // Legacy support must not suppress that context or widen the search.
+      if (err instanceof MemoryOwnershipError) throw err;
+      logger.warn('[MemoryPromptInjector] Legacy worktree memory read failed');
+    }
+  }
+  return { rows: [...unique.values()], checkoutCount };
+}
+
 @injectable()
 export class MemoryPromptInjector {
   private readonly sessionStartCache = new PromptReadCache();
@@ -171,24 +207,36 @@ export class MemoryPromptInjector {
    * Returns '' when no hits, store unavailable, or any error occurs.
    *
    * Recall reads the memories of the open workspace only; a linked git worktree
-   * uses those of its main checkout. Without a workspace root it returns '' and
+   * prefers its main checkout. Without a workspace root it returns '' and
    * does not search.
    */
   async buildBlock(query: string, workspaceRoot?: string): Promise<string> {
     if (query.trim().length < MIN_QUERY_LENGTH) return '';
-    if (!this.memoryReader) return '';
-    const scope = workspaceScope(
-      workspaceRoot && checkoutMemoryRoot(workspaceRoot),
-    );
-    if (scope === null) return '';
+    const reader = this.memoryReader;
+    if (!reader || !workspaceRoot?.trim()) return '';
     try {
-      const result = await this.memoryReader.search(query, MAX_HITS, scope);
-      const hits = result.hits.filter((h) => h.score >= MIN_SCORE);
+      const { rows: hits, checkoutCount } = await readWorkspaceRows(
+        this.logger,
+        workspaceRoot,
+        checkoutMemoryRoot(workspaceRoot),
+        MAX_HITS,
+        async (root, count) => {
+          const result = await reader.search(query, count, {
+            kind: 'workspace',
+            root,
+          });
+          return result.hits.filter((h) => h.score >= MIN_SCORE);
+        },
+        (hit) => hit.memoryId,
+      );
       if (hits.length === 0) return '';
       const block = renderRecallBlock(hits, 'chat');
-      const shown = hits.slice(0, block.hitCount);
+      // Legacy rows are read-only, including their use counts.
+      const shown = hits
+        .slice(0, Math.min(block.hitCount, checkoutCount))
+        .map((hit) => hit.memoryId);
       try {
-        this.usage?.recordUse(shown.map((hit) => hit.memoryId));
+        if (shown.length) this.usage?.recordUse(shown);
       } catch (err: unknown) {
         // The recorder is an optional side effect. Its port promises not to
         // throw, but prompt construction must survive a faulty implementation.
@@ -325,7 +373,7 @@ export class MemoryPromptInjector {
 
   /**
    * Returns a workspace-scoped roster of recent memories, prepended to the
-   * system prompt at session start. A linked git worktree uses the memories of
+   * system prompt at session start. A linked git worktree prefers memories of
    * its main checkout.
    *
    * Empty string when:
@@ -364,7 +412,7 @@ export class MemoryPromptInjector {
     if (!this.sessionStartInjectionEnabled()) return '';
     const key = JSON.stringify([
       ['ordinary', audience],
-      ['unowned', memoryRoot],
+      ['unowned', memoryRoot, workspaceRoot],
       observationCount,
       corpusCount,
       corpora,
@@ -372,9 +420,21 @@ export class MemoryPromptInjector {
     ]);
     return this.sessionStartCache.run(key, () =>
       this.buildSessionStartBlockUncached(
-        (limit) =>
-          lister.listSnapshot?.(memoryRoot, limit) ??
-          lister.listAll(memoryRoot, undefined, limit, 0),
+        async (limit) => {
+          const { rows } = await readWorkspaceRows(
+            this.logger,
+            workspaceRoot,
+            memoryRoot,
+            limit,
+            async (root, count) => {
+              const page = await (lister.listSnapshot?.(root, count) ??
+                lister.listAll(root, undefined, count, 0));
+              return page.memories;
+            },
+            (memory) => memory.id,
+          );
+          return { memories: rows };
+        },
         observationCount,
         corpusCount,
         corpora,
@@ -420,11 +480,11 @@ export class MemoryPromptInjector {
   }
 
   /**
-   * Builds the snapshot block from `listPage`, which reads one partition:
-   * the ordinary workspace listing or a bot's admitted partition.
+   * Builds the snapshot from the ordinary workspace listing or a bot's
+   * admitted partition.
    */
   private async buildSessionStartBlockUncached(
-    listPage: (limit: number) => MemoryListPage | Promise<MemoryListPage>,
+    listPage: (limit: number) => Promise<Pick<MemoryListPage, 'memories'>>,
     observationCount: number | undefined,
     corpusCount: number | undefined,
     corpora: readonly CorpusSummary[],

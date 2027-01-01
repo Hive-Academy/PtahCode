@@ -1,7 +1,7 @@
 /**
  * Wizard memory seed — Electron integration tests
  *
- * Four scenarios that exercise the real SQLite store + real MemoryWriterAdapter
+ * Scenarios that exercise the real SQLite store + real MemoryWriterAdapter
  * under a minimal tsyringe DI container, matching the registration that
  * phase-2-libraries.ts produces in production.
  *
@@ -43,8 +43,12 @@
 
 import 'reflect-metadata';
 
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'fs';
+import { tmpdir } from 'os';
+import { join } from 'path';
 import { container as globalContainer } from 'tsyringe';
 
+import { MemoryPromptInjector } from '@ptah-extension/agent-sdk';
 import {
   SqliteConnectionService,
   registerPersistenceSqliteServices,
@@ -67,6 +71,7 @@ import type {
 import { PLATFORM_TOKENS } from '@ptah-extension/platform-core';
 import type {
   IMemoryWriter,
+  IWorkspaceProvider,
   MemoryWriteRequest,
 } from '@ptah-extension/platform-core';
 
@@ -328,7 +333,85 @@ try {
 }
 const describeNative = nativeAvailable ? describe : describe.skip;
 
+function linkWorktree(main: string, root: string, name: string): void {
+  const gitDir = join(main, '.git', 'worktrees', name);
+  mkdirSync(gitDir, { recursive: true });
+  writeFileSync(join(gitDir, 'commondir'), '../..\n');
+  writeFileSync(join(gitDir, 'gitdir'), `${join(root, '.git')}\n`);
+  writeFileSync(join(root, '.git'), `gitdir: ${gitDir}\n`);
+}
+
 describeNative('wizard-seed', () => {
+  it('linked wizard seeds reach the checkout while legacy rows stay in their own worktree', async () => {
+    const { writer, store, teardown } = await buildContainer();
+    const base = mkdtempSync(join(tmpdir(), 'wizard-seed-'));
+    try {
+      const main = join(base, 'main');
+      const first = join(base, 'first');
+      const sibling = join(base, 'sibling');
+      mkdirSync(first);
+      mkdirSync(sibling);
+      // Model the old writer before these folders were recognized as linked.
+      const request = makeReq({ workspaceRoot: first });
+      const old = await writer.upsert(request);
+      await writer.upsert(
+        makeReq({ workspaceRoot: first, subject: 'first-only' }),
+      );
+      await writer.upsert(
+        makeReq({ workspaceRoot: sibling, subject: 'sibling-only' }),
+      );
+      linkWorktree(main, first, 'first');
+      linkWorktree(main, sibling, 'sibling');
+
+      const seed = await writer.upsert(request);
+      expect(seed.status).toBe('inserted');
+      expect(await writer.upsert(request)).toEqual({
+        status: 'unchanged',
+        id: seed.id,
+      });
+      expect(store.listAll(main).memories.map((row) => row.id)).toEqual([
+        seed.id,
+      ]);
+      expect(store.listAll(first).memories.map((row) => row.id)).toContain(
+        old.id,
+      );
+      const injector = new MemoryPromptInjector(
+        makeLogger(),
+        null,
+        { listAll: store.listAll.bind(store) },
+        { getConfiguration: jest.fn() } as unknown as IWorkspaceProvider,
+      );
+      const local = await injector.buildSessionStartBlock(first);
+      const shared = await injector.buildSessionStartBlock(main);
+      const other = await injector.buildSessionStartBlock(sibling);
+
+      expect(local).toContain('first-only');
+      expect(local).not.toContain('sibling-only');
+      expect(shared).toContain('project-profile');
+      expect(shared).not.toContain('first-only');
+      expect(shared).not.toContain('sibling-only');
+      expect(other).toContain('project-profile');
+      expect(other).toContain('sibling-only');
+      expect(other).not.toContain('first-only');
+
+      const reseed = await writer.upsert({
+        ...request,
+        workspaceRoot: main,
+        content: 'Updated checkout profile',
+      });
+      expect(reseed.status).toBe('replaced');
+      expect(store.listAll(main).memories.map((row) => row.id)).toEqual([
+        reseed.id,
+      ]);
+      expect(store.listAll(first).memories.map((row) => row.id)).toContain(
+        old.id,
+      );
+    } finally {
+      teardown();
+      rmSync(base, { recursive: true, force: true });
+    }
+  });
+
   // -------------------------------------------------------------------------
   // T5.1 test 21: electron-end-to-end
   // -------------------------------------------------------------------------

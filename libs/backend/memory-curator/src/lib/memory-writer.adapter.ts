@@ -26,10 +26,11 @@ import {
   MemoryOwnershipError,
   type MemoryPartition,
 } from '@ptah-extension/memory-contracts';
-import type {
-  IMemoryWriter,
-  MemoryWriteRequest,
-  MemoryWriteResult,
+import {
+  checkoutMemoryRoot,
+  type IMemoryWriter,
+  type MemoryWriteRequest,
+  type MemoryWriteResult,
 } from '@ptah-extension/platform-core';
 import { MEMORY_TOKENS } from './di/tokens';
 import { MemoryStore } from './memory.store';
@@ -46,7 +47,7 @@ export function formatSeedPrefix(hash: string, fp: string): string {
   return `<!-- ptah-seed:hash=${hash};fp=${fp};v=1 -->\n`;
 }
 
-/** Every unowned row, at any root: the ordinary upsert's match scope. */
+/** Plain workspaces retain fingerprint matching after a folder move. */
 const UNOWNED_ANY_ROOT: MemoryPartition = { kind: 'unowned', root: undefined };
 
 /** One seed write, computed once for either path. */
@@ -75,10 +76,25 @@ export class MemoryWriterAdapter implements IMemoryWriter {
 
   /** Ordinary upsert: matches, deletes and inserts unowned rows only. */
   async upsert(req: MemoryWriteRequest): Promise<MemoryWriteResult> {
-    const prepared = prepareSeedWrite(req);
+    const root = checkoutMemoryRoot(req.workspaceRoot);
+    // A linked worktree shares new seeds with its checkout. Its old rows and
+    // matching fingerprints in other folders must survive a reseed.
+    const partition: MemoryPartition =
+      root === req.workspaceRoot ? UNOWNED_ANY_ROOT : { kind: 'unowned', root };
+    const prepared = prepareSeedWrite({ ...req, workspaceRoot: root });
     const matches = this.store
-      .findBySubjectAndTier(req.subject, req.tier, UNOWNED_ANY_ROOT)
-      .filter((m) => prepared.isMatch(m));
+      .findBySubjectAndTier(req.subject, req.tier, partition)
+      .filter((m) => {
+        if (!prepared.isMatch(m)) return false;
+        // A reseed from the main checkout can have the same fingerprint as a
+        // legacy worktree seed. That row is not a moved workspace.
+        const previous = m.workspaceRoot;
+        return (
+          !previous ||
+          previous === root ||
+          checkoutMemoryRoot(previous) === previous
+        );
+      });
 
     if (matches.length === 1 && prepared.isUnchanged(matches[0])) {
       this.logUnchanged(req.subject);

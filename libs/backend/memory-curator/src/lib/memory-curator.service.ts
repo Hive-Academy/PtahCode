@@ -1347,6 +1347,10 @@ export class MemoryCuratorService {
     // corpus rebuild could pick up.
     if (input.access?.partition.kind !== 'owned') {
       this.triggerCorpusAutoRebuild(stats.created, storeRoot ?? null);
+      // Corpora created from this linked folder keep it as their launch cwd.
+      if (input.workspaceRoot && input.workspaceRoot !== storeRoot) {
+        this.triggerCorpusAutoRebuild(stats.created, input.workspaceRoot);
+      }
     }
     return stats;
   }

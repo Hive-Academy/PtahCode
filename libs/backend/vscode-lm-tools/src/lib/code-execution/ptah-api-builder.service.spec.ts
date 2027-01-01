@@ -233,6 +233,7 @@ jest.mock('@ptah-extension/cli-agent-runtime', () => ({
 
 import * as namespaceBuilders from './namespace-builders';
 import { buildCodeNamespace } from './namespace-builders/code-namespace.builder';
+import { buildCorpusNamespace } from './namespace-builders/corpus-namespace.builder';
 import { buildMemoryNamespace } from './namespace-builders/memory-namespace.builder';
 import { buildCronNamespace } from './namespace-builders/cron-namespace.builder';
 import { HELP_DOCS } from './namespace-builders/system-namespace.builders';
@@ -1220,7 +1221,9 @@ describe('PtahAPIBuilder.build() — session-aware root resolution (criterion 6)
     const search = jest.fn().mockResolvedValue({ hits: [], bm25Only: true });
     const listAll = jest.fn().mockReturnValue({ memories: [], total: 0 });
     const purge = jest.fn().mockReturnValue(1);
+    const listCorpora = jest.fn().mockReturnValue([]);
     Object.assign(builder, {
+      knowledgeAgent: { listCorpora },
       memorySearch: { search },
       memoryStore: { listAll },
       memoryWriter: { purgeBySubjectPattern: purge },
@@ -1231,17 +1234,23 @@ describe('PtahAPIBuilder.build() — session-aware root resolution (criterion 6)
     jest
       .mocked(namespaceBuilders.buildCodeNamespace)
       .mockImplementationOnce(buildCodeNamespace);
-    const { memory, code } = builder.build();
-    if (!memory || !code)
-      throw new Error('Expected memory and code namespaces');
-    return { memory, code, search, listAll, purge };
+    jest
+      .mocked(namespaceBuilders.buildCorpusNamespace)
+      .mockImplementationOnce(buildCorpusNamespace);
+    const { memory, code, corpus } = builder.build();
+    if (!memory || !code || !corpus)
+      throw new Error('Expected memory, code and corpus namespaces');
+    return { memory, code, corpus, search, listAll, purge, listCorpora };
   }
 
   it('does not use home for memory reads or the symbol fallback', async () => {
     const provider = makeRawWorkspaceProvider();
     (provider.getWorkspaceRoot as jest.Mock).mockReturnValue(undefined);
     (provider.getWorkspaceFolders as jest.Mock).mockReturnValue([]);
-    const { memory, code, search, listAll } = buildMemoryApi(provider);
+    const { memory, code, corpus, search, listAll, listCorpora } =
+      buildMemoryApi(provider);
+    await expect(corpus.list()).resolves.toHaveProperty('error');
+    expect(listCorpora).not.toHaveBeenCalled();
     expect(await memory.search('query')).toMatchObject({
       reason: 'no_workspace',
     });
@@ -1252,10 +1261,13 @@ describe('PtahAPIBuilder.build() — session-aware root resolution (criterion 6)
   });
 
   it('refuses an unregistered declaration without falling back to the caller session', async () => {
-    const { memory, code, search, listAll } = buildMemoryApi();
+    const { memory, code, corpus, search, listAll, listCorpora } =
+      buildMemoryApi();
     await runWithMcpRequestContext(
       { callerSessionId: 'caller', callerWorkspaceRoot: DECLARED_ROOT },
       async () => {
+        await expect(corpus.list()).resolves.toHaveProperty('error');
+        expect(listCorpora).not.toHaveBeenCalled();
         expect(await memory.search('query')).toMatchObject({
           reason: 'no_workspace',
         });
@@ -1370,10 +1382,12 @@ describe('PtahAPIBuilder.build() — session-aware root resolution (criterion 6)
         const stored = path.join(main, offset);
         fs.mkdirSync(declared, { recursive: true });
         fs.mkdirSync(stored, { recursive: true });
-        const { memory, search, listAll, purge } = memoryApiForRoot(main);
+        const { memory, corpus, search, listAll, purge, listCorpora } =
+          memoryApiForRoot(main);
         await runWithMcpRequestContext(
           { callerWorkspaceRoot: declared },
           async () => {
+            await corpus.list();
             await memory.search('query');
             await memory.list();
             await memory.purgeBySubjectPattern('test', 'substring');
@@ -1386,6 +1400,7 @@ describe('PtahAPIBuilder.build() — session-aware root resolution (criterion 6)
         expect(listAll).toHaveBeenCalledWith(stored, undefined, 50, 0);
         expect(purge).toHaveBeenCalledWith('test', 'substring', stored);
 
+        expect(listCorpora).toHaveBeenCalledWith(declared);
         const result = await runWithMcpRequestContext(
           { callerWorkspaceRoot: `${worktree}/other/..` },
           () => memory.list(),

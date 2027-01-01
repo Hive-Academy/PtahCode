@@ -9,10 +9,12 @@ import {
   type ITranscriptReader,
 } from '@ptah-extension/memory-contracts';
 import type { IEmbedder } from '@ptah-extension/persistence-sqlite';
+import type { IWorkspaceProvider } from '@ptah-extension/platform-core';
 import type { ICuratorLLM } from './curator-llm/curator-llm.interface';
-import type { CorpusStore } from './knowledge-agents/corpus.store';
-import type { KnowledgeAgentService } from './knowledge-agents/knowledge-agent.service';
+import { CorpusStore } from './knowledge-agents/corpus.store';
+import { KnowledgeAgentService } from './knowledge-agents/knowledge-agent.service';
 import { MemoryCuratorService } from './memory-curator.service';
+import { MemorySearchService } from './memory-search.service';
 import { MemoryStore } from './memory.store';
 import {
   FIXTURE_BOT_A,
@@ -44,6 +46,11 @@ describe('MemoryCuratorService — the store root of a linked git worktree', () 
   let fixture: MemoryOwnershipFixture;
   let store: MemoryStore;
   let logger: Logger;
+  const embedder = {
+    dim: 384,
+    embed: async (texts: readonly string[]) =>
+      texts.map(() => new Float32Array(384)),
+  } as unknown as IEmbedder;
 
   beforeEach(async () => {
     base = mkdtempSync(join(tmpdir(), 'curator-worktree-root-'));
@@ -69,11 +76,7 @@ describe('MemoryCuratorService — the store root of a linked git worktree', () 
     store = new MemoryStore(
       logger,
       fixture.connection,
-      {
-        dim: 384,
-        embed: async (texts: readonly string[]) =>
-          texts.map(() => new Float32Array(384)),
-      } as unknown as IEmbedder,
+      embedder,
       {
         available: false,
         getStatus: () => ({ available: false }),
@@ -325,21 +328,128 @@ describe('MemoryCuratorService — the store root of a linked git worktree', () 
     ]);
   });
 
-  it('rebuilds the corpora of the main checkout, which hold the new row', async () => {
-    const list = jest.fn(() => [{ name: 'notes' }]);
-    const rebuildCorpus = jest.fn().mockResolvedValue(undefined);
+  function buildKnowledgeAgent(open: string | null = worktree) {
+    const corpora = new CorpusStore(logger, fixture.connection);
+    const search = new MemorySearchService(
+      logger,
+      fixture.connection,
+      embedder,
+      store,
+      {} as never,
+      { available: false } as never,
+    );
+    const workspace = open
+      ? ({
+          getWorkspaceRoot: () => open,
+          getWorkspaceFolders: () => [open],
+        } as unknown as IWorkspaceProvider)
+      : null;
+    const agent = new KnowledgeAgentService(
+      logger,
+      corpora,
+      search,
+      {} as never,
+      {} as never,
+      workspace,
+    );
+    return { corpora, agent };
+  }
 
-    await build(
-      {},
-      { list } as unknown as CorpusStore,
-      { rebuildCorpus } as unknown as KnowledgeAgentService,
-    ).svc.curate({
+  it('keeps the corpus in its worktree and selects checkout rows before its own legacy rows', async () => {
+    const { corpora, agent } = buildKnowledgeAgent();
+    fixture.seedMemory({ id: 'shared', workspaceRoot: main });
+    fixture.seedMemory({ id: 'legacy', workspaceRoot: worktree });
+    fixture.seedMemory({ id: 'foreign', workspaceRoot: join(base, 'other') });
+    fixture.seedBot(FIXTURE_BOT_A);
+    for (const workspaceRoot of [main, worktree]) {
+      fixture.seedMemory({
+        id: workspaceRoot === main ? 'owned-main' : 'owned-legacy',
+        workspaceRoot,
+        ownerBotId: FIXTURE_BOT_A,
+      });
+    }
+
+    const notes = await agent.buildCorpus({
+      name: 'notes',
+      workspaceRoot: worktree,
+    });
+    expect(corpora.getMemberIds(notes.id)).toEqual(['shared', 'legacy']);
+    expect(agent.listCorpora(worktree)).toEqual([
+      expect.objectContaining({ name: 'notes', workspaceRoot: worktree }),
+    ]);
+    expect(agent.listCorpora(main)).toEqual([]);
+    const limited = await agent.buildCorpus({
+      name: 'limited',
+      workspaceRoot: worktree,
+      limit: 1,
+    });
+    expect(corpora.getMemberIds(limited.id)).toEqual(['shared']);
+
+    // The stored owner still scopes a rebuild if the saved filter is damaged.
+    fixture.db
+      .prepare("UPDATE corpora SET query_json = 'null' WHERE id = ?")
+      .run(notes.id);
+    await agent.rebuildCorpus(notes.name);
+    expect(corpora.getMemberIds(notes.id)).toEqual(['shared', 'legacy']);
+  });
+
+  it.each(['unrelated', 'missing'])(
+    'keeps explicit linked corpus roots literal when the host is %s',
+    async (kind) => {
+      const open = kind === 'missing' ? null : join(base, 'other');
+      const { corpora, agent } = buildKnowledgeAgent(open);
+      fixture.seedMemory({ id: 'shared', workspaceRoot: main });
+      fixture.seedMemory({ id: 'legacy', workspaceRoot: worktree });
+      const notes = await agent.buildCorpus({
+        name: 'notes',
+        workspaceRoot: worktree,
+      });
+      expect(corpora.getMemberIds(notes.id)).toEqual(['legacy']);
+      await agent.rebuildCorpus(notes.name);
+      expect(corpora.getMemberIds(notes.id)).toEqual(['legacy']);
+    },
+  );
+
+  it('maps a registered worktree subfolder inside the open checkout scope only', async () => {
+    const { corpora, agent } = buildKnowledgeAgent(join(main, 'packages'));
+    const folder = join(worktree, 'packages', 'a');
+    const mapped = join(main, 'packages', 'a');
+    mkdirSync(folder, { recursive: true });
+    mkdirSync(mapped, { recursive: true });
+    fixture.seedMemory({ id: 'package', workspaceRoot: mapped });
+    fixture.seedMemory({ id: 'project', workspaceRoot: main });
+    const child = await agent.buildCorpus({
+      name: 'child',
+      workspaceRoot: folder,
+    });
+    const parent = await agent.buildCorpus({
+      name: 'parent',
+      workspaceRoot: worktree,
+    });
+    expect(corpora.getMemberIds(child.id)).toEqual(['package']);
+    expect(corpora.getMemberIds(parent.id)).toEqual([]);
+  });
+
+  it('auto-rebuilds checkout and current worktree corpora with the newly curated row', async () => {
+    const { corpora, agent } = buildKnowledgeAgent(main);
+    const current = corpora.create({
+      name: 'current',
+      workspaceRoot: worktree,
+    });
+    const shared = corpora.create({ name: 'shared', workspaceRoot: main });
+    corpora.create({ name: 'other', workspaceRoot: join(base, 'other') });
+    fixture.seedMemory({ id: 'legacy', workspaceRoot: worktree });
+    corpora.setMemberIds(current.id, ['legacy']);
+    const rebuild = jest.spyOn(agent, 'rebuildCorpus');
+    await build({}, corpora, agent).svc.curate({
       sessionId: 's-corpus',
       workspaceRoot: worktree,
       transcript: TRANSCRIPT,
     });
-
-    expect(list).toHaveBeenCalledWith({ workspaceRoot: main });
-    expect(rebuildCorpus).toHaveBeenCalledWith('notes');
+    await Promise.all(rebuild.mock.results.map((result) => result.value));
+    expect(rebuild).toHaveBeenCalledTimes(2);
+    const [row] = alphaRows();
+    expect(corpora.getMemberIds(shared.id)).toEqual([row.id]);
+    expect(corpora.getMemberIds(current.id)).toEqual([row.id, 'legacy']);
   });
 });

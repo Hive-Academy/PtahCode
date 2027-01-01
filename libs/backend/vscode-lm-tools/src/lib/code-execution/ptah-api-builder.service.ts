@@ -1140,7 +1140,7 @@ export class PtahAPIBuilder {
       corpus: this.buildNamespaceSafe('corpus', () =>
         buildCorpusNamespace({
           getKnowledgeAgent: () => this.knowledgeAgent,
-          getWorkspaceRoot: () => this.getWorkspaceRoot(),
+          getWorkspaceRoot: () => this.getMemoryWorkspaceRoot(),
         }),
       ),
       knowledge: this.buildNamespaceSafe('knowledge', () =>

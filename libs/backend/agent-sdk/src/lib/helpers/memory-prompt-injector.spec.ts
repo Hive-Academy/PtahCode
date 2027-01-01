@@ -1712,6 +1712,91 @@ describe('MemoryPromptInjector memory root', () => {
     });
   });
 
+  it('fills only spare recall slots from the same worktree, filtering noise and duplicate IDs', async () => {
+    const search = jest
+      .fn()
+      .mockResolvedValueOnce({
+        hits: [makeHit({ chunkText: 'checkout fact' })],
+        bm25Only: true,
+      })
+      .mockResolvedValueOnce({
+        hits: [
+          makeHit({ chunkText: 'duplicate' }),
+          makeHit({ memoryId: 'noise', score: NOISE_SCORE }),
+          makeHit({ memoryId: 'old', chunkText: 'legacy fact' }),
+        ],
+        bm25Only: true,
+      });
+    const recordUse = jest.fn();
+    const injector = makeInjector(
+      { search },
+      makeLister(),
+      makeWorkspace(),
+      null,
+      {
+        recordUse,
+      },
+    );
+
+    const block = await injector.buildBlock(LONG_QUERY, worktree);
+
+    expect(search.mock.calls).toEqual([
+      [LONG_QUERY, 5, { kind: 'workspace', root: main }],
+      [LONG_QUERY, 4, { kind: 'workspace', root: worktree }],
+    ]);
+    expect(block).toMatch(/checkout fact[\s\S]*legacy fact/);
+    expect(block).not.toContain('duplicate');
+    expect(recordUse).toHaveBeenCalledWith(['mem-1']);
+  });
+
+  it('keeps checkout context on a failed legacy read and propagates ownership refusals', async () => {
+    const page = { hits: [makeHit()], bm25Only: true };
+    const refusal = notLive();
+    const search = jest
+      .fn()
+      .mockResolvedValueOnce(page)
+      .mockRejectedValueOnce(new Error('legacy search unavailable'))
+      .mockResolvedValueOnce(page)
+      .mockRejectedValueOnce(refusal);
+    const listSnapshot = jest
+      .fn()
+      .mockResolvedValueOnce({ memories: [makeRecord()], total: 1 })
+      .mockRejectedValueOnce(new Error('legacy listing unavailable'));
+    const injector = makeInjector(
+      { search },
+      { ...makeLister(), listSnapshot },
+    );
+
+    expect(await injector.buildBlock(LONG_QUERY, worktree)).toContain(
+      'short chunk',
+    );
+    expect(await injector.buildSessionStartBlock(worktree)).toContain(
+      'recall pattern',
+    );
+    await expect(injector.buildBlock(LONG_QUERY, worktree)).rejects.toBe(
+      refusal,
+    );
+    expect(search).toHaveBeenCalledTimes(4);
+    expect(listSnapshot).toHaveBeenCalledTimes(2);
+  });
+
+  it('skips the legacy read when checkout rows fill each budget', async () => {
+    const reader = makeReader({
+      hits: Array.from({ length: 5 }, (_, i) =>
+        makeHit({ memoryId: String(i) }),
+      ),
+      bm25Only: true,
+    });
+    const lister = makeLister({ memories: [makeRecord()], total: 1 });
+    const injector = makeInjector(reader, lister);
+
+    await injector.buildBlock(LONG_QUERY, worktree);
+    await injector.buildSessionStartBlock(worktree, 1);
+
+    expect(reader.search).toHaveBeenCalledTimes(1);
+    expect(lister.listAll).toHaveBeenCalledTimes(1);
+  });
+
   it('keeps recall and snapshots scoped to the matching subfolder in the main checkout', async () => {
     const folder = join(worktree, 'packages', 'a');
     const expected = join(main, 'packages', 'a');
@@ -1729,8 +1814,13 @@ describe('MemoryPromptInjector memory root', () => {
       kind: 'workspace',
       root: expected,
     });
-    expect(lister.listAll).toHaveBeenCalledTimes(1);
+    expect(reader.search).toHaveBeenLastCalledWith(LONG_QUERY, 5, {
+      kind: 'workspace',
+      root: folder,
+    });
+    expect(lister.listAll).toHaveBeenCalledTimes(3);
     expect(lister.listAll).toHaveBeenCalledWith(expected, undefined, 3, 0);
+    expect(lister.listAll).toHaveBeenCalledWith(folder, undefined, 2, 0);
   });
 
   it('recall behind a forged pointer searches the folder itself', async () => {
@@ -1744,19 +1834,35 @@ describe('MemoryPromptInjector memory root', () => {
     });
   });
 
-  it('a worktree and its main checkout share one cached snapshot of the main checkout', async () => {
-    const lister = makeLister({ memories: [makeRecord()], total: 1 });
-    const injector = makeInjector(
-      makeReader({ hits: [], bm25Only: true }),
-      lister,
+  it('caches worktree-only rows separately and keeps the checkout copy of duplicate IDs', async () => {
+    const listAll = jest.fn((root?: string) =>
+      root === main
+        ? { memories: [makeRecord({ subject: 'checkout fact' })], total: 1 }
+        : {
+            memories: [
+              makeRecord({ subject: 'duplicate' }),
+              makeRecord({ id: 'old', subject: 'legacy fact' }),
+            ],
+            total: 2,
+          },
     );
+    const injector = makeInjector(makeReader({ hits: [], bm25Only: true }), {
+      listAll,
+    });
 
     const first = await injector.buildSessionStartBlock(worktree);
     const second = await injector.buildSessionStartBlock(main);
 
-    expect(second).toBe(first);
-    expect(lister.listAll).toHaveBeenCalledTimes(1);
-    expect(lister.listAll).toHaveBeenCalledWith(main, undefined, 3, 0);
+    expect(first).toMatch(/checkout fact[\s\S]*legacy fact/);
+    expect(first).not.toContain('duplicate');
+    expect(second).toContain('checkout fact');
+    expect(second).not.toContain('legacy fact');
+    expect(await injector.buildSessionStartBlock(worktree)).toBe(first);
+    expect(listAll.mock.calls).toEqual([
+      [main, undefined, 3, 0],
+      [worktree, undefined, 2, 0],
+      [main, undefined, 3, 0],
+    ]);
   });
 
   it('a snapshot behind a forged pointer lists the folder itself', async () => {
@@ -1774,6 +1880,7 @@ describe('MemoryPromptInjector memory root', () => {
     expect(listSnapshot.mock.calls).toEqual([
       [forged, 3],
       [main, 3],
+      [worktree, 2],
     ]);
   });
 
