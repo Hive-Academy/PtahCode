@@ -714,11 +714,15 @@ export function createAcpSessionUpdateMapper(
         const remembered = tools.get(toolCallId);
         if (remembered && acpFrameNamesTool(labels))
           tools.set(toolCallId, { ...remembered, isToolNamed: true });
+        const current = tools.get(toolCallId);
         const identity = desktopCalls.identityOf(toolCallId);
+        // A card that was masked stays masked, also when the grant has
+        // ended since: the approval must not show what the card hid.
         const isUnresolvedWrapper =
           identity.desktopToolName === undefined &&
-          !remembered?.isToolNamed &&
-          isUnresolvedAcpWrapper(labels);
+          !current?.isToolNamed &&
+          (current?.isUnresolvedWrapper === true ||
+            isUnresolvedAcpWrapper(labels));
         return {
           identity: isUnresolvedWrapper
             ? { ...identity, isUnresolvedWrapper }

@@ -358,6 +358,34 @@ describe('wrapper arguments that arrive before the tool name', () => {
     expect(JSON.stringify(events)).not.toContain(TYPED);
   });
 
+  it('keeps an approval masked when the grant ends after the card was masked', () => {
+    const { start, ask } = session();
+    start({ tool_input: { text: TYPED } });
+    grant.active = false;
+    const observed = ask({
+      title: 'use_tool',
+      rawInput: { tool_input: { text: TYPED } },
+    });
+    expect(observed.identity).toEqual(
+      expect.objectContaining({ isUnresolvedWrapper: true }),
+    );
+    expect(JSON.stringify(observed.events)).not.toContain(TYPED);
+    const request = toProviderApprovalRequest(
+      {
+        sessionId: 's',
+        toolCall: {
+          toolCallId: 'c',
+          title: 'use_tool',
+          rawInput: { tool_input: { text: TYPED } },
+        },
+        options: [],
+      } as unknown as RequestPermissionRequest,
+      'r',
+      observed.identity,
+    );
+    expect(JSON.stringify(request)).not.toContain(TYPED);
+  });
+
   describe('with no grant active', () => {
     beforeEach(() => {
       grant.active = false;
