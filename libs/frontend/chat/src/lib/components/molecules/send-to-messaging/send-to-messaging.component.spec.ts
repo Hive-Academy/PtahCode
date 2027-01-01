@@ -51,6 +51,7 @@ interface FakeTab {
   id: string;
   claudeSessionId?: string | null;
   attachedBinding?: { bindingId: string; platform: GatewayPlatformId } | null;
+  bot?: { botId: string };
 }
 
 function makeBinding(
@@ -253,7 +254,20 @@ describe('SendToMessagingComponent', () => {
         'Hand off unavailable — no session yet — send a message first',
       );
       // The reason is visible on the item's second line, not only in a tooltip.
-      expect(btn?.textContent).toContain('no session yet — send a message first');
+      expect(btn?.textContent).toContain(
+        'no session yet — send a message first',
+      );
+    });
+
+    it('disables the hand-off of a bot tab and names the reason', async () => {
+      const h = await setup({
+        tabs: [
+          { id: 'tab-1', claudeSessionId: 'sess-1', bot: { botId: 'bot-1' } },
+        ],
+      });
+      const btn = byTestId(h.el, 'tile-send-to-messaging-btn');
+      expect(btn?.getAttribute('aria-disabled')).toBe('true');
+      expect(btn?.textContent).toContain('bot chats stay in Ptah');
     });
 
     it('explains an unresolved tab rather than vanishing', async () => {
@@ -370,7 +384,11 @@ describe('SendToMessagingComponent', () => {
     });
 
     it('roves the enabled options with ArrowDown/ArrowUp, Home and End', async () => {
-      const opsTwo = makeBinding({ id: 'b-tg2', platform: 'telegram', displayName: 'Ops 2' });
+      const opsTwo = makeBinding({
+        id: 'b-tg2',
+        platform: 'telegram',
+        displayName: 'Ops 2',
+      });
       const h = await setup({
         bindings: [TELEGRAM_BINDING, DISCORD_BINDING, opsTwo],
         running: [
@@ -383,7 +401,11 @@ describe('SendToMessagingComponent', () => {
       const first = byTestId(h.el, 'handoff-row-b-tg') as HTMLButtonElement;
       const last = byTestId(h.el, 'handoff-row-b-tg2') as HTMLButtonElement;
       const press = (key: string) => {
-        const event = new KeyboardEvent('keydown', { key, bubbles: true, cancelable: true });
+        const event = new KeyboardEvent('keydown', {
+          key,
+          bubbles: true,
+          cancelable: true,
+        });
         (document.activeElement ?? first).dispatchEvent(event);
         return event;
       };
@@ -589,7 +611,9 @@ describe('SendToMessagingComponent', () => {
       const btn = byTestId(h.el, 'tile-resolve-back-btn');
       expect(btn?.getAttribute('role')).toBe('menuitem');
       expect(btn?.textContent).toContain('Resolve back to webview');
-      expect(btn?.textContent).toContain('Driven from Telegram · read-only here');
+      expect(btn?.textContent).toContain(
+        'Driven from Telegram · read-only here',
+      );
       expect(btn?.getAttribute('title')).toBe(
         'Session is driven from Telegram — resolve it back to the webview',
       );
