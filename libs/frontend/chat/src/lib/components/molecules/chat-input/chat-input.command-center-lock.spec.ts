@@ -193,6 +193,7 @@ describe('ChatInputComponent Command Center lock', () => {
             revisionOf: () => 0,
             settleSend: (id: string) => draft.delete(id),
             registerLiveComposer: () => () => undefined,
+            notKept: () => new Set<string>(),
           },
         },
         { provide: COMPOSER_TRIGGER_CACHE_ENABLED, useValue: false },

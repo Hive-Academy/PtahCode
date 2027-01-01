@@ -67,6 +67,7 @@ import {
 import { ChatInputComponent } from './chat-input.component';
 import { readFileSync } from 'node:fs';
 import { ComposerDraftStore } from '../../../services/composer-draft.store';
+import { REMOTE_DRAFT_MAX_CHARS } from '../../../services/remote-draft-storage';
 import {
   REMOTE_DEVICE_TOKEN_STORAGE_KEY,
   RemoteDraftStorage,
@@ -486,7 +487,7 @@ describe('ChatInputComponent', () => {
       'Deploy it',
     ],
   ])(
-    'does not store the text while its send is in flight, and %s',
+    'keeps the text marked while its send is in flight, and %s',
     async (_name, outcome, storedAfter) => {
       mockIsRemoteClient = true;
       window.localStorage.setItem(
@@ -511,7 +512,7 @@ describe('ChatInputComponent', () => {
         );
 
         const sending = component.handleSend();
-        expect(stored()).toBeUndefined();
+        expect(stored()).toBe('Deploy it');
         resolveSend(outcome as SendOutcome);
         await sending;
         TestBed.tick();
@@ -2494,6 +2495,92 @@ describe('ChatInputComponent', () => {
       expect(fixture.componentInstance.currentMessage()).toBe(
         'Draft while folder missing',
       );
+
+      fixture.destroy();
+    });
+  });
+
+  describe('unsent text that a paired browser cannot keep', () => {
+    const TOKEN_KEY = 'ptah.remote.deviceToken.v1';
+
+    afterEach(() => window.localStorage.clear());
+
+    it('says so in the composer while the text is too long, and not otherwise', async () => {
+      window.localStorage.setItem(TOKEN_KEY, 'test-token');
+      window.localStorage.setItem('ptah.remote.pairingId.v1', 'id-1');
+      activeTabIdSignal.set('tab-1');
+      tabsSignal.set([{ id: 'tab-1', status: 'loaded' }]);
+
+      TestBed.resetTestingModule();
+      await TestBed.configureTestingModule({
+        imports: [ChatInputComponent],
+        providers: [
+          provideZonelessChangeDetection(),
+          { provide: ChatStore, useValue: mockChatStore },
+          { provide: TabManagerService, useValue: mockTabManager },
+          { provide: AutopilotStateService, useValue: mockAutopilotState },
+          { provide: AppStateManager, useValue: { setCurrentView: jest.fn() } },
+          {
+            provide: FilePickerService,
+            useValue: { ...mockFilePicker, fetchError: signal(null) },
+          },
+          { provide: CommandDiscoveryFacade, useValue: mockCommandDiscovery },
+          { provide: ClaudeRpcService, useValue: mockRpcService },
+          {
+            provide: VSCodeService,
+            useValue: {
+              ...mockVSCodeService,
+              isRemoteClient: true,
+              config: () => ({ workspaceRoot: '/ws' }),
+            },
+          },
+          { provide: VoiceInputService, useValue: mockVoiceInput },
+          {
+            provide: CommandCenterSendLockService,
+            useValue: { state: signal(null), isHeld: () => false },
+          },
+          {
+            provide: AuthStateService,
+            useValue: {
+              authMethodLabel: signal(null),
+              loadAuthStatus: jest.fn(),
+            },
+          },
+          { provide: COMPOSER_TRIGGER_CACHE_ENABLED, useValue: false },
+          ComposerCompactStore,
+          PeerSessionSendState,
+        ],
+      })
+        .overrideComponent(ChatInputComponent, {
+          set: {
+            imports: [ComposerTypeToExpandDirective],
+            providers: [ComposerAttachmentsService, ComposerInputController],
+            schemas: [CUSTOM_ELEMENTS_SCHEMA],
+          },
+        })
+        .compileComponents();
+
+      const fixture = TestBed.createComponent(ChatInputComponent);
+      fixture.detectChanges();
+      const root = fixture.nativeElement as HTMLElement;
+      const notice = () =>
+        root.querySelector('[data-testid="chat-draft-not-kept"]');
+      const type = (text: string) => {
+        const textarea = root.querySelector('textarea') as HTMLTextAreaElement;
+        textarea.value = text;
+        textarea.dispatchEvent(new Event('input', { bubbles: true }));
+        fixture.detectChanges();
+        // A page that is hidden stores at once.
+        window.dispatchEvent(new Event('pagehide'));
+        fixture.detectChanges();
+      };
+
+      type('short');
+      expect(notice()).toBeNull();
+      type('x'.repeat(REMOTE_DRAFT_MAX_CHARS + 1));
+      expect(notice()?.textContent).toContain('not be kept after a reload');
+      type('short again');
+      expect(notice()).toBeNull();
 
       fixture.destroy();
     });

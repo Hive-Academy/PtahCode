@@ -195,6 +195,7 @@ describe('ChatInputComponent streaming fold', () => {
             ) => draft.set(id, value),
             clear: (id: string) => draft.delete(id),
             registerLiveComposer: () => () => undefined,
+            notKept: () => new Set<string>(),
           },
         },
         { provide: COMPOSER_TRIGGER_CACHE_ENABLED, useValue: false },

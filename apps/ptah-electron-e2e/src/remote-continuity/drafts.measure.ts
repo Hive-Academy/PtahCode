@@ -134,6 +134,19 @@ test('unsent remote text survives reload and a closed tab, and leaves with sign-
   await reopened.waitForSelector('ptah-electron-shell', { timeout: 90_000 });
   expect(await composerValue(reopened)).toBe('');
 
+  // A text above the limit is not kept, and the composer says so.
+  const notice = reopened.locator('[data-testid="chat-draft-not-kept"]');
+  await reopened
+    .locator(COMPOSER)
+    .first()
+    .fill('Invented long text. '.repeat(11_000));
+  await expect(notice).toBeVisible({ timeout: 5_000 });
+  await expect(notice).toContainText('will not be kept after a reload');
+  expect(await storedDrafts(reopened)).toBeNull();
+  await shootBothThemes(reopened, 'not-kept-notice');
+  await reopened.locator(COMPOSER).first().fill('');
+  await expect(notice).toBeHidden({ timeout: 5_000 });
+
   // Sign-out removes the stored text and the pairing id.
   const pairingId = (): Promise<string | null> =>
     reopened.evaluate(

@@ -10,6 +10,7 @@ import {
 import {
   REMOTE_DEVICE_TOKEN_STORAGE_KEY,
   REMOTE_DRAFT_DEBOUNCE_MS,
+  REMOTE_DRAFT_MAX_CHARS,
   REMOTE_DRAFTS_KEY_PREFIX,
   REMOTE_PAIRING_ID_STORAGE_KEY,
 } from './remote-draft-storage';
@@ -32,6 +33,8 @@ const showing = (shown: ComposerDraft): LiveComposer => ({
 
 describe('ComposerDraftStore', () => {
   let closeTab: (tabId: string) => void;
+  /** The messages that the chat of each tab shows. */
+  let chatMessages: Record<string, { role: string; rawContent?: string }[]>;
 
   function create(isRemoteClient: boolean): ComposerDraftStore {
     TestBed.resetTestingModule();
@@ -45,6 +48,10 @@ describe('ComposerDraftStore', () => {
               closeTab = (tabId) => listener({ tabId });
               return () => undefined;
             },
+            findTabByIdAcrossWorkspaces: (tabId: string) =>
+              tabId in chatMessages
+                ? { tab: { messages: chatMessages[tabId] } }
+                : null,
           },
         },
       ],
@@ -56,10 +63,20 @@ describe('ComposerDraftStore', () => {
     const raw = window.localStorage.getItem(OWN_PREFIX + tabId);
     return raw === null ? undefined : JSON.parse(raw).text;
   };
-  const put = (tabId: string, text: string, updatedAt = Date.now()): void =>
+  /** Whether the stored copy carries the "being sent" mark. */
+  const marked = (tabId: string): boolean => {
+    const raw = window.localStorage.getItem(OWN_PREFIX + tabId);
+    return raw !== null && JSON.parse(raw).sending === true;
+  };
+  const put = (
+    tabId: string,
+    text: string,
+    updatedAt = Date.now(),
+    sending?: true,
+  ): void =>
     window.localStorage.setItem(
       OWN_PREFIX + tabId,
-      JSON.stringify({ text, updatedAt }),
+      JSON.stringify({ text, updatedAt, ...(sending && { sending }) }),
     );
 
   function setVisibility(state: DocumentVisibilityState): void {
@@ -68,6 +85,7 @@ describe('ComposerDraftStore', () => {
   }
 
   beforeEach(() => {
+    chatMessages = {};
     jest.useFakeTimers();
     window.localStorage.clear();
     window.localStorage.setItem(REMOTE_DEVICE_TOKEN_STORAGE_KEY, 'test-token');
@@ -169,8 +187,8 @@ describe('ComposerDraftStore', () => {
       const store = create(true);
       store.save('a', draft('pending'));
       store.save('kept', draft('kept'));
-      store.beginSend('kept', ['kept']);
       window.localStorage.setItem(REMOTE_DEVICE_TOKEN_STORAGE_KEY, 'token-2');
+      store.beginSend('kept', ['kept']);
       put('new', 'text of the new pairing');
 
       jest.advanceTimersByTime(REMOTE_DRAFT_DEBOUNCE_MS);
@@ -333,22 +351,25 @@ describe('ComposerDraftStore', () => {
       expect(stored('a')).toBe('hello');
     });
 
-    it('stores nothing while a send is in flight, and nothing after it succeeds', () => {
+    it('keeps the text of a send marked while it is in flight, and nothing after it succeeds', () => {
       const store = create(true);
       store.save('a', draft('sent'));
       jest.advanceTimersByTime(REMOTE_DRAFT_DEBOUNCE_MS);
+      expect(marked('a')).toBe(false);
       store.save('a', draft('sent!'));
       store.beginSend('a', ['sent!']);
-      expect(stored('a')).toBeUndefined();
+      // A page that dies now leaves the text behind, marked "being sent".
+      expect(stored('a')).toBe('sent!');
+      expect(marked('a')).toBe(true);
       expect(jest.getTimerCount()).toBe(0);
 
-      // The save effect can run after the send started.
+      // The save effect can run after the send started: the mark stays.
       store.save('a', draft('sent!'));
       window.dispatchEvent(new Event('pagehide'));
-      expect(stored('a')).toBeUndefined();
+      expect(marked('a')).toBe(true);
       store.save('a', draft('sent!'));
       jest.advanceTimersByTime(REMOTE_DRAFT_DEBOUNCE_MS);
-      expect(stored('a')).toBeUndefined();
+      expect(marked('a')).toBe(true);
 
       store.clear('a');
       store.endSend('a', ['sent!']);
@@ -357,6 +378,7 @@ describe('ComposerDraftStore', () => {
       store.save('a', draft('next'));
       jest.advanceTimersByTime(REMOTE_DRAFT_DEBOUNCE_MS);
       expect(stored('a')).toBe('next');
+      expect(marked('a')).toBe(false);
     });
 
     it('stores text typed during a send, which a reload restores', () => {
@@ -368,10 +390,21 @@ describe('ComposerDraftStore', () => {
       // The page is hidden before the pause is over, and the send still runs.
       window.dispatchEvent(new Event('pagehide'));
       expect(stored('a')).toBe('typed meanwhile');
-      // The stored text that went out never returns, also as an old edit.
+      expect(marked('a')).toBe(false);
+      // The text of the send is stored again only with its mark.
       store.save('a', draft('sent'));
       window.dispatchEvent(new Event('pagehide'));
-      expect(stored('a')).toBeUndefined();
+      expect(stored('a')).toBe('sent');
+      expect(marked('a')).toBe(true);
+    });
+
+    it('does not mark a stored text that is not the one being sent', () => {
+      const store = create(true);
+      store.save('a', draft('other note'));
+      jest.advanceTimersByTime(REMOTE_DRAFT_DEBOUNCE_MS);
+      store.beginSend('a', ['words']);
+      expect(stored('a')).toBe('other note');
+      expect(marked('a')).toBe(false);
     });
 
     describe('two stores on one storage (two browser tabs)', () => {
@@ -385,7 +418,7 @@ describe('ComposerDraftStore', () => {
         jest.advanceTimersByTime(REMOTE_DRAFT_DEBOUNCE_MS);
         const revision = first.revisionOf('a');
         first.beginSend('a', ['sent']);
-        expect(stored('a')).toBeUndefined();
+        expect(marked('a')).toBe(true);
 
         const second = secondPage();
         second.save('a', draft('newer text'));
@@ -416,30 +449,124 @@ describe('ComposerDraftStore', () => {
       });
     });
 
-    it('stores a kept draft again only after the last send of the tab ends', () => {
+    describe('a page that died during a send', () => {
+      it('brings the text back when the chat does not show it', () => {
+        put('a', 'lost send', Date.now(), true);
+        chatMessages['a'] = [{ role: 'user', rawContent: 'an older one' }];
+        const store = create(true);
+        expect(store.restoreFor('a')?.text).toBe('lost send');
+        // It is shown, never sent; the next edit stores it as a plain draft.
+        store.save('a', draft('lost send'));
+        jest.advanceTimersByTime(REMOTE_DRAFT_DEBOUNCE_MS);
+        expect(marked('a')).toBe(false);
+      });
+
+      it('drops the text when the chat shows it as its last message', () => {
+        put('a', 'taken text', Date.now(), true);
+        chatMessages['a'] = [
+          { role: 'user', rawContent: 'first' },
+          { role: 'assistant', rawContent: 'answer' },
+          { role: 'user', rawContent: ' taken text ' },
+        ];
+        const store = create(true);
+        expect(store.restoreFor('a')).toBeUndefined();
+        expect(stored('a')).toBeUndefined();
+      });
+
+      it('brings the text back when the chat shows it, but not as the last message', () => {
+        put('a', 'again', Date.now(), true);
+        chatMessages['a'] = [
+          { role: 'user', rawContent: 'again' },
+          { role: 'user', rawContent: 'newer' },
+        ];
+        expect(create(true).restoreFor('a')?.text).toBe('again');
+      });
+
+      it('restores text without a mark even when the chat shows it', () => {
+        put('a', 'same text');
+        chatMessages['a'] = [{ role: 'user', rawContent: 'same text' }];
+        expect(create(true).restoreFor('a')?.text).toBe('same text');
+      });
+    });
+
+    describe('text that the storage cannot keep', () => {
+      it('is reported in notKept, and cleared when the text is short again', () => {
+        const store = create(true);
+        store.save('a', draft('x'.repeat(REMOTE_DRAFT_MAX_CHARS + 1)));
+        window.dispatchEvent(new Event('pagehide'));
+        expect(store.notKept().has('a')).toBe(true);
+        expect(stored('a')).toBeUndefined();
+        store.save('a', draft('short'));
+        window.dispatchEvent(new Event('pagehide'));
+        expect(store.notKept().has('a')).toBe(false);
+        expect(stored('a')).toBe('short');
+      });
+
+      it('is reported when the browser storage is full', () => {
+        const store = create(true);
+        jest.spyOn(Storage.prototype, 'setItem').mockImplementation(() => {
+          throw new DOMException('full', 'QuotaExceededError');
+        });
+        store.save('a', draft('text'));
+        window.dispatchEvent(new Event('pagehide'));
+        expect(store.notKept().has('a')).toBe(true);
+      });
+
+      it('is cleared when the text is sent or the chat is closed', () => {
+        const store = create(true);
+        store.save('a', draft('x'.repeat(REMOTE_DRAFT_MAX_CHARS + 1)));
+        window.dispatchEvent(new Event('pagehide'));
+        store.clear('a');
+        expect(store.notKept().has('a')).toBe(false);
+        store.save('b', draft('x'.repeat(REMOTE_DRAFT_MAX_CHARS + 1)));
+        window.dispatchEvent(new Event('pagehide'));
+        closeTab('b');
+        expect(store.notKept().has('b')).toBe(false);
+      });
+
+      it('is never reported outside a paired browser', () => {
+        const store = create(false);
+        store.save('a', draft('x'.repeat(REMOTE_DRAFT_MAX_CHARS + 1)));
+        window.dispatchEvent(new Event('pagehide'));
+        expect(store.notKept().size).toBe(0);
+      });
+    });
+
+    it('takes the mark off a kept draft only after the last send of the tab ends', () => {
       const store = create(true);
       store.save('a', draft('kept'));
       store.beginSend('a', ['kept']);
       store.beginSend('a', ['kept']);
       store.endSend('a', ['kept']);
       jest.advanceTimersByTime(REMOTE_DRAFT_DEBOUNCE_MS);
-      expect(stored('a')).toBeUndefined();
+      expect(marked('a')).toBe(true);
       // At once: a hidden page can be discarded before a timer runs.
       store.endSend('a', ['kept']);
       expect(stored('a')).toBe('kept');
+      expect(marked('a')).toBe(false);
       expect(jest.getTimerCount()).toBe(0);
     });
 
-    it('does not store text that is erased and typed again during its send', () => {
+    it('marks text that is erased and typed again during its send', () => {
       const store = create(true);
       store.save('a', draft('sent'));
       store.beginSend('a', ['sent']);
       store.clear('a');
+      expect(stored('a')).toBeUndefined();
       store.save('a', draft('sent'));
       window.dispatchEvent(new Event('pagehide'));
-      expect(stored('a')).toBeUndefined();
+      expect(marked('a')).toBe(true);
       store.endSend('a', ['sent']);
       expect(stored('a')).toBe('sent');
+      expect(marked('a')).toBe(false);
+    });
+
+    it('writes nothing after the store is destroyed', () => {
+      const store = create(true);
+      store.save('a', draft('pending'));
+      TestBed.resetTestingModule();
+      jest.advanceTimersByTime(REMOTE_DRAFT_DEBOUNCE_MS);
+      expect(stored('a')).toBeUndefined();
     });
 
     it('removes expired drafts when it is created', () => {

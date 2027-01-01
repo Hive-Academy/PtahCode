@@ -6,6 +6,7 @@ import {
   REMOTE_DRAFT_TTL_MS,
   REMOTE_DRAFTS_KEY_PREFIX as PREFIX,
   REMOTE_DRAFTS_MAX,
+  REMOTE_DRAFTS_TOTAL_CHARS,
   REMOTE_PAIRING_ID_STORAGE_KEY as ID_KEY,
   RemoteDraftStorage,
   type DraftStorage,
@@ -347,15 +348,86 @@ describe('RemoteDraftStorage', () => {
     expect(page.read('a')).toBe(text);
   });
 
-  it('removes the older version when the storage is full', () => {
+  it('keeps a pasted text far above the old limit of 20 000 characters', () => {
+    const page = openPage(storage);
+    const text = 'log line\n'.repeat(10_000);
+    expect(text.length).toBeGreaterThan(20_000);
+    expect(page.write('a', text)).toBe(true);
+    expect(page.read('a')).toBe(text);
+  });
+
+  it('says so when a text is too long, and drops its older version', () => {
+    storage.put('a', entry('older'));
+    const page = openPage(storage);
+    expect(page.read('a')).toBe('older');
+    expect(page.write('a', 'x'.repeat(REMOTE_DRAFT_MAX_CHARS + 1))).toBe(false);
+    expect(storage.tabIds()).toEqual([]);
+  });
+
+  it('removes the oldest other drafts when all of them pass the total budget', () => {
+    const chunk = REMOTE_DRAFT_MAX_CHARS;
+    const count = Math.ceil(REMOTE_DRAFTS_TOTAL_CHARS / chunk);
+    const page = openPage(storage);
+    for (let i = 0; i < count; i++)
+      storage.put(`old-${i}`, entry('x'.repeat(chunk), NOW - 1000 + i));
+    expect(page.write('new', 'y'.repeat(chunk))).toBe(true);
+    const ids = storage.tabIds();
+    expect(ids).toContain('new');
+    // The oldest goes first, and the newest of the others stays.
+    expect(ids).not.toContain('old-0');
+    expect(ids).toContain(`old-${count - 1}`);
+    const total = ids
+      .map((id) => page.read(id)?.length ?? 0)
+      .reduce((sum, size) => sum + size, 0);
+    expect(total).toBeLessThanOrEqual(REMOTE_DRAFTS_TOTAL_CHARS);
+  });
+
+  it('removes the oldest other drafts, one by one, while the storage is full', () => {
+    storage.put('a', entry('older'));
+    storage.put('b', entry('oldest', NOW - 2));
+    storage.put('c', entry('middle', NOW - 1));
+    const page = openPage(storage);
+    const real = storage.setItem.bind(storage);
+    // The browser has room for two more entries only.
+    jest.spyOn(storage, 'setItem').mockImplementation((key, value) => {
+      if (storage.tabIds().length >= 3 && !storage.values.has(key))
+        throw new DOMException('full', 'QuotaExceededError');
+      real(key, value);
+    });
+    expect(page.write('d', 'newest')).toBe(true);
+    expect(storage.tabIds()).not.toContain('b');
+    expect(storage.tabIds()).toEqual(expect.arrayContaining(['a', 'c', 'd']));
+  });
+
+  it('says so and keeps no older version when nothing helps against a full storage', () => {
     storage.put('a', entry('older'));
     storage.put('b', entry('other'));
     const page = openPage(storage);
     jest.spyOn(storage, 'setItem').mockImplementation(() => {
       throw new DOMException('full', 'QuotaExceededError');
     });
-    page.write('a', 'newer');
-    expect(storage.tabIds()).toEqual(['b']);
+    expect(page.write('a', 'newer')).toBe(false);
+    expect(storage.tabIds()).toEqual([]);
+  });
+
+  it('stores the "being sent" mark with the text, and reads it back', () => {
+    const page = openPage(storage);
+    expect(page.write('a', 'going out', { sending: true })).toBe(true);
+    expect(openPage(storage).readDraft('a')).toEqual({
+      text: 'going out',
+      sending: true,
+    });
+    page.write('a', 'going out');
+    expect(openPage(storage).readDraft('a')).toEqual({
+      text: 'going out',
+      sending: false,
+    });
+  });
+
+  it('drops an entry with a "being sent" mark that is not true', () => {
+    storage.put('a', { text: 'x', updatedAt: NOW, sending: 'yes' });
+    expect(openPage(storage).readDraft('a')).toBeUndefined();
+    expect(storage.tabIds()).toEqual([]);
   });
 
   it('does not throw when the browser blocks the storage', () => {

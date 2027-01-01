@@ -79,10 +79,17 @@ export class ComposerDraftStore {
   /** The number of the last save per tab; it only grows. */
   private readonly revisions = new Map<string, number>();
   /**
-   * Remote client only: the text of each send in flight, per tab, trimmed. Such
-   * text is not stored, so it cannot return after a reload; any other text is.
+   * Remote client only: the text of each send in flight, per tab, trimmed. Its
+   * stored copy is marked "being sent", so a reload after a refused send brings
+   * it back; any other text is stored as usual.
    */
   private readonly sending = new Map<string, string[]>();
+  private readonly notKeptTabs = signal<ReadonlySet<string>>(new Set());
+  /**
+   * Remote client only: the tabs whose text is not kept for a reload, because
+   * it is too long or the browser storage is full. The composer says so.
+   */
+  readonly notKept = this.notKeptTabs.asReadonly();
 
   constructor() {
     const unsubscribe = this.tabManager.onTabClosed(({ tabId }) => {
@@ -92,6 +99,11 @@ export class ComposerDraftStore {
     });
     const destroyRef = inject(DestroyRef);
     destroyRef.onDestroy(unsubscribe);
+    // A store that is gone must not write later, into the drafts of a new one.
+    destroyRef.onDestroy(() => {
+      for (const tabId of [...this.pendingPersists.keys()])
+        this.cancelPersist(tabId);
+    });
     if (this.remoteDrafts) {
       this.remoteDrafts.prune();
       this.persistBeforePageDiscard(destroyRef);
@@ -110,9 +122,19 @@ export class ComposerDraftStore {
   restoreFor(tabId: string): ComposerDraft | undefined {
     const draft = this.get(tabId);
     if (draft) return draft;
-    const text = this.remoteDrafts?.read(tabId);
-    if (text === undefined) return undefined;
-    const restored: ComposerDraft = { text, files: [], images: [] };
+    const stored = this.remoteDrafts?.readDraft(tabId);
+    if (stored === undefined) return undefined;
+    // The page died during a send. When the chat already shows the text as its
+    // last message, the host took it; else it comes back, and is never sent.
+    if (stored.sending && this.isLastUserMessage(tabId, stored.text)) {
+      this.remoteDrafts?.remove(tabId);
+      return undefined;
+    }
+    const restored: ComposerDraft = {
+      text: stored.text,
+      files: [],
+      images: [],
+    };
     this.setDraft(tabId, restored);
     return restored;
   }
@@ -219,15 +241,21 @@ export class ComposerDraftStore {
 
   /**
    * A send can take many seconds, and a phone can discard the page before the
-   * reply. The submitted `texts` must not return after a reload, or the user
-   * sends them twice. So they are not stored until `endSend`. Any other text,
-   * such as an edit typed during the send, is stored as usual.
+   * host answers. The first of `texts` is the submitted text. Its stored copy
+   * stays, marked "being sent": if the page dies and the host refused the send,
+   * the text is back after a reload (it is shown, never sent by itself); if the
+   * host took it, the end of the send removes the copy. Any other text, such as
+   * an edit typed during the send, is stored as usual.
    */
   beginSend(tabId: string, texts: readonly string[]): void {
     if (!this.remoteDrafts) return;
     const marks = texts.map((text) => text.trim()).filter(Boolean);
     this.sending.set(tabId, [...(this.sending.get(tabId) ?? []), ...marks]);
-    this.forgetStored(tabId);
+    // Only the text that goes out is marked; any other stored text stays as it is.
+    if (marks.includes(this.get(tabId)?.text.trim() ?? '')) {
+      this.cancelPersist(tabId);
+      this.store(tabId, texts[0] ?? '', true);
+    }
   }
 
   /**
@@ -256,6 +284,31 @@ export class ComposerDraftStore {
     });
   }
 
+  /** Writes `text` and keeps track of a text that the storage cannot keep. */
+  private store(tabId: string, text: string, sending: boolean): void {
+    if (!this.remoteDrafts) return;
+    const kept = this.remoteDrafts.write(tabId, text, { sending });
+    this.setNotKept(tabId, !kept);
+  }
+
+  private setNotKept(tabId: string, notKept: boolean): void {
+    if (this.notKeptTabs().has(tabId) === notKept) return;
+    this.notKeptTabs.update((current) => {
+      const next = new Set(current);
+      if (notKept) next.add(tabId);
+      else next.delete(tabId);
+      return next;
+    });
+  }
+
+  /** The chat shows `text` as its last message of the user. */
+  private isLastUserMessage(tabId: string, text: string): boolean {
+    const messages =
+      this.tabManager.findTabByIdAcrossWorkspaces(tabId)?.tab.messages ?? [];
+    const last = messages.filter((message) => message.role === 'user').at(-1);
+    return last?.rawContent?.trim() === text.trim();
+  }
+
   /**
    * At once: a late write must not bring back sent or erased text. Only text
    * this page stored goes (see `RemoteDraftStorage.remove`).
@@ -263,6 +316,7 @@ export class ComposerDraftStore {
   private forgetStored(tabId: string): void {
     this.cancelPersist(tabId);
     this.remoteDrafts?.remove(tabId);
+    this.setNotKept(tabId, false);
   }
 
   private schedulePersist(tabId: string): void {
@@ -284,12 +338,11 @@ export class ComposerDraftStore {
     // Not `draftForClose`: with two composers on one tab, that is the value of
     // the last one registered, not of the last one edited.
     const text = this.get(tabId)?.text ?? '';
-    // Text that is being sent stays out; the removal is for the stored copy.
-    if (this.sending.get(tabId)?.includes(text.trim())) {
-      this.remoteDrafts?.remove(tabId);
-      return;
-    }
-    this.remoteDrafts?.write(tabId, text);
+    this.store(
+      tabId,
+      text,
+      this.sending.get(tabId)?.includes(text.trim()) === true,
+    );
   }
 
   /**

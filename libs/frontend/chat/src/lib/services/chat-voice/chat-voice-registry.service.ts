@@ -690,10 +690,15 @@ export class ChatVoiceRegistry {
     }
     const composer = this.composers.get(tabId)?.at(-1);
     let sent: boolean;
+    // Whether the stored text is the one that the words build on.
+    let builds = true;
     try {
-      sent = composer
-        ? await composer.send(text)
-        : await this.sendStored(tabId, text);
+      if (composer) sent = await composer.send(text);
+      else {
+        const outcome = await this.sendStored(tabId, text);
+        sent = outcome.sent;
+        builds = outcome.builds;
+      }
     } catch {
       // degradation-audit: reported — the draft is kept and the stage offers Retry send
       sent = false;
@@ -702,7 +707,7 @@ export class ChatVoiceRegistry {
       store.setSendError('failed');
       return 'failed';
     }
-    this.forgetSentText(session, text, revision);
+    this.forgetSentText(session, text, revision, builds);
     this.silenceSpeech(tabId);
     return 'sent';
   }
@@ -716,11 +721,19 @@ export class ChatVoiceRegistry {
     session: ChatVoiceSession,
     text: string,
     revision: number,
+    builds = true,
   ): void {
     if (session.store.micMode() === 'hands-free')
       session.textBeforeCapture.set('');
     session.dropUndo();
     const { tabId } = session;
+    // Stored text that the words do not build on was never part of the send.
+    if (!builds) {
+      if (!this.composers.has(tabId))
+        this.newerStored.set(session, this.drafts.revisionOf(tabId));
+      else this.newerStored.delete(session);
+      return;
+    }
     const newer = this.drafts.retireStored(tabId, text, revision);
     if (newer && !this.composers.has(tabId))
       this.newerStored.set(session, this.drafts.revisionOf(tabId));
@@ -728,9 +741,12 @@ export class ChatVoiceRegistry {
   }
 
   /** Sends for a tab whose composer is not on screen, with its stored attachments. */
-  private async sendStored(tabId: string, text: string): Promise<boolean> {
+  private async sendStored(
+    tabId: string,
+    text: string,
+  ): Promise<{ sent: boolean; builds: boolean }> {
     const tab = this.tabs.findTabByIdAcrossWorkspaces(tabId)?.tab;
-    if (!tab) return false;
+    if (!tab) return { sent: false, builds: true };
     const stored = this.drafts.get(tabId);
     const revision = this.drafts.revisionOf(tabId);
     // The composer saved the words typed so far, and the voice words build on
@@ -758,7 +774,7 @@ export class ChatVoiceRegistry {
       this.folders.forTab(tabId) !== null
     ) {
       keepWords();
-      return false;
+      return { sent: false, builds };
     }
     this.drafts.beginSend(tabId, marks);
     let sent = false;
@@ -771,20 +787,21 @@ export class ChatVoiceRegistry {
           : undefined,
       });
       // The tab moves to a new chat: nothing was sent.
-      if (outcome?.keepDraft) return false;
+      if (outcome?.keepDraft) return { sent: false, builds };
       // The missing folder is the other failure that withdraws the message.
-      if (this.folders.forTab(tabId) !== null) return false;
+      if (this.folders.forTab(tabId) !== null) return { sent: false, builds };
+      // Without a build the stored text is another one: only content decides.
       this.drafts.settleSend(
         tabId,
         { text, files: stored?.files ?? [], images: stored?.images ?? [] },
-        revision,
+        builds ? revision : null,
       );
       // The user can have come back to the tab while the send ran.
       if (stored)
         for (const composer of this.composers.get(tabId) ?? [])
           composer.dropAttachments(stored);
       sent = true;
-      return true;
+      return { sent: true, builds };
     } finally {
       if (!sent) keepWords();
       this.drafts.endSend(tabId, marks);

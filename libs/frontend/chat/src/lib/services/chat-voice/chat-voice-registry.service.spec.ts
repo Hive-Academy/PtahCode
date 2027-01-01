@@ -365,7 +365,7 @@ describe('ChatVoiceRegistry', () => {
     expect(drafts.get('a')?.text).toBe('keep');
   });
 
-  it('does not store the draft of a paired browser while its send is in flight', async () => {
+  it('keeps the draft of a paired browser marked while its send is in flight', async () => {
     window.localStorage.setItem(REMOTE_DEVICE_TOKEN_STORAGE_KEY, 'test-token');
     // Not `pagehide`: that also ends live voice.
     jest.spyOn(document, 'visibilityState', 'get').mockReturnValue('hidden');
@@ -384,7 +384,7 @@ describe('ChatVoiceRegistry', () => {
         return { success: false, keepDraft: true };
       });
       expect(await registry.activeFor('a')?.loop.finishDraft()).toBe('failed');
-      expect(duringSend).toBeUndefined();
+      expect(duringSend).toBe('keep');
       expect(stored()).toBe('keep');
     } finally {
       window.localStorage.clear();
@@ -436,11 +436,11 @@ describe('ChatVoiceRegistry', () => {
       expect(stored()).toBe('next');
     }
 
-    it('nothing after a send without a composer', async () => {
+    it('the text marked during a send without a composer, and nothing after it', async () => {
       const { drafts, finish, settle } = await sending();
       const sent = finish();
       await flush();
-      expect(stored()).toBeUndefined();
+      expect(stored()).toBe('use main');
       settle({ success: true });
       expect(await sent).toBe('sent');
       expect(stored()).toBeUndefined();
@@ -471,12 +471,19 @@ describe('ChatVoiceRegistry', () => {
       const file = (path: string) => ({ path, name: path }) as never;
 
       it.each([
-        ['nothing of an unchanged draft', null, undefined, undefined],
+        [
+          'nothing of an unchanged draft',
+          null,
+          undefined,
+          undefined,
+          'use main',
+        ],
         [
           'nothing of the same text with new lists of the same files',
           { text: 'use main', files: [file('/ws/a.ts')], images: [] },
           undefined,
           undefined,
+          'use main',
         ],
         [
           'only the file added during the send',
@@ -487,21 +494,23 @@ describe('ChatVoiceRegistry', () => {
           },
           { text: '', files: [file('/ws/b.ts')], images: [] },
           undefined,
+          'use main',
         ],
         [
           'a newer text',
           { text: 'newer', files: [], images: [] },
           { text: 'newer', files: [], images: [] },
           'newer',
+          'newer',
         ],
-      ])('%s', async (_name, saved, kept, keptText) => {
+      ])('%s', async (_name, saved, kept, keptText, duringText) => {
         const { drafts, finish, settle } = await sending();
         const sent = finish();
         await flush();
         if (saved) drafts.save('a', saved);
-        // A newer text is stored at once, also while the send runs; text that
-        // is being sent is not.
-        expect(reloaded()?.text).toBe(keptText);
+        // A newer text is stored at once, also while the send runs; the text
+        // that is being sent is stored with its mark.
+        expect(reloaded()?.text).toBe(duringText);
         settle({ success: true });
         expect(await sent).toBe('sent');
         expect(drafts.get('a')).toEqual(kept);
@@ -600,7 +609,7 @@ describe('ChatVoiceRegistry', () => {
       const { drafts, finish, settle } = await sending();
       const sent = finish();
       await flush();
-      expect(stored()).toBeUndefined();
+      expect(stored()).toBe('use main');
       settle(outcome);
       expect(await sent).toBe('failed');
       // Read at once, as a hidden page is: no timer has run.
@@ -622,6 +631,28 @@ describe('ChatVoiceRegistry', () => {
       await registry.turnOn('a', () => 'use main');
       chat.sendOrQueueMessage.mockRejectedValueOnce(new Error('offline'));
       expect(await registry.activeFor('a')?.loop.finishDraft()).toBe('failed');
+      expect(stored()).toBe('other note');
+    });
+
+    it('the stored text that the sent words do not build on, during and after an accepted send', async () => {
+      const harness = setup({ isRemoteClient: true });
+      const { registry, chat, drafts } = harness;
+      drafts.save('a', { text: 'other note', files: [], images: [] });
+      await registry.turnOn('a', () => 'use main');
+      let settle: (outcome: object) => void = () => undefined;
+      chat.sendOrQueueMessage.mockReturnValueOnce(
+        new Promise((resolve) => (settle = resolve)),
+      );
+      const sent = registry.activeFor('a')?.loop.finishDraft();
+      await flush();
+      expect(stored()).toBe('other note');
+      settle({ success: true });
+      expect(await sent).toBe('sent');
+      expect(drafts.get('a')?.text).toBe('other note');
+      expect(stored()).toBe('other note');
+      // The voice draft that is left empty does not erase it either.
+      await registry.turnOff();
+      expect(drafts.get('a')?.text).toBe('other note');
       expect(stored()).toBe('other note');
     });
 
@@ -658,7 +689,7 @@ describe('ChatVoiceRegistry', () => {
         await flush();
         await registry.turnOff();
         await flush();
-        expect(stored()).toBeUndefined();
+        expect(stored()).toBe('use main');
         settle(outcome);
         await flush();
         expect(registry.sessionFor('a')).toBeNull();

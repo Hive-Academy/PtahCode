@@ -779,7 +779,8 @@ describe('ChatInputComponent live voice', () => {
       byId('chat-send-btn')?.click();
       await settle();
       expect(chat.sendOrQueueMessage).toHaveBeenCalledTimes(1);
-      expect(stored()).toBeUndefined();
+      // Stored with its mark: a page that dies now loses nothing.
+      expect(stored()).toBe('run the tests');
       return async (outcome: object) => {
         settleSend(outcome);
         await settle();
@@ -811,7 +812,7 @@ describe('ChatInputComponent live voice', () => {
     it('nothing when voice is turned off during the send', async () => {
       const reply = await sending();
       await toggle();
-      expect(stored()).toBeUndefined();
+      expect(stored()).toBe('run the tests');
       await reply({ success: true });
       expect(field().value).toBe('');
       expectNothingKept();
@@ -821,7 +822,7 @@ describe('ChatInputComponent live voice', () => {
       const reply = await sending();
       activeTabId.set('b');
       await settle();
-      expect(stored()).toBeUndefined();
+      expect(stored()).toBe('run the tests');
       await reply({ success: true });
       expectNothingKept();
     });
@@ -832,7 +833,7 @@ describe('ChatInputComponent live voice', () => {
         activeTabId.set(tabId);
         await settle();
       }
-      expect(stored()).toBeUndefined();
+      expect(stored()).toBe('run the tests');
       await reply({ success: true });
       expectNothingKept();
     });
@@ -871,7 +872,7 @@ describe('ChatInputComponent live voice', () => {
       const reply = await sending();
       escape();
       await settle();
-      expect(stored()).toBeUndefined();
+      expect(stored()).toBe('run the tests');
       await reply({ success: true });
       escape();
       await settle();

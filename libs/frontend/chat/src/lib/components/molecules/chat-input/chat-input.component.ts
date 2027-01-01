@@ -212,6 +212,15 @@ function folderName(root: string): string {
           </button>
         </div>
       }
+      @if (draftNotKept()) {
+        <div
+          role="status"
+          data-testid="chat-draft-not-kept"
+          class="text-xs text-base-content-muted px-2 pb-1.5"
+        >
+          This text will not be kept after a reload.
+        </div>
+      }
       @if (sessionFolderUnavailable(); as folderIssue) {
         <div
           role="alert"
@@ -919,6 +928,12 @@ export class ChatInputComponent implements OnInit, OnDestroy {
     this.commandCenterSendLock.state();
     const tab = this.resolvedTab();
     return tab != null && this.commandCenterSendLock.isHeld(tab.id);
+  });
+
+  /** Remote client: the text of this tab is not kept for a reload. */
+  protected readonly draftNotKept = computed(() => {
+    const tab = this.resolvedTab();
+    return tab != null && this.draftStore.notKept().has(tab.id);
   });
 
   protected readonly isCommandCenterTab = computed(() =>

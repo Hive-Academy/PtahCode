@@ -26,7 +26,10 @@ export const REMOTE_PAIRING_ID_STORAGE_KEY = 'ptah.remote.pairingId.v1';
 /** A phone clock set back by this much does not make a stored draft invalid. */
 export const REMOTE_DRAFT_CLOCK_SKEW_MS = 24 * 60 * 60 * 1000;
 export const REMOTE_DRAFT_TTL_MS = 7 * 24 * 60 * 60 * 1000;
-export const REMOTE_DRAFT_MAX_CHARS = 20_000;
+/** One draft: a pasted log or file must survive a reload. */
+export const REMOTE_DRAFT_MAX_CHARS = 200_000;
+/** All drafts together; the oldest go first when a write would pass it. */
+export const REMOTE_DRAFTS_TOTAL_CHARS = 1_000_000;
 export const REMOTE_DRAFTS_MAX = 50;
 export const REMOTE_DRAFT_DEBOUNCE_MS = 300;
 
@@ -38,6 +41,15 @@ export type DraftStorage = Pick<
 interface StoredDraft {
   text: string;
   updatedAt: number;
+  /** The text was submitted and the host has not said yet whether it took it. */
+  sending?: true;
+}
+
+/** A stored draft as a page reads it. */
+export interface ReadDraft {
+  text: string;
+  /** Set when the page that stored it died during the send of this text. */
+  sending: boolean;
 }
 
 /**
@@ -74,34 +86,51 @@ export class RemoteDraftStorage {
   }
 
   read(tabId: string): string | undefined {
-    const text = this.whilePaired(
-      (storage, ownPrefix) => readEntry(storage, ownPrefix + tabId)?.text,
-    );
-    if (text !== undefined) this.ownText.set(tabId, text);
-    return text;
+    return this.readDraft(tabId)?.text;
   }
 
-  /** Blank or too long text removes the entry: an older version must not return. */
-  write(tabId: string, text: string): void {
-    if (!isStorableText(text)) {
+  readDraft(tabId: string): ReadDraft | undefined {
+    const entry = this.whilePaired((storage, ownPrefix) =>
+      readEntry(storage, ownPrefix + tabId),
+    );
+    if (!entry) return undefined;
+    this.ownText.set(tabId, entry.text);
+    return { text: entry.text, sending: entry.sending === true };
+  }
+
+  /**
+   * Stores the text of a chat. Returns false when it is not stored although it
+   * is not blank: too long, or the storage is full even after the oldest other
+   * drafts went. An older version never stays then: it must not return.
+   */
+  write(tabId: string, text: string, options?: { sending?: boolean }): boolean {
+    if (text.trim() === '') {
       this.remove(tabId);
-      return;
+      return true;
     }
-    this.whilePaired((storage, ownPrefix) => {
-      const key = ownPrefix + tabId;
-      const draft: StoredDraft = { text, updatedAt: Date.now() };
-      try {
-        storage.setItem(key, JSON.stringify(draft));
+    if (text.length > REMOTE_DRAFT_MAX_CHARS) {
+      this.remove(tabId);
+      return false;
+    }
+    return (
+      this.whilePaired((storage, ownPrefix) => {
+        const key = ownPrefix + tabId;
+        const draft: StoredDraft = {
+          text,
+          updatedAt: Date.now(),
+          ...(options?.sending && { sending: true as const }),
+        };
+        if (!setWithRoom(storage, ownPrefix, key, JSON.stringify(draft))) {
+          // degradation-audit: optional-capability — the storage is full; the
+          // draft stays in memory and its older version must not return
+          storage.removeItem(key);
+          this.ownText.delete(tabId);
+          return false;
+        }
         this.ownText.set(tabId, text);
-      } catch {
-        // degradation-audit: optional-capability — the storage is full; the
-        // draft stays in memory and its older version must not return
-        storage.removeItem(key);
-        this.ownText.delete(tabId);
-        return;
-      }
-      evictOldest(storage, ownPrefix, key);
-    });
+        return true;
+      }) ?? true
+    );
   }
 
   /** The chat is gone: removes its entry, whoever wrote it. */
@@ -185,21 +214,50 @@ function readEntry(
   return undefined;
 }
 
-function evictOldest(
+/**
+ * Writes `value` under `key`. The oldest other drafts go while there are more
+ * than `REMOTE_DRAFTS_MAX`, while the text of all drafts passes the total
+ * budget, and while the browser says the storage is full. Returns false when
+ * nothing more can go and the write still fails.
+ */
+function setWithRoom(
   storage: DraftStorage,
   ownPrefix: string,
-  writtenKey: string,
-): void {
-  const keys = draftKeys(storage, ownPrefix);
-  if (keys.length <= REMOTE_DRAFTS_MAX) return;
-  const others: { key: string; updatedAt: number }[] = [];
-  for (const key of keys) {
-    const draft = key === writtenKey ? undefined : readEntry(storage, key);
-    if (draft) others.push({ key, updatedAt: draft.updatedAt });
+  key: string,
+  value: string,
+): boolean {
+  const others: { key: string; updatedAt: number; size: number }[] = [];
+  for (const other of draftKeys(storage, ownPrefix)) {
+    if (other === key) continue;
+    const entry = readEntry(storage, other);
+    if (entry)
+      others.push({
+        key: other,
+        updatedAt: entry.updatedAt,
+        size: entry.text.length,
+      });
   }
+  // The oldest last, so `pop` takes it.
   others.sort((a, b) => b.updatedAt - a.updatedAt);
-  for (const { key } of others.slice(REMOTE_DRAFTS_MAX - 1)) {
-    storage.removeItem(key);
+  let total = others.reduce((sum, entry) => sum + entry.size, 0) + value.length;
+  while (
+    others.length > REMOTE_DRAFTS_MAX - 1 ||
+    (total > REMOTE_DRAFTS_TOTAL_CHARS && others.length > 0)
+  ) {
+    const oldest = others.pop();
+    if (!oldest) break;
+    storage.removeItem(oldest.key);
+    total -= oldest.size;
+  }
+  for (;;) {
+    try {
+      storage.setItem(key, value);
+      return true;
+    } catch {
+      const oldest = others.pop();
+      if (!oldest) return false;
+      storage.removeItem(oldest.key);
+    }
   }
 }
 
@@ -213,17 +271,17 @@ function parseJson(raw: string): unknown {
   }
 }
 
-function isStorableText(text: string): boolean {
-  return text.trim() !== '' && text.length <= REMOTE_DRAFT_MAX_CHARS;
-}
-
 function isStoredDraft(value: unknown): value is StoredDraft {
   if (typeof value !== 'object' || value === null) return false;
-  const { text, updatedAt } = value as Partial<Record<string, unknown>>;
+  const { text, updatedAt, sending } = value as Partial<
+    Record<string, unknown>
+  >;
   const now = Date.now();
   return (
     typeof text === 'string' &&
-    isStorableText(text) &&
+    text.trim() !== '' &&
+    text.length <= REMOTE_DRAFT_MAX_CHARS &&
+    (sending === undefined || sending === true) &&
     typeof updatedAt === 'number' &&
     updatedAt <= now + REMOTE_DRAFT_CLOCK_SKEW_MS &&
     now - updatedAt < REMOTE_DRAFT_TTL_MS
