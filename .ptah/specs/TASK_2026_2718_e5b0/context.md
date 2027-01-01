@@ -16,9 +16,12 @@ Changes on this branch:
   follow prose is never read aloud (a quoted example must not be); the stage shows it as a
   caption so the result is not lost.
 - A block that never closes is not read twice. The loop knows which streamed sentences of it
-  really play or still wait, speaks the part of the block that the stream held back, and reads
-  the visible text only when the block did not play (its speech failed or was cut) or when the
-  played text cannot be matched with the block.
+  really play or still wait (the facts stay on the stream block, not on the reply record, which
+  drops an ended sentence), speaks the part of the block that the stream held back, and reads
+  the visible text only when the block did not play (its speech failed, it was cut before it
+  started, or its Retry failed) or when the played text cannot be matched with the block. A
+  block that the listener heard and then cut with Skip or mute is not read again and not spoken
+  on. A reply that holds only an unclosed block reads that block, not the fallback line.
 - `withoutNarration` also removes the instruction that sits before a Command Center status
   block.
 - A Command Center tab gets the voice instruction, including its first turn before the
