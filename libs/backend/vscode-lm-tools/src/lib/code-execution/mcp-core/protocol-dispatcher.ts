@@ -298,7 +298,7 @@ import {
   getCallerToolProfile,
   getCallerAgentId,
   getCallerSessionId,
-  getCallerSpawnRoot,
+  getCallerReadRoots,
   withCheckedSearchRoot,
   getCallerWorkspaceRoot,
   getRequestAbortSignal,
@@ -624,6 +624,7 @@ export async function handleMCPRequest(
             callerToolProfile: resolveMcpToolProfile(request),
             callerBinding: request._callerBinding,
             validatedSpawnRoot: spawnRoot,
+            callerSessionRoot: recordedSessionRoot(request, deps),
             externalOwner: request._externalOwner,
             callerCapability: requestCapability(request),
             signal: request._abortSignal,
@@ -5076,14 +5077,30 @@ function clampRunCheckWaitSummary(text: string): string {
 }
 
 /**
+ * The workspace the host recorded for the session that made this call. The
+ * session id comes from the URL, so a credential must name the same session.
+ */
+function recordedSessionRoot(
+  request: MCPRequest,
+  deps: ProtocolHandlerDependencies,
+): string | undefined {
+  const sessionId = request._callerSessionId;
+  const binding = request._callerBinding;
+  if (!sessionId || (binding && binding.sessionId !== sessionId)) {
+    return undefined;
+  }
+  return deps.getSessionWorkspace?.(sessionId);
+}
+
+/**
  * The navigation tools' caller root. A caller that declares no root gets
  * `{ root: undefined }` (the host's open workspace applies). A declared root
  * (a URL segment, so caller input) is used only when it is an open folder of
  * the host or an existing directory inside one, and then by its validated
- * path. For a CLI lane it is also used when it is an existing directory at or
- * inside the working directory the host bound to that lane's credential at
- * spawn time (`getCallerSpawnRoot`), compared by real path, and then by its
- * real path. Otherwise the call is refused, so a declared `/` cannot widen
+ * path. It is also used when it is an existing directory at or inside a root
+ * the host recorded for this caller (`getCallerReadRoots`: a CLI lane's
+ * validated working directory, or the workspace of the calling session),
+ * compared by real path. Otherwise the call is refused, so a declared `/` cannot widen
  * the containment boundary of `ptah_grep` or `ptah_read_symbol`.
  */
 async function resolveNavCallerRoot(
@@ -5094,8 +5111,7 @@ async function resolveNavCallerRoot(
     return { root: undefined };
   }
   const known = knownWorkspaceFolders(deps);
-  const spawnRoot = getCallerSpawnRoot();
-  if (spawnRoot) known.push(spawnRoot);
+  known.push(...getCallerReadRoots());
   const match =
     (await findKnownWorkspaceFolder(declared, known)) ??
     (await findDirectoryInsideKnownFolder(declared, known));

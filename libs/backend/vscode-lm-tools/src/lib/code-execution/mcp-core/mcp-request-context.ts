@@ -51,6 +51,11 @@ export interface McpRequestContext {
   readonly callerBinding?: McpCallerBinding;
   /** Canonical agent cwd checked against open folders and their worktrees. */
   readonly validatedSpawnRoot?: string;
+  /**
+   * Workspace the HOST recorded for the calling session, looked up by the
+   * dispatcher. Never the root the caller declared.
+   */
+  readonly callerSessionRoot?: string;
   /** Privilege copied from the binding. Absent means privileged. */
   readonly callerCapability?: McpCallerCapability;
   /** Authenticated HTTP connection owner, stamped by the transport. */
@@ -143,6 +148,19 @@ export function getCallerSpawnRoot(): string | undefined {
   return context?.callerBinding?.kind === 'agent'
     ? context.validatedSpawnRoot
     : undefined;
+}
+
+/**
+ * The roots the host recorded for the in-flight caller, beside its open
+ * folders: a lane's validated working directory, then the workspace of the
+ * calling session. Every read tool that checks a path takes the caller's own
+ * roots from here. A root the caller only declared is never included. The
+ * first entry is the base of a relative path. Empty off an MCP call.
+ */
+export function getCallerReadRoots(): readonly string[] {
+  return [getCallerSpawnRoot(), storage.getStore()?.callerSessionRoot].filter(
+    (root): root is string => root !== undefined && root.trim() !== '',
+  );
 }
 
 export function getAuthenticatedExternalOwner(): ExternalOwnerKey | undefined {

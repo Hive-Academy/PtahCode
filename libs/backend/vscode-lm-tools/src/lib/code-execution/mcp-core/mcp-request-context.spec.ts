@@ -12,6 +12,7 @@ import {
   getCallerToolProfile,
   getCallerAgentId,
   getCallerSessionId,
+  getCallerReadRoots,
   getCallerSpawnRoot,
   getCallerWorkspaceRoot,
   isMcpRequestInFlight,
@@ -306,6 +307,56 @@ describe('getCallerSpawnRoot', () => {
 
   it('is undefined outside a tool call', () => {
     expect(getCallerSpawnRoot()).toBeUndefined();
+  });
+});
+
+describe('getCallerReadRoots', () => {
+  it('is empty off an MCP call', () => {
+    expect(getCallerReadRoots()).toEqual([]);
+  });
+
+  it('holds the workspace recorded for the calling session', () => {
+    expect(
+      runWithMcpRequestContext(
+        { callerSessionId: 's', callerSessionRoot: '/recorded' },
+        () => getCallerReadRoots(),
+      ),
+    ).toEqual(['/recorded']);
+  });
+
+  it('holds the validated directory of a lane', () => {
+    expect(
+      runWithMcpRequestContext(
+        {
+          callerBinding: {
+            kind: 'agent',
+            agentId: 'a',
+            workspaceRoot: '/lanes/a',
+            capability: 'read-only',
+          },
+          validatedSpawnRoot: '/lanes/a',
+        },
+        () => getCallerReadRoots(),
+      ),
+    ).toEqual(['/lanes/a']);
+  });
+
+  it('never holds a root the caller only declared', () => {
+    expect(
+      runWithMcpRequestContext(
+        {
+          callerSessionId: 's',
+          callerWorkspaceRoot: '/declared',
+          callerBinding: {
+            kind: 'session',
+            sessionId: 's',
+            workspaceRoot: '/declared',
+            capability: 'privileged',
+          },
+        },
+        () => getCallerReadRoots(),
+      ),
+    ).toEqual([]);
   });
 });
 

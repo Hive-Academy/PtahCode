@@ -240,4 +240,57 @@ describe('VscodeIDECapabilities file check', () => {
       },
     );
   });
+
+  describe('workspace recorded for the calling session', () => {
+    it('reads definitions and references in the recorded worktree', async () => {
+      await writeFile(path.join(root, 'notes.ts'), 'export const other = 2;\n');
+      const target = path.join(outside, 'notes.ts');
+      await runWithMcpRequestContext(
+        { callerSessionId: 'sess-1', callerSessionRoot: outside },
+        async () => {
+          expect(await definitionTarget(target)).toBe(target);
+          // A relative path names the file of the session's own tree.
+          expect(await definitionTarget('notes.ts')).toBe(target);
+          await capabilities.lsp.getReferences(target, 0, 0);
+          expect(mockExecuteCommand).toHaveBeenLastCalledWith(
+            'vscode.executeReferenceProvider',
+            expect.objectContaining({ fsPath: target }),
+            expect.anything(),
+          );
+          await expect(
+            capabilities.actions.rename(target, 0, 0, 'other'),
+          ).rejects.toThrow('resolves outside the workspace');
+        },
+      );
+    });
+
+    it('keeps a relative path in a virtual workspace the session was opened in', async () => {
+      mockWorkspace.workspaceFolders = [folder('/virtual/repo', 'vscode-vfs')];
+      await runWithMcpRequestContext(
+        { callerSessionId: 'sess-1', callerSessionRoot: '/virtual/repo' },
+        () => capabilities.lsp.getDefinition('src/a.ts', 0, 0),
+      );
+      expect(mockExecuteCommand).toHaveBeenCalledWith(
+        'vscode.executeDefinitionProvider',
+        expect.objectContaining({ scheme: 'vscode-vfs' }),
+        expect.anything(),
+      );
+    });
+
+    skipOnWindows(
+      'refuses a link inside the recorded root that leads outside it',
+      async () => {
+        const recorded = path.join(base, 'recorded');
+        await mkdir(recorded);
+        await symlink(outside, path.join(recorded, 'escape'), 'dir');
+        await expect(
+          runWithMcpRequestContext(
+            { callerSessionId: 'sess-1', callerSessionRoot: recorded },
+            () => capabilities.lsp.getDefinition('escape/notes.ts', 0, 0),
+          ),
+        ).rejects.toThrow('resolves outside the workspace');
+        expect(mockExecuteCommand).not.toHaveBeenCalled();
+      },
+    );
+  });
 });

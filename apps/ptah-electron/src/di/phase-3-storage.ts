@@ -28,7 +28,7 @@ import {
   IDE_CAPABILITIES_TOKEN,
   McpCallerWorkspaceResolver,
   ARTIFACT_NOTIFICATION_TOKEN,
-  getCallerSpawnRoot,
+  getCallerReadRoots,
   PROJECT_STATE_NOTIFICATION_TOKEN,
   type ProjectStateNotification,
 } from '@ptah-extension/vscode-lm-tools';
@@ -53,11 +53,6 @@ import {
 import { registerBrowserProfileHost } from './browser-profile-composition';
 import { registerDesktopControl } from './desktop-control-composition';
 import { ElectronIDECapabilities } from '../services/electron-ide-capabilities';
-import { callerWorkspaceRoots } from '../services/caller-workspace-roots';
-import {
-  SDK_TOKENS,
-  type SessionLifecycleManager,
-} from '@ptah-extension/agent-sdk';
 import { ElectronWebviewManagerAdapter } from '../ipc/webview-manager-adapter';
 import { CRON_TOKENS } from '@ptah-extension/cron-scheduler';
 
@@ -274,8 +269,7 @@ export function registerPhase3Storage(
         treeSitter,
         logger,
         undefined,
-        () => callerSessionWorkspaceRoots(container),
-        getCallerSpawnRoot,
+        getCallerReadRoots,
       ),
     });
     logger.info(
@@ -288,24 +282,4 @@ export function registerPhase3Storage(
       { error: error instanceof Error ? error.message : String(error) },
     );
   }
-}
-
-/**
- * The host-recorded roots of the current MCP caller (`callerWorkspaceRoots`):
- * the calling session's workspace, once the session manager is registered,
- * and a CLI lane's spawn root. Empty off an MCP call.
- */
-function callerSessionWorkspaceRoots(
-  container: DependencyContainer,
-): readonly string[] {
-  return callerWorkspaceRoots(
-    container.isRegistered(SDK_TOKENS.SDK_SESSION_LIFECYCLE_MANAGER, true)
-      ? (sessionId) =>
-          container
-            .resolve<SessionLifecycleManager>(
-              SDK_TOKENS.SDK_SESSION_LIFECYCLE_MANAGER,
-            )
-            .getSessionWorkspace(sessionId)
-      : undefined,
-  );
 }

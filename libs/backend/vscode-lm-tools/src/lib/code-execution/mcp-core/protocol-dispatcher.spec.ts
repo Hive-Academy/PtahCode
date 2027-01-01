@@ -12267,6 +12267,113 @@ describe('protocol-handlers › navigation tools bind workspaceRoot to a known r
     });
   });
 
+  describe('workspace the host recorded for the calling session', () => {
+    /** One nav tool call of session `sess-1`; the open folder is `root`. */
+    async function callAsSession(
+      name: 'ptah_grep' | 'ptah_search_files',
+      declared: string,
+      recorded: Record<string, string>,
+      findFiles: jest.Mock = jest.fn(async () => ['b.txt']),
+      bindingSessionId = 'sess-1',
+    ): Promise<{ text: string; isError: boolean }> {
+      const res = await handleMCPRequest(
+        makeRequest({
+          id: 'nav-session-root',
+          method: 'tools/call',
+          params: {
+            name,
+            arguments:
+              name === 'ptah_grep'
+                ? { pattern: 'needle' }
+                : { pattern: '**/*' },
+          },
+          _callerWorkspaceRoot: declared,
+          _callerSessionId: 'sess-1',
+          _callerBinding: {
+            kind: 'session',
+            sessionId: bindingSessionId,
+            workspaceRoot: declared,
+            capability: 'privileged',
+          },
+        }),
+        buildDeps({
+          workspaceProvider: knownFolders(root),
+          getSessionWorkspace: (id) => recorded[id],
+          ptahAPI: buildPtahAPIStub({
+            workspace: { getInfo: async () => ({ path: declared }) },
+            search: { findFiles },
+          }),
+        }),
+      );
+      const result = res.result as {
+        content: Array<{ text: string }>;
+        isError?: boolean;
+      };
+      return { text: result.content[0].text, isError: result.isError === true };
+    }
+
+    it('accepts the recorded worktree outside the open folders', async () => {
+      const findFiles = jest.fn(async () => [getCallerWorkspaceRoot()]);
+      const search = await callAsSession(
+        'ptah_search_files',
+        outside,
+        { 'sess-1': outside },
+        findFiles,
+      );
+      expect(search.isError).toBe(false);
+      expect(search.text).toContain(outside);
+      const grepReply = await callAsSession('ptah_grep', outside, {
+        'sess-1': outside,
+      });
+      expect(grepReply.isError).toBe(false);
+      expect(grepReply.text).toContain('b.txt');
+    });
+
+    it.each([
+      ['another session recorded it', { 'sess-2': true }, 'sess-1'],
+      ['the host recorded nothing', {}, 'sess-1'],
+      [
+        'the credential belongs to another session',
+        { 'sess-1': true },
+        'sess-2',
+      ],
+    ])('refuses the root when %s', async (_label, holders, bindingId) => {
+      const recorded = Object.fromEntries(
+        Object.keys(holders).map((id) => [id, outside]),
+      );
+      const findFiles = jest.fn(async () => ['b.txt']);
+      for (const name of ['ptah_search_files', 'ptah_grep'] as const) {
+        const reply = await callAsSession(
+          name,
+          outside,
+          recorded,
+          findFiles,
+          bindingId,
+        );
+        expect(reply.isError).toBe(true);
+        expect(reply.text).toContain('not an open folder of this host');
+      }
+      expect(findFiles).not.toHaveBeenCalled();
+    });
+
+    it('refuses a link inside the recorded root that leads outside it', async () => {
+      const recorded = fs.realpathSync(
+        fs.mkdtempSync(path.join(os.tmpdir(), 'ptah-nav-session-')),
+      );
+      try {
+        const link = path.join(recorded, 'escape');
+        fs.symlinkSync(outside, link, 'junction');
+        const reply = await callAsSession('ptah_grep', link, {
+          'sess-1': recorded,
+        });
+        expect(reply.isError).toBe(true);
+        expect(reply.text).not.toContain('needle there');
+      } finally {
+        fs.rmSync(recorded, { recursive: true, force: true });
+      }
+    });
+  });
+
   // UNC keys compare lexically, but the handlers use the real path of the
   // root; the guard must check the same real location. win32 only: a UNC
   // path is not absolute on POSIX. `realpath` is stubbed for the share.

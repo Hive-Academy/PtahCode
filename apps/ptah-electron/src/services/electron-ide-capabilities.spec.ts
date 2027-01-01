@@ -17,11 +17,10 @@ import {
   TreeSitterParserService,
 } from '@ptah-extension/workspace-intelligence';
 import {
-  getCallerSpawnRoot,
+  getCallerReadRoots,
   runWithMcpRequestContext,
 } from '@ptah-extension/vscode-lm-tools';
 import { ElectronIDECapabilities } from './electron-ide-capabilities';
-import { callerWorkspaceRoots } from './caller-workspace-roots';
 
 /*
  * The index-independent definition guard below runs the REAL tree-sitter
@@ -240,7 +239,7 @@ function build(overrides: {
   realpath?: (p: string) => Promise<string>;
   ignoreResolver?: unknown;
   sessionRoots?: readonly string[];
-  getSessionRoots?: () => readonly string[];
+  getCallerRoots?: () => readonly string[];
 }) {
   const reader = overrides.reader;
   // Default: no workspace ignore files.
@@ -288,8 +287,7 @@ function build(overrides: {
     treeSitter as never,
     logger as never,
     realpath,
-    overrides.getSessionRoots ?? (() => overrides.sessionRoots ?? []),
-    getCallerSpawnRoot,
+    overrides.getCallerRoots ?? (() => overrides.sessionRoots ?? []),
   );
   return {
     cap,
@@ -857,6 +855,123 @@ describe('ElectronIDECapabilities', () => {
         expect(fs.readFile).toHaveBeenCalledTimes(1);
       });
 
+      describe('lookups from a caller root', () => {
+        /** A checkout with its own copy of the consumer and its import. */
+        async function checkout(dir: string, git = true): Promise<string> {
+          const src = `${dir}/src`;
+          await nodeFs.mkdir(src, { recursive: true });
+          if (git) await nodeFs.writeFile(`${dir}/.git`, 'gitdir: elsewhere');
+          await nodeFs.writeFile(
+            `${src}/widget.ts`,
+            'export class Widget {}\n',
+          );
+          await nodeFs.copyFile(
+            `${root}/src/consumer.ts`,
+            `${src}/consumer.ts`,
+          );
+          return dir;
+        }
+
+        function buildWithRoot(callerRoot: string, folders?: string[]) {
+          const reader = emptyReader();
+          const indexer = { findFiles: jest.fn(() => streamOf([])) };
+          const { cap } = build({
+            reader,
+            indexer,
+            fs: diskFs(),
+            sessionRoots: [callerRoot],
+            workspace: makeWorkspace(root, folders ?? [root]),
+            ast: ast as unknown as Ast,
+            treeSitter: parser as unknown as TreeSitter,
+            realpath: (p) => nodeFs.realpath(p),
+          });
+          return { cap, reader, indexer };
+        }
+
+        it.each([
+          ['outside the active workspace', 'wt-external'],
+          ['nested in the active workspace', 'ws/wt-nested'],
+        ])(
+          'follows an import, queries the index and scans in a checkout %s',
+          async (_label, rel) => {
+            const caller = await checkout(`${tmp}/${rel}`);
+            const { cap, reader, indexer } = buildWithRoot(caller);
+            const cursor = `${caller}/src/consumer.ts`;
+
+            expect(await cap.lsp.getDefinition(cursor, 2, 21)).toEqual([
+              { file: `${caller}/src/widget.ts`, line: 0, column: 13 },
+            ]);
+            expect(reader.searchSymbols).toHaveBeenLastCalledWith(
+              'Widget',
+              expect.any(Number),
+              caller,
+            );
+            await cap.lsp.getReferences(cursor, 2, 21);
+            expect(indexer.findFiles).toHaveBeenCalledWith(
+              expect.any(String),
+              expect.any(Array),
+              expect.any(Number),
+              caller,
+            );
+          },
+        );
+
+        it('resolves a relative cursor path in the session root first', async () => {
+          const caller = await checkout(`${tmp}/wt-relative`);
+          const { cap } = buildWithRoot(caller);
+
+          expect(await cap.lsp.getDefinition('src/consumer.ts', 2, 21)).toEqual(
+            [{ file: `${caller}/src/widget.ts`, line: 0, column: 13 }],
+          );
+        });
+
+        it('keeps the whole checkout for a caller root that is a plain subfolder', async () => {
+          const { cap, indexer } = buildWithRoot(`${root}/src`);
+
+          await cap.lsp.getReferences(`${root}/src/consumer.ts`, 2, 21);
+
+          expect(indexer.findFiles).toHaveBeenCalledWith(
+            expect.any(String),
+            expect.any(Array),
+            expect.any(Number),
+            root,
+          );
+        });
+
+        it('scans the checkout that holds a caller subfolder in a nested worktree', async () => {
+          const nested = await checkout(`${root}/wt-deep`);
+          const { cap, indexer } = buildWithRoot(`${nested}/src`);
+
+          await cap.lsp.getReferences(`${nested}/src/consumer.ts`, 2, 21);
+
+          expect(indexer.findFiles).toHaveBeenCalledWith(
+            expect.any(String),
+            expect.any(Array),
+            expect.any(Number),
+            nested,
+          );
+        });
+
+        it('uses the open folder that holds the cursor when it is not the active one', async () => {
+          const other = await checkout(`${tmp}/other-folder`);
+          const { cap } = buildWithRoot(root, [root, other]);
+
+          expect(
+            await cap.lsp.getDefinition(`${other}/src/consumer.ts`, 2, 21),
+          ).toEqual([{ file: `${other}/src/widget.ts`, line: 0, column: 13 }]);
+        });
+
+        it('never follows an import out of the caller root', async () => {
+          const caller = await checkout(`${tmp}/wt-leak`);
+          await nodeFs.copyFile(`${root}/src/leak.ts`, `${caller}/src/leak.ts`);
+          const { cap } = buildWithRoot(caller);
+
+          expect(
+            await cap.lsp.getDefinition(`${caller}/src/leak.ts`, 1, 21),
+          ).toEqual([]);
+        });
+      });
+
       describe('root bound to a lane credential at spawn time', () => {
         const laneBinding = (workspaceRoot: string) => ({
           validatedSpawnRoot: workspaceRoot,
@@ -875,7 +990,7 @@ describe('ElectronIDECapabilities', () => {
           const { cap } = build({
             reader: emptyReader(),
             fs,
-            getSessionRoots: () => callerWorkspaceRoots(undefined),
+            getCallerRoots: getCallerReadRoots,
             workspace: makeWorkspace(root, [root]),
             ast: ast as unknown as Ast,
             treeSitter: parser as unknown as TreeSitter,
