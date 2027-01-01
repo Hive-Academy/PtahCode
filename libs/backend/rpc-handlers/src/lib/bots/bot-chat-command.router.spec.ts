@@ -1477,7 +1477,7 @@ describe('BotChatCommandRouter — retry after a lost reply', () => {
       if (!migration?.sql) throw new Error(`Migration ${version} missing`);
       raw.exec(migration.sql);
     }
-    return {
+    const db: SqliteDatabase = {
       exec: (text) => raw.exec(text),
       prepare: (text) => {
         const stmt = raw.prepare(text);
@@ -1505,6 +1505,14 @@ describe('BotChatCommandRouter — retry after a lost reply', () => {
       },
       transaction: (fn) => fn,
     };
+    // 0110 rebuilds `bot_conversations` in code and writes the ledger itself.
+    raw.exec(
+      'CREATE TABLE schema_migrations (version INTEGER PRIMARY KEY, applied_at INTEGER NOT NULL)',
+    );
+    const delegation = MIGRATIONS.find((entry) => entry.version === 110);
+    if (!delegation?.run) throw new Error('Migration 110 missing');
+    delegation.run(db);
+    return db;
   }
 
   function realConversation() {
@@ -1573,6 +1581,7 @@ describe('BotChatCommandRouter — retry after a lost reply', () => {
     return {
       router,
       service,
+      runRepository,
       start,
       send,
       emit: (event: BotHostEvent) =>
@@ -1616,6 +1625,58 @@ describe('BotChatCommandRouter — retry after a lost reply', () => {
     expect(start).toHaveBeenCalledTimes(1);
     expect(send).not.toHaveBeenCalled();
     expect(runCount()).toBe(1);
+    service.dispose();
+  });
+
+  it('keeps the retry apart from a delegated task of the same bot with the same message id', async () => {
+    const { router, service, runRepository, start, send, emit } =
+      realConversation();
+    const target = { botId: BOT_ID, workspaceRoot: WORKSPACE };
+    const attempt = () =>
+      routeAny(
+        router,
+        'chat:continue',
+        { tabId: BOT_TAB },
+        ROUTED['chat:continue'],
+      );
+    const delegation = runRepository.openDelegationConversation({
+      ...target,
+      spawnId: 'spawn-1',
+      tabId: OTHER_TAB,
+      callerCap: {
+        callerSessionId: ORDINARY_SESSION,
+        level: 'ask',
+        deny: [],
+        attended: true,
+      },
+    });
+    const delegated = runRepository.enqueue({
+      conversationId: delegation.conversation.id,
+      clientMessageId: CLIENT_MSG_ID,
+      source: 'ui',
+      prompt: 'delegated work',
+    });
+    if (delegated.status !== 'enqueued') throw new Error('Not enqueued');
+
+    await expect(attempt()).resolves.toMatchObject({
+      result: { success: true, queueState: 'admitted' },
+    });
+    const { conversation } = await service.status(target);
+    expect(conversation?.activeRun?.id).not.toBe(delegated.run.id);
+    emit({
+      type: 'turn-settled',
+      sessionId: HOST_SESSION,
+      runId: conversation?.activeRun?.id,
+      outcome: 'completed',
+    });
+    await new Promise((settled) => setTimeout(settled, 15));
+    await expect(attempt()).resolves.toMatchObject({
+      result: { success: true, settled: true },
+    });
+
+    expect(start).toHaveBeenCalledTimes(1);
+    expect(send).not.toHaveBeenCalled();
+    expect(runCount()).toBe(2); // One direct run and the delegated one.
     service.dispose();
   });
 });
