@@ -23,7 +23,9 @@ export default defineConfig({
   fullyParallel: true,
   forbidOnly: isCI,
   retries: isCI ? 1 : 0,
-  workers: isCI ? 2 : undefined,
+  // The CI runner has 4 vCPUs. With 2 workers the 401 tests took a median
+  // 10.9 min of a 20 min job limit; 4 workers use the whole runner.
+  workers: isCI ? 4 : undefined,
   reporter: [['list']],
   use: {
     actionTimeout: 10_000,

@@ -15,7 +15,10 @@ import { DisplayDockState } from './display-dock.state';
 const TAB_A = 'tab-a';
 const TAB_B = 'tab-b';
 
-function surface(key: string, retained: readonly string[] = []): DisplaySurface {
+function surface(
+  key: string,
+  retained: readonly string[] = [],
+): DisplaySurface {
   return {
     key,
     displayId: key.startsWith('id:') ? key.slice(3) : null,
@@ -45,14 +48,22 @@ function viewState(ids: readonly string[]): SurfaceViewState {
 describe('DisplayDockState', () => {
   it('reuses a clicked file and selects it even while pinned', () => {
     const dock = new DisplayDockState();
-    const file = { kind: 'markdown-file' as const, path: 'notes.md', workspaceRoot: '/workspace', title: 'notes.md' };
+    const file = {
+      kind: 'markdown-file' as const,
+      path: 'notes.md',
+      workspaceRoot: '/workspace',
+      title: 'notes.md',
+    };
     dock.openFile(TAB_A, file);
     const first = dock.tab(TAB_A).files[0];
     dock.setPinned(TAB_A, true);
     dock.select(TAB_A, null);
     dock.openFile(TAB_A, file);
     expect(dock.tab(TAB_A).files).toHaveLength(1);
-    expect(dock.tab(TAB_A).selection).toEqual({ kind: 'file', fileKey: first.key });
+    expect(dock.tab(TAB_A).selection).toEqual({
+      kind: 'file',
+      fileKey: first.key,
+    });
     expect(dock.tab(TAB_A).open).toBe(true);
     expect(dock.tab(TAB_A).pinned).toBe(true);
     dock.forgetTab(TAB_A);
@@ -437,7 +448,11 @@ describe('DisplayDockState', () => {
       store.close(TAB_A);
       store.requestArtifactAutoOpen(TAB_A, 'artifact_1');
       store.requestArtifactAutoOpen(TAB_A, 'artifact_2');
-      expect(store.tab(TAB_A)).toMatchObject({ open: false, newCount: 2, selection: null });
+      expect(store.tab(TAB_A)).toMatchObject({
+        open: false,
+        newCount: 2,
+        selection: null,
+      });
 
       store.setLiveTurn(TAB_A, null);
       store.setLiveTurn(TAB_A, 'u2');
@@ -452,14 +467,20 @@ describe('DisplayDockState', () => {
     it('several publishes: the latest wins', () => {
       store.requestArtifactAutoOpen(TAB_A, 'artifact_1');
       store.requestArtifactAutoOpen(TAB_A, 'artifact_2');
-      expect(store.tab(TAB_A).selection).toEqual({ kind: 'artifact', artifactId: 'artifact_2' });
+      expect(store.tab(TAB_A).selection).toEqual({
+        kind: 'artifact',
+        artifactId: 'artifact_2',
+      });
     });
   });
 
   describe('agents tab auto-open', () => {
     it('opens on Agents, stays closed after a user close until released', () => {
       store.requestAgentsOpen(TAB_A);
-      expect(store.tab(TAB_A)).toMatchObject({ open: true, activeTab: 'agents' });
+      expect(store.tab(TAB_A)).toMatchObject({
+        open: true,
+        activeTab: 'agents',
+      });
 
       store.close(TAB_A);
       store.requestAgentsOpen(TAB_A);
@@ -475,5 +496,47 @@ describe('DisplayDockState', () => {
       store.requestAgentsOpen(TAB_A);
       expect(store.tab(TAB_A).activeTab).toBe('displays');
     });
+  });
+
+  it('counts a pin on an agent-opened display as asked for by the user', () => {
+    const dock = new DisplayDockState();
+    dock.requestAutoOpen('t', 'turn-1', 'id:a');
+    expect(dock.tab('t')).toMatchObject({ open: true, userOpened: false });
+
+    dock.setPinned('t', true);
+    expect(dock.tab('t')).toMatchObject({ pinned: true, userOpened: true });
+    dock.setPinned('t', false);
+    expect(dock.tab('t').userOpened).toBe(true);
+
+    dock.close('t');
+    expect(dock.tab('t').userOpened).toBe(false);
+    dock.setPinned('t', true);
+    expect(dock.tab('t')).toMatchObject({ pinned: true, userOpened: false });
+  });
+
+  it.each<[string, (dock: DisplayDockState) => void]>([
+    ['open', (dock) => dock.open('t')],
+    ['openSurface', (dock) => dock.openSurface('t', 'id:a')],
+    ['openArtifact', (dock) => dock.openArtifact('t', 'report')],
+    [
+      'openFile',
+      (dock) =>
+        dock.openFile('t', { kind: 'image-file', title: 'I', path: '/i.png' }),
+    ],
+  ])('records that the user asked for the display: %s', (_name, userOpen) => {
+    const dock = new DisplayDockState();
+    dock.requestAutoOpen('t', 'turn-1', 'id:a');
+    dock.requestArtifactAutoOpen('t', 'report');
+    expect(dock.tab('t')).toMatchObject({ open: true, userOpened: false });
+
+    userOpen(dock);
+    dock.requestAutoOpen('t', 'turn-1', 'id:b');
+    dock.requestArtifactAutoOpen('t', 'report');
+    expect(dock.tab('t').userOpened).toBe(true);
+
+    dock.close('t');
+    expect(dock.tab('t').userOpened).toBe(false);
+    dock.requestAutoOpen('t', 'turn-2', 'id:b');
+    expect(dock.tab('t')).toMatchObject({ open: true, userOpened: false });
   });
 });

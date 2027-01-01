@@ -9,11 +9,11 @@ How to run any lane (discovery, addressing, prompts, resume, review, revise cap)
 
 ## Executor selection
 
-| Executor      | Use when                                                                                                                                      |
-| ------------- | --------------------------------------------------------------------------------------------------------------------------------------------- |
-| Task subagent | Work needs deep reasoning, a repo specialist role, or close coordination with this session. Brief it with the context it needs.                 |
+| Executor      | Use when                                                                                                                                                |
+| ------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Task subagent | Work needs deep reasoning, a repo specialist role, or close coordination with this session. Brief it with the context it needs.                         |
 | CLI lane      | A fresh agent can complete a written brief: independent review, tests, docs, research, second-vendor opinion, or parallel file-disjoint implementation. |
-| Neither       | Q&A or one permitted, localized edit needing no exploration.                                                                                                         |
+| Neither       | Q&A or one permitted, localized edit needing no exploration.                                                                                            |
 
 ## Who spawns
 
@@ -113,17 +113,17 @@ parallel lanes: [phase mode compatibility](phase-mode-compatibility.md#spawning-
 
 ## What each kind hands off
 
-| Phase kind                               | Hands to a lane                                              | A task line that works                                                                                 |
-| ---------------------------------------- | ------------------------------------------------------------ | ------------------------------------------------------------------------------------------------------ |
+| Phase kind                      | Hands to a lane                                              | A task line that works                                                                                 |
+| ------------------------------- | ------------------------------------------------------------ | ------------------------------------------------------------------------------------------------------ |
 | `plan`                          | Codebase surveys, dependency and file-structure analysis     | "List every component under `<dir>` grouped by feature. Markdown table: name, path, inputs."           |
-| `architecture`                       | Pattern analysis in named modules, dependency checks, spikes | "In `<dir>`, list every DI token, its type, and where it is provided. Flag circular-dependency risks." |
-| `implement` (backend/front-end)    | Test scaffolding, boilerplate inside the batch               | "Create unit-test scaffolding for `<Class>` in `<absolute path>`: one describe per public method."     |
-| `implement` (infrastructure)                          | Config and script generation                                 | "Write a multi-stage container file that installs with `npm ci`, builds, and ships a minimal image."   |
-| `tests`                            | One lane per module for test generation                      | "Write unit tests for `<file>`: happy path and error cases for every public method."                   |
-| `review` (style/logic) | One lane per file across many files                          | "Review `<file>` for naming, error handling and type precision. Numbered issues with line references." |
-| `research` (technical unknown)                        | Separate aspects of one question in parallel                 | One lane on the external API surface, one on how this codebase already uses it.                        |
-| `research` (modernization)                   | One lane per module                                          | "Analyze `<dir>` for deprecated APIs and outdated patterns. Prioritized list."                         |
-| `docs`                 | Feature research and section drafts                          | "Read `<dir>` and summarize its capabilities and integration points for developer docs."               |
+| `architecture`                  | Pattern analysis in named modules, dependency checks, spikes | "In `<dir>`, list every DI token, its type, and where it is provided. Flag circular-dependency risks." |
+| `implement` (backend/front-end) | Test scaffolding, boilerplate inside the batch               | "Create unit-test scaffolding for `<Class>` in `<absolute path>`: one describe per public method."     |
+| `implement` (infrastructure)    | Config and script generation                                 | "Write a multi-stage container file that installs with `npm ci`, builds, and ships a minimal image."   |
+| `tests`                         | One lane per module for test generation                      | "Write unit tests for `<file>`: happy path and error cases for every public method."                   |
+| `review` (style/logic)          | One lane per file across many files                          | "Review `<file>` for naming, error handling and type precision. Numbered issues with line references." |
+| `research` (technical unknown)  | Separate aspects of one question in parallel                 | One lane on the external API surface, one on how this codebase already uses it.                        |
+| `research` (modernization)      | One lane per module                                          | "Analyze `<dir>` for deprecated APIs and outdated patterns. Prioritized list."                         |
+| `docs`                          | Feature research and section drafts                          | "Read `<dir>` and summarize its capabilities and integration points for developer docs."               |
 
 ## Capability rule and lane limits
 
@@ -164,13 +164,13 @@ is split by scope, not by call count: an implement phase larger than one batch i
 several sequential lanes, each with its own file list, not one long lane. Each lane writes its
 deliverable early as a skeleton and fills it in as it goes, so any stop leaves usable output.
 
-| Phase           | Deliverable                                                                                     | Default executor source when the user names none                                                                                                     |
-| --------------- | ----------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `plan`          | `task-description.md`                                                                           | Matching phase route from `ptah_route_decide` (or unpinned auto-rank with phase context)                                                             |
-| `architecture`  | `implementation-plan.md`                                                                        | Matching phase route from `ptah_route_decide` (or unpinned auto-rank with phase context)                                                             |
-| `implement`     | code in place + a report with evidence per task; **you** record `batches.md` after verifying it | Matching phase route from `ptah_route_decide` (or unpinned auto-rank with phase context)                                                             |
-| `review`        | `code-logic-review.md`                                                                          | Router-selected independent lane from a different family than the implementer; same-family exception requires a specific reason and weaker-evidence label |
-| `document-review` | `<artifact-stem>-review.md` per plan, design and architecture artifact                          | Router-selected opposite execution side from the author, with the disclosed fallback in agent-lanes §6                                               |
+| Phase             | Deliverable                                                                                     | Default executor source when the user names none                                                                                                          |
+| ----------------- | ----------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `plan`            | `task-description.md`                                                                           | Matching phase route from `ptah_route_decide` (or unpinned auto-rank with phase context)                                                                  |
+| `architecture`    | `implementation-plan.md`                                                                        | Matching phase route from `ptah_route_decide` (or unpinned auto-rank with phase context)                                                                  |
+| `implement`       | code in place + a report with evidence per task; **you** record `batches.md` after verifying it | Matching phase route from `ptah_route_decide` (or unpinned auto-rank with phase context)                                                                  |
+| `review`          | `code-logic-review.md`                                                                          | Router-selected independent lane from a different family than the implementer; same-family exception requires a specific reason and weaker-evidence label |
+| `document-review` | `<artifact-stem>-review.md` per plan, design and architecture artifact                          | Router-selected opposite execution side from the author, with the disclosed fallback in agent-lanes §6                                                    |
 
 ### Live phase-kind roster
 
@@ -188,12 +188,12 @@ deliverable early as a skeleton and fills it in as it goes, so any stop leaves u
 
 Fill this roster from the `ptah_route_decide` Decision Brief (or current `Routing:` phase route), using `ptah_agent_list` only to verify availability — never a fixed vendor list:
 
-| Phase        | Routed phase card            | Spawn args from route card                | Deliverable              |
-| ------------ | ---------------------------- | ----------------------------------------- | ------------------------ |
-| `plan`       | `<chosen route card>`        | `<copied do.args + route>`                | `task-description.md`    |
-| `architecture` | `<chosen route card>`        | `<copied do.args + route>`                | `implementation-plan.md` |
-| `implement`  | `<chosen route card>`        | `<copied do.args + route>`                | code + report            |
-| `review`     | `<independent route card>`   | `<copied do.args + route>`                | `code-logic-review.md`   |
+| Phase          | Routed phase card          | Spawn args from route card | Deliverable              |
+| -------------- | -------------------------- | -------------------------- | ------------------------ |
+| `plan`         | `<chosen route card>`      | `<copied do.args + route>` | `task-description.md`    |
+| `architecture` | `<chosen route card>`      | `<copied do.args + route>` | `implementation-plan.md` |
+| `implement`    | `<chosen route card>`      | `<copied do.args + route>` | code + report            |
+| `review`       | `<independent route card>` | `<copied do.args + route>` | `code-logic-review.md`   |
 
 For shipping code, try `other family same capability`, then `same family other provider/model`,
 then an independent `subagent` when no eligible lane can review. The latter two require a
@@ -230,3 +230,22 @@ a same-side review goes to the user rather than approving the gate in `lane-revi
 6. Verify with the project's typecheck, tests and lint; if review found a real defect, send it back
    per agent-lanes §6. Summarize which lane produced what, link every artifact, present the diff.
    Never commit without the user.
+
+## Pre-flight routing
+
+The host may already have run pre-flight routing. When a `Routing:` system reminder
+is present, reuse its `taskType`, `depth`, and any matching current phase route
+(`route: { routeId, phaseId }`) unless the user says otherwise; do not call stage
+`pre-flight` again. When the reminder shows only labels, select the task pack and
+establish its real planned phases first. Once planned phases exist, call
+`ptah_route_decide` with those phases (`stage: 'gate-0.1'`) to route the plan, only for phases that
+have no matching route in the reminder.
+For one-off ad hoc work, omit lane selectors and pass
+phase context (`phase`/`taskKind` and optional `routingContext`) so the router auto-ranks;
+supply `pinReason` for any intentional pin, including an explicit user request. Otherwise,
+call `ptah_route_decide` once with `{stage:'pre-flight', request}` and use non-null
+`taskType.value` and `depth.value` (falling back to the classification rules in SKILL.md only for null values
+or when routing is unavailable in this host). An explicit user choice wins. Record the
+choice and any user override in `decisions.md`, along with each answer's `source`,
+`confidence`, `fallbackCause` and the decoded `modelProposal.value` with its threshold,
+plus `reasons` and `usage`.
