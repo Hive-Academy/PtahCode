@@ -14,6 +14,7 @@ import {
 } from '@ptah-extension/task-end-hook';
 import {
   TASK_SPECS_TOKENS,
+  readTaskPhaseReading,
   type TaskIndexService,
 } from '@ptah-extension/task-specs';
 import {
@@ -177,9 +178,11 @@ export async function startTaskEndHook(
                 TASK_END_HOOK_DEFAULTS.autoClearFinishedSessions,
               ) === true,
             scheduleContinuation: (delayMs) => schedule(root, delayMs),
-            reconcile: (input, hasCloseOut) =>
+            readPhaseState: (root, taskId) =>
+              readTaskPhaseReading(root, taskId),
+            reconcile: (input, hasCloseOut, isHeld) =>
               isActive()
-                ? prReconciler.reconcile(input, hasCloseOut)
+                ? prReconciler.reconcile(input, hasCloseOut, isHeld)
                 : Promise.resolve({ kind: 'unknown' }),
             resumeStored: (run, request) =>
               isActive() ? closeOut.run(request) : Promise.resolve(run),

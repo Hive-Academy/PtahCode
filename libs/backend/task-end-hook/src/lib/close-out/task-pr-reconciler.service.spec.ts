@@ -367,4 +367,27 @@ describe('TaskPrReconcilerService', () => {
     expect(prs.prStatus).toHaveBeenCalledTimes(3);
     reconciler.dispose();
   });
+
+  it('does not close out a watched task while its phase table holds it, then does', async () => {
+    const { reconciler, prs, run, recordMerge } = setup({
+      kind: 'open',
+      number: 7,
+      url: merged.url,
+    });
+    run.mockResolvedValue({ ...waiting, steps: [] });
+    const isHeld = jest.fn().mockResolvedValue(true);
+    await reconciler.reconcile(task, undefined, isHeld);
+    jest.mocked(prs.prStatus).mockResolvedValue(merged);
+
+    await jest.advanceTimersByTimeAsync(5 * 60_000);
+    expect(isHeld).toHaveBeenCalledTimes(1);
+    expect(run).not.toHaveBeenCalled();
+    expect(recordMerge).not.toHaveBeenCalled();
+
+    isHeld.mockResolvedValue(false);
+    await jest.advanceTimersByTimeAsync(10 * 60_000);
+    expect(run).toHaveBeenCalledTimes(1);
+    expect(jest.getTimerCount()).toBe(0);
+    reconciler.dispose();
+  });
 });

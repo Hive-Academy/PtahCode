@@ -53,6 +53,7 @@ describe('task close-out namespace', () => {
         cleanupCompleted: jest.fn(),
       }),
       getWorkspaceRoot: () => input.workspaceRoot,
+      readPhaseState: async () => 'none',
       getIndex: () => ({
         ensureStarted: jest.fn().mockResolvedValue(undefined),
         list: jest.fn(),
@@ -108,6 +109,65 @@ describe('task close-out namespace', () => {
       }),
       true,
     );
+  });
+
+  it.each(['none', 'closed'] as const)(
+    'starts close-out when the phase state is %s',
+    async (state) => {
+      const readPhaseState = jest.fn().mockResolvedValue(state);
+      const { namespace, start } = setup('in_progress', { readPhaseState });
+      start.mockReturnValue({ kind: 'run', record: run });
+
+      await expect(namespace.closeOut(input)).resolves.toEqual({
+        status: 'accepted',
+        runId: run.runId,
+      });
+      expect(readPhaseState).toHaveBeenCalledWith(
+        input.workspaceRoot,
+        input.taskId,
+      );
+    },
+  );
+
+  it.each([
+    ['open', 'open-phases', 'not merged, cancelled or dropped'],
+    ['unreadable', 'phases-unreadable', '| Phase | PR | State | Batches |'],
+  ] as const)(
+    'refuses a merged PR when the phase state is %s',
+    async (state, reason, text) => {
+      const getPrStatus = jest.fn();
+      const { namespace, start } = setup('in_progress', {
+        readPhaseState: async () => state,
+        getPrStatus,
+      });
+
+      await expect(namespace.closeOut(input)).resolves.toEqual({
+        status: 'refused',
+        reason,
+        message: expect.stringContaining(text),
+      });
+      expect(getPrStatus).not.toHaveBeenCalled();
+      expect(start).not.toHaveBeenCalled();
+    },
+  );
+
+  it('refuses as unreadable and logs when the phase state read throws', async () => {
+    const error = new Error('denied');
+    const logger = { error: jest.fn() };
+    const { namespace, start } = setup('done', {
+      readPhaseState: () => Promise.reject(error),
+      logger,
+    });
+
+    await expect(namespace.closeOut(input)).resolves.toMatchObject({
+      status: 'refused',
+      reason: 'phases-unreadable',
+    });
+    expect(logger.error).toHaveBeenCalledWith(
+      '[task-close-out] could not read the phase table',
+      error,
+    );
+    expect(start).not.toHaveBeenCalled();
   });
 
   it('prefers the live link branch over an explicit branch argument when both are present (M4)', async () => {
@@ -613,6 +673,7 @@ describe('task close-out namespace', () => {
         cleanupCompleted: jest.fn(),
       }),
       getWorkspaceRoot: () => input.workspaceRoot,
+      readPhaseState: async () => 'none',
       getIndex: () => unlinkedIndex('in_progress'),
       getRepoId: () => 'repo',
       getLinks: () => [],
@@ -667,6 +728,7 @@ describe('task close-out namespace', () => {
           cleanupCompleted: jest.fn(),
         }),
         getWorkspaceRoot: () => input.workspaceRoot,
+        readPhaseState: async () => 'none',
         getIndex: () => unlinkedIndex(status),
         getRepoId: () => 'repo',
         getLinks: () => [],
@@ -713,6 +775,7 @@ describe('task close-out namespace', () => {
           cleanupCompleted: jest.fn(),
         }),
         getWorkspaceRoot: () => input.workspaceRoot,
+        readPhaseState: async () => 'none',
         getIndex: () => unlinkedIndex(status),
         getRepoId: () => 'repo',
         getLinks: () => [],
@@ -743,6 +806,7 @@ describe('task close-out namespace', () => {
         cleanupCompleted: jest.fn(),
       }),
       getWorkspaceRoot: () => input.workspaceRoot,
+      readPhaseState: async () => 'none',
       getIndex: () => unlinkedIndex('backlog'),
       getRepoId: () => 'repo',
       getLinks: () => [],
@@ -771,6 +835,7 @@ describe('task close-out namespace', () => {
         cleanupCompleted: jest.fn(),
       }),
       getWorkspaceRoot: () => input.workspaceRoot,
+      readPhaseState: async () => 'none',
       getIndex: unlinkedIndex,
       getRepoId: () => 'repo',
       getLinks: () => [],
@@ -802,6 +867,7 @@ describe('task close-out namespace', () => {
         cleanupCompleted: jest.fn(),
       }),
       getWorkspaceRoot: () => input.workspaceRoot,
+      readPhaseState: async () => 'none',
       getIndex: unlinkedIndex,
       getRepoId: () => 'repo',
       getLinks: () => [],
@@ -826,6 +892,7 @@ describe('task close-out namespace', () => {
         cleanupCompleted: jest.fn(),
       }),
       getWorkspaceRoot: () => input.workspaceRoot,
+      readPhaseState: async () => 'none',
       getIndex: unlinkedIndex,
       getRepoId: () => 'repo',
       getLinks: () => [],
@@ -919,6 +986,7 @@ describe('task close-out namespace', () => {
     const namespace = buildTaskCloseOutNamespace({
       getIndex: () => undefined,
       getWorkspaceRoot: () => input.workspaceRoot,
+      readPhaseState: async () => 'none',
     });
 
     await expect(namespace.closeOut(input)).resolves.toMatchObject({
@@ -957,6 +1025,7 @@ describe('task close-out namespace', () => {
             .mockResolvedValue({ status: 'done', frontmatterValid: true }),
         }) as never,
       getWorkspaceRoot: () => input.workspaceRoot,
+      readPhaseState: async () => 'none',
       getRepoId: () => 'repo-1',
       getLinks: () => [
         { sessionId: 'c-1', worktreePath: '/wt/task', branch: 'feat/task' },

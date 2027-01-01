@@ -1,5 +1,6 @@
 import { realpathSync } from 'node:fs';
 import { normalize } from 'node:path';
+import type { PhaseTableState } from '@ptah-extension/shared';
 import type { TaskDoctorService } from '@ptah-extension/task-specs';
 import type { TaskSpecIndexLike } from './tasks-namespace.builder';
 
@@ -97,6 +98,8 @@ export interface TaskCloseOutDeps {
     url?: string;
     readonly lookupFailed?: boolean;
   }>;
+  /** The phase table state of the task's `context.md` under `root`. */
+  readPhaseState(root: string, taskId: string): Promise<PhaseTableState>;
   allowRemoval?: () => boolean;
   autoCloseSessions?: () => boolean;
   logger?: { error(message: string, error: Error): void };
@@ -170,6 +173,20 @@ export function buildTaskCloseOutNamespace(
       return null;
     }
   };
+  const readPhaseState = async (
+    root: string,
+    taskId: string,
+  ): Promise<PhaseTableState> => {
+    try {
+      return await deps.readPhaseState(root, taskId);
+    } catch (error: unknown) {
+      deps.logger?.error(
+        '[task-close-out] could not read the phase table',
+        error instanceof Error ? error : new Error(String(error)),
+      );
+      return 'unreadable';
+    }
+  };
   const failed = {
     status: 'retryable-failure',
     reason: 'Task close-out is temporarily unavailable.',
@@ -210,6 +227,20 @@ export function buildTaskCloseOutNamespace(
             ...(repairProposal && { repairProposal }),
           };
         }
+        // A merged PR does not end a task with an open or unreadable phase table.
+        const phases = await readPhaseState(workspaceRoot, taskId);
+        if (phases === 'open')
+          return {
+            status: 'refused',
+            reason: 'open-phases',
+            message: `The phase table in context.md of ${taskId} has a row that is not merged, cancelled or dropped. Mark each row merged, cancelled or dropped in the change that merges its PR, then call close-out again. There is no override.`,
+          };
+        if (phases === 'unreadable')
+          return {
+            status: 'refused',
+            reason: 'phases-unreadable',
+            message: `The phase table in context.md of ${taskId} is malformed or context.md could not be read. Fix the table (form: | Phase | PR | State | Batches |). There is no override.`,
+          };
         const repoId = deps.getRepoId?.();
         if (!repoId)
           return {

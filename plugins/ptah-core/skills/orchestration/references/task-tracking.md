@@ -105,18 +105,20 @@ list of related PRs that has a phase column (give that column another name). A t
 column is not a phase table. The check does not know code fences, so a phase table in a
 fence counts: do not put an example phase table in `context.md`; link to this section instead.
 
-The task stays `in_progress` while any row is open, whatever the number of PRs. Until the task
-board and close-out know phases (they read a merged PR as the end of the task):
+The task stays `in_progress` while any row is open, whatever the number of PRs. Close-out
+reads the phase table in the `context.md` of the open workspace: while a row is open or the table
+is unreadable, the reconcile scan holds the task back and `ptah_task_close_out` refuses it
+(`open-phases` or `phases-unreadable`). The task board does not read the table yet and still shows
+a task with a merged PR as `done`. Until it does:
 
-1. A program task must have no session link when a PR from a linked branch merges: the reconcile
-   scan accepts `in_progress` tasks and reads that merged PR as the end of the task. An agent
-   cannot keep the task unlinked: creating it in the session's worktree links it, and so does every
-   later edit of a file in its task folder. So the user removes the link in the session
+1. A program task must have no session link when a PR from a linked branch merges. The phase table
+   holds close-out back, but a table that is missing or not yet in the open workspace does not. An
+   agent cannot keep the task unlinked: creating it in the session's worktree links it, and so
+   does every later edit of a file in its task folder. So the user removes the link in the session
    organization editor after the first edit and before any PR from a linked branch merges. The
    removal holds for that session: the automatic rules do not link it to the task again, but an
    explicit link lifts it, and another session that edits the task folder needs its own removal.
-   Agents have no tool that removes a link. The lasting fix is a scan that reads phase tables, in a
-   separate change.
+   Agents have no tool that removes a link.
 2. Each PR is delivered by its own child task (`parent:` the program task), which is set to
    `in_review` when its PR opens, as for any one-PR task. A child task links to the program
    table and does not copy it: a copy with open rows of other phases would fail the check.

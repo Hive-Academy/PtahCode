@@ -1,0 +1,180 @@
+/**
+ * The phase table of a task's `context.md`, and what it says about the task.
+ *
+ * A task that plans more than one pull request keeps one table, at column 0:
+ *
+ *   | Phase | PR | State | Batches |
+ *   |---|---|---|---|
+ *   | PR 1 | #12 | merged | 3 |
+ *
+ * A row is closed when its State is `merged`, `cancelled` or `dropped` (emphasis
+ * marks, links and case are ignored). This is not a Markdown parser and it does
+ * not know code fences. A phase table is a line with pipes whose next line is a
+ * table separator row, with a column that has the word phase and a column that
+ * starts with PR or pull request. Prose has no separator row, so it cannot
+ * match. The header must be the canonical one, at column 0 (not in a quote or a
+ * list), with its separator; every row needs four cells; a blank line must follow
+ * the table. Anything else is unreadable and counts as open.
+ *
+ * One rule for every reader: the PR check (`scripts/check-task-phase-status.mjs`),
+ * the close-out scan, `ptah_task_close_out` and the task board. This file is pure
+ * (a string in, a result out) and has no import, because the script loads it by
+ * compiling it with TypeScript when it starts (see the script's header).
+ */
+
+/** `none`: no phase table. `closed`: every row closed. `open`: a row is open. `unreadable`: a table is malformed. */
+export type PhaseTableState = 'none' | 'closed' | 'open' | 'unreadable';
+
+/** One thing wrong with a phase table, in line order. */
+export interface PhaseTableProblem {
+  /** 1-based line number in the text. */
+  line: number;
+  /** `open`: a row is not merged, cancelled or dropped. `malformed`: the form is wrong. */
+  kind: 'open' | 'malformed';
+  message: string;
+}
+
+/** What the phase tables say about a task. */
+export interface TaskPhaseReading {
+  state: PhaseTableState;
+  /**
+   * A table has a phase column and a State or Status column but no PR column, so
+   * it is not a phase table and holds nothing. It does not change `state`.
+   */
+  unprotected: boolean;
+}
+
+/** What `readPhaseTables` found. */
+export interface PhaseTableReading extends TaskPhaseReading {
+  /** The number of phase tables found (each one counts, canonical or not). */
+  tables: number;
+  problems: PhaseTableProblem[];
+}
+
+const HEADER = ['phase', 'pr', 'state', 'batches'];
+const CLOSED = new Set(['merged', 'cancelled', 'dropped']);
+
+const cells = (line: string): string[] =>
+  line
+    .trim()
+    .replace(/^\||(?<!\\)\|$/g, '')
+    .split(/(?<!\\)\|/)
+    .map((cell) => cell.trim());
+
+// Emphasis marks, links and case do not matter.
+const plain = (cell: string): string =>
+  cell
+    .replace(/\[([^\]]*)\]\([^)]*\)/g, '$1')
+    .replace(/[*_`~]/g, '')
+    .trim()
+    .toLowerCase();
+
+// A line that starts a phase table in any shape: it has pipes, the next line is
+// a table separator row (a quote or list prefix is ignored on both), and it has
+// a column with the word phase and a column that starts with PR or pull request.
+const PREFIX = /^(?:\s*>)*\s*(?:(?:[-*+]|\d{1,9}[.)])\s+)?/;
+const isSeparatorRow = (line: string): boolean =>
+  line.includes('|') && /^[\s|:-]*-[\s|:-]*$/.test(line.replace(PREFIX, ''));
+
+// The column names when the line is the header of a table, else an empty list.
+function headerNames(line: string, next: string | undefined): string[] {
+  const bare = line.replace(PREFIX, '');
+  if (!bare.includes('|') || !isSeparatorRow(next ?? '')) return [];
+  return cells(bare).map(plain);
+}
+
+const hasPhase = (names: string[]): boolean =>
+  names.some((name) => /\bphases?\b/.test(name));
+const hasPr = (names: string[]): boolean =>
+  names.some((name) => /^(prs?|pull requests?)\b/.test(name));
+
+const looksLikeHeader = (line: string, next: string | undefined): boolean => {
+  const names = headerNames(line, next);
+  return hasPhase(names) && hasPr(names);
+};
+
+const isCanonicalHeader = (line: string): boolean =>
+  /^\|.*\|\s*$/.test(line) &&
+  cells(line).map(plain).join('|') === HEADER.join('|');
+
+const isSeparator = (line: string): boolean =>
+  /^\|(\s*:?-+:?\s*\|){4}\s*$/.test(line);
+
+/** True when a table lists phases and their state but has no PR column. */
+export function phaseLikeTableWithoutPr(contextMd: string): boolean {
+  const lines = contextMd.replace(/^\uFEFF/, '').split(/\r?\n/);
+  return lines.some((line, i) => {
+    const names = headerNames(line, lines[i + 1]);
+    return (
+      hasPhase(names) &&
+      !hasPr(names) &&
+      names.some((name) => name === 'state' || name === 'status')
+    );
+  });
+}
+
+/**
+ * Read the phase tables of a `context.md`. The state is `unreadable` when any
+ * table is malformed, else `open` when any row is open, else `closed` when at
+ * least one table exists, else `none`.
+ */
+export function readPhaseTables(contextMd: string): PhaseTableReading {
+  const lines = contextMd.replace(/^\uFEFF/, '').split(/\r?\n/);
+  const problems: PhaseTableProblem[] = [];
+  let tables = 0;
+  const add = (line: number, kind: PhaseTableProblem['kind'], text: string) =>
+    problems.push({ line, kind, message: `line ${line}: ${text}` });
+  for (let i = 0; i < lines.length; i++) {
+    const named = looksLikeHeader(lines[i], lines[i + 1]);
+    if (!named && !isCanonicalHeader(lines[i])) continue;
+    tables++;
+    if (!isCanonicalHeader(lines[i])) {
+      add(
+        i + 1,
+        'malformed',
+        'this looks like a phase table but is not in the canonical form',
+      );
+      continue;
+    }
+    if (!isSeparator(lines[i + 1] ?? '')) {
+      add(i + 1, 'malformed', 'the header needs the separator line below it');
+      continue;
+    }
+    let j = i + 2;
+    for (; j < lines.length && lines[j].startsWith('|'); j++) {
+      const row = cells(lines[j]);
+      if (!/(?<!\\)\|\s*$/.test(lines[j])) {
+        add(j + 1, 'malformed', 'a row must start and end with a pipe');
+      } else if (row.length !== HEADER.length) {
+        add(j + 1, 'malformed', `a row must have ${HEADER.length} cells`);
+      } else if (!CLOSED.has(plain(row[2]))) {
+        add(j + 1, 'open', `"${plain(row[0])}" is ${row[2] || 'empty'}`);
+      }
+    }
+    if (j === i + 2) add(i + 1, 'malformed', 'the table has no rows');
+    if (j < lines.length && lines[j].trim()) {
+      add(j + 1, 'malformed', 'a blank line must follow the table');
+    }
+    i = j - 1;
+  }
+  let state: PhaseTableState = 'none';
+  if (tables > 0) state = 'closed';
+  if (problems.some((p) => p.kind === 'open')) state = 'open';
+  if (problems.some((p) => p.kind === 'malformed')) state = 'unreadable';
+  return {
+    state,
+    unprotected: phaseLikeTableWithoutPr(contextMd),
+    tables,
+    problems,
+  };
+}
+
+/** The state of the phase tables of a `context.md`. */
+export function phaseTableState(contextMd: string): PhaseTableState {
+  return readPhaseTables(contextMd).state;
+}
+
+/** What is wrong with the phase tables of a `context.md`: a list of messages, in line order. */
+export function phaseTableProblems(contextMd: string): string[] {
+  return readPhaseTables(contextMd).problems.map((p) => p.message);
+}

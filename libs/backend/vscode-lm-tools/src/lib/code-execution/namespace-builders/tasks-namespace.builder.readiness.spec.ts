@@ -36,7 +36,9 @@ const realpathMock = realpath as unknown as jest.Mock;
 const execGitMock = execGit as unknown as jest.Mock;
 
 function porcelain(paths: readonly string[]): string {
-  return paths.map((p) => `worktree ${p}\0HEAD abc\0branch refs/heads/x\0\0`).join('');
+  return paths
+    .map((p) => `worktree ${p}\0HEAD abc\0branch refs/heads/x\0\0`)
+    .join('');
 }
 
 function build() {
@@ -57,7 +59,13 @@ function build() {
     getWriter: () => writer as unknown as TaskSpecWriterLike,
     getIndex: () => index as unknown as TaskSpecIndexLike,
     getWorkspaceRoot: () => ROOT,
-    logger: { info, warn: jest.fn(), error: jest.fn(), debug: jest.fn() } as never,
+    readPhaseState: async () => 'none',
+    logger: {
+      info,
+      warn: jest.fn(),
+      error: jest.fn(),
+      debug: jest.fn(),
+    } as never,
   });
   return { tasks, writer, index, info };
 }
@@ -85,10 +93,16 @@ describe('ptah_task_create readiness with a worktreePath', () => {
     });
     const { tasks, writer, index, info } = build();
 
-    const pending = tasks.create({ title: 'In worktree', type: 'FEATURE', worktreePath: WORKTREE });
+    const pending = tasks.create({
+      title: 'In worktree',
+      type: 'FEATURE',
+      worktreePath: WORKTREE,
+    });
     await jest.advanceTimersByTimeAsync(1_000);
 
-    await expect(Promise.race([pending, Promise.resolve('unsettled')])).resolves.toMatchObject({
+    await expect(
+      Promise.race([pending, Promise.resolve('unsettled')]),
+    ).resolves.toMatchObject({
       ok: true,
       task: { id: 'TASK_2026_400' },
     });
@@ -113,59 +127,92 @@ describe('ptah_task_create readiness with a worktreePath', () => {
     { validationMs: 8_500 },
     { validationMs: 9_500 },
     { validationMs: 9_999 },
-  ])('hands the writer the whole remaining budget after $validationMs ms of validation with a stalled index', async ({
-    validationMs,
-  }) => {
-    realpathMock.mockImplementationOnce(
-      (value: string) => new Promise((resolve) => setTimeout(() => resolve(value), validationMs)),
-    );
-    execGitMock.mockResolvedValue({ stdout: porcelain([ROOT, WORKTREE]), stderr: '', exitCode: 0 });
-    const { tasks, writer, index, info } = build();
-    const started = Date.now();
-    let writerCalledAt: number | undefined;
-    writer.create.mockImplementationOnce(async () => {
-      writerCalledAt = Date.now();
-      return { success: true, task: { id: 'TASK_2026_400', folderName: 'TASK_2026_400' } };
-    });
+  ])(
+    'hands the writer the whole remaining budget after $validationMs ms of validation with a stalled index',
+    async ({ validationMs }) => {
+      realpathMock.mockImplementationOnce(
+        (value: string) =>
+          new Promise((resolve) =>
+            setTimeout(() => resolve(value), validationMs),
+          ),
+      );
+      execGitMock.mockResolvedValue({
+        stdout: porcelain([ROOT, WORKTREE]),
+        stderr: '',
+        exitCode: 0,
+      });
+      const { tasks, writer, index, info } = build();
+      const started = Date.now();
+      let writerCalledAt: number | undefined;
+      writer.create.mockImplementationOnce(async () => {
+        writerCalledAt = Date.now();
+        return {
+          success: true,
+          task: { id: 'TASK_2026_400', folderName: 'TASK_2026_400' },
+        };
+      });
 
-    const pending = tasks.create({ title: 'Slow validation', type: 'FEATURE', worktreePath: WORKTREE });
-    // Not one millisecond past validation: the stalled index start must not
-    // spend any of the writer's pre-claim budget.
-    await jest.advanceTimersByTimeAsync(validationMs);
+      const pending = tasks.create({
+        title: 'Slow validation',
+        type: 'FEATURE',
+        worktreePath: WORKTREE,
+      });
+      // Not one millisecond past validation: the stalled index start must not
+      // spend any of the writer's pre-claim budget.
+      await jest.advanceTimersByTimeAsync(validationMs);
 
-    await expect(Promise.race([pending, Promise.resolve('unsettled')])).resolves.toMatchObject({
-      ok: true,
-      task: { id: 'TASK_2026_400' },
-    });
-    expect(writer.create).toHaveBeenCalledWith(
-      WORKTREE,
-      { title: 'Slow validation', type: 'FEATURE' },
-      expect.objectContaining({ preClaimDeadlineMs: started + 10_000 }),
-    );
-    expect(writerCalledAt).toBe(started + validationMs);
-    expect(index.ensureStarted).toHaveBeenCalledWith(WORKTREE);
-    const end = readinessEnd(info);
-    expect(end).toMatchObject({ outcome: 'ok', indexStart: 'pending' });
-    expect(end?.['stepsMs']).not.toHaveProperty('indexStart');
-  });
+      await expect(
+        Promise.race([pending, Promise.resolve('unsettled')]),
+      ).resolves.toMatchObject({
+        ok: true,
+        task: { id: 'TASK_2026_400' },
+      });
+      expect(writer.create).toHaveBeenCalledWith(
+        WORKTREE,
+        { title: 'Slow validation', type: 'FEATURE' },
+        expect.objectContaining({ preClaimDeadlineMs: started + 10_000 }),
+      );
+      expect(writerCalledAt).toBe(started + validationMs);
+      expect(index.ensureStarted).toHaveBeenCalledWith(WORKTREE);
+      const end = readinessEnd(info);
+      expect(end).toMatchObject({ outcome: 'ok', indexStart: 'pending' });
+      expect(end?.['stepsMs']).not.toHaveProperty('indexStart');
+    },
+  );
 
   it('creates and logs the failure when the background index start rejects', async () => {
-    execGitMock.mockResolvedValue({ stdout: porcelain([ROOT, WORKTREE]), stderr: '', exitCode: 0 });
+    execGitMock.mockResolvedValue({
+      stdout: porcelain([ROOT, WORKTREE]),
+      stderr: '',
+      exitCode: 0,
+    });
     const { tasks, index, info } = build();
     index.ensureStarted.mockRejectedValueOnce(new Error('index offline'));
 
     await expect(
-      tasks.create({ title: 'Failed index', type: 'FEATURE', worktreePath: WORKTREE, requestId: 'idx-1' }),
+      tasks.create({
+        title: 'Failed index',
+        type: 'FEATURE',
+        worktreePath: WORKTREE,
+        requestId: 'idx-1',
+      }),
     ).resolves.toMatchObject({ ok: true, requestId: 'idx-1' });
     await jest.advanceTimersByTimeAsync(0);
-    expect(info).toHaveBeenCalledWith('[tasks] task create index start failed', {
-      requestId: 'idx-1',
-      error: 'index offline',
-    });
+    expect(info).toHaveBeenCalledWith(
+      '[tasks] task create index start failed',
+      {
+        requestId: 'idx-1',
+        error: 'index offline',
+      },
+    );
   });
 
   it('still refuses a path that is not a registered worktree', async () => {
-    execGitMock.mockResolvedValue({ stdout: porcelain([ROOT]), stderr: '', exitCode: 0 });
+    execGitMock.mockResolvedValue({
+      stdout: porcelain([ROOT]),
+      stderr: '',
+      exitCode: 0,
+    });
     const { tasks, writer } = build();
 
     await expect(
@@ -181,7 +228,11 @@ describe('ptah_task_create readiness with a worktreePath', () => {
     execGitMock.mockImplementation(() => new Promise(() => undefined));
     const { tasks, writer, info } = build();
 
-    const pending = tasks.create({ title: 'Slow git', type: 'FEATURE', worktreePath: WORKTREE });
+    const pending = tasks.create({
+      title: 'Slow git',
+      type: 'FEATURE',
+      worktreePath: WORKTREE,
+    });
     await jest.advanceTimersByTimeAsync(10_000);
 
     await expect(pending).resolves.toMatchObject({
@@ -201,12 +252,19 @@ describe('ptah_task_create readiness with a worktreePath', () => {
 
   it('names gitWorktreeList when the git queue deadline expires', async () => {
     execGitMock.mockRejectedValue(
-      Object.assign(new Error('queued past deadline'), { code: 'GIT_QUEUE_DEADLINE' }),
+      Object.assign(new Error('queued past deadline'), {
+        code: 'GIT_QUEUE_DEADLINE',
+      }),
     );
     const { tasks } = build();
 
     await expect(
-      tasks.create({ title: 'Saturated queue', type: 'FEATURE', worktreePath: WORKTREE, requestId: 'q-1' }),
+      tasks.create({
+        title: 'Saturated queue',
+        type: 'FEATURE',
+        worktreePath: WORKTREE,
+        requestId: 'q-1',
+      }),
     ).resolves.toMatchObject({
       ok: false,
       code: 'TASK_CREATE_TIMEOUT',

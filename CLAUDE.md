@@ -183,12 +183,14 @@ main agent, every subagent and every CLI lane. Repeat them in any task prompt yo
   list (do not copy an example phase table into `context.md`; link to the skill). A phase table
   means `in_progress` until every row is `merged`, `cancelled` or
   `dropped`, whatever the number of PRs. A changed `task.md` that says `in_review` fails the PR
-  check while a row is open or a phase table is not in that form. The task board and close-out
-  read a merged PR as the end of the task, so until they know phases (a follow-up) use this
-  procedure: the program task has no PR branch of its own, and the user removes its session link
-  before any PR from a linked branch merges (the skill's `references/task-tracking.md` says why);
-  each PR is delivered by its own child task (`parent:` the program task), which links to the program table and does
-  not copy it; a commit subject or PR title cites the child task ID, never the program ID (the
+  check while a row is open or a phase table is not in that form. While a row is open or the
+  table is unreadable, the reconcile scan holds the task back and `ptah_task_close_out` refuses
+  it. The task board still reads a merged PR as the end of the task, so until it knows phases (a
+  follow-up) use this procedure: the program task has no PR branch of its own, and the user
+  removes its session link before any PR from a linked branch merges (the skill's
+  `references/task-tracking.md` says why);
+  each PR is delivered by its own child task (`parent:` the program task), which links to the
+  program table and does not copy it; a commit subject or PR title cites the child task ID, never the program ID (the
   board reads a cited ID in an implementation subject or PR title as the end of that task); the
   session that merges a PR marks its row `merged` in the next change to the program task. After
   the last phase PR merges, a small bookkeeping docs PR (subject `docs(task-specs): ...`, not a

@@ -1,4 +1,5 @@
 import { normalizeWorkspaceRoot } from '@ptah-extension/platform-core';
+import type { TaskPhaseReading } from '@ptah-extension/shared';
 import type { CloseOutRunRecord } from '../persistence/task-end-store.interface';
 import type { TaskCloseOutRequest } from './task-close-out.service';
 import type {
@@ -34,9 +35,13 @@ export interface ReconcileScanDeps {
   isOptedIn(): boolean;
   isAutoCloseSessionsEnabled?(): boolean;
   scheduleContinuation(delayMs: number): void;
+  /** What the phase tables say in the task's `context.md` under `root`. */
+  readPhaseState(root: string, taskId: string): Promise<TaskPhaseReading>;
+  /** `isHeld` is read again when a later poll finds the PR merged. */
   reconcile(
     input: TaskPrReconcileTask,
     hasCloseOut: (prNumber: number) => boolean,
+    isHeld: () => Promise<boolean>,
   ): Promise<TaskPrReconcileResult>;
   resumeStored(
     run: CloseOutRunRecord,
@@ -58,10 +63,31 @@ export interface ReconcileScanSummary {
 }
 
 const MAX_FAILURE_PAIRS = 20;
+const MAX_LOGGED_TASKS = 20;
 const CONTINUATION_DELAY_MS = 5 * 60_000;
 
 function count(counts: Record<string, number>, key: string): void {
   counts[key] = (counts[key] ?? 0) + 1;
+}
+
+async function readPhases(
+  deps: ReconcileScanDeps,
+  root: string,
+  taskId: string,
+): Promise<TaskPhaseReading> {
+  try {
+    return await deps.readPhaseState(root, taskId);
+  } catch {
+    // degradation-audit: reported - fails closed: the scan counts the task as
+    // phases-unreadable and logs its ID
+    return { state: 'unreadable', unprotected: false };
+  }
+}
+
+/** A merged PR does not end a task with an open or unreadable phase table. */
+function heldState(reading: TaskPhaseReading): 'open' | 'unreadable' | null {
+  const { state } = reading;
+  return state === 'open' || state === 'unreadable' ? state : null;
 }
 
 export async function reconcileScanPass(
@@ -70,6 +96,8 @@ export async function reconcileScanPass(
 ): Promise<ReconcileScanSummary> {
   const skipped: Record<string, number> = {};
   const failed: Record<string, number> = {};
+  const held: { taskId: string; state: 'open' | 'unreadable' }[] = [];
+  const unprotected: string[] = [];
   let resumed = 0;
   let merged = 0;
   let lookupFailed = false;
@@ -159,6 +187,24 @@ export async function reconcileScanPass(
         );
         continue;
       }
+      const phases = await readPhases(deps, root, taskId);
+      const phaseHold = heldState(phases);
+      if (phaseHold) {
+        count(
+          skipped,
+          phaseHold === 'open' ? 'open-phases' : 'phases-unreadable',
+        );
+        if (held.length < MAX_LOGGED_TASKS)
+          held.push({ taskId, state: phaseHold });
+        continue;
+      }
+      if (
+        status === 'in_progress' &&
+        phases.state === 'none' &&
+        phases.unprotected &&
+        unprotected.length < MAX_LOGGED_TASKS
+      )
+        unprotected.push(taskId);
       const result = await deps.reconcile(
         {
           repoId,
@@ -172,6 +218,7 @@ export async function reconcileScanPass(
         },
         (prNumber) =>
           deps.getCloseOutForTask(repoId, taskId, prNumber) !== null,
+        async () => heldState(await readPhases(deps, root, taskId)) !== null,
       );
       if (result.kind === 'merged') merged++;
       if (result.kind === 'already-recorded')
@@ -186,6 +233,15 @@ export async function reconcileScanPass(
   }
 
   if (lookupFailed) deps.scheduleContinuation(CONTINUATION_DELAY_MS);
+  if (held.length)
+    deps.logger.warn('[task-pr-reconciler] tasks held back by phase rows', {
+      held,
+    });
+  if (unprotected.length)
+    deps.logger.warn(
+      '[task-pr-reconciler] phase table not in the phase form and not protected',
+      { taskIds: unprotected },
+    );
   const summary = { scanned: taskIds.size, resumed, merged, skipped, failed };
   if (Object.keys(failed).length)
     deps.logger.warn('[task-pr-reconciler] scan failures', summary);
