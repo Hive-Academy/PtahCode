@@ -118,4 +118,11 @@ describe('hostile text', () => {
     expect(phaseTableState(brackets)).toBe('closed');
     expect(Date.now() - started).toBeLessThan(1500);
   });
+
+  it('reads a state cell longer than the cap as open, never as a cut-off word', () => {
+    const padded = `${HEADER}| a | - | merged${' '.repeat(300)}not really | - |\n`;
+    expect(phaseTableState(padded)).toBe('open');
+    const link = `${HEADER}| a | - | [merged](https://example.test/${'x'.repeat(250)}) | - |\n`;
+    expect(phaseTableState(link)).toBe('open');
+  });
 });

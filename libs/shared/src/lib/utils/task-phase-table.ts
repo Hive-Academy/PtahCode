@@ -62,16 +62,19 @@ const cells = (line: string): string[] =>
     .map((cell) => cell.trim());
 
 // Emphasis marks, links and case do not matter.
-// A cell longer than any state or column name cannot match one; the cap keeps the
-// link regex below linear on hostile text.
+// A cell longer than any state or column name cannot match one. It reads as an
+// empty name (an open state), never as a cut-off word, and the cap keeps the link
+// regex below linear on hostile text.
 const MAX_CELL_CHARS = 200;
-const plain = (cell: string): string =>
-  cell
-    .slice(0, MAX_CELL_CHARS)
+const plain = (cell: string): string => {
+  const trimmed = cell.trim();
+  if (trimmed.length > MAX_CELL_CHARS) return '';
+  return trimmed
     .replace(/\[([^\]]*)\]\([^)]*\)/g, '$1')
     .replace(/[*_`~]/g, '')
     .trim()
     .toLowerCase();
+};
 
 // A line that starts a phase table in any shape: it has pipes, the next line is
 // a table separator row (a quote or list prefix is ignored on both), and it has
