@@ -103,7 +103,13 @@ export class ConversationService {
 
   private tabForTarget(target: AbortTarget): TabState | null {
     const tab = this.tabManager.findTabByIdAcrossWorkspaces(target.tabId)?.tab;
-    return tab && sessionKeyForTab(tab) === target.sessionId ? tab : null;
+    if (!tab) return null;
+    // The reply that binds a bot tab to its session can arrive while Stop
+    // runs. The tab id named the session when Stop started; it still does.
+    const unboundBotTarget = !!tab.bot && target.sessionId === tab.id;
+    return unboundBotTarget || sessionKeyForTab(tab) === target.sessionId
+      ? tab
+      : null;
   }
 
   /**

@@ -300,6 +300,30 @@ describe('ConversationService', () => {
         expect(tabManager.markTabIdle).toHaveBeenCalledWith(TAB);
       });
 
+      it('still stops the first turn when its session binds during the Stop', async () => {
+        tabsSignal.set([
+          makeTab({ id: TAB, claudeSessionId: null, status: 'streaming', bot }),
+        ]);
+        activeTabIdSignal.set(TAB);
+        rpcCall.mockImplementation(async (method: string) => {
+          if (method === 'chat:running-agents') {
+            // The reply of the first turn names the session meanwhile.
+            tabsSignal.update(([tab]) => [
+              { ...tab, claudeSessionId: 'sess-bound' } as TabState,
+            ]);
+            return { data: { agents: [] } };
+          }
+          return { success: true };
+        });
+
+        await service.abortWithConfirmation();
+
+        expect(rpcCall).toHaveBeenCalledWith('chat:abort', {
+          sessionId: TAB,
+          source: 'stop-button',
+        });
+      });
+
       it('still sends no abort for an ordinary tab without a session', async () => {
         tabsSignal.set([
           makeTab({ id: TAB, claudeSessionId: null, status: 'streaming' }),
