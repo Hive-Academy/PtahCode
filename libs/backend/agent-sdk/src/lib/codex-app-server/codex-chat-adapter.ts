@@ -1759,6 +1759,7 @@ export class CodexChatAdapter implements NativeChatAdapter {
             this.ports.logger,
           ),
         requireIdle ? id : undefined,
+        options?.onQueued,
       );
       return;
     }

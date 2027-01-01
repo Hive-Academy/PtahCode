@@ -670,6 +670,16 @@ describe('handleSessionToolCall', () => {
       );
     }
   });
+  it('names the predecessor, not the child itself, for held messages lost in a handoff', () => {
+    const child: SessionChildSnapshot = {
+      ...CHILD,
+      succeeds: 'c-0',
+      undeliveredHeldMessages: [{ index: 2, preview: 'fix the lint' }],
+    };
+    expect(sessionStatusReply({ ok: true, children: [child] }).text).toContain(
+      'not delivered: continued from c-0, but 1 held message(s) could not be sent to this session: #2 "fix the lint". Send them again.',
+    );
+  });
   it('labels legacy records with reason unavailable in start and status', () => {
     for (const reply of [
       sessionStartReply({ ok: true, child: CHILD }),

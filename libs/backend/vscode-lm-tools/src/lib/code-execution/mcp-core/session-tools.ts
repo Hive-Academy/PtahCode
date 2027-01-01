@@ -109,8 +109,10 @@ export function buildSessionSendTool(): MCPToolDefinition {
     description:
       'Message your child session. ' +
       FIX_BRIEF +
-      'Modes "queue" (default) and "steer" start a turn if idle or queue until ' +
-      'turn end. "if-idle" refuses busy sessions. Returns effect or refusal reason. ' +
+      '"queue" (default) and "steer" start a turn if idle. If busy, ' +
+      'the message is held until turn end and the call returns once it is held; ' +
+      '"steer" does not join the running turn. "if-idle" refuses busy sessions. ' +
+      'Returns effect or refusal reason. ' +
       HELD_NOTE,
     inputSchema: inputSchemaOf(SessionSendArgsSchema),
   };
