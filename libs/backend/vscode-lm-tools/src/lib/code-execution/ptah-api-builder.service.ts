@@ -141,6 +141,7 @@ import type {
 import { buildSessionOrganizationNamespace } from './namespace-builders/session-organization-namespace.builder';
 import {
   TASK_SPECS_TOKENS,
+  readTaskPhaseState,
   type TaskDoctorService,
   type TaskStatusTransitionRegistry,
 } from '@ptah-extension/task-specs';
@@ -1175,6 +1176,7 @@ export class PtahAPIBuilder {
           getPrStatus: (root, branch) =>
             this.closeOutPrStatus?.prStatus(root, branch) ??
             Promise.resolve({ kind: 'unknown' }),
+          readPhaseState: (root, taskId) => readTaskPhaseState(root, taskId),
           allowRemoval: () =>
             this.workspaceProvider.getConfiguration<unknown>(
               'ptah',

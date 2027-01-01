@@ -42,7 +42,13 @@ import {
   CaptureError,
 } from './pcm-capture';
 import { SentenceChunker } from './sentence-chunker';
-import { spokenBlocks, toSpokenText } from './spoken-text';
+import {
+  authoredSpokenDirectives,
+  cleanSpokenChunk,
+  ignoredSpokenBlock,
+  spokenBlocks,
+  toSpokenText,
+} from './spoken-text';
 import { SubmitWindow } from './submit-window';
 import {
   sendSpeech,
@@ -135,7 +141,49 @@ interface StreamBlockEntry {
   readonly group: SpeechGroup;
   readonly epoch: number;
   cut: boolean;
+  /**
+   * The listener cut it: Stop, Skip, mute or barge-in. Such a block stays
+   * silent at the turn end, heard or not; any other cut with nothing heard
+   * reads the visible text instead.
+   */
+  userCut?: boolean;
   closed: boolean;
+  /**
+   * The sentences of this block that were queued for playback, in order, each
+   * with what became of it. The turn end needs them after the reply record has
+   * dropped an ended sentence.
+   */
+  readonly sentences: StreamSentence[];
+  /** The Retry attempt that speaks this block's failed sentences again. */
+  retryAttempt?: number;
+  /** A sentence of that Retry failed. */
+  retryFailed?: boolean;
+  /** A sentence of that Retry started playing. */
+  retryHeard?: boolean;
+}
+
+interface StreamSentence {
+  readonly id: number;
+  readonly text: string;
+  /** waiting: queued or playing; retried: a Retry speaks it again. */
+  state: 'waiting' | 'done' | 'failed' | 'cut' | 'retried';
+  /** The listener heard it start, so a later cut does not make it unplayed. */
+  heard: boolean;
+}
+
+const collapse = (text: string): string => text.replace(/\s+/g, ' ').trim();
+
+/** What follows `prefix` in `text`, ignoring spacing; null when `text` does not start with it. */
+function textAfter(text: string, prefix: string): string | null {
+  const bare = (value: string): string => value.replace(/\s+/g, '');
+  if (!bare(text).startsWith(bare(prefix))) return null;
+  let left = bare(prefix).length;
+  let at = 0;
+  while (left > 0 && at < text.length) {
+    if (!/\s/.test(text[at])) left--;
+    at++;
+  }
+  return text.slice(at).trim();
 }
 
 /** The speech group key of an opening block: a new user send, Stop, Skip and barge-in cut it on their own. */
@@ -354,6 +402,8 @@ export class VoiceSessionLoop {
   private readonly streamBlocks = new Map<string, StreamBlockEntry>();
   private readonly failedSentenceIds = new Set<number>();
   private retryingDiscard = false;
+  /** True while a listener action (Stop, Skip, mute, barge-in) cuts speech. */
+  private userCutting = false;
   private nextFailureSeq = 0;
   private captionTimer: ReturnType<typeof setTimeout> | null = null;
   private readonly latencyMarks: VoiceLatencyMark[] = [];
@@ -592,6 +642,7 @@ export class VoiceSessionLoop {
     if (event.state === 'playing') {
       this.rememberSpoken(sentence);
       this.lastSpokenGroup = sentence.group;
+      this.markStreamSentence(sentence, 'playing', false);
       if (isReplyKey(sentence.group.key)) {
         const record = this.replies.get(sentence.group.attempt);
         const playedSentence =
@@ -641,6 +692,7 @@ export class VoiceSessionLoop {
       const failedDiscard =
         event.state === 'discarded' &&
         this.failedSentenceIds.delete(sentence.id);
+      this.markStreamSentence(sentence, event.state, failedDiscard);
       if (
         event.state === 'discarded' &&
         !this.retryingDiscard &&
@@ -648,9 +700,11 @@ export class VoiceSessionLoop {
       ) {
         this.cutStreamBlocks(
           (entry) =>
-            entry.group.key === key &&
-            entry.group.epoch === epoch &&
-            entry.group.attempt === attempt,
+            (entry.group.key === key &&
+              entry.group.epoch === epoch &&
+              entry.group.attempt === attempt) ||
+            // A skipped Retry sentence cuts the block it speaks again.
+            entry.retryAttempt === attempt,
         );
       }
       if (isReplyKey(key)) {
@@ -946,8 +1000,12 @@ export class VoiceSessionLoop {
 
   public toggleOutputMute(): void {
     this.outputMuted = !this.outputMuted;
-    if (this.outputMuted) this.cutStreamBlocks();
-    this.playback.setMuted(this.outputMuted);
+    if (this.outputMuted)
+      this.cutByListener(() => {
+        this.cutStreamBlocks();
+        this.playback.setMuted(true);
+      });
+    else this.playback.setMuted(false);
     if (this.outputMuted && this.port.state.caption()?.role !== 'user')
       this.cutCaption();
     this.updateOutputState();
@@ -963,7 +1021,20 @@ export class VoiceSessionLoop {
     predicate: (entry: StreamBlockEntry) => boolean = () => true,
   ): void {
     for (const entry of this.streamBlocks.values()) {
-      if (predicate(entry)) entry.cut = true;
+      if (!predicate(entry)) continue;
+      entry.cut = true;
+      if (this.userCutting) entry.userCut = true;
+    }
+  }
+
+  /** Runs a cut that the listener asked for, so the blocks it reaches know who cut them. */
+  private cutByListener(cut: () => void): void {
+    const was = this.userCutting;
+    this.userCutting = true;
+    try {
+      cut();
+    } finally {
+      this.userCutting = was;
     }
   }
 
@@ -973,9 +1044,11 @@ export class VoiceSessionLoop {
    * turn that had speech when the user began. A later turn is still spoken.
    */
   private cancelSpeechGroup(group: SpeechGroup, newestTurn: number): void {
-    if (isReplyKey(group.key))
-      this.cancelReplyEpoch(this.replyEpochOf(group), newestTurn);
-    this.playback.invalidate(group);
+    this.cutByListener(() => {
+      if (isReplyKey(group.key))
+        this.cancelReplyEpoch(this.replyEpochOf(group), newestTurn);
+      this.playback.invalidate(group);
+    });
     if (this.port.state.caption()?.role !== 'user') this.cutCaption();
     this.updateOutputState();
   }
@@ -1026,15 +1099,17 @@ export class VoiceSessionLoop {
 
   /** Skips the current reply's audio; later queued speech still plays. */
   public interruptSpeech(): void {
-    this.playback.skipCurrent();
+    this.cutByListener(() => this.playback.skipCurrent());
     if (this.port.state.caption()?.role !== 'user') this.cutCaption();
     this.updateOutputState();
   }
 
   /** Stop work: every queued and active reply or status falls silent; mute is unchanged. */
   public silenceSpeech(): void {
-    this.cutStreamBlocks();
-    this.playback.skipAll();
+    this.cutByListener(() => {
+      this.cutStreamBlocks();
+      this.playback.skipAll();
+    });
     if (this.port.state.caption()?.role !== 'user') this.cutCaption();
     this.updateOutputState();
   }
@@ -1112,6 +1187,19 @@ export class VoiceSessionLoop {
       ...this.nextGroup('reply:retry', target.attempt),
       replyEpoch: target.record.epoch,
     };
+    for (const entry of this.streamBlocks.values()) {
+      if (
+        entry.group.attempt !== target.attempt &&
+        entry.retryAttempt !== target.attempt
+      )
+        continue;
+      entry.retryAttempt = group.attempt;
+      entry.retryFailed = false;
+      entry.retryHeard = false;
+      for (const sentence of entry.sentences)
+        if (sentence.state === 'failed' || sentence.state === 'waiting')
+          sentence.state = 'retried';
+    }
     this.submitReply(
       target.record.text,
       group,
@@ -1477,14 +1565,20 @@ export class VoiceSessionLoop {
     )
       return 'dropped';
     let entry = this.streamBlocks.get(blockKey);
-    if (entry && (entry.cut || entry.closed)) return 'dropped';
+    if (entry && (entry.cut || entry.closed)) {
+      // A cut block still ends: an open entry of it must not stand for a later block.
+      if (closesBlock) entry.closed = true;
+      return 'dropped';
+    }
     if (!text) {
       if (closesBlock && entry) entry.closed = true;
       return 'dropped';
     }
     if (this.outputMuted) {
-      if (entry) entry.cut = true;
-      else {
+      if (entry) {
+        entry.cut = true;
+        entry.userCut = true;
+      } else {
         const mutedEpoch = this.replyEpoch();
         this.streamBlocks.set(blockKey, {
           group: {
@@ -1494,7 +1588,9 @@ export class VoiceSessionLoop {
           },
           epoch: mutedEpoch,
           cut: true,
+          userCut: true,
           closed: closesBlock,
+          sentences: [],
         });
       }
       return 'dropped';
@@ -1521,6 +1617,7 @@ export class VoiceSessionLoop {
         epoch,
         cut: false,
         closed: false,
+        sentences: [],
       };
       this.streamBlocks.set(blockKey, entry);
     }
@@ -1534,6 +1631,13 @@ export class VoiceSessionLoop {
       return 'dropped';
     }
     const added = this.takeEnqueuedSentences(text);
+    for (const sentence of added)
+      entry.sentences.push({
+        id: sentence.id,
+        text: sentence.text,
+        state: 'waiting',
+        heard: false,
+      });
     const existing = this.replies.get(entry.group.attempt);
     const sentences = existing ? [...existing.sentences, ...added] : added;
     this.replies.set(entry.group.attempt, {
@@ -1594,11 +1698,22 @@ export class VoiceSessionLoop {
       const heardAny = remainder?.heardAny ?? false;
       const remaining =
         blocks.length === 0 ? [] : heardAny ? blocks : blocks.slice(-1);
-      const finished = authored.length > 0 && remaining.length === 0;
+      // A block that never closed was played as it streamed, up to its last
+      // finished sentence. What the stream still held back is spoken now, and
+      // the visible paragraph is read only when the block did not play.
+      const unclosed =
+        authored.length === 0 ? this.heardUnclosedBlock(assistantText) : null;
+      const finished =
+        (authored.length > 0 && remaining.length === 0) ||
+        (unclosed !== null && !unclosed.rest);
       const spokenText =
         authored.length > 0
           ? remaining.join(' ')
-          : toSpokenText(assistantText, 'reply');
+          : unclosed
+            ? unclosed.rest
+            : // A reply of only an unclosed block has no prose: read the block.
+              toSpokenText(assistantText, 'reply') ||
+              (this.unclosedBlocks(assistantText).pop() ?? '');
       this.applyPendingBump();
       const group = this.replyGroupForTurn();
       if (group && !finished) {
@@ -1620,10 +1735,116 @@ export class VoiceSessionLoop {
           spokenText ? this.currentReplyOrigin : null,
         );
       }
+      // A result written after prose on one line is not an authored block and
+      // is never read aloud. The caption keeps it from being lost.
+      const missed =
+        authored.length > 0 ? ignoredSpokenBlock(assistantText) : '';
+      if (missed && group) this.showReplyCaption(missed);
     } else {
       this.applyPendingBump();
     }
     this.finishTurn();
+  }
+
+  /** Keeps what became of a streamed sentence on its block, beyond the reply record. */
+  private markStreamSentence(
+    sentence: { readonly id: number; readonly group: SpeechGroup },
+    state: 'ended' | 'discarded' | 'held' | 'paused' | 'playing',
+    failed: boolean,
+  ): void {
+    // The sentences of a Retry are not listed on the block: their fate is.
+    for (const entry of this.streamBlocks.values()) {
+      if (entry.retryAttempt !== sentence.group.attempt) continue;
+      if (state === 'playing') entry.retryHeard = true;
+      else if (state === 'discarded' && failed) entry.retryFailed = true;
+    }
+    for (const entry of this.streamBlocks.values()) {
+      const item = entry.sentences.find((other) => other.id === sentence.id);
+      if (!item) continue;
+      if (state === 'playing') item.heard = true;
+      else if (state === 'ended') item.state = 'done';
+      else if (state === 'discarded') {
+        if (failed) item.state = 'failed';
+        // Retry drops the queued sentences itself and speaks them again.
+        else if (!this.retryingDiscard) item.state = 'cut';
+      }
+      return;
+    }
+  }
+
+  /** The unclosed authored blocks of `text`, cleaned and with spacing collapsed. */
+  private unclosedBlocks(text: string): string[] {
+    return authoredSpokenDirectives(text, { allowUnboundedTail: true })
+      .filter((match) => !match.complete)
+      .map((match) => collapse(cleanSpokenChunk(match.content)))
+      .filter(Boolean);
+  }
+
+  /**
+   * True when the listener got the block: each sentence played or still
+   * waits, or (after a cut) something of it was heard and nothing failed. A
+   * failed sentence, a block cut before anything started, or a Retry that
+   * failed with nothing heard did not play.
+   */
+  private streamBlockPlayed(entry: StreamBlockEntry): boolean {
+    if (entry.sentences.some((sentence) => sentence.state === 'failed'))
+      return false;
+    if (entry.retryFailed && !entry.retryHeard) return false;
+    if (entry.cut)
+      return (
+        entry.retryHeard === true ||
+        entry.sentences.some(
+          (sentence) => sentence.state === 'done' || sentence.heard,
+        )
+      );
+    return entry.sentences.every(
+      (sentence) =>
+        sentence.state === 'done' ||
+        sentence.state === 'waiting' ||
+        sentence.state === 'retried',
+    );
+  }
+
+  /**
+   * The unclosed block of `text` that the streamed sentences of one block
+   * lead, with the part of it that no sentence covers yet (none after a cut:
+   * the listener stopped it). A block the listener cut is silent whether or
+   * not it was heard. Null when that block did not play, and also when
+   * the played text does not lead the block: the rest cannot be told safely,
+   * so the visible text is read, not lost. The newest block is tried first:
+   * the unclosed block of the text belongs to the last message.
+   */
+  private heardUnclosedBlock(text: string): { rest: string } | null {
+    const blocks = this.unclosedBlocks(text);
+    let mutedByListener = false;
+    let matchedUnplayed = false;
+    for (const entry of [...this.streamBlocks.values()].reverse()) {
+      if (entry.closed) continue;
+      const offered = entry.sentences
+        .map((sentence) => sentence.text)
+        .join(' ');
+      // Muted before a sentence was queued: nothing to match against the text.
+      if (!offered) {
+        if (entry.userCut) mutedByListener = true;
+        continue;
+      }
+      const rest = blocks
+        .map((block) => textAfter(block, offered))
+        .find((after) => after !== null);
+      if (rest === undefined || rest === null) continue;
+      // The listener cut this block: it stays silent, heard or not.
+      if (entry.userCut) return { rest: '' };
+      if (!this.streamBlockPlayed(entry)) {
+        matchedUnplayed = true;
+        continue;
+      }
+      return { rest: entry.cut ? '' : rest };
+    }
+    // Only when no block matched, and only for a block that is there to silence.
+    // A block that matched but did not play is not that block: its text is read.
+    return mutedByListener && !matchedUnplayed && blocks.length > 0
+      ? { rest: '' }
+      : null;
   }
 
   public abandonTurn(
@@ -2830,7 +3051,9 @@ export class VoiceSessionLoop {
       }
       // It also cuts a newer reply that is still being synthesized and was not heard yet.
       if (control && this.playback.hasPending) {
-        this.cancelReplyEpoch(this.replyEpoch(), over.newestTurn);
+        this.cutByListener(() =>
+          this.cancelReplyEpoch(this.replyEpoch(), over.newestTurn),
+        );
         this.updateOutputState();
       }
       if (
@@ -2842,12 +3065,14 @@ export class VoiceSessionLoop {
         if (this.playback.hasPending)
           this.cancelSpeechGroup(overGroup, over.newestTurn);
         else
-          this.cutStreamBlocks(
-            (entry) =>
-              !entry.closed &&
-              isReplyKey(overGroup.key) &&
-              (entry.group.turn ?? 0) <= over.newestTurn &&
-              entry.epoch === this.replyEpochOf(overGroup),
+          this.cutByListener(() =>
+            this.cutStreamBlocks(
+              (entry) =>
+                !entry.closed &&
+                isReplyKey(overGroup.key) &&
+                (entry.group.turn ?? 0) <= over.newestTurn &&
+                entry.epoch === this.replyEpochOf(overGroup),
+            ),
           );
       }
     }

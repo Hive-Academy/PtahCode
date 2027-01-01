@@ -1082,6 +1082,12 @@ export interface LaneDeliverableCheck {
    * modification time could not be read.
    */
   readonly writtenAfterSpawn?: boolean;
+  /**
+   * True when a task folder was given and the file was found only under the lane's working
+   * directory. Lanes that share a working directory can write each other's files, so nothing ties
+   * such a file to this lane: the verdict is never a clean `delivered` and the reader must check it.
+   */
+  readonly foundOutsideTaskFolder?: boolean;
 }
 
 /**
@@ -1096,8 +1102,9 @@ export interface LaneDeliverableCheck {
  *   least one declared deliverable is missing or empty. The lane ended without
  *   doing the work it was given.
  * - `unverified` — terminal status `completed` (or a host stop) and nothing
- *   was declared, so there is nothing to check. Read the output before you
- *   trust it.
+ *   was declared, so there is nothing to check, or every deliverable was
+ *   found but one only outside the task folder (`foundOutsideTaskFolder`),
+ *   where nothing ties it to this lane. Read the output before you trust it.
  * - `stopped` — the caller (the user's Stop or `ptah_agent_stop`) stopped the
  *   lane: status `stopped` with no host `stopReason`. Not a failure; the work
  *   is unfinished and can be resumed.
@@ -1130,6 +1137,17 @@ export interface LaneCompletionSignal {
   /** First line of the task the lane was given, for recognition only. */
   readonly taskHeadline: string;
   readonly deliverables: readonly LaneDeliverableCheck[];
+  /**
+   * The deliverable paths as the spawn declared them, in the order of `deliverables`. A check
+   * reports the resolved path, which can differ between runs of one declared file.
+   */
+  readonly declaredDeliverables?: readonly string[];
+  /**
+   * Every place each declared deliverable may live (the task folder and the working directory
+   * resolution), parallel to `declaredDeliverables`. It tells two runs of one declared name apart
+   * when their folders differ.
+   */
+  readonly deliverableCandidates?: readonly (readonly string[])[];
   readonly verdict: LaneCompletionVerdict;
   /**
    * How many `ptah_agent_report` bodies this lane delivered before it exited.

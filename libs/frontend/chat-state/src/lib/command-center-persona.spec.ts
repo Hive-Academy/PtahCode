@@ -1,3 +1,4 @@
+import { SPOKEN_BLOCK_FORMAT } from '@ptah-extension/shared';
 import {
   COMMAND_CENTER_PERSONA,
   COMMAND_CENTER_SPOKEN_FORMAT,
@@ -27,10 +28,10 @@ describe('commandCenterPersonaFor', () => {
       COMMAND_CENTER_PERSONA + '\n\n' + COMMAND_CENTER_ORCHESTRATOR_RULES,
     );
     expect(persona).toContain(
-      'Open with the first spoken block; its first sentence gives the answer or what happens next.',
+      'If the live voice reminder for this turn asks for spoken blocks, open with a block whose first sentence gives the answer or what happens next.',
     );
     expect(persona).toContain(
-      'Before a costly delegation, say one sentence repeating the request inside a spoken block written before that tool call (the opening block when you already know); then proceed without waiting for a yes.',
+      'For a costly delegation, give the read-back once, as one short sentence just before the first delegation call (inside the opening spoken block when the live voice reminder asks for blocks), then proceed without waiting for a yes. Do not repeat it before later delegations.',
     );
     expect(COMMAND_CENTER_ORCHESTRATOR_RULES).not.toContain(
       'Your first output must be ONE short',
@@ -75,12 +76,22 @@ describe('commandCenterPersonaFor', () => {
     expect(
       COMMAND_CENTER_PERSONA.endsWith(`\n\n${COMMAND_CENTER_SPOKEN_FORMAT}`),
     ).toBe(true);
+    expect(COMMAND_CENTER_SPOKEN_FORMAT).toContain(SPOKEN_BLOCK_FORMAT);
     expect(COMMAND_CENTER_SPOKEN_FORMAT).toContain('<!-- spoken: ... -->');
     expect(COMMAND_CENTER_SPOKEN_FORMAT).toContain('1-2 natural sentences');
     expect(COMMAND_CENTER_SPOKEN_FORMAT).toContain(
+      'Start each block on its own line, with no indentation',
+    );
+    expect(COMMAND_CENTER_SPOKEN_FORMAT).toContain(
       'before your first tool call',
     );
-    expect(COMMAND_CENTER_SPOKEN_FORMAT).toContain('one more block');
+    expect(COMMAND_CENTER_SPOKEN_FORMAT).toContain('one closing block');
+    expect(COMMAND_CENTER_SPOKEN_FORMAT).toContain(
+      'must not copy a block word for word',
+    );
+    expect(COMMAND_CENTER_SPOKEN_FORMAT).toContain(
+      'Write no blocks when no live voice reminder',
+    );
     expect(COMMAND_CENTER_SPOKEN_FORMAT).toContain(
       'If no tools are needed, write one block only',
     );
@@ -110,7 +121,7 @@ describe('commandCenterPersonaFor', () => {
     expect(sessionPersonaFor({ delegateFirst: true })).toBe(
       CHAT_DELEGATE_FIRST_PERSONA,
     );
-    expect(CHAT_DELEGATE_FIRST_PERSONA).toContain('ONE short sentence');
+    expect(CHAT_DELEGATE_FIRST_PERSONA).toContain('give the read-back once');
     expect(CHAT_DELEGATE_FIRST_PERSONA).toContain(
       'when a spoken block is required, it is the first sentence of that block',
     );

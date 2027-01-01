@@ -3,23 +3,11 @@
 // the task folders whose task.md or context.md changed between the merge base
 // and the head are checked.
 //
-// The phase table has one canonical form, written in context.md at column 0:
-//
-//   | Phase | PR | State | Batches |
-//   |---|---|---|---|
-//   | PR 1 | #12 | merged | 3 |
-//
-// A row is closed when its State is `merged`, `cancelled` or `dropped`
-// (emphasis marks, links and case are ignored). This is not a Markdown parser
-// and it does not know code fences. A phase table is a line with pipes whose
-// next line is a table separator row, with a column that has the word phase and
-// a column that starts with PR or pull request. Prose has no separator row, so
-// it cannot match. The header of a phase table must be the canonical one, at
-// column 0 (not in a quote or a list), with its separator, and every row needs
-// four cells, a blank line must follow the table. Anything else fails closed.
+// The phase table rule (canonical form, closed states, what counts as a phase table
+// and what is malformed) lives in libs/shared/src/lib/utils/task-phase-table.ts and
+// is the same rule that the close-out scan reads. This script only asks it.
 // A phase table inside a code fence counts too, so do not put an example phase
-// table in context.md: link to the skill instead. A PR and State table with no
-// phase column is not a phase table.
+// table in context.md: link to the skill instead.
 //
 // `status:` is read with parseTaskFile, the reader of the task carrier gate.
 // A gated task with no context.md gives a warning (a one-PR task needs none).
@@ -27,94 +15,49 @@
 // Git: ls-tree proves that a file is absent. Every other read error, a ref that
 // does not resolve and a failed merge-base end with exit code 1.
 import { execFileSync } from 'node:child_process';
+import { readFileSync } from 'node:fs';
+import { createRequire } from 'node:module';
 import { fileURLToPath } from 'node:url';
 import { parseTaskFile } from './check-task-carrier-pr-gate.mjs';
+// One implementation of the phase table rule, shared with the close-out scan and
+// the task board: libs/shared/src/lib/utils/task-phase-table.ts. Node 24
+// cannot load that file directly (libs/shared is a CommonJS package and the file
+// uses `export`), so the script compiles it with the repository's own TypeScript
+// when it starts. The file has no import, so nothing else is needed.
+const { phaseTableProblems } = loadTypeScript(
+  '../libs/shared/src/lib/utils/task-phase-table.ts',
+);
+
+/** Compile one import-free TypeScript file to CommonJS and return its exports. */
+function loadTypeScript(relativePath) {
+  let ts;
+  try {
+    ts = createRequire(import.meta.url)('typescript');
+  } catch (error) {
+    // Never read a missing package as "no phase table": stop with a message.
+    throw new Error(
+      `the check could not run: the typescript package is missing (run npm ci): ${String(error.message).split('\n')[0]}`,
+    );
+  }
+  const source = readFileSync(new URL(relativePath, import.meta.url), 'utf8');
+  const { outputText } = ts.transpileModule(source, {
+    compilerOptions: {
+      module: ts.ModuleKind.CommonJS,
+      target: ts.ScriptTarget.ES2022,
+    },
+  });
+  const module = { exports: {} };
+  new Function('module', 'exports', outputText)(module, module.exports);
+  return module.exports;
+}
 
 const FORM = [
   '| Phase | PR | State | Batches |',
   '|---|---|---|---|',
   '| PR 1 | #12 | merged | 3 |',
 ].join('\n');
-const HEADER = ['phase', 'pr', 'state', 'batches'];
-const CLOSED = new Set(['merged', 'cancelled', 'dropped']);
-
-const cells = (line) =>
-  line
-    .trim()
-    .replace(/^\||(?<!\\)\|$/g, '')
-    .split(/(?<!\\)\|/)
-    .map((cell) => cell.trim());
-
-// Emphasis marks, links and case do not matter.
-const plain = (cell) =>
-  cell
-    .replace(/\[([^\]]*)\]\([^)]*\)/g, '$1')
-    .replace(/[*_`~]/g, '')
-    .trim()
-    .toLowerCase();
-
-// A line that starts a phase table in any shape: it has pipes, the next line is
-// a table separator row (a quote or list prefix is ignored on both), and it has
-// a column with the word phase and a column that starts with PR or pull request.
-const PREFIX = /^(?:\s*>)*\s*(?:(?:[-*+]|\d{1,9}[.)])\s+)?/;
-const isSeparatorRow = (line) =>
-  line.includes('|') && /^[\s|:-]*-[\s|:-]*$/.test(line.replace(PREFIX, ''));
-
-function looksLikeHeader(line, next) {
-  const bare = line.replace(PREFIX, '');
-  if (!bare.includes('|') || !isSeparatorRow(next ?? '')) return false;
-  const names = cells(bare).map(plain);
-  return (
-    names.some((name) => /\bphases?\b/.test(name)) &&
-    names.some((name) => /^(prs?|pull requests?)\b/.test(name))
-  );
-}
-
-const isCanonicalHeader = (line) =>
-  /^\|.*\|\s*$/.test(line) &&
-  cells(line).map(plain).join('|') === HEADER.join('|');
-
-const isSeparator = (line) => /^\|(\s*:?-+:?\s*\|){4}\s*$/.test(line);
-
 /** What is wrong with the phase tables of a context.md: a list of messages. */
-export function phaseProblems(contextMd) {
-  const lines = contextMd.replace(/^\uFEFF/, '').split(/\r?\n/);
-  const problems = [];
-  for (let i = 0; i < lines.length; i++) {
-    const named = looksLikeHeader(lines[i], lines[i + 1]);
-    if (!named && !isCanonicalHeader(lines[i])) continue;
-    const at = `line ${i + 1}`;
-    if (!isCanonicalHeader(lines[i])) {
-      problems.push(
-        `${at}: this looks like a phase table but is not in the canonical form`,
-      );
-      continue;
-    }
-    if (!isSeparator(lines[i + 1] ?? '')) {
-      problems.push(`${at}: the header needs the separator line below it`);
-      continue;
-    }
-    let j = i + 2;
-    for (; j < lines.length && lines[j].startsWith('|'); j++) {
-      const row = cells(lines[j]);
-      if (!/(?<!\\)\|\s*$/.test(lines[j])) {
-        problems.push(`line ${j + 1}: a row must start and end with a pipe`);
-      } else if (row.length !== HEADER.length) {
-        problems.push(`line ${j + 1}: a row must have ${HEADER.length} cells`);
-      } else if (!CLOSED.has(plain(row[2]))) {
-        problems.push(
-          `line ${j + 1}: "${plain(row[0])}" is ${row[2] || 'empty'}`,
-        );
-      }
-    }
-    if (j === i + 2) problems.push(`${at}: the table has no rows`);
-    if (j < lines.length && lines[j].trim()) {
-      problems.push(`line ${j + 1}: a blank line must follow the table`);
-    }
-    i = j - 1;
-  }
-  return problems;
-}
+export const phaseProblems = phaseTableProblems;
 
 const isInReview = (taskMd) => {
   const parsed = parseTaskFile('task', taskMd);

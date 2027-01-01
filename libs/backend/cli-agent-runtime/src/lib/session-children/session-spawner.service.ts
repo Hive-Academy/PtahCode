@@ -348,6 +348,8 @@ interface ChildRuntime {
   /** `turnsSettled` when the session ended; a later settle owns the turn. */
   turnsSettledAtEnd?: number;
   succeeding: boolean;
+  /** Every replayed held message has its FIFO slot: new sends may queue behind them. */
+  replayQueued?: boolean;
   /** A failed handoff is giving this child its held messages back. */
   returningHeld?: boolean;
   graceTimer?: ReturnType<typeof setTimeout>;
@@ -2378,7 +2380,8 @@ export class SessionSpawnerService implements ISessionSpawner {
       : this.registry.get(child.succeeds);
     if (
       predecessor?.succeededBy &&
-      this.runtimes.get(predecessor.childSessionId)?.succeeding
+      this.runtimes.get(predecessor.childSessionId)?.succeeding &&
+      !this.runtimes.get(predecessor.childSessionId)?.replayQueued
     ) {
       return {
         delivered: false,
@@ -6180,6 +6183,7 @@ export class SessionSpawnerService implements ISessionSpawner {
       settledTurns: new Map(),
     };
     runtime.succeeding = true;
+    runtime.replayQueued = false;
     let adopted: string[] = [];
     let stoppedMidSuccession = false;
     let blockedDetail: string | undefined;
@@ -6307,6 +6311,9 @@ export class SessionSpawnerService implements ISessionSpawner {
         successorId,
         (message) => this.log(message),
         claimedEarly,
+        () => {
+          runtime.replayQueued = true;
+        },
       );
       if (undelivered.length > 0) {
         this.registry.update(successorId, {
@@ -6392,6 +6399,7 @@ export class SessionSpawnerService implements ISessionSpawner {
       };
     } finally {
       runtime.succeeding = false;
+      runtime.replayQueued = false;
     }
   }
 

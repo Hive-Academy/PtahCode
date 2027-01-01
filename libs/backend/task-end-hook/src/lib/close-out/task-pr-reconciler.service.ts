@@ -13,6 +13,7 @@ import {
   TaskCloseOutService,
   type TaskCloseOutRequest,
 } from './task-close-out.service';
+import { HELD_RECHECK_DELAY_MS } from './task-pr-reconcile-scan';
 
 const taskSchema = z.object({
   repoId: z.string().min(1),
@@ -69,11 +70,14 @@ const MAX_BACKOFF_MS = 60 * 60_000;
 const LOOKUP_TIMEOUT_MS = 15_000;
 
 type CloseOutLookup = (prNumber: number) => boolean;
+/** True while the task's phase table keeps a merged PR from ending the task. */
+type HeldLookup = () => Promise<boolean>;
 type WatchedTask = {
   task: TaskPrReconcileTask;
   due: number;
   backoff: number;
   hasCloseOut?: CloseOutLookup;
+  isHeld?: HeldLookup;
 };
 
 type LearningRetryRequest = Omit<
@@ -107,14 +111,21 @@ export class TaskPrReconcilerService {
   async reconcile(
     input: TaskPrReconcileTask,
     hasCloseOut?: CloseOutLookup,
+    isHeld?: HeldLookup,
   ): Promise<TaskPrReconcileResult> {
-    return this.reconcileTask(taskSchema.parse(input), undefined, hasCloseOut);
+    return this.reconcileTask(
+      taskSchema.parse(input),
+      undefined,
+      hasCloseOut,
+      isHeld,
+    );
   }
 
   private async reconcileTask(
     task: TaskPrReconcileTask,
     previousBackoff?: number,
     hasCloseOut?: CloseOutLookup,
+    isHeld?: HeldLookup,
   ): Promise<TaskPrReconcileResult> {
     if (this.disposed) return { kind: 'unknown' };
     const pr = await this.lookup(task);
@@ -122,7 +133,14 @@ export class TaskPrReconcilerService {
     const key = `${task.repoId}\0${task.taskId}`;
     if (pr.kind === 'unknown') {
       if (task.status === 'in_review' || task.status === 'in_progress')
-        this.watch(key, task, true, previousBackoff, hasCloseOut);
+        this.watch(
+          key,
+          task,
+          MAX_BACKOFF_MS,
+          previousBackoff,
+          hasCloseOut,
+          isHeld,
+        );
       return pr.lookupFailed
         ? { kind: 'unknown', lookupFailed: true }
         : { kind: 'unknown' };
@@ -134,10 +152,24 @@ export class TaskPrReconcilerService {
     }
     if (pr.kind === 'open') {
       if (task.status !== 'done' && task.status !== 'cancelled') {
-        this.watch(key, task, false, undefined, hasCloseOut);
+        this.watch(key, task, POLL_MS, undefined, hasCloseOut, isHeld);
       }
       return { kind: 'open', number: pr.number };
     }
+    // A poll runs long after the scan read the phase table, so read it again.
+    if (await isHeld?.()) {
+      if (this.disposed) return { kind: 'unknown' };
+      this.watch(
+        key,
+        task,
+        HELD_RECHECK_DELAY_MS,
+        previousBackoff,
+        hasCloseOut,
+        isHeld,
+      );
+      return { kind: 'unknown' };
+    }
+    if (this.disposed) return { kind: 'unknown' };
     this.watched.delete(key);
     this.arm();
     if (task.status === 'cancelled')
@@ -255,19 +287,21 @@ export class TaskPrReconcilerService {
   private watch(
     key: string,
     task: TaskPrReconcileTask,
-    failed: boolean,
+    maxBackoffMs: number,
     previousBackoff?: number,
     hasCloseOut?: CloseOutLookup,
+    isHeld?: HeldLookup,
   ): void {
     if (this.disposed) return;
     const previous =
       this.watched.get(key)?.backoff ?? previousBackoff ?? POLL_MS;
-    const backoff = failed ? Math.min(previous * 2, MAX_BACKOFF_MS) : POLL_MS;
+    const backoff = Math.min(previous * 2, maxBackoffMs);
     this.watched.set(key, {
       task,
       due: Date.now() + backoff,
       backoff,
       hasCloseOut,
+      isHeld,
     });
     this.arm();
   }
@@ -289,7 +323,12 @@ export class TaskPrReconcilerService {
         );
         for (const [key, entry] of ready) {
           this.watched.delete(key);
-          void this.reconcileTask(entry.task, entry.backoff, entry.hasCloseOut)
+          void this.reconcileTask(
+            entry.task,
+            entry.backoff,
+            entry.hasCloseOut,
+            entry.isHeld,
+          )
             .then((result) => {
               if (result.kind === 'unknown' && result.lookupFailed)
                 this.logger.warn(
@@ -304,9 +343,10 @@ export class TaskPrReconcilerService {
               this.watch(
                 key,
                 entry.task,
-                true,
+                MAX_BACKOFF_MS,
                 entry.backoff,
                 entry.hasCloseOut,
+                entry.isHeld,
               );
             });
         }

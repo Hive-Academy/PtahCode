@@ -4,6 +4,7 @@ export * from './lib/engine/pcm-capture';
 export * from './lib/engine/sentence-chunker';
 export * from './lib/engine/speech-echo';
 export * from './lib/engine/spoken-text';
+export { SpokenBlockStreamFilter } from './lib/engine/spoken-block-stream-filter';
 export * from './lib/engine/submit-window';
 export * from './lib/engine/speech-send';
 export * from './lib/engine/transcript-noise';
