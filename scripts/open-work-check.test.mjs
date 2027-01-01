@@ -1183,3 +1183,43 @@ test(
     }
   },
 );
+
+test(
+  'collect: unpushed commits on a local base branch without a worktree stay open',
+  { timeout: 60_000 },
+  async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'open-work-'));
+    try {
+      const repo = join(dir, 'repo');
+      gitIn(dir, ['init', '-q', '-b', 'main', repo]);
+      writeFileSync(join(repo, 'a.txt'), 'a\n');
+      gitIn(repo, ['add', '.']);
+      gitIn(repo, ['commit', '-qm', 'init']);
+      gitIn(repo, ['update-ref', 'refs/remotes/origin/main', 'HEAD']);
+      writeFileSync(join(repo, 'b.txt'), 'export const unpushedOnMain = 1;\n');
+      gitIn(repo, ['add', 'b.txt']);
+      gitIn(repo, ['commit', '-qm', 'unpushed']);
+      // No worktree holds main any more.
+      gitIn(repo, ['switch', '-q', '-c', 'feature/x']);
+      const opts = { staleDays: 2, base: 'main', showPaths: false };
+      const baseOf = (r) =>
+        r.items.find((i) => i.kind === 'branch' && i.branch === 'main');
+      const ahead = baseOf(await collectIsolated(opts, repo));
+      assert.ok(ahead, 'no item for the local base branch');
+      assert.equal(ahead.ahead, 1);
+      assert.ok(
+        !['nothing-open', 'content-on-main', 'merged-pr'].includes(ahead.state),
+        `${ahead.state}: ${ahead.reason}`,
+      );
+      gitIn(repo, ['update-ref', '-d', 'refs/remotes/origin/main']);
+      const missing = baseOf(await collectIsolated(opts, repo));
+      assert.equal(missing?.state, 'unknown');
+      assert.match(missing.reason, /origin\/main not found/);
+      gitIn(repo, ['update-ref', 'refs/remotes/origin/main', 'main']);
+      const pushed = baseOf(await collectIsolated(opts, repo));
+      assert.ok(!pushed || pushed.state === 'nothing-open', pushed?.reason);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  },
+);

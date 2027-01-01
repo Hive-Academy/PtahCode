@@ -1221,23 +1221,22 @@ export async function collect(opts, cwd = process.cwd()) {
   });
 
   const inWorktree = new Set(worktrees.map((w) => w.branch).filter(Boolean));
-  const branches = lines(branchOut.out).filter(
-    (b) => b !== opts.base && !inWorktree.has(b),
-  );
+  // The local base branch is listed only when no worktree holds it: it is compared with
+  // origin/<base> (unknown without it), so its unpushed commits show up somewhere.
+  const branches = lines(branchOut.out).filter((b) => !inWorktree.has(b));
   const brItems = await pool(branches, async (b) => {
-    const pr = prForBranch(prs, b);
-    const base = await inspectRef(
-      root,
-      opts.base,
-      `refs/heads/${b}`,
-      pr,
-      opts.base,
-    );
+    const isBase = b === opts.base;
+    const pr = isBase ? null : prForBranch(prs, b);
+    const itemBase = isBase && upstream.ok ? `origin/${opts.base}` : opts.base;
+    const base = {
+      ...(await inspectRef(root, itemBase, `refs/heads/${b}`, pr, opts.base)),
+      upstreamMissing: isBase && !upstream.ok ? `origin/${opts.base}` : null,
+    };
     const tasks =
       base.ahead > 0
         ? [
             ...new Set(
-              (await changedTaskFiles(root, opts.base, `refs/heads/${b}`))
+              (await changedTaskFiles(root, itemBase, `refs/heads/${b}`))
                 .map(taskIdOf)
                 .filter(Boolean),
             ),
