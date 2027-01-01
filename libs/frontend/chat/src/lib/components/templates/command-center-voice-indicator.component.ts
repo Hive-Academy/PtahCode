@@ -68,7 +68,7 @@ import {
       @let label = labels[voice.state];
       @let micState = voice.micOpen ? 'microphone open' : 'microphone closed';
       <div
-        class="inline-flex items-center gap-1 rounded-full border border-surface-border bg-surface-1 px-1 whitespace-nowrap"
+        class="inline-flex items-center gap-1 rounded-full border border-surface-border bg-surface-1 px-1 whitespace-nowrap max-[479.98px]:border-0"
       >
         <span
           class="sr-only"
