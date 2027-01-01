@@ -336,7 +336,7 @@ export class MemoryQuarantineStateService {
       this._total.set(page.total);
       this.fetched += page.items.length;
       this._exhausted.set(page.items.length < request.limit);
-      this.clearLoadError();
+      this.clearLoadError(false);
     } catch (err: unknown) {
       // degradation-audit: reported - shown to the user through _error.
       if (seq !== this.listSeq) return;
@@ -501,13 +501,17 @@ export class MemoryQuarantineStateService {
 
   /**
    * A read that works clears the load failure. A restore failure stays, and
-   * the combined text goes back to the restore failure alone.
+   * the combined text goes back to the restore failure alone, but only after
+   * a full re-read: an appended page does not make a stale list fresh.
    */
-  private clearLoadError(): void {
+  private clearLoadError(fullRead = true): void {
     const current = this._error();
     if (current === QUARANTINE_MESSAGES.loadFailed) {
       this._error.set(null);
-    } else if (current === QUARANTINE_MESSAGES.restoreAndLoadFailed) {
+    } else if (
+      fullRead &&
+      current === QUARANTINE_MESSAGES.restoreAndLoadFailed
+    ) {
       this._error.set(QUARANTINE_MESSAGES.restoreFailed);
     }
   }

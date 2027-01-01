@@ -1012,6 +1012,26 @@ describe('MemoryQuarantineStateService', () => {
     expect(service.error()).toBe(QUARANTINE_MESSAGES.restoreFailed);
   });
 
+  it('keeps the combined failure when only a next page loads', async () => {
+    const size = QUARANTINE_PAGE_SIZE;
+    listQuarantined.mockResolvedValueOnce({
+      items: [row('a', '/ws'), ...rows(1, size - 1)],
+      total: 300,
+    });
+    restoreQuarantined.mockRejectedValueOnce(new Error('down'));
+    await service.load();
+    const first = await startRestoreWithPendingRead();
+    first.rejectRestoreRead(new Error('down'));
+    await first.restoring;
+    expect(service.error()).toBe(QUARANTINE_MESSAGES.restoreAndLoadFailed);
+    listQuarantined.mockResolvedValueOnce({
+      items: rows(size, size),
+      total: 300,
+    });
+    await service.loadMore();
+    expect(service.error()).toBe(QUARANTINE_MESSAGES.restoreAndLoadFailed);
+  });
+
   it.each([0, 1, 2, 3, 4, 5, 6])(
     'reads for a purge that ends %i microtasks after the restore read answered',
     async (ticks) => {
