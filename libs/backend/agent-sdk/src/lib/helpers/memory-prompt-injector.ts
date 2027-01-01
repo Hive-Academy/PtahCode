@@ -33,6 +33,7 @@ import {
   RRF_SEARCH_K,
   MIN_SOURCE_WEIGHT,
   assertAdmitted,
+  workspaceScope,
   type AdmittedBotAccess,
   type IBotMemoryAccess,
   type IMemoryReader,
@@ -143,15 +144,16 @@ export class MemoryPromptInjector {
   /**
    * Returns a formatted memory block for system prompt injection.
    * Returns '' when no hits, store unavailable, or any error occurs.
+   *
+   * Recall reads the memories of the open workspace only. Without a workspace
+   * root it returns '' and does not search.
    */
   async buildBlock(query: string, workspaceRoot?: string): Promise<string> {
+    const scope = workspaceScope(workspaceRoot);
+    if (scope === null) return '';
     if (query.trim().length < MIN_QUERY_LENGTH) return '';
     try {
-      const result = await this.memoryReader.search(
-        query,
-        MAX_HITS,
-        workspaceRoot,
-      );
+      const result = await this.memoryReader.search(query, MAX_HITS, scope);
       const hits = result.hits.filter((h) => h.score >= MIN_SCORE);
       if (hits.length === 0) return '';
       const block = formatRecallBlock(hits);
@@ -252,8 +254,10 @@ export class MemoryPromptInjector {
       // degradation-audit: reported - logged at warn; the bot session starts
       // without a memory block, as on the ordinary path.
       if (err instanceof MemoryOwnershipError) throw err;
-      this.logger.warn('[MemoryPromptInjector] Bot SessionStart revision read failed',
-        { error: err instanceof Error ? err.message : String(err) });
+      this.logger.warn(
+        '[MemoryPromptInjector] Bot SessionStart revision read failed',
+        { error: err instanceof Error ? err.message : String(err) },
+      );
       return '';
     }
     const key = JSON.stringify([
@@ -270,7 +274,8 @@ export class MemoryPromptInjector {
         observationCount,
         corpusCount,
         corpora,
-      ));
+      ),
+    );
   }
 
   /** Admission check shared by the bot entries; runs before any I/O. */
@@ -311,8 +316,10 @@ export class MemoryPromptInjector {
       // degradation-audit: reported - logged at warn; the session starts
       // without a memory block, as for the injector's other read failures.
       if (err instanceof MemoryOwnershipError) throw err;
-      this.logger.warn('[MemoryPromptInjector] SessionStart revision read failed',
-        { error: err instanceof Error ? err.message : String(err) });
+      this.logger.warn(
+        '[MemoryPromptInjector] SessionStart revision read failed',
+        { error: err instanceof Error ? err.message : String(err) },
+      );
       return '';
     }
     const key = JSON.stringify([
@@ -331,7 +338,8 @@ export class MemoryPromptInjector {
         observationCount,
         corpusCount,
         corpora,
-      ));
+      ),
+    );
   }
 
   /**
@@ -517,8 +525,10 @@ function formatRecallBlock(hits: readonly MemoryHit[]): string {
     const raw = h.chunkText;
     const text =
       raw.length > MAX_CHUNK_CHARS
-        ? raw.slice(0, raw.lastIndexOf(' ', MAX_CHUNK_CHARS) || MAX_CHUNK_CHARS) +
-          '…'
+        ? raw.slice(
+            0,
+            raw.lastIndexOf(' ', MAX_CHUNK_CHARS) || MAX_CHUNK_CHARS,
+          ) + '…'
         : raw;
     return `${i + 1}. ${label}: ${text}`;
   });

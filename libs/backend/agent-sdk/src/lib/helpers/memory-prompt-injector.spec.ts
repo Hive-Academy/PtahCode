@@ -51,6 +51,7 @@ import {
 
 /** Real RRF ceiling: a hit ranked #1 in every contributing list (weights sum to 1 regardless of split). */
 const MAX_RRF_SCORE = 1 / (RRF_SEARCH_K + 1);
+const WORKSPACE_ROOT = '/ws/open';
 /** Worst-case real RRF score for a hit ranked #1 in a single list only (the lower-weighted channel) — the injector's MIN_SCORE floor. */
 const SINGLE_LIST_TOP1_SCORE = MIN_SOURCE_WEIGHT / (RRF_SEARCH_K + 1);
 /** Real RRF score for a hit ranked far down a single list — below the floor. */
@@ -181,7 +182,7 @@ describe('MemoryPromptInjector usage recording', () => {
       usage,
     );
 
-    await injector.buildBlock(LONG_QUERY);
+    await injector.buildBlock(LONG_QUERY, WORKSPACE_ROOT);
 
     expect(usage.recordUse).toHaveBeenCalledTimes(1);
     expect(usage.recordUse).toHaveBeenCalledWith(['kept-1', 'kept-2']);
@@ -201,8 +202,8 @@ describe('MemoryPromptInjector usage recording', () => {
       usage,
     );
 
-    await injector.buildBlock('short');
-    await injector.buildBlock(LONG_QUERY);
+    await injector.buildBlock('short', WORKSPACE_ROOT);
+    await injector.buildBlock(LONG_QUERY, WORKSPACE_ROOT);
 
     expect(usage.recordUse).not.toHaveBeenCalled();
   });
@@ -221,7 +222,7 @@ describe('MemoryPromptInjector usage recording', () => {
       usage,
     );
 
-    const result = await injector.buildBlock(LONG_QUERY);
+    const result = await injector.buildBlock(LONG_QUERY, WORKSPACE_ROOT);
 
     expect(result).toMatch(/^## Recalled Memory Context/);
   });
@@ -239,7 +240,7 @@ describe('MemoryPromptInjector usage recording', () => {
       usage,
     );
 
-    const result = await injector.buildBlock(LONG_QUERY);
+    const result = await injector.buildBlock(LONG_QUERY, WORKSPACE_ROOT);
 
     expect(result).toBe('');
     expect(usage.recordUse).not.toHaveBeenCalled();
@@ -258,7 +259,7 @@ describe('MemoryPromptInjector usage recording', () => {
       usage,
     );
 
-    const result = await injector.buildBlock(LONG_QUERY);
+    const result = await injector.buildBlock(LONG_QUERY, WORKSPACE_ROOT);
 
     expect(result).toBe('');
     expect(usage.recordUse).not.toHaveBeenCalled();
@@ -306,7 +307,7 @@ describe('MemoryPromptInjector.buildBlock — guard conditions', () => {
     const reader = makeReader({ hits: [makeHit()], bm25Only: false });
     const injector = makeInjector(reader);
 
-    const result = await injector.buildBlock('short');
+    const result = await injector.buildBlock('short', WORKSPACE_ROOT);
 
     expect(result).toBe('');
     expect(reader.search).not.toHaveBeenCalled();
@@ -316,7 +317,7 @@ describe('MemoryPromptInjector.buildBlock — guard conditions', () => {
     const reader = makeReader({ hits: [makeHit()], bm25Only: false });
     const injector = makeInjector(reader);
 
-    const result = await injector.buildBlock('1234567');
+    const result = await injector.buildBlock('1234567', WORKSPACE_ROOT);
 
     expect(result).toBe('');
   });
@@ -325,7 +326,7 @@ describe('MemoryPromptInjector.buildBlock — guard conditions', () => {
     const reader = makeReader({ hits: [], bm25Only: true });
     const injector = makeInjector(reader);
 
-    await injector.buildBlock('12345678');
+    await injector.buildBlock('12345678', WORKSPACE_ROOT);
 
     expect(reader.search).toHaveBeenCalled();
   });
@@ -334,19 +335,22 @@ describe('MemoryPromptInjector.buildBlock — guard conditions', () => {
     const reader = makeReader({ hits: [], bm25Only: true });
     const injector = makeInjector(reader);
 
-    const result = await injector.buildBlock(LONG_QUERY);
+    const result = await injector.buildBlock(LONG_QUERY, WORKSPACE_ROOT);
 
     expect(result).toBe('');
   });
 
   it('returns empty string when all hits are below the RRF-derived MIN_SCORE floor', async () => {
     const reader = makeReader({
-      hits: [makeHit({ score: NOISE_SCORE }), makeHit({ score: NOISE_SCORE / 2 })],
+      hits: [
+        makeHit({ score: NOISE_SCORE }),
+        makeHit({ score: NOISE_SCORE / 2 }),
+      ],
       bm25Only: false,
     });
     const injector = makeInjector(reader);
 
-    const result = await injector.buildBlock(LONG_QUERY);
+    const result = await injector.buildBlock(LONG_QUERY, WORKSPACE_ROOT);
 
     expect(result).toBe('');
   });
@@ -359,7 +363,7 @@ describe('MemoryPromptInjector.buildBlock — guard conditions', () => {
     });
     const injector = makeInjector(reader);
 
-    const result = await injector.buildBlock(LONG_QUERY);
+    const result = await injector.buildBlock(LONG_QUERY, WORKSPACE_ROOT);
 
     expect(result).toMatch(/^## Recalled Memory Context/);
   });
@@ -371,7 +375,7 @@ describe('MemoryPromptInjector.buildBlock — guard conditions', () => {
     });
     const injector = makeInjector(reader);
 
-    const result = await injector.buildBlock(LONG_QUERY);
+    const result = await injector.buildBlock(LONG_QUERY, WORKSPACE_ROOT);
 
     expect(result).toMatch(/^## Recalled Memory Context/);
   });
@@ -400,7 +404,7 @@ describe('MemoryPromptInjector.buildBlock — guard conditions', () => {
     });
     const injector = makeInjector(reader);
 
-    const result = await injector.buildBlock(LONG_QUERY);
+    const result = await injector.buildBlock(LONG_QUERY, WORKSPACE_ROOT);
 
     expect(result).toContain('nothing to do with the query');
   });
@@ -415,7 +419,7 @@ describe('MemoryPromptInjector.buildBlock — successful injection', () => {
     const reader = makeReader({ hits: [makeHit()], bm25Only: false });
     const injector = makeInjector(reader);
 
-    const result = await injector.buildBlock(LONG_QUERY);
+    const result = await injector.buildBlock(LONG_QUERY, WORKSPACE_ROOT);
 
     expect(result).toMatch(/^## Recalled Memory Context/);
   });
@@ -431,7 +435,7 @@ describe('MemoryPromptInjector.buildBlock — successful injection', () => {
     });
     const injector = makeInjector(reader);
 
-    const result = await injector.buildBlock(LONG_QUERY);
+    const result = await injector.buildBlock(LONG_QUERY, WORKSPACE_ROOT);
 
     expect(result).toContain('1.');
     expect(result).toContain('2.');
@@ -445,7 +449,7 @@ describe('MemoryPromptInjector.buildBlock — successful injection', () => {
     });
     const injector = makeInjector(reader);
 
-    const result = await injector.buildBlock(LONG_QUERY);
+    const result = await injector.buildBlock(LONG_QUERY, WORKSPACE_ROOT);
 
     expect(result).toContain('[TypeScript tips]');
   });
@@ -457,7 +461,7 @@ describe('MemoryPromptInjector.buildBlock — successful injection', () => {
     });
     const injector = makeInjector(reader);
 
-    const result = await injector.buildBlock(LONG_QUERY);
+    const result = await injector.buildBlock(LONG_QUERY, WORKSPACE_ROOT);
 
     expect(result).toContain('[memory]');
   });
@@ -473,7 +477,7 @@ describe('MemoryPromptInjector.buildBlock — successful injection', () => {
     });
     const injector = makeInjector(reader);
 
-    const result = await injector.buildBlock(LONG_QUERY);
+    const result = await injector.buildBlock(LONG_QUERY, WORKSPACE_ROOT);
 
     expect(result).toContain('…');
     // Full original chunk must not appear verbatim — truncation happened.
@@ -488,7 +492,7 @@ describe('MemoryPromptInjector.buildBlock — successful injection', () => {
     });
     const injector = makeInjector(reader);
 
-    const result = await injector.buildBlock(LONG_QUERY);
+    const result = await injector.buildBlock(LONG_QUERY, WORKSPACE_ROOT);
 
     expect(result).not.toContain('…');
     expect(result).toContain(exactChunk);
@@ -498,7 +502,7 @@ describe('MemoryPromptInjector.buildBlock — successful injection', () => {
     const reader = makeReader({ hits: [makeHit()], bm25Only: false });
     const injector = makeInjector(reader);
 
-    const result = await injector.buildBlock(LONG_QUERY);
+    const result = await injector.buildBlock(LONG_QUERY, WORKSPACE_ROOT);
 
     expect(result.trimEnd().endsWith('---')).toBe(true);
   });
@@ -509,23 +513,29 @@ describe('MemoryPromptInjector.buildBlock — successful injection', () => {
 // ---------------------------------------------------------------------------
 
 describe('MemoryPromptInjector.buildBlock — workspaceRoot forwarding', () => {
-  it('passes workspaceRoot to reader.search', async () => {
+  it('searches the memories of the given workspace', async () => {
     const reader = makeReader({ hits: [makeHit()], bm25Only: false });
     const injector = makeInjector(reader);
 
     await injector.buildBlock(LONG_QUERY, 'D:/myproject');
 
-    expect(reader.search).toHaveBeenCalledWith(LONG_QUERY, 5, 'D:/myproject');
+    expect(reader.search).toHaveBeenCalledWith(LONG_QUERY, 5, {
+      kind: 'workspace',
+      root: 'D:/myproject',
+    });
   });
 
-  it('passes undefined workspaceRoot when not provided', async () => {
-    const reader = makeReader({ hits: [], bm25Only: true });
-    const injector = makeInjector(reader);
+  it.each([undefined, '', '  '])(
+    'returns an empty block and does not search without a workspace root (%j)',
+    async (root) => {
+      const reader = makeReader({ hits: [makeHit()], bm25Only: false });
+      const injector = makeInjector(reader);
 
-    await injector.buildBlock(LONG_QUERY);
+      await expect(injector.buildBlock(LONG_QUERY, root)).resolves.toBe('');
 
-    expect(reader.search).toHaveBeenCalledWith(LONG_QUERY, 5, undefined);
-  });
+      expect(reader.search).not.toHaveBeenCalled();
+    },
+  );
 });
 
 // ---------------------------------------------------------------------------
@@ -539,7 +549,7 @@ describe('MemoryPromptInjector.buildBlock — error resilience', () => {
     };
     const injector = makeInjector(reader);
 
-    const result = await injector.buildBlock(LONG_QUERY);
+    const result = await injector.buildBlock(LONG_QUERY, WORKSPACE_ROOT);
 
     expect(result).toBe('');
   });
@@ -550,7 +560,9 @@ describe('MemoryPromptInjector.buildBlock — error resilience', () => {
     };
     const injector = makeInjector(reader);
 
-    await expect(injector.buildBlock(LONG_QUERY)).resolves.not.toThrow();
+    await expect(
+      injector.buildBlock(LONG_QUERY, WORKSPACE_ROOT),
+    ).resolves.not.toThrow();
   });
 });
 
@@ -640,9 +652,14 @@ describe('MemoryPromptInjector.buildSessionStartBlock — populated case', () =>
     let revision = 0;
     const lister: IMemoryLister = {
       getRevision: () => revision,
-      listAll: jest.fn().mockReturnValue({ memories: [makeRecord()], total: 1 }),
+      listAll: jest
+        .fn()
+        .mockReturnValue({ memories: [makeRecord()], total: 1 }),
     };
-    const injector = makeInjector(makeReader({ hits: [], bm25Only: true }), lister);
+    const injector = makeInjector(
+      makeReader({ hits: [], bm25Only: true }),
+      lister,
+    );
     const first = injector.buildSessionStartBlock('D:/ws');
     const second = injector.buildSessionStartBlock('D:/ws');
     expect(await first).toBe(await second);
@@ -1124,27 +1141,33 @@ type BotMemoryFake = jest.Mocked<
 /** Fake port whose rows are keyed by principal, as the real partition is. */
 function makeBotMemory(revision = 7): BotMemoryFake {
   return {
-    search: jest.fn(async (access: AdmittedBotAccess, _query: string, _topK?: number) => ({
-      hits: [
-        makeHit({
-          memoryId: `${access.principalBotId}-m1`,
-          subject: `${access.principalBotId} fact`,
-          chunkText: `private to ${access.principalBotId}`,
-        }),
-      ],
-      bm25Only: false,
-    })),
-    recordUse: jest.fn((_access: AdmittedBotAccess, _ids: readonly string[]) => undefined),
+    search: jest.fn(
+      async (access: AdmittedBotAccess, _query: string, _topK?: number) => ({
+        hits: [
+          makeHit({
+            memoryId: `${access.principalBotId}-m1`,
+            subject: `${access.principalBotId} fact`,
+            chunkText: `private to ${access.principalBotId}`,
+          }),
+        ],
+        bm25Only: false,
+      }),
+    ),
+    recordUse: jest.fn(
+      (_access: AdmittedBotAccess, _ids: readonly string[]) => undefined,
+    ),
     getRevision: jest.fn((_access: AdmittedBotAccess) => revision),
-    listSnapshot: jest.fn(async (access: AdmittedBotAccess, _limit: number) => ({
-      memories: [
-        makeRecord({
-          id: `${access.principalBotId}-r1`,
-          subject: `${access.principalBotId} subject`,
-        }),
-      ],
-      total: 1,
-    })),
+    listSnapshot: jest.fn(
+      async (access: AdmittedBotAccess, _limit: number) => ({
+        memories: [
+          makeRecord({
+            id: `${access.principalBotId}-r1`,
+            subject: `${access.principalBotId} subject`,
+          }),
+        ],
+        total: 1,
+      }),
+    ),
   };
 }
 
@@ -1173,13 +1196,19 @@ const notLive = (): MemoryOwnershipError =>
 describe('MemoryPromptInjector.buildBotBlock — admission', () => {
   it.each([
     ['undefined', undefined],
-    ['an unbranded object', { principalBotId: 'A', partition: {}, runRoot: W1 }],
+    [
+      'an unbranded object',
+      { principalBotId: 'A', partition: {}, runRoot: W1 },
+    ],
   ])('refuses %s access before any I/O', async (_label, access) => {
     const botMemory = makeBotMemory();
     const injector = makeBotInjector(botMemory);
 
     await expect(
-      injector.buildBotBlock(LONG_QUERY, access as unknown as AdmittedBotAccess),
+      injector.buildBotBlock(
+        LONG_QUERY,
+        access as unknown as AdmittedBotAccess,
+      ),
     ).rejects.toMatchObject({ code: 'OWNER_CONTEXT_MISSING' });
     expect(botMemory.search).not.toHaveBeenCalled();
     expect(botMemory.recordUse).not.toHaveBeenCalled();
@@ -1204,14 +1233,17 @@ describe('MemoryPromptInjector.buildBotBlock — admission', () => {
 describe('MemoryPromptInjector.buildBotBlock — partitioned recall', () => {
   it('returns only A@W1 hits and records use with the same access', async () => {
     const botMemory = makeBotMemory();
-    const reader = makeReader({ hits: [makeHit({ chunkText: 'ordinary' })], bm25Only: false });
+    const reader = makeReader({
+      hits: [makeHit({ chunkText: 'ordinary' })],
+      bm25Only: false,
+    });
     const usage: IMemoryUsageRecorder = { recordUse: jest.fn() };
     const access = ownedAccess('A');
 
-    const block = await makeBotInjector(botMemory, { reader, usage }).buildBotBlock(
-      LONG_QUERY,
-      access,
-    );
+    const block = await makeBotInjector(botMemory, {
+      reader,
+      usage,
+    }).buildBotBlock(LONG_QUERY, access);
 
     expect(block).toContain('private to A');
     expect(block).not.toContain('ordinary');
@@ -1234,7 +1266,10 @@ describe('MemoryPromptInjector.buildBotBlock — partitioned recall', () => {
     });
     const access = ownedAccess('A');
 
-    const block = await makeBotInjector(botMemory).buildBotBlock(LONG_QUERY, access);
+    const block = await makeBotInjector(botMemory).buildBotBlock(
+      LONG_QUERY,
+      access,
+    );
 
     expect(block).toMatch(/^## Recalled Memory Context/);
     expect(botMemory.recordUse.mock.calls[0][1]).toEqual(['kept']);
@@ -1242,17 +1277,24 @@ describe('MemoryPromptInjector.buildBotBlock — partitioned recall', () => {
 
   it('formats bot recall exactly like ordinary recall', async () => {
     const botMemory = makeBotMemory();
-    const ordinaryHit = makeHit({ memoryId: 'A-m1', subject: 'A fact', chunkText: 'private to A' });
+    const ordinaryHit = makeHit({
+      memoryId: 'A-m1',
+      subject: 'A fact',
+      chunkText: 'private to A',
+    });
     const ordinary = await makeInjector(
       makeReader({ hits: [ordinaryHit], bm25Only: false }),
     ).buildBlock(LONG_QUERY, W1);
 
-    const bot = await makeBotInjector(botMemory).buildBotBlock(LONG_QUERY, ownedAccess('A'));
+    const bot = await makeBotInjector(botMemory).buildBotBlock(
+      LONG_QUERY,
+      ownedAccess('A'),
+    );
 
     expect(bot).toBe(ordinary);
   });
 
-  it('A@W1 -> B@W1 -> A@W1 alternation never serves another owner\'s hits', async () => {
+  it("A@W1 -> B@W1 -> A@W1 alternation never serves another owner's hits", async () => {
     const botMemory = makeBotMemory();
     const injector = makeBotInjector(botMemory);
     const a = ownedAccess('A');
@@ -1337,13 +1379,15 @@ describe('MemoryPromptInjector.buildBotSessionStartBlock', () => {
 
   it('lists only the admitted partition, never the ordinary lister', async () => {
     const botMemory = makeBotMemory();
-    const lister = makeLister({ memories: [makeRecord({ subject: 'ordinary' })], total: 1 });
+    const lister = makeLister({
+      memories: [makeRecord({ subject: 'ordinary' })],
+      total: 1,
+    });
     const access = ownedAccess('A');
 
-    const block = await makeBotInjector(botMemory, { lister }).buildBotSessionStartBlock(
-      access,
-      3,
-    );
+    const block = await makeBotInjector(botMemory, {
+      lister,
+    }).buildBotSessionStartBlock(access, 3);
 
     expect(block).toContain('A subject');
     expect(block).not.toContain('ordinary');
@@ -1357,13 +1401,17 @@ describe('MemoryPromptInjector.buildBotSessionStartBlock', () => {
     const injector = makeBotInjector(botMemory);
     const access = ownedAccess('A');
 
-    await expect(injector.buildBotSessionStartBlock(access)).resolves.toContain('A subject');
+    await expect(injector.buildBotSessionStartBlock(access)).resolves.toContain(
+      'A subject',
+    );
     // A second connection tombstones A; the port's liveness check now refuses.
     botMemory.getRevision.mockImplementation(() => {
       throw notLive();
     });
 
-    await expect(injector.buildBotSessionStartBlock(access)).rejects.toMatchObject({
+    await expect(
+      injector.buildBotSessionStartBlock(access),
+    ).rejects.toMatchObject({
       code: 'OWNER_NOT_LIVE',
     });
     expect(botMemory.listSnapshot).toHaveBeenCalledTimes(1);
@@ -1399,7 +1447,10 @@ describe('MemoryPromptInjector.buildBotSessionStartBlock', () => {
     const dBlock = await injector.buildBotSessionStartBlock(d);
     const ordinary = await injector.buildSessionStartBlock(W1);
 
-    expect(botMemory.listSnapshot.mock.calls.map((call) => call[0])).toEqual([c, d]);
+    expect(botMemory.listSnapshot.mock.calls.map((call) => call[0])).toEqual([
+      c,
+      d,
+    ]);
     expect(lister.listAll).toHaveBeenCalledTimes(1);
     expect(cBlock).toContain('C subject');
     expect(dBlock).toContain('D subject');
@@ -1419,7 +1470,10 @@ describe('MemoryPromptInjector.buildBotSessionStartBlock', () => {
     expect(second).toContain('B subject');
     expect(second).not.toContain('A subject');
     expect(third).toBe(first);
-    expect(botMemory.listSnapshot.mock.calls.map((call) => call[0])).toEqual([a, b]);
+    expect(botMemory.listSnapshot.mock.calls.map((call) => call[0])).toEqual([
+      a,
+      b,
+    ]);
   });
 
   it('rethrows an ownership refusal from the listing', async () => {
@@ -1440,7 +1494,9 @@ describe('MemoryPromptInjector.buildBotSessionStartBlock', () => {
     listingFails.listSnapshot.mockRejectedValueOnce(new Error('db closed'));
 
     await expect(
-      makeBotInjector(revisionFails).buildBotSessionStartBlock(ownedAccess('A')),
+      makeBotInjector(revisionFails).buildBotSessionStartBlock(
+        ownedAccess('A'),
+      ),
     ).resolves.toBe('');
     await expect(
       makeBotInjector(listingFails).buildBotSessionStartBlock(ownedAccess('A')),
@@ -1450,11 +1506,13 @@ describe('MemoryPromptInjector.buildBotSessionStartBlock', () => {
 
 describe('MemoryPromptInjector ordinary fallbacks rethrow ownership refusals', () => {
   it('buildBlock rethrows MemoryOwnershipError from the reader', async () => {
-    const reader: IMemoryReader = { search: jest.fn().mockRejectedValue(notLive()) };
+    const reader: IMemoryReader = {
+      search: jest.fn().mockRejectedValue(notLive()),
+    };
 
-    await expect(makeInjector(reader).buildBlock(LONG_QUERY, W1)).rejects.toBeInstanceOf(
-      MemoryOwnershipError,
-    );
+    await expect(
+      makeInjector(reader).buildBlock(LONG_QUERY, W1),
+    ).rejects.toBeInstanceOf(MemoryOwnershipError);
   });
 
   it('buildSessionStartBlock rethrows MemoryOwnershipError from the revision read', async () => {
@@ -1466,7 +1524,10 @@ describe('MemoryPromptInjector ordinary fallbacks rethrow ownership refusals', (
     };
 
     await expect(
-      makeInjector(makeReader({ hits: [], bm25Only: false }), lister).buildSessionStartBlock(W1),
+      makeInjector(
+        makeReader({ hits: [], bm25Only: false }),
+        lister,
+      ).buildSessionStartBlock(W1),
     ).rejects.toBeInstanceOf(MemoryOwnershipError);
   });
 
@@ -1478,14 +1539,20 @@ describe('MemoryPromptInjector ordinary fallbacks rethrow ownership refusals', (
     };
 
     await expect(
-      makeInjector(makeReader({ hits: [], bm25Only: false }), lister).buildSessionStartBlock(W1),
+      makeInjector(
+        makeReader({ hits: [], bm25Only: false }),
+        lister,
+      ).buildSessionStartBlock(W1),
     ).rejects.toBeInstanceOf(MemoryOwnershipError);
   });
 });
 
 describe('MemoryPromptInjector ordinary output is unchanged', () => {
   it('returns "" without a root and touches no port', async () => {
-    const lister: IMemoryLister = { listAll: jest.fn(), getRevision: jest.fn(() => 1) };
+    const lister: IMemoryLister = {
+      listAll: jest.fn(),
+      getRevision: jest.fn(() => 1),
+    };
     const botMemory = makeBotMemory();
 
     await expect(
@@ -1498,7 +1565,10 @@ describe('MemoryPromptInjector ordinary output is unchanged', () => {
 
   it('produces the exact ordinary session-start block', async () => {
     const lister = makeLister({
-      memories: [makeRecord({ subject: 'first' }), makeRecord({ id: 'm-2', subject: ' second ' })],
+      memories: [
+        makeRecord({ subject: 'first' }),
+        makeRecord({ id: 'm-2', subject: ' second ' }),
+      ],
       total: 2,
     });
 

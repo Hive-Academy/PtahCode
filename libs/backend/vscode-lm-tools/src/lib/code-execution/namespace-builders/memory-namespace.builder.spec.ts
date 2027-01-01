@@ -153,7 +153,7 @@ describe('buildMemoryNamespace — search (global default)', () => {
     );
   });
 
-  it('plain search(query) → reader called with workspaceRoot=undefined, scope=global', async () => {
+  it('plain search(query) → reader called for all workspaces, scope=global', async () => {
     const reader = makeReader([makeHit()]);
     const ns = buildMemoryNamespace(
       makeDeps({ getMemorySearch: () => reader }),
@@ -161,7 +161,9 @@ describe('buildMemoryNamespace — search (global default)', () => {
 
     const result = await ns.search('TypeScript');
 
-    expect(reader.search).toHaveBeenCalledWith('TypeScript', 10, undefined);
+    expect(reader.search).toHaveBeenCalledWith('TypeScript', 10, {
+      kind: 'all-workspaces',
+    });
     expect('hits' in result).toBe(true);
     expect('scope' in result && result.scope).toBe('global');
   });
@@ -236,7 +238,10 @@ describe('buildMemoryNamespace — search (workspace scope options)', () => {
 
     const result = await ns.search('query', { workspace: true });
 
-    expect(reader.search).toHaveBeenCalledWith('query', 10, 'D:/project');
+    expect(reader.search).toHaveBeenCalledWith('query', 10, {
+      kind: 'workspace',
+      root: 'D:/project',
+    });
     expect('scope' in result && result.scope).toBe('workspace');
     expect('reason' in result ? result.reason : undefined).toBeUndefined();
   });
@@ -252,7 +257,9 @@ describe('buildMemoryNamespace — search (workspace scope options)', () => {
 
     const result = await ns.search('query', { workspace: true });
 
-    expect(reader.search).toHaveBeenCalledWith('query', 10, undefined);
+    expect(reader.search).toHaveBeenCalledWith('query', 10, {
+      kind: 'all-workspaces',
+    });
     expect('scope' in result && result.scope).toBe('global');
     expect('reason' in result && result.reason).toBe('no_workspace');
   });
@@ -265,7 +272,10 @@ describe('buildMemoryNamespace — search (workspace scope options)', () => {
 
     const result = await ns.search('query', { workspaceRoot: '/explicit' });
 
-    expect(reader.search).toHaveBeenCalledWith('query', 10, '/explicit');
+    expect(reader.search).toHaveBeenCalledWith('query', 10, {
+      kind: 'workspace',
+      root: '/explicit',
+    });
     expect('scope' in result && result.scope).toBe('workspace');
   });
 
@@ -280,7 +290,10 @@ describe('buildMemoryNamespace — search (workspace scope options)', () => {
 
     await ns.search('query', { workspace: true, workspaceRoot: '/explicit' });
 
-    expect(reader.search).toHaveBeenCalledWith('query', 10, '/explicit');
+    expect(reader.search).toHaveBeenCalledWith('query', 10, {
+      kind: 'workspace',
+      root: '/explicit',
+    });
   });
 
   it('{ maxResults: 5 } → service called with topK=5, global scope', async () => {
@@ -291,7 +304,9 @@ describe('buildMemoryNamespace — search (workspace scope options)', () => {
 
     const result = await ns.search('query', { maxResults: 5 });
 
-    expect(reader.search).toHaveBeenCalledWith('query', 5, undefined);
+    expect(reader.search).toHaveBeenCalledWith('query', 5, {
+      kind: 'all-workspaces',
+    });
     expect('scope' in result && result.scope).toBe('global');
   });
 
@@ -306,7 +321,10 @@ describe('buildMemoryNamespace — search (workspace scope options)', () => {
 
     await ns.search('query', { workspace: true, maxResults: 20 });
 
-    expect(reader.search).toHaveBeenCalledWith('query', 20, 'D:/project');
+    expect(reader.search).toHaveBeenCalledWith('query', 20, {
+      kind: 'workspace',
+      root: 'D:/project',
+    });
   });
 
   it('backward-compat: positional search(query, 5) → topK=5, global scope', async () => {
@@ -320,7 +338,9 @@ describe('buildMemoryNamespace — search (workspace scope options)', () => {
 
     const result = await ns.search('query', 5);
 
-    expect(reader.search).toHaveBeenCalledWith('query', 5, undefined);
+    expect(reader.search).toHaveBeenCalledWith('query', 5, {
+      kind: 'all-workspaces',
+    });
     expect('scope' in result && result.scope).toBe('global');
   });
 });
@@ -509,7 +529,7 @@ describe('buildMemoryNamespace — purgeBySubjectPattern', () => {
 // ---------------------------------------------------------------------------
 
 describe('ptah.memory.search input validation', () => {
-  it('{ workspaceRoot: 123 } → does NOT throw; treated as no opts; reader called with workspaceRoot=undefined', async () => {
+  it('{ workspaceRoot: 123 } → does NOT throw; treated as no opts; reader called for all workspaces', async () => {
     const reader = makeReader([makeHit()]);
     const ns = buildMemoryNamespace(
       makeDeps({ getMemorySearch: () => reader }),
@@ -525,7 +545,9 @@ describe('ptah.memory.search input validation', () => {
     }
 
     expect(threw).toBe(false);
-    expect(reader.search).toHaveBeenCalledWith('query', 10, undefined);
+    expect(reader.search).toHaveBeenCalledWith('query', 10, {
+      kind: 'all-workspaces',
+    });
     expect(result && 'scope' in result && result.scope).toBe('global');
   });
 
@@ -543,7 +565,9 @@ describe('ptah.memory.search input validation', () => {
     }
 
     expect(threw).toBe(false);
-    expect(reader.search).toHaveBeenCalledWith('query', 10, undefined);
+    expect(reader.search).toHaveBeenCalledWith('query', 10, {
+      kind: 'all-workspaces',
+    });
   });
 
   it('{ workspace: "yes" } → string is not boolean; Zod rejects; treated as no workspace opt-in → global', async () => {
@@ -554,7 +578,9 @@ describe('ptah.memory.search input validation', () => {
 
     const result = await ns.search('query', { workspace: 'yes' } as unknown);
 
-    expect(reader.search).toHaveBeenCalledWith('query', 10, undefined);
+    expect(reader.search).toHaveBeenCalledWith('query', 10, {
+      kind: 'all-workspaces',
+    });
     expect('scope' in result && result.scope).toBe('global');
   });
 
@@ -588,7 +614,9 @@ describe('ptah.memory.search input validation', () => {
 
     const result = await ns.search('query', null as unknown);
 
-    expect(reader.search).toHaveBeenCalledWith('query', 10, undefined);
+    expect(reader.search).toHaveBeenCalledWith('query', 10, {
+      kind: 'all-workspaces',
+    });
     expect('scope' in result && result.scope).toBe('global');
   });
 
@@ -600,7 +628,9 @@ describe('ptah.memory.search input validation', () => {
 
     const result = await ns.search('query', 'oops' as unknown);
 
-    expect(reader.search).toHaveBeenCalledWith('query', 10, undefined);
+    expect(reader.search).toHaveBeenCalledWith('query', 10, {
+      kind: 'all-workspaces',
+    });
     expect('scope' in result && result.scope).toBe('global');
   });
 
@@ -615,7 +645,9 @@ describe('ptah.memory.search input validation', () => {
 
     const result = await ns.search('query', { workspaceRoot: '' } as unknown);
 
-    expect(reader.search).toHaveBeenCalledWith('query', 10, undefined);
+    expect(reader.search).toHaveBeenCalledWith('query', 10, {
+      kind: 'all-workspaces',
+    });
     expect('scope' in result && result.scope).toBe('global');
   });
 });

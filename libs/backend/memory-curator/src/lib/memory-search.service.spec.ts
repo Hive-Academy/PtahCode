@@ -1635,7 +1635,9 @@ describe('MemorySearchService — tracing instrumentation', () => {
 
   it('search wraps in a memory.search span and returns the same result', async () => {
     const { service, tracer } = makeTracedService();
-    const result = await service.search('hello world', 10);
+    const result = await service.search('hello world', 10, {
+      kind: 'all-workspaces',
+    });
     expect(result).toEqual({ hits: [], bm25Only: true });
     expect(tracer.spans).toContain('memory.search');
     expect(tracer.spans).toContain('memory.searchRich');
@@ -1910,8 +1912,26 @@ describe('MemorySearchService — real SQLite scope and quarantine', () => {
     const search = makeSearch();
     const active = ['n-1', 't-1', 't-3', 't-4'];
 
-    const plain = await search.search('kiwi orchard', 10);
+    const plain = await search.search('kiwi orchard', 10, {
+      kind: 'all-workspaces',
+    });
     expect(plain.hits.map((h) => h.memoryId).sort()).toEqual(active);
+    const scoped = await search.search('kiwi orchard', 10, {
+      kind: 'workspace',
+      root: '/ws/t',
+    });
+    expect(scoped.hits.map((h) => h.memoryId).sort()).toEqual([
+      't-1',
+      't-3',
+      't-4',
+    ]);
+    for (const root of ['', '  ']) {
+      const blank = await search.search('kiwi orchard', 10, {
+        kind: 'workspace',
+        root,
+      });
+      expect(blank.hits).toEqual([]);
+    }
     expect(hitIds((await search.searchRich('kiwi', 10)).hits)).toEqual(active);
     expect(hitIds((await search.searchRich('kiwi', 10, null)).hits)).toEqual([
       'n-1',
@@ -1971,7 +1991,9 @@ describe('MemorySearchService — real SQLite scope and quarantine', () => {
       'WHERE 1',
     );
     const run = async (service: MemorySearchService) => ({
-      search: await service.search('kiwi orchard', 10),
+      search: await service.search('kiwi orchard', 10, {
+        kind: 'all-workspaces',
+      }),
       richAll: await service.searchRich('kiwi notes', 10),
       richNull: await service.searchRich('kiwi notes', 10, null),
       richNamed: await service.searchRich('kiwi notes', 3, '/ws/t'),

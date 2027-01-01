@@ -25,6 +25,8 @@ import {
   type IMemoryReader,
   type MemoryHitPage,
   type MemoryPartition,
+  type MemoryReadScope,
+  workspaceScope,
 } from '@ptah-extension/memory-contracts';
 import {
   PERSISTENCE_TOKENS,
@@ -439,16 +441,27 @@ export class MemorySearchService implements IMemoryReader {
   }
 
   /**
-   * `partition` (bot access only) replaces the `workspaceRoot` scope; absent,
-   * the search is the ordinary unowned one. `principal` keys the cache.
+   * `partition` (bot access only) replaces `scope`; absent, the search is the
+   * ordinary unowned one. `principal` keys the cache.
+   *
+   * A workspace scope with a blank root finds nothing: `searchRich` reads a
+   * blank root as every workspace, which only `all-workspaces` may request.
    */
   async search(
     query: string,
-    topK = 10,
-    workspaceRoot?: string,
+    topK: number | undefined = 10,
+    scope: MemoryReadScope,
     partition?: MemoryPartition,
     principal: CacheKeyPrincipal = ORDINARY_PRINCIPAL,
   ): Promise<MemoryHitPage> {
+    const workspaceRoot = scope.kind === 'workspace' ? scope.root : undefined;
+    if (
+      !partition &&
+      scope.kind === 'workspace' &&
+      workspaceScope(scope.root) === null
+    ) {
+      return { hits: [], bm25Only: true };
+    }
     return this.tracer.startSpan(
       'memory.search',
       { op: 'db.query', topK, queryLength: query.length },
@@ -569,8 +582,8 @@ export class MemorySearchService implements IMemoryReader {
     // The ranking flow itself is shared with the knowledge store
     // (`hybrid-ranking.ts`). Everything partition-specific stays here: the
     // cache, the scope predicates, the candidate budgets and the hydration.
-    const { fused, bm25Only, degraded, partial } = await runHybridRanking<FtsRow>(
-      {
+    const { fused, bm25Only, degraded, partial } =
+      await runHybridRanking<FtsRow>({
         query: trimmed,
         limit,
         bm25Rows: this.bm25Search(trimmed, limit * 4, partition),
@@ -591,8 +604,7 @@ export class MemorySearchService implements IMemoryReader {
             : this.resolver.reranker(inference),
         logger: this.logger,
         deadlineMs,
-      },
-    );
+      });
 
     const hits: MemorySearchHit[] = [];
     for (const entry of fused) {

@@ -229,7 +229,13 @@ export function buildMemoryNamespace(
           : (validatedOpts?.maxResults ?? 10);
 
       try {
-        const result = await reader.search(query, maxResults, workspaceRoot);
+        const result = await reader.search(
+          query,
+          maxResults,
+          workspaceRoot === undefined
+            ? { kind: 'all-workspaces' }
+            : { kind: 'workspace', root: workspaceRoot },
+        );
         try {
           getMemoryUsageRecorder?.()?.recordUse(
             result.hits.map((hit) => hit.memoryId),

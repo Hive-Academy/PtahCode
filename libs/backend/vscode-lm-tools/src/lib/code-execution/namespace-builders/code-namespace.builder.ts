@@ -578,7 +578,7 @@ export function buildCodeNamespace(
         const page = await reader.search(
           query,
           symbolCandidateCount(maxResults),
-          workspaceRoot,
+          { kind: 'workspace', root: workspaceRoot },
         );
         const codeHits = page.hits.filter(
           (hit: MemoryHit) =>
