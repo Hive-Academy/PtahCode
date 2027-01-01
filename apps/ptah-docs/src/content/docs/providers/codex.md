@@ -38,16 +38,18 @@ To open it:
 
 Codex CLI lanes use the global **Tool output size** for each tool result and compact at floor(**Budget warning ratio** × **Agent handoff context**), capped at 127,500 tokens. A larger **Agent handoff context** does not raise this cap: Codex has no per-model context-window table in Ptah today, so its own compaction stays at the size that was always safe. When **Agent handoff context** is unset, the ratio instead scales from Codex's own 150,000-token baseline. See [Context budgets](/settings/context-management/#context-budgets).
 
+Codex chats use **Tool output size** and **Compact a chat at** from the same page, or 127,500 tokens when **Compact a chat at** is empty. These values replace `tool_output_token_limit` and `model_auto_compact_token_limit` from your Codex `config.toml`. A child session has no native Codex sub-agents, because each one starts with a copy of the child's history. It can still start CLI lanes.
+
 ### Codex sandbox
 
 **Codex sandbox** sets the sandbox mode for all new Codex chat turns and Codex CLI lanes.
 
-| Mode | What Codex can do |
-| ---- | ----------------- |
-| **Read only** | Read files. It cannot change files or use the network |
-| **Workspace write, no network** | Change files in this workspace. Network access is disabled where the platform supports it |
-| **Workspace write with network** | Change files in this workspace and use the network |
-| **Full access** (default) | Read and change files outside this workspace and use the network, with no sandbox protection |
+| Mode                             | What Codex can do                                                                            |
+| -------------------------------- | -------------------------------------------------------------------------------------------- |
+| **Read only**                    | Read files. It cannot change files or use the network                                        |
+| **Workspace write, no network**  | Change files in this workspace. Network access is disabled where the platform supports it    |
+| **Workspace write with network** | Change files in this workspace and use the network                                           |
+| **Full access** (default)        | Read and change files outside this workspace and use the network, with no sandbox protection |
 
 :::caution
 With **Full access**, commands can affect your computer. Use it only for runs that you trust. When you change to **Full access** from another mode, PtahCode asks you to confirm. Click **Use full access** to confirm.
