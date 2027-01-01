@@ -32,7 +32,7 @@
  * it. The per-agent burst limits in `AgentReportRouter` exist because a model
  * chooses when to call that tool; nothing chooses when a process exits.
  */
-import { isAbsolute, relative, resolve } from 'path';
+import { isAbsolute, resolve } from 'path';
 import type { PlatformPath } from 'path';
 import * as nodePath from 'path';
 import { inject, injectable } from 'tsyringe';
