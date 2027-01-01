@@ -1362,18 +1362,22 @@
     const kind = event.data && event.data.t;
     const hidden = document.visibilityState === 'hidden';
     if (kind === 'ask') {
-      const live = authed && socket !== null && socket.readyState === 1;
-      if (peerChannel && started && !stopped && (!hidden || live)) {
+      // Connecting counts too: a page that starts to connect answers from the start.
+      const linked = socket !== null && socket.readyState <= 1;
+      if (peerChannel && started && !stopped && (!hidden || linked)) {
         peerChannel.postMessage({ t: 'here' });
+        // Nothing else checks the link of a hidden page: a dead one must stop answering.
+        if (hidden) sendProbe();
       }
     } else if (kind === 'here' && peerAskOpen && hidden) {
-      // Waiting behind a live page is no outage: the next ask starts a new clock.
-      outageStartedAt = null;
-      wakeWindowDeadline = null;
-      clearOutageTimer();
-      armRetry(Date.now() + PEER_YIELD_MS);
-      // No backoff: a wake inside the probe cooldown must still connect at once.
-      retryDueAt = null;
+      // Waiting behind a live page is no outage: the next failure starts a new clock.
+      clearTimers();
+      resetRetryState();
+      showOverlay('reconnecting');
+      retryTimer = setTimeout(function () {
+        retryTimer = null;
+        connectOrYield(false);
+      }, PEER_YIELD_MS);
     }
   }
 

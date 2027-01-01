@@ -3172,6 +3172,19 @@ describe('wake probe (A1)', () => {
       socket.serverClose(1000);
     }
 
+    /** A live link: the host answers each ping after 50 ms. */
+    function answerPings(socket: FakeSocket): void {
+      jest.spyOn(socket, 'send').mockImplementation((raw) => {
+        socket.sent.push(raw);
+        const frame = JSON.parse(raw) as { type: string; id?: number };
+        if (frame.type !== 'remote:ping') return;
+        setTimeout(
+          () => socket.receive({ type: 'remote:pong', id: frame.id }),
+          50,
+        );
+      });
+    }
+
     it('a hidden page that is alone reconnects without a wake and its calls work again', () => {
       const env = load();
       authOkPing();
@@ -3207,6 +3220,7 @@ describe('wake probe (A1)', () => {
       hide(tabA);
       dropLink(tabA.socket);
       const tabB = loadTab();
+      answerPings(tabB.socket);
       hostAuth(tabB.socket);
 
       jest.advanceTimersByTime(3 * 60_000);
@@ -3234,6 +3248,7 @@ describe('wake probe (A1)', () => {
       jest.advanceTimersByTime(400);
       expect(FakeSocket.instances).toHaveLength(1);
       const winner = lastSocket();
+      answerPings(winner);
       hostAuth(winner);
       jest.advanceTimersByTime(5 * 60_000);
       expect(FakeSocket.instances).toHaveLength(1);
@@ -3384,6 +3399,126 @@ describe('wake probe (A1)', () => {
       expect(tabA.overlayOpen()).toBe(false);
     });
 
+    it('a hidden page with a dead link that reports no close is replaced within one ask cycle', () => {
+      window.localStorage.setItem(TOKEN_KEY, TOKEN);
+      const hostAuth = hostAuthFactory();
+      const tabA = loadTab();
+      hostAuth(tabA.socket);
+      hide(tabA);
+      const tabB = loadTab('hidden');
+
+      // Bound: 30 s to the next ask, 8 s probe timeout, both ask windows, 10 ms of messages.
+      jest.advanceTimersByTime(30_000 + 8_000 + ASK_MS + 10);
+      expect(tabA.socket.readyState).toBe(3);
+      expect(FakeSocket.instances).toHaveLength(2);
+      answerPings(lastSocket());
+      hostAuth(lastSocket());
+      jest.advanceTimersByTime(3 * 60_000);
+      expect(FakeSocket.instances).toHaveLength(2);
+      expect(lastSocket().readyState).toBe(1);
+      expect([tabA.overlayOpen(), tabB.overlayOpen()].sort()).toEqual([
+        false,
+        true,
+      ]);
+    });
+
+    it('a hidden page with a live link keeps its socket over several asks', () => {
+      window.localStorage.setItem(TOKEN_KEY, TOKEN);
+      const hostAuth = hostAuthFactory();
+      const tabA = loadTab();
+      answerPings(tabA.socket);
+      hostAuth(tabA.socket);
+      hide(tabA);
+      loadTab('hidden');
+
+      jest.advanceTimersByTime(5 * 30_000);
+      // One probe for each ask: at load and after each 30 s wait.
+      expect(sentPings(tabA.socket)).toHaveLength(5);
+      expect(FakeSocket.instances).toHaveLength(1);
+      expect(tabA.socket.readyState).toBe(1);
+      expect(tabA.overlayOpen()).toBe(false);
+    });
+
+    it('two hidden pages with a slow sign-in and random windows end with one live page', () => {
+      window.localStorage.setItem(TOKEN_KEY, TOKEN);
+      let seed = 1;
+      jest.mocked(Math.random).mockImplementation(() => {
+        seed = (seed * 16807) % 2147483647;
+        return seed / 2147483647;
+      });
+      let kicked = 0;
+      for (let run = 0; run < 30; run += 1) {
+        FakeSocket.instances = [];
+        const hostAuth = hostAuthFactory();
+        const tabs = [loadTab('hidden'), loadTab('hidden')];
+        let seen = 0;
+        for (let ms = 0; ms < 2_000; ms += 1) {
+          jest.advanceTimersByTime(1);
+          for (; seen < FakeSocket.instances.length; seen += 1) {
+            const sock = FakeSocket.instances[seen];
+            answerPings(sock);
+            setTimeout(() => hostAuth(sock), 200);
+          }
+        }
+        const live = FakeSocket.instances.filter((s) => s.readyState === 1);
+        expect(live).toHaveLength(1);
+        expect(tabs.filter((tab) => !tab.overlayOpen())).toHaveLength(1);
+        if (
+          tabs.some(
+            (tab) => tab.overlayTitle() === 'Opened on another tab or device',
+          )
+        ) {
+          kicked += 1;
+        }
+        for (const tab of tabs) {
+          tab.doc.dispatchEvent(new Event('freeze'));
+          tab.win.dispatchEvent(new Event('pagehide'));
+        }
+      }
+      // Only windows that end within 100 ms of each other still collide.
+      expect(kicked).toBe(19);
+    });
+
+    it('a hidden page answers while it connects and stops when the attempt fails', () => {
+      window.localStorage.setItem(TOKEN_KEY, TOKEN);
+      const tabA = loadTab('hidden');
+      tabA.fetch.mockReturnValue(new Promise(() => undefined));
+      jest.advanceTimersByTime(ASK_MS);
+      const attempt = lastSocket();
+      const tabB = loadTab('hidden');
+      jest.advanceTimersByTime(25_000);
+      expect(FakeSocket.instances).toHaveLength(1);
+
+      // The session check of tab A waits up to 10 s, so the next socket is from tab B.
+      attempt.serverClose(1006);
+      jest.advanceTimersByTime(5_000 + ASK_MS + 10);
+      expect(FakeSocket.instances).toHaveLength(2);
+      authOkPing();
+      expect(tabB.overlayOpen()).toBe(false);
+      expect(tabA.overlayOpen()).toBe(true);
+    });
+
+    it('a hidden page shows no countdown while it waits behind a live page', () => {
+      window.localStorage.setItem(TOKEN_KEY, TOKEN);
+      const hostAuth = hostAuthFactory();
+      const tabA = loadTab();
+      hostAuth(tabA.socket);
+      hide(tabA);
+      dropLink(tabA.socket);
+      const tabB = loadTab();
+      hostAuth(tabB.socket);
+      const text = () =>
+        tabA.doc.getElementById('ptah-remote-overlay')?.textContent;
+      expect(text()).toContain('Next try in');
+
+      jest.advanceTimersByTime(1_000 + 10);
+      expect(tabA.overlayTitle()).toBe('Reconnecting');
+      for (let second = 0; second < 29; second += 1) {
+        expect(text()).not.toContain('Next try');
+        jest.advanceTimersByTime(1_000);
+      }
+    });
+
     it.each<[string, unknown]>([
       ['is missing', undefined],
       [
@@ -3458,6 +3593,7 @@ describe('wake probe (A1)', () => {
       jest.advanceTimersByTime(ASK_MS);
       expect(FakeSocket.instances).toHaveLength(1);
       const live = lastSocket();
+      answerPings(live);
       hostAuth(live);
 
       const later = loadTab('hidden');
