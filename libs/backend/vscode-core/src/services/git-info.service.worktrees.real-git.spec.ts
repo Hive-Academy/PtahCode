@@ -96,6 +96,18 @@ function samePath(a: string, b: string): boolean {
   return fold(a) === fold(b);
 }
 
+/**
+ * Assert that an add succeeded. A bare `success === true` check reports only
+ * "expected true, received false". Comparing `success` together with `error`
+ * puts the returned error text into the failure output. `toEqual` treats a
+ * missing `error` as equal to `undefined`, so a successful add passes.
+ */
+function expectAdded(result: { success: boolean; error?: string }): void {
+  expect({ success: result.success, error: result.error }).toEqual({
+    success: true,
+  });
+}
+
 let logger: jest.Mocked<Logger>;
 let service: GitInfoService;
 
@@ -127,8 +139,8 @@ describe('GitInfoService worktree administration (real git)', () => {
         createBranch: true,
       });
 
-      expect(first.success).toBe(true);
-      expect(second.success).toBe(true);
+      expectAdded(first);
+      expectAdded(second);
       expect(first.worktreePath).toContain(
         `${path.sep}.claude-worktrees${path.sep}`,
       );
@@ -151,7 +163,7 @@ describe('GitInfoService worktree administration (real git)', () => {
         createBranch: true,
       });
 
-      expect(result.success).toBe(true);
+      expectAdded(result);
       expect(excludeLineCount(commonExcludeFile(repo))).toBe(1);
       expect(
         fs.existsSync(
@@ -175,7 +187,7 @@ describe('GitInfoService worktree administration (real git)', () => {
           createBranch: true,
         });
 
-        expect(result.success).toBe(true);
+        expectAdded(result);
         expect(
           fs
             .readFileSync(commonExcludeFile(repo), 'utf8')
@@ -199,7 +211,7 @@ describe('GitInfoService worktree administration (real git)', () => {
         createBranch: true,
       });
 
-      expect(result.success).toBe(true);
+      expectAdded(result);
       expect(excludeLineCount(commonExcludeFile(repo))).toBe(0);
     });
 
@@ -221,26 +233,31 @@ describe('GitInfoService worktree administration (real git)', () => {
     // holds for other users. Windows has no `getuid` and honours 0o444.
     const itUnlessRoot = process.getuid?.() === 0 ? it.skip : it;
 
-    itUnlessRoot('warns and still succeeds when the exclude cannot be written', async () => {
-      const repo = makeRepo();
-      const exclude = commonExcludeFile(repo);
-      // Read-only, not a directory: git on Linux and macOS refuses to run
-      // when info/exclude is a directory, but reads a read-only file.
-      fs.writeFileSync(exclude, '# read-only\n');
-      fs.chmodSync(exclude, 0o444);
+    itUnlessRoot(
+      'warns and still succeeds when the exclude cannot be written',
+      async () => {
+        const repo = makeRepo();
+        const exclude = commonExcludeFile(repo);
+        // Read-only, not a directory: git on Linux and macOS refuses to run
+        // when info/exclude is a directory, but reads a read-only file.
+        fs.writeFileSync(exclude, '# read-only\n');
+        fs.chmodSync(exclude, 0o444);
 
-      const result = await service.addWorktree(repo, {
-        branch: 'agent-unwritable',
-        createBranch: true,
-      }).finally(() => fs.chmodSync(exclude, 0o644));
+        const result = await service
+          .addWorktree(repo, {
+            branch: 'agent-unwritable',
+            createBranch: true,
+          })
+          .finally(() => fs.chmodSync(exclude, 0o644));
 
-      expect(result.success).toBe(true);
-      expect(fs.existsSync(result.worktreePath ?? '')).toBe(true);
-      expect(logger.warn).toHaveBeenCalledWith(
-        expect.stringContaining('could not exclude'),
-        expect.objectContaining({ workspacePath: repo }),
-      );
-    });
+        expectAdded(result);
+        expect(fs.existsSync(result.worktreePath ?? '')).toBe(true);
+        expect(logger.warn).toHaveBeenCalledWith(
+          expect.stringContaining('could not exclude'),
+          expect.objectContaining({ workspacePath: repo }),
+        );
+      },
+    );
   });
 
   describe('locked worktrees', () => {
@@ -250,6 +267,7 @@ describe('GitInfoService worktree administration (real git)', () => {
         branch: 'agent-locked',
         createBranch: true,
       });
+      expectAdded(added);
       const wtPath = added.worktreePath ?? '';
       git(repo, 'worktree', 'lock', '--reason', 'keep me', wtPath);
 
@@ -275,6 +293,7 @@ describe('GitInfoService worktree administration (real git)', () => {
         branch: 'agent-bare-lock',
         createBranch: true,
       });
+      expectAdded(added);
       git(repo, 'worktree', 'lock', added.worktreePath ?? '');
 
       const entry = (await service.getWorktrees(repo)).find((wt) =>
@@ -292,6 +311,7 @@ describe('GitInfoService worktree administration (real git)', () => {
         branch: 'agent-gone',
         createBranch: true,
       });
+      expectAdded(added);
       const wtPath = added.worktreePath ?? '';
       fs.rmSync(wtPath, { recursive: true, force: true });
 
@@ -315,6 +335,7 @@ describe('GitInfoService worktree administration (real git)', () => {
         branch: 'agent-remove',
         createBranch: true,
       });
+      expectAdded(added);
 
       await expect(
         service.removeWorktree(repo, added.worktreePath ?? ''),
@@ -332,10 +353,12 @@ describe('GitInfoService worktree administration (real git)', () => {
         branch: 'agent-a',
         createBranch: true,
       });
+      expectAdded(inA);
       const inB = await service.addWorktree(repoB, {
         branch: 'agent-b',
         createBranch: true,
       });
+      expectAdded(inB);
       fs.rmSync(inA.worktreePath ?? '', { recursive: true, force: true });
       fs.rmSync(inB.worktreePath ?? '', { recursive: true, force: true });
 
