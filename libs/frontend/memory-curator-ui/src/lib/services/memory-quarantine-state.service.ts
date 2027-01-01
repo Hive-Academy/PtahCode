@@ -405,10 +405,11 @@ export class MemoryQuarantineStateService {
         // (after that read, when it is still pending).
         void this.rereadInBackground();
       } else {
+        // Reset in the outer finally, together with _restoring: a reset right
+        // after the read would leave a gap of a few microtasks in which a
+        // purge's reread() is skipped although no read follows.
         this.restoreReading = true;
-        const outcome = await this.refreshInPlace().finally(() => {
-          this.restoreReading = false;
-        });
+        const outcome = await this.refreshInPlace();
         if (epoch === this.contextEpoch) {
           const unchanged = rows.length - restored - failed;
           if (failed > 0 && restored === 0 && unchanged === 0) {
@@ -424,6 +425,7 @@ export class MemoryQuarantineStateService {
         }
       }
     } finally {
+      this.restoreReading = false;
       this._restoring.set(false);
     }
     if (restored > 0 || failed > 0) {

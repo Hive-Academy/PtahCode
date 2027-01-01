@@ -806,6 +806,33 @@ describe('MemoryQuarantineStateService', () => {
     expect(service.error()).toBeNull();
   });
 
+  it.each([0, 1, 2, 3, 4, 5, 6])(
+    'reads for a purge that ends %i microtasks after the restore read answered',
+    async (ticks) => {
+      listQuarantined.mockResolvedValueOnce({
+        items: [row('a', '/ws'), row('b', '/ws')],
+        total: 2,
+      });
+      restoreQuarantined.mockResolvedValueOnce({ restored: 1 });
+      await service.load();
+      let answerRestoreRead: (v: unknown) => void = () => undefined;
+      listQuarantined.mockImplementationOnce(
+        () => new Promise((resolve) => (answerRestoreRead = resolve)),
+      );
+      const restoring = service.restoreOne('a');
+      await new Promise((resolve) => setTimeout(resolve, 0));
+      expect(listQuarantined).toHaveBeenCalledTimes(2);
+      answerRestoreRead({ items: [row('b', '/ws')], total: 1 });
+      for (let i = 0; i < ticks; i++) await Promise.resolve();
+      // The purge ends at this point of the restore's ending, and deletes b.
+      listQuarantined.mockResolvedValueOnce({ items: [], total: 0 });
+      await service.reread();
+      await restoring;
+      expect(listQuarantined).toHaveBeenCalledTimes(3);
+      expect(service.items()).toEqual([]);
+    },
+  );
+
   it('leaves the re-read to a running restore', async () => {
     listQuarantined.mockResolvedValue({ items: [row('a', '/ws')], total: 1 });
     let finishRestore: (v: unknown) => void = () => undefined;
