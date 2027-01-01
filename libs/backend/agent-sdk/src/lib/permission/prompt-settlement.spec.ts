@@ -1,6 +1,7 @@
 import 'reflect-metadata';
-import { readFileSync } from 'fs';
-import { dirname, join } from 'path';
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync } from 'fs';
+import { tmpdir } from 'os';
+import { dirname, join, relative } from 'path';
 import type { Logger } from '@ptah-extension/vscode-core';
 import {
   MESSAGE_TYPES,
@@ -198,6 +199,9 @@ interface FakeCall {
   mode?: 'default' | 'acceptEdits' | 'plan';
   allowRule?: boolean;
   denyRule?: boolean;
+  input?: Record<string, unknown>;
+  /** The CLI allows this file by itself, unless a hook asks. */
+  planFile?: string;
   signal?: AbortSignal;
 }
 async function fakeCli(
@@ -219,7 +223,7 @@ async function fakeCli(
         {
           hook_event_name: 'PreToolUse',
           tool_name: call.tool,
-          tool_input: {},
+          tool_input: call.input ?? {},
           tool_use_id: 'tool-1',
           ...(call.agentId ? { agent_id: call.agentId } : {}),
         } as unknown as HookInput,
@@ -241,19 +245,17 @@ async function fakeCli(
   const isEdit = ['Edit', 'Write', 'NotebookEdit'].includes(call.tool);
   if (
     !decisions.includes('ask') &&
-    (call.allowRule || (call.mode === 'acceptEdits' && isEdit))
+    (call.allowRule ||
+      (call.mode === 'acceptEdits' && isEdit) ||
+      (call.planFile && call.input?.['file_path'] === call.planFile))
   )
     return 1;
-  const result = await canUseTool(
-    call.tool,
-    {},
-    {
-      signal,
-      toolUseID: 'tool-1',
-      requestId: 'request-1',
-      ...(call.agentId ? { agentID: call.agentId } : {}),
-    },
-  );
+  const result = await canUseTool(call.tool, call.input ?? {}, {
+    signal,
+    toolUseID: 'tool-1',
+    requestId: 'request-1',
+    ...(call.agentId ? { agentID: call.agentId } : {}),
+  });
   return result?.behavior === 'allow' ? 1 : 0;
 }
 
@@ -952,6 +954,122 @@ describe('remote edits', () => {
     await expect(h.outcome({ mode: 'plan' })).resolves.toBe('denied');
     await approve();
     await expect(h.outcome()).resolves.toBe('asks');
+  });
+
+  describe('the plan file', () => {
+    const ASKS = {
+      hookSpecificOutput: expect.objectContaining({
+        permissionDecision: 'ask',
+      }),
+    };
+    const savedConfigDir = process.env['CLAUDE_CONFIG_DIR'];
+    let configDir: string;
+    let plans: string;
+    beforeEach(() => {
+      configDir = mkdtempSync(join(tmpdir(), 'ptah-plans-'));
+      plans = join(configDir, 'plans');
+      mkdirSync(join(plans, 'nested'), { recursive: true });
+      mkdirSync(join(configDir, 'project'));
+      process.env['CLAUDE_CONFIG_DIR'] = configDir;
+    });
+    afterEach(() => {
+      if (savedConfigDir === undefined) delete process.env['CLAUDE_CONFIG_DIR'];
+      else process.env['CLAUDE_CONFIG_DIR'] = savedConfigDir;
+      rmSync(configDir, { recursive: true, force: true });
+    });
+
+    /** What the hook and the callback each decide before a plan is approved. */
+    async function inPlan(tool: string, file_path: string) {
+      const h = setup();
+      h.state.level = 'plan';
+      const hook = await decideRemoteEdit('plan', {
+        hook_event_name: 'PreToolUse',
+        tool_name: tool,
+        tool_input: { file_path },
+      } as HookInput);
+      const result = await h.run(tool, { file_path });
+      expect(h.cards).toEqual([]);
+      return { hook, behavior: result?.behavior };
+    }
+
+    it.each(['Write', 'Edit'])('leaves %s to the CLI in Plan', async (tool) => {
+      await expect(inPlan(tool, join(plans, 'calm-fox.md'))).resolves.toEqual({
+        hook: {},
+        behavior: 'allow',
+      });
+    });
+
+    it('allows the first plan before the directory exists', async () => {
+      rmSync(plans, { recursive: true });
+      await expect(
+        inPlan('Write', join(plans, 'calm-fox.md')),
+      ).resolves.toEqual({ hook: {}, behavior: 'allow' });
+    });
+
+    it.each<[string, string, () => string]>([
+      ['a file outside', 'Write', () => join(configDir, 'project', 'x.md')],
+      ['a traversal', 'Write', () => `${plans}/../x.md`],
+      ['a traversal back inside', 'Write', () => `${plans}/nested/../x.md`],
+      ['a nested file', 'Write', () => join(plans, 'nested', 'x.md')],
+      ['another extension', 'Write', () => join(plans, 'x.ts')],
+      [
+        'a relative path',
+        'Write',
+        () => relative(process.cwd(), join(plans, 'x.md')),
+      ],
+      ['a notebook edit', 'NotebookEdit', () => join(plans, 'x.md')],
+      [
+        'a linked file',
+        'Edit',
+        () => {
+          const link = join(plans, 'link.md');
+          symlinkSync(join(configDir, 'project', 'x.md'), link);
+          return link;
+        },
+      ],
+      [
+        'a linked directory',
+        'Write',
+        () => {
+          const link = join(plans, 'link');
+          symlinkSync(join(configDir, 'project'), link, 'junction');
+          return join(link, 'x.md');
+        },
+      ],
+    ])('forces and refuses %s', async (_name, tool, file) => {
+      await expect(inPlan(tool, file())).resolves.toEqual({
+        hook: ASKS,
+        behavior: 'deny',
+      });
+    });
+
+    it('still forces the callback under Ask', async () => {
+      const h = await edits();
+      const planFile = join(plans, 'calm-fox.md');
+      await expect(
+        h.outcome({ input: { file_path: planFile }, planFile }),
+      ).resolves.toBe('asks');
+    });
+
+    it('lets a plan be written, approved and then carried out', async () => {
+      const h = await edits();
+      h.state.level = 'plan';
+      const planFile = join(plans, 'calm-fox.md');
+      const write = { tool: 'Write', mode: 'plan', planFile } as const;
+      await expect(
+        h.outcome({ ...write, input: { file_path: planFile } }),
+      ).resolves.toBe('runs');
+      await expect(
+        h.outcome({ ...write, input: { file_path: '/project/x.ts' } }),
+      ).resolves.toBe('denied');
+      const plan = h.run('ExitPlanMode', { plan: 'Do it' });
+      await flush();
+      await h.prompts.answer(h.last().requestId, { decision: 'allow' }, by);
+      await plan;
+      await expect(
+        h.outcome({ ...write, input: { file_path: '/project/x.ts' } }),
+      ).resolves.toBe('asks');
+    });
   });
 
   it('runs under Full Auto and Auto-edit, with a prompt for cron', async () => {

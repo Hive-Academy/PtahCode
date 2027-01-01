@@ -39,6 +39,7 @@ import type {
 import { recommendedAnswers } from './ask-user-question.service';
 import { generateRequestId } from './permission-description';
 import { AUTO_EDIT_TOOLS } from './permission-tool-classifier';
+import { isPlanFileEdit } from './plan-file';
 
 // --- Approval gates -------------------------------------------------------
 
@@ -100,16 +101,23 @@ export function isPermissionResult(value: unknown): value is PermissionResult {
  * CLI. Under Ask and Plan it forces the permission callback: a subagent pinned to
  * `acceptEdits` or an explicit allow rule would otherwise edit without it. Under
  * Plan the callback refuses the edit until the user approved a plan, then it
- * prompts as under Ask. Auto-edit and Full Auto leave the call to the CLI.
+ * prompts as under Ask. Only the plan file itself stays with the CLI, which
+ * allows it: without it, no plan can be approved. Auto-edit and Full Auto leave the call to the CLI.
  */
 export async function decideRemoteEdit(
   mode: Mode,
   input: HookInput,
+  plansDir?: string,
 ): Promise<HookJSONOutput> {
   if (
     (mode !== 'ask' && mode !== 'plan') ||
     input.hook_event_name !== 'PreToolUse' ||
     !AUTO_EDIT_TOOLS.includes(input.tool_name)
+  )
+    return {};
+  if (
+    mode === 'plan' &&
+    (await isPlanFileEdit(input.tool_name, input.tool_input, plansDir))
   )
     return {};
   return {

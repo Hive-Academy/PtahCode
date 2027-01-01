@@ -70,6 +70,7 @@ import {
   decideLimitedToolCall,
   isPlanChildAllowedTool,
 } from './permission/limited-tool-decision';
+import { isPlanFileEdit } from './permission/plan-file';
 import { isLimitedChildPolicy } from './permission/sdk-permission-mode';
 import {
   isLaneOwnPtahTool,
@@ -1329,6 +1330,9 @@ export class SdkPermissionHandler implements ISdkPermissionHandler {
         !remote.planApproved &&
         AUTO_EDIT_TOOLS.includes(toolName)
       ) {
+        // ExitPlanMode reads the plan from this file.
+        if (await isPlanFileEdit(toolName, input))
+          return { behavior: 'allow' as const, updatedInput: input };
         return {
           behavior: 'deny' as const,
           message: REMOTE_PLAN_EDIT_REFUSAL,
