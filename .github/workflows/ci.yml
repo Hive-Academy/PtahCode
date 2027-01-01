@@ -4,15 +4,10 @@ on:
   pull_request:
     branches:
       - main
-      # Integration branch of the phased remote browser access work
-      # (TASK_2026_2458_c54c). Phase PRs target it and need the full gate.
-      # Remove this entry when the integration branch merges into main.
-      - feat/remote-browser-access
     paths-ignore:
       - '**/*.md'
       - 'docs/**'
       - '.vscode/**'
-      - '.claude/**'
       - 'LICENSE.md'
       - '.do/**'
   # A run on main saves the Nx task cache under refs/heads/main. PR runs can
@@ -25,7 +20,6 @@ on:
       - '**/*.md'
       - 'docs/**'
       - '.vscode/**'
-      - '.claude/**'
       - 'LICENSE.md'
       - '.do/**'
 

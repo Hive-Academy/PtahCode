@@ -117,4 +117,36 @@ describe('transferHeldPeerMessages', () => {
     });
     expect(takeQuietCarried).not.toHaveBeenCalled();
   });
+
+  it('reports every message queued before any turn is admitted, in order', async () => {
+    const order: string[] = [];
+    const releases: Array<() => void> = [];
+    const send = jest.fn(
+      (_id: string, content: string, options?: { onQueued?: () => void }) =>
+        new Promise<void>((resolve) => {
+          order.push(content);
+          releases.push(resolve);
+          options?.onQueued?.();
+        }),
+    );
+    const onAllQueued = jest.fn(() => order.push('all-queued'));
+    const pending = transferHeldPeerMessages(
+      adapterWith(
+        [
+          { content: 'a', origin },
+          { content: 'b', origin },
+        ],
+        send,
+      ),
+      'p' as SessionId,
+      's' as SessionId,
+      jest.fn(),
+      [],
+      onAllQueued,
+    );
+    await new Promise((resolve) => setImmediate(resolve));
+    expect(order).toEqual(['a', 'b', 'all-queued']);
+    releases.forEach((release) => release());
+    await expect(pending).resolves.toEqual([]);
+  });
 });

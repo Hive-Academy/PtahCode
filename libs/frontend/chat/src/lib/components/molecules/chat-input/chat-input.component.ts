@@ -19,6 +19,7 @@ import { DOCUMENT } from '@angular/common';
 import {
   LucideAngularModule,
   ArrowUp,
+  Ellipsis,
   GitBranch,
   Square,
   ImageIcon,
@@ -39,6 +40,7 @@ import { isTabBusyGenerating } from '../../../services/chat-store/tab-busy';
 import { ComposerRestoreService } from '../../../services/composer-restore.service';
 import {
   CommandCenterSendLockService,
+  SessionMcpStatusRegistry,
   TabManagerService,
   delegateFirstProviderSupported,
   knownDelegateFirstProviderFor,
@@ -64,6 +66,7 @@ import {
   CommandDiscoveryFacade,
   AppStateManager,
   LayoutBreakpointService,
+  PhoneWidthService,
   PtahCliStateService,
   SURFACE_ACTIVE,
   VSCodeService,
@@ -112,6 +115,7 @@ import { AtTriggerDirective } from '../../../directives/at-trigger.directive';
 import { SlashTriggerDirective } from '../../../directives/slash-trigger.directive';
 import { EffortSelectorComponent } from './effort-selector.component';
 import { McpStatusChipComponent } from '../mcp-status-chip.component';
+import { McpServerStatusService } from '../mcp-server-status.service';
 import { PeerSessionSendComponent } from '../peer-session-send';
 import { ComposerAttachMenuComponent } from '../composer-controls/composer-attach-menu.component';
 import {
@@ -131,6 +135,9 @@ function folderName(root: string): string {
   const parts = root.split(/[\\/]+/).filter((part) => part.length > 0);
   return parts[parts.length - 1] ?? root;
 }
+
+/** Counter behind the per-instance ids of the phone tray groups. */
+let nextTrayId = 0;
 
 /**
  * ChatInputComponent - Enhanced message input with bottom bar controls
@@ -188,7 +195,8 @@ function folderName(root: string): string {
     ComposerAttachmentsService,
     ComposerInputController,
     // One owner for the peer dialog draft: the peer-send control is rendered
-    // in the status line, the card strip or the folded bar, and each move
+    // in the status line, the card strip, the phone options tray or the folded
+    // bar, and each move
     // creates a new control that reads this same state.
     PeerSessionSendState,
   ],
@@ -295,10 +303,11 @@ function folderName(root: string): string {
              fade there: the peer dialog is inline, and a faded ancestor would
              hide it. Only the voice toggle fades. -->
               @if (
-                workspaceName() ||
-                branchName() ||
-                voice.available ||
-                layoutCompact()
+                !isPhone() &&
+                (workspaceName() ||
+                  branchName() ||
+                  voice.available ||
+                  layoutCompact())
               ) {
                 <div
                   class="h-[38px] compact:min-h-11 flex items-center gap-3.5 px-3 min-w-0 border-b border-surface-border text-xs text-base-content-muted"
@@ -423,7 +432,7 @@ function folderName(root: string): string {
                   #inputElement
                   [id]="inputId"
                   style="field-sizing: content"
-                  class="ptah-fold-fade block w-full min-h-[60px] max-h-[calc(8lh+1rem)] compact:max-h-[clamp(60px,20dvh,96px)] overflow-y-auto resize-none bg-transparent border-0 px-3.5 pt-3 pb-1 text-[13px] compact:text-base leading-[1.6] text-base-content placeholder:text-base-content-muted outline-none focus:outline-none focus:ring-0"
+                  class="ptah-fold-fade block w-full min-h-[60px] max-h-[calc(8lh+1rem)] compact:max-h-[clamp(60px,20dvh,96px)] max-[479.98px]:min-h-[44px] max-[479.98px]:max-h-[clamp(44px,18dvh,120px)] overflow-y-auto resize-none bg-transparent border-0 px-3.5 pt-3 max-[479.98px]:pt-2.5 pb-1 text-[13px] compact:text-base leading-[1.6] text-base-content placeholder:text-base-content-muted outline-none focus:outline-none focus:ring-0"
                   [placeholder]="
                     commandCenterHeld()
                       ? 'Command Center voice owns this session — sends held'
@@ -486,9 +495,56 @@ function folderName(root: string): string {
              spacer -> model / effort group -> stop / send -->
               <div
                 class="ptah-composer-toolbar flex items-center gap-1 px-2 pr-2.5 pb-2 min-w-0 compact:min-[360px]:!flex-nowrap"
+                [attr.data-phone]="isPhone() ? '' : null"
+                [attr.data-options-open]="
+                  isPhone() && optionsOpen() ? '' : null
+                "
+                [attr.data-voice-on]="isPhone() && voiceMode() ? '' : null"
               >
+                <!-- Phone: one button folds every secondary control (attach,
+                     approval, delegate, model, effort, MCP, peer, auth, mic)
+                     into a tray under the row; Send stays on this row. -->
+                @if (isPhone()) {
+                  <button
+                    type="button"
+                    ptahIconButton
+                    class="ptah-composer-options-toggle relative flex-shrink-0 !min-h-10 !min-w-10"
+                    [label]="
+                      showMcpMark()
+                        ? 'More options, MCP needs attention'
+                        : 'More options'
+                    "
+                    selectedAs="none"
+                    [selected]="optionsOpen()"
+                    [attr.aria-expanded]="optionsOpen()"
+                    [attr.aria-controls]="
+                      trayId +
+                      '-start ' +
+                      trayId +
+                      '-extras ' +
+                      trayId +
+                      '-model'
+                    "
+                    data-testid="composer-options-toggle"
+                    (click)="toggleOptions()"
+                  >
+                    <lucide-angular
+                      [img]="EllipsisIcon"
+                      class="w-4 h-4"
+                      aria-hidden="true"
+                    />
+                    @if (showMcpMark()) {
+                      <span
+                        class="absolute right-1.5 top-1.5 size-2 rounded-full bg-warning"
+                        aria-hidden="true"
+                        data-testid="composer-options-attention"
+                      ></span>
+                    }
+                  </button>
+                }
                 <div
                   class="ptah-composer-toolbar-start flex items-center gap-1 min-w-0 flex-1"
+                  [id]="trayId + '-start'"
                 >
                   <ptah-composer-attach-menu
                     class="compact:[&_button]:min-h-11 compact:[&_button]:min-w-11"
@@ -535,6 +591,76 @@ function folderName(root: string): string {
                   }
                 </div>
 
+                @if (isPhone()) {
+                  <!-- Phone tray: MCP, peer send, auth label, mic. The block sits
+                       before the end group (model, Stop, Send) so the Tab order
+                       runs options, tray, Stop, Send and the tray reads in its
+                       own order. Its CSS dissolves the wrapper (display:
+                       contents), so the mic can join the first row while live
+                       voice is on. -->
+                  <div
+                    class="ptah-composer-extras text-xs text-base-content-muted"
+                    [id]="trayId + '-extras'"
+                    data-testid="composer-options-extras"
+                  >
+                    <!-- Folded: the bar carries these two controls (see the
+                         compact bar below). Two peer controls must never
+                         share one open dialog, so the tray's are not rendered
+                         then, as with the top strip. -->
+                    @if (!isCompact()) {
+                      <div
+                        class="ptah-composer-extras-status flex items-center gap-0.5 min-w-0"
+                      >
+                        <ptah-mcp-status-chip
+                          [sessionId]="tabSessionId()"
+                          [tabId]="mcpTabId()"
+                        />
+                        <ptah-peer-session-send />
+                      </div>
+                    }
+                    @if (authMethodLabel(); as authLabel) {
+                      <span
+                        class="ptah-composer-extras-auth min-w-0 truncate"
+                        [title]="'Authenticated via ' + authLabel"
+                        data-testid="composer-auth-label"
+                        >{{ authLabel }}</span
+                      >
+                    }
+                    @if (voice.available) {
+                      <button
+                        type="button"
+                        ptahIconButton
+                        size="xs"
+                        class="ptah-composer-voice flex-shrink-0 compact:!min-h-11 compact:!min-w-11"
+                        [class.ml-auto]="
+                          !(layoutCompact() && authMethodLabel())
+                        "
+                        [class.ptah-fold-fade]="layoutCompact()"
+                        [class.text-base-content-muted]="!voiceMode()"
+                        [style.color]="
+                          voiceMode() ? 'var(--ptah-state-you)' : null
+                        "
+                        [label]="voiceToggleLabel()"
+                        [selected]="voiceMode()"
+                        [attr.aria-disabled]="
+                          commandCenterHeld() ||
+                          (voiceStarting() && !voiceMode())
+                            ? 'true'
+                            : null
+                        "
+                        data-testid="chat-live-voice-toggle"
+                        (click)="toggleLiveVoice()"
+                      >
+                        <lucide-angular
+                          [img]="voiceToggleIcon()"
+                          class="w-4 h-4"
+                          aria-hidden="true"
+                        />
+                      </button>
+                    }
+                  </div>
+                }
+
                 <!-- Right: model / effort, stop, send -->
                 <div
                   class="ptah-composer-toolbar-end flex items-center gap-1 min-w-0 flex-shrink compact:ml-auto"
@@ -544,7 +670,8 @@ function folderName(root: string): string {
                   <div
                     role="group"
                     aria-label="Model and effort"
-                    class="inline-flex items-center h-7 min-w-0 rounded-md text-xs text-base-content-muted compact:h-auto compact:[&_button]:min-h-11 compact:[&_button]:min-w-11"
+                    [id]="trayId + '-model'"
+                    class="ptah-composer-model-group inline-flex items-center h-7 min-w-0 rounded-md text-xs text-base-content-muted compact:h-auto compact:[&_button]:min-h-11 compact:[&_button]:min-w-11"
                   >
                     <ptah-model-selector class="min-w-0" />
                     <span class="px-0.5" aria-hidden="true">·</span>
@@ -562,7 +689,7 @@ function folderName(root: string): string {
                  so a Stop left here keeps a layout box nothing can click. -->
                   @if (isActiveTabStreaming() && !isCompact()) {
                     <button
-                      class="inline-flex items-center justify-center h-7 w-7 flex-shrink-0 rounded-full compact:size-11 bg-error/15 text-error hover:bg-error/25 transition-colors focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[oklch(var(--s))]"
+                      class="ptah-composer-action inline-flex items-center justify-center h-7 w-7 flex-shrink-0 rounded-full compact:size-11 bg-error/15 text-error hover:bg-error/25 transition-colors focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[oklch(var(--s))]"
                       (click)="handleStop()"
                       title="Stop generating"
                       aria-label="Stop generating"
@@ -580,7 +707,7 @@ function folderName(root: string): string {
                   <!-- Send Button (always functional - queues message during
                  streaming). Neutral inverse circle, design D1. -->
                   <button
-                    class="inline-flex items-center justify-center h-7 w-7 flex-shrink-0 rounded-full compact:size-11 bg-base-content text-base-100 transition-transform enabled:hover:scale-105 enabled:active:scale-95 disabled:opacity-40 disabled:cursor-not-allowed focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[oklch(var(--s))]"
+                    class="ptah-composer-action inline-flex items-center justify-center h-7 w-7 flex-shrink-0 rounded-full compact:size-11 bg-base-content text-base-100 transition-transform enabled:hover:scale-105 enabled:active:scale-95 disabled:opacity-40 disabled:cursor-not-allowed focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[oklch(var(--s))]"
                     [disabled]="
                       !canSend() ||
                       attachedReadOnly() ||
@@ -679,10 +806,11 @@ function folderName(root: string): string {
                   />
                 </button>
               }
-              <!-- Folded on a phone: the card, and the MCP and peer-send
-                   controls in its top strip, are inert. The bar carries the
-                   same two controls, so they stay reachable (one row, no
-                   status row). The peer draft lives in PeerSessionSendState. -->
+              <!-- Folded in the compact layout: the card, and the MCP and
+                   peer-send controls in its top strip (or, on a phone, in its
+                   options tray), are inert. The bar carries the same two
+                   controls, so they stay reachable (one row, no status row).
+                   The peer draft lives in PeerSessionSendState. -->
               @if (layoutCompact() && isCompact()) {
                 <div
                   compactAction
@@ -1069,7 +1197,15 @@ export class ChatInputComponent implements OnInit, OnDestroy {
   }
 
   protected async toggleLiveVoice(): Promise<void> {
-    if (this.voiceMode()) return this.voice.turnOff();
+    if (this.voiceMode()) {
+      // On a phone with the tray closed the mic sits on the first row only
+      // while voice is on, so turning it off hides the button that has
+      // focus. Focus moves to the options button first.
+      if (this.isPhone() && !this.optionsOpen() && this.focusOnPhoneMic()) {
+        this.focusOptionsToggle();
+      }
+      return this.voice.turnOff();
+    }
     const tabId = this.composerTabId();
     if (!tabId || this.voiceStarting() || this.commandCenterHeld()) return;
     this.voiceStarting.set(true);
@@ -1473,10 +1609,138 @@ export class ChatInputComponent implements OnInit, OnDestroy {
   private readonly peerSendState = inject(PeerSessionSendState);
 
   /**
-   * The compact viewport layout (phone width). Not the streaming fold above:
-   * it moves the MCP and peer-send controls into the card's top strip.
+   * The compact viewport layout (below 640 px). Not the streaming fold above:
+   * it moves the MCP and peer-send controls into the card's top strip, or on
+   * a phone into the options tray.
    */
   protected readonly layoutCompact = inject(LayoutBreakpointService).isCompact;
+
+  /**
+   * Phone width (below 480 px). The card top strip is not rendered; the
+   * toolbar keeps one row (options button, Stop, Send) and the secondary
+   * controls move into a tray under it.
+   */
+  protected readonly isPhone = inject(PhoneWidthService).isPhone;
+
+  /** The phone options tray is open. */
+  protected readonly optionsOpen = signal(false);
+
+  /** Ids of the tray groups, for the options button's aria-controls. */
+  protected readonly trayId = `ptah-composer-tray-${nextTrayId++}`;
+
+  /**
+   * Bumped each time the tray opens or closes. A send keeps the value from its
+   * submission: a result that comes back after the tray changed in between
+   * (closed and reopened, or opened by the peer dialog) must not close it.
+   */
+  private optionsRevision = 0;
+
+  /** Absent only in specs that build the class outside a view. */
+  private readonly host = inject<ElementRef<HTMLElement>>(ElementRef, {
+    optional: true,
+  });
+
+  private readonly mcpRegistry = inject(SessionMcpStatusRegistry);
+  private readonly mcpStatus = inject(McpServerStatusService);
+
+  /**
+   * An MCP server needs action, or a notice shows. The MCP chip sits in the
+   * options tray on a phone, so the options button carries this mark while
+   * the tray is closed. Same rule as the chip.
+   */
+  protected readonly mcpNeedsAttention = computed(() =>
+    this.mcpStatus.needsAttention(
+      this.mcpRegistry.statusFor(this.tabSessionId(), this.mcpTabId())(),
+    ),
+  );
+
+  /** The options button shows the MCP mark: a problem, and the chip is out of sight. */
+  protected readonly showMcpMark = computed(
+    () => this.mcpNeedsAttention() && !this.optionsOpen(),
+  );
+
+  /**
+   * Open or close the phone options tray. A peer dialog is part of the tray,
+   * so closing the tray also closes it: a hidden dialog would still count as
+   * an open composer overlay.
+   */
+  protected toggleOptions(): void {
+    if (this.optionsOpen()) this.closeOptions();
+    else this.openOptions();
+  }
+
+  private openOptions(): void {
+    if (this.optionsOpen()) return;
+    this.optionsRevision++;
+    this.optionsOpen.set(true);
+  }
+
+  /**
+   * Close the tray and the peer dialog in it; the tray also closes after a
+   * send. Focus on a tray control moves to the options button first, so it
+   * never rests on a control that is about to be hidden.
+   */
+  private closeOptions(): void {
+    const refocus = this.focusInTray();
+    this.optionsRevision++;
+    this.optionsOpen.set(false);
+    this.peerSendState.isOpen.set(false);
+    if (refocus) this.focusOptionsToggle();
+  }
+
+  /** The tray groups, as CSS selectors inside the toolbar. */
+  private static readonly TRAY_GROUPS =
+    '.ptah-composer-toolbar-start, .ptah-composer-model-group, .ptah-composer-extras';
+
+  /** Keyboard focus is on a control of the tray. */
+  private focusInTray(): boolean {
+    const active = this.document.activeElement;
+    return (
+      active instanceof Element &&
+      (this.host?.nativeElement.contains(active) ?? false) &&
+      active.closest(ChatInputComponent.TRAY_GROUPS) !== null
+    );
+  }
+
+  /**
+   * Focus is on a control that exists twice, once in the top strip and once
+   * in the phone tray (MCP, peer send, the mic).
+   */
+  private focusInSwappedControls(): boolean {
+    const active = this.document.activeElement;
+    return (
+      active instanceof Element &&
+      (this.host?.nativeElement.contains(active) ?? false) &&
+      active.closest(
+        '.ptah-composer-extras, [data-testid="composer-top-strip"]',
+      ) !== null
+    );
+  }
+
+  /** A tray menu is open, or a tray control has focus. */
+  private trayInUse(): boolean {
+    return (
+      (this.attachMenu()?.isOpen() ?? false) ||
+      (this.composerActivity()?.popoverOpen() ?? false) ||
+      this.focusInTray()
+    );
+  }
+
+  /** Keyboard focus is on the mic button of the phone tray. */
+  private focusOnPhoneMic(): boolean {
+    const active = this.document.activeElement;
+    return (
+      active instanceof Element &&
+      (this.host?.nativeElement.contains(active) ?? false) &&
+      active.closest('.ptah-composer-extras .ptah-composer-voice') !== null
+    );
+  }
+
+  private focusOptionsToggle(): void {
+    this.host?.nativeElement
+      .querySelector<HTMLElement>('[data-testid="composer-options-toggle"]')
+      ?.focus({ preventScroll: true });
+  }
 
   protected readonly compactStatusLabel = computed(() =>
     this.resolvedIsCompacting() ? 'Optimizing context…' : 'Ptah is working…',
@@ -1549,6 +1813,59 @@ export class ChatInputComponent implements OnInit, OnDestroy {
       dragging: this.composerInput.dragging,
     });
 
+    // A peer dialog lives in the options tray on a phone. When it opens (from
+    // the folded bar, or across the 480 px line) the tray opens with it, so
+    // the dialog is never inside a closed tray.
+    effect(() => {
+      if (this.isPhone() && this.peerSendState.isOpen()) {
+        untracked(() => this.openOptions());
+      }
+    });
+
+    // The 480 px line. Narrowing: a tray control that has focus or owns an open
+    // menu stays in view, so the tray opens around it. Widening: the options
+    // button goes away, so focus on it moves to the textarea, and the tray
+    // state resets.
+    let wasPhone = this.isPhone();
+    effect(() => {
+      const phone = this.isPhone();
+      if (phone === wasPhone) return;
+      wasPhone = phone;
+      untracked(() => {
+        // MCP, peer send and the mic are drawn again on the other side of the
+        // line, so focus on one of them is lost with the old copy. Once the
+        // view is rebuilt, a focus that fell to the page goes to the options
+        // button on a phone and to the textarea above it.
+        if (this.focusInSwappedControls()) {
+          afterNextRender(
+            () => {
+              const active = this.document.activeElement;
+              if (active && active !== this.document.body) return;
+              if (this.isPhone()) this.focusOptionsToggle();
+              else
+                this.textareaRef()?.nativeElement.focus({
+                  preventScroll: true,
+                });
+            },
+            { injector: this.injector },
+          );
+        }
+        if (phone) {
+          if (this.trayInUse()) this.openOptions();
+          return;
+        }
+        const active = this.document.activeElement;
+        const toggle = this.host?.nativeElement.querySelector(
+          '[data-testid="composer-options-toggle"]',
+        );
+        if (toggle && active === toggle) {
+          this.textareaRef()?.nativeElement.focus({ preventScroll: true });
+        }
+        this.optionsRevision++;
+        this.optionsOpen.set(false);
+      });
+    });
+
     let announced = false;
     effect(() => {
       const compact = this.isCompact();
@@ -1588,6 +1905,7 @@ export class ChatInputComponent implements OnInit, OnDestroy {
     'suggestionsDropdown',
   );
   readonly ArrowUpIcon = ArrowUp;
+  protected readonly EllipsisIcon = Ellipsis;
   readonly FolderHintIcon = FolderIcon;
   readonly GitBranchIcon = GitBranch;
   readonly SquareIcon = Square;
@@ -1775,6 +2093,11 @@ export class ChatInputComponent implements OnInit, OnDestroy {
         return false;
       }
     }
+    // The tray and the peer dialog as the send started: a result that comes
+    // back late must not close what the user opened after it.
+    const trayOpenAtSend = this.optionsOpen();
+    const revisionAtSend = this.optionsRevision;
+    const peerOpenAtSend = this.peerSendState.isOpen();
     const inFlight = { tabId: sendingTabId, draft: submitted };
     this.sendsInFlight.add(inFlight);
 
@@ -1823,6 +2146,23 @@ export class ChatInputComponent implements OnInit, OnDestroy {
       }
       // The emptied `[value]` binding plus `field-sizing: content` shrink the
       // textarea back to its resting height — no manual height reset.
+      // Phone: the tray closes after a send that went through, so the next
+      // message starts from the one-row toolbar. A failed result keeps it
+      // open. So does a result for another tab, one that arrives after the
+      // tray changed or the peer dialog opened, or one that arrives while a
+      // tray menu is open or a tray control has focus.
+      if (
+        outcome?.success !== false &&
+        trayOpenAtSend &&
+        this.optionsOpen() &&
+        this.optionsRevision === revisionAtSend &&
+        !this.trayInUse() &&
+        this.peerSendState.isOpen() === peerOpenAtSend &&
+        (this._sessionContext?.() ?? this.tabManager.activeTabId()) ===
+          sendingTabId
+      ) {
+        this.closeOptions();
+      }
       return true;
     } catch (error) {
       console.error('[ChatInputComponent] Failed to send message:', error);

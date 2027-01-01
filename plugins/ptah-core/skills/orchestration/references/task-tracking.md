@@ -71,15 +71,73 @@ disappears from the board. A `>-` block survives colons, braces, quotes and apos
 **Changing status**: `Edit` exactly the `status:` line. Never rewrite the carrier with `Write`, and
 never track status in any other file.
 
-After the task PR opens, set `status: in_review`. A confirmed reviewed merge sets `status: done`
+After the task PR opens, set `status: in_review` when the task has one pull request. A task with
+a phase table follows [Phase table](#phase-table) instead.
+A confirmed reviewed merge sets `status: done`
 and starts host close-out in the background. The durable close-out journal records memory curation,
 learning, and cleanup outcomes for retry, and when `ptah.agentSessions.autoClearFinished` is
 enabled, close-out closes linked child sessions with `ptah_session_close` and reports closed and
 skipped sessions in the close-out run status. Close child sessions with `ptah_session_close` after
 the PR merges and close-out runs (`ptah_session_stop` ends the child and keeps its finished record and
 tab). A PR closed without merging leaves the status unchanged.
-Manual entry/retry is `ptah_task_close_out { taskId, workspaceRoot }` (task must be done with a
-merged PR); inspect its run with `ptah_task_close_out_status { runId }`. Skill-trajectory harvest
+
+## Phase table
+
+A task that plans more than one pull request keeps a phase table in its `context.md`, written at
+the planning step. It has one form, because the PR check reads only this form:
+
+```text
+| Phase | PR | State | Batches |
+|---|---|---|---|
+| PR 1 | #12 | merged | 3 |
+| PR 2 | - | not started | 5 |
+```
+
+Outer pipes, one row per line, four cells in every row, a blank line after the table, and not in a
+quote or a list. A row is closed when its State is `merged`, `cancelled` or `dropped`; any other
+state is open (use `not started`, `in progress` or `in review`).
+
+The check finds a phase table by its separator row: a line with pipes, then a separator row, with a
+column that has the word phase and a column that starts with PR or pull request. Such a table in
+another shape, a row with the wrong number of cells, a missing separator below the canonical
+header, and text right below the table fail the check. Any table with both columns counts, also a
+list of related PRs that has a phase column (give that column another name). A table with no phase
+column is not a phase table. The check does not know code fences, so a phase table in a
+fence counts: do not put an example phase table in `context.md`; link to this section instead.
+
+The task stays `in_progress` while any row is open, whatever the number of PRs. Until the task
+board and close-out know phases (they read a merged PR as the end of the task):
+
+1. A program task must have no session link when a PR from a linked branch merges: the reconcile
+   scan accepts `in_progress` tasks and reads that merged PR as the end of the task. An agent
+   cannot keep the task unlinked: creating it in the session's worktree links it, and so does every
+   later edit of a file in its task folder. So the user removes the link in the session
+   organization editor after the first edit and before any PR from a linked branch merges. The
+   removal holds for that session: the automatic rules do not link it to the task again, but an
+   explicit link lifts it, and another session that edits the task folder needs its own removal.
+   Agents have no tool that removes a link. The lasting fix is a scan that reads phase tables, in a
+   separate change.
+2. Each PR is delivered by its own child task (`parent:` the program task), which is set to
+   `in_review` when its PR opens, as for any one-PR task. A child task links to the program
+   table and does not copy it: a copy with open rows of other phases would fail the check.
+3. A commit subject or PR title cites the child task ID, never the program ID. The board reads a
+   cited ID in an implementation subject or PR title as the end of that task, so a program ID there
+   shows the program as `done`. An ID in the body is weak evidence and is safe. Program-task edits
+   use a `docs(task-specs): ...` subject, which the board reads as status bookkeeping.
+4. The session that merges a PR marks its row `merged` in the next change to the program task.
+5. After the last phase PR merges, a small bookkeeping docs PR marks the last row `merged` and
+   sets the program task to `in_review`. It is not a phase row. After it merges, update local
+   `main` (the call reads the status from the open workspace root), then call
+   `ptah_task_close_out { taskId, workspaceRoot, branch, prNumber }`. The program task has no
+   link, so the call needs the docs PR `branch` as merge evidence; `prNumber` is a cross-check.
+   Check the run with `ptah_task_close_out_status { runId }` until it is complete.
+
+## Close-out
+
+Manual entry/retry is `ptah_task_close_out { taskId, workspaceRoot }` for a task with a merged PR
+(status `in_progress`, `in_review` or `done`; a task with no session link needs `in_review` or
+`done`, and `branch` as merge evidence, `prNumber` as a cross-check); inspect its run with
+`ptah_task_close_out_status { runId }`. Skill-trajectory harvest
 no longer runs on Stop: it is the close-out learning step, or call `skillSynthesis:harvestSpecs`
 explicitly. An agent cleaning up a completed task calls
 `ptah_task_cleanup_completed { runId, taskId, workspaceRoot }`, which retries the journaled cleanup

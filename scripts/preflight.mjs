@@ -88,6 +88,8 @@ export { WHOLE_TREE_SPECS };
  * Spec files whose tests may skip themselves on a machine that lacks a
  * capability: the most tests that may skip there, and what CI does with them.
  * A new skip in such a file raises its count above `max`, so it fails too.
+ * `sites` is the number of skip calls in the source when one call skips
+ * several tests (default: `max`, one call per test).
  */
 export const ALLOWED_SKIPS = {
   // Needs Node 23.5 or later (the permission model with --allow-worker) for
@@ -95,6 +97,14 @@ export const ALLOWED_SKIPS = {
   'apps/ptah-electron/src/config/sandbox-runtime-packaging.spec.ts': {
     max: 2,
     ci: 'CI runs them when ptah-electron is affected',
+  },
+  // Its shell-step tests need bash, and 18 of the 27 also need jq. Git for
+  // Windows has bash but no jq. One wrapper skips them (one skip site, many
+  // tests), and CI (`CI` set) fails them instead of skipping.
+  'apps/ptah-electron/src/config/sync-release-branch.spec.ts': {
+    max: 27,
+    sites: 1,
+    ci: 'CI fails them when bash or jq is missing',
   },
 };
 
@@ -318,6 +328,28 @@ export const GUARDS = [
     commands: [['npm', 'run', 'validate-skill']],
   },
   {
+    // A changed plugin or skill text with an old content-manifest.json: the
+    // manifest check runs in its own workflow, which is easy to miss locally.
+    name: 'content-manifest',
+    ciCommands: [
+      'npm run manifest:self-test',
+      'npm run manifest:check',
+      'node --test scripts/validate-skill-mirrors.test.mjs scripts/git-ignored.test.mjs',
+      'npm run validate-skill-mirrors',
+    ],
+    commands: [
+      ['npm', 'run', 'manifest:self-test'],
+      ['npm', 'run', 'manifest:check'],
+      [
+        'node',
+        '--test',
+        'scripts/validate-skill-mirrors.test.mjs',
+        'scripts/git-ignored.test.mjs',
+      ],
+      ['npm', 'run', 'validate-skill-mirrors'],
+    ],
+  },
+  {
     // A spec that reads outside its project without a rule would let CI
     // replay a stale pass from the Nx cache.
     name: 'outside-reads',
@@ -353,10 +385,14 @@ export const GUARDS = [
     ciCommands: [
       'node --test scripts/check-task-carrier-pr-gate.test.mjs',
       'node scripts/check-task-carrier-pr-gate.mjs "$BASE_SHA" "$HEAD_SHA"',
+      'node --test scripts/check-task-phase-status.test.mjs',
+      'node scripts/check-task-phase-status.mjs "$BASE_SHA" "$GITHUB_SHA"',
     ],
     commands: () => [
       ['node', '--test', 'scripts/check-task-carrier-pr-gate.test.mjs'],
       ['node', 'scripts/check-task-carrier-pr-gate.mjs', mergeBase(), 'HEAD'],
+      ['node', '--test', 'scripts/check-task-phase-status.test.mjs'],
+      ['node', 'scripts/check-task-phase-status.mjs', mergeBase(), 'HEAD'],
     ],
   },
   ...specGuards(WHOLE_TREE_SPECS),

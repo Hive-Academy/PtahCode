@@ -9,7 +9,7 @@ import { DeliveryStatusComponent } from '../delivery-status/delivery-status.comp
 import { ChevronRight, GitBranch, Image, LucideAngularModule, Undo2, MessageSquareText, CircleCheckBig, CircleX, TriangleAlert } from 'lucide-angular';
 import { toUserMessageMarkdown } from '../../../utils/user-message-markdown.utils';
 import type { LaneEventRow } from './lane-event-row.types';
-import { deriveLaneEventPresentation, laneEventTime, parseLaneCompletion, type LaneEventMetrics, type LaneEventTone } from './lane-event-row.presentation';
+import { deriveLaneEventPresentation, laneEventTime, parseLaneCompletion, type LaneEventMetrics, type LaneEventTone, type LaneStaleReason } from './lane-event-row.presentation';
 
 import { PtahIconButtonDirective, PtahBadgeDirective } from '@ptah-extension/ui';
 /** About what line 2 shows, after its indent and caption, at the narrow card minimum. */
@@ -54,6 +54,8 @@ export class LaneEventRowComponent {
   readonly monitorAgent = input<LaneEventMetrics | null>(null);
   readonly monitorStatus = input<string | null>(null);
   readonly laterCompleted = input(false);
+  /** Set when this failure card is history: a later run of the same lane or CLI session finished the work. */
+  readonly stale = input<LaneStaleReason | null>(null);
   readonly isSessionActive = input(false);
   /** ISO time after which the lane's output was lost in a host restart (`AgentProcessInfo.outputLostAfter`). */
   readonly outputLostAfter = input<string | null>(null);
@@ -145,7 +147,7 @@ export class LaneEventRowComponent {
   protected readonly canExpand = computed(() => this.completed() || this.row().events.length > 1 ||
     this.latest().body.trim() !== this.presentation().summary.trim() ||
     this.presentation().summary.length > LONG_SUMMARY_CHARS);
-  protected readonly presentation = computed(() => deriveLaneEventPresentation(this.row(), this.monitorAgent(), this.laterCompleted(), this.monitorStatus()));
+  protected readonly presentation = computed(() => deriveLaneEventPresentation(this.row(), this.monitorAgent(), this.laterCompleted(), this.monitorStatus(), this.stale()));
   protected readonly summary = computed(() => this.presentation().summary);
   protected readonly stats = computed(() => this.presentation().stats);
   protected readonly attachments = computed(() => this.presentation());

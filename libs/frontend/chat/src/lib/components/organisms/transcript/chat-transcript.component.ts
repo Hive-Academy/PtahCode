@@ -131,6 +131,7 @@ import {
   laneSlotRows,
   newestLaneRowKeys,
   sameLaneMonitorSnapshot,
+  staleLaneRows,
   type LaneMonitorSnapshot,
 } from './transcript-lane-events';
 import type { LaneSlot } from '../../molecules/lane-event/lane-event-row.types';
@@ -775,6 +776,10 @@ export class ChatTranscriptComponent {
   );
   protected readonly laneRowsBeforeCompletion = computed(() =>
     laneRowsBeforeCompletion(this.laneSlots()),
+  );
+  /** Rows the host's facts show replaced by a later run; `laneSlots` is already gated like the view. */
+  protected readonly staleLaneRows = computed(() =>
+    staleLaneRows(this.laneSlots()),
   );
   private monitorSnapshots = new Map<string, LaneMonitorSnapshot>();
   protected readonly laneMetricsForRow = laneMetricsForRow;

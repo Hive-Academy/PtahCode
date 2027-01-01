@@ -63,6 +63,28 @@ export function dockCapacity(width: number, markers = SETTLED_MARKERS): number {
 }
 
 /**
+ * True for a dock in a phone viewport (below 480 px) that is itself narrower
+ * than 480 px: the same line as the compact overflow trigger.
+ */
+export function isNarrowDock(width: number, phoneViewport: boolean): boolean {
+  return phoneViewport && Number.isFinite(width) && width < COMPACT_BELOW_PX;
+}
+
+/**
+ * Chips a narrow dock keeps: the agent in view. The orchestrator is pinned, so
+ * it stays too when another agent is selected; every other agent goes into
+ * the one "+N" menu.
+ */
+export function narrowDockCapacity(
+  agents: readonly SessionAgent[],
+  selectedKey: string,
+): number {
+  const pinned = agents.some((agent) => agent.kind === 'orchestrator');
+  const selected = agents.find((agent) => agent.key === selectedKey);
+  return pinned && selected && selected.kind !== 'orchestrator' ? 2 : 1;
+}
+
+/**
  * The orchestrator is pinned. Running, waiting, queued and status-less agents
  * are active; done, stopped and failed agents are finished.
  */
@@ -104,9 +126,15 @@ const GROUP_ORDER: Readonly<Record<DockGroup, number>> = {
  * Orchestrator first, then active, then finished agents. Roster order is kept
  * inside each group, so a status change never reshuffles a group.
  */
-export function orderDockAgents(agents: readonly SessionAgent[]): readonly SessionAgent[] {
+export function orderDockAgents(
+  agents: readonly SessionAgent[],
+): readonly SessionAgent[] {
   return agents
-    .map((agent, index) => ({ agent, index, group: GROUP_ORDER[dockGroup(agent)] }))
+    .map((agent, index) => ({
+      agent,
+      index,
+      group: GROUP_ORDER[dockGroup(agent)],
+    }))
     .sort((a, b) => a.group - b.group || a.index - b.index)
     .map(({ agent }) => agent);
 }
@@ -145,14 +173,19 @@ export function planDockOverflow(
       const agent = byKey.get(key);
       return agent ? [agent] : [];
     });
-    const frozen = selected && slots > 0 && !frozenAgents.includes(selected)
-      ? [...frozenAgents, selected] : frozenAgents;
+    const frozen =
+      selected && slots > 0 && !frozenAgents.includes(selected)
+        ? [...frozenAgents, selected]
+        : frozenAgents;
     // Selection and keyboard focus take priority when a resize reduces slots.
     if (selected && frozen.includes(selected)) keep(selected.key);
-    if (focusedKey && frozen.some((agent) => agent.key === focusedKey)) keep(focusedKey);
+    if (focusedKey && frozen.some((agent) => agent.key === focusedKey))
+      keep(focusedKey);
     for (const agent of frozen) keep(agent.key);
     // Frozen order stays put while focus is in the dock; the orchestrator leads.
-    const rest = frozen.filter((agent) => agent !== pinned && kept.has(agent.key));
+    const rest = frozen.filter(
+      (agent) => agent !== pinned && kept.has(agent.key),
+    );
     visible = pinned ? [pinned, ...rest] : rest;
   } else {
     if (selected) keep(selected.key);
@@ -160,7 +193,10 @@ export function planDockOverflow(
     visible = ordered.filter((agent) => kept.has(agent.key));
   }
   const chosen = new Set(visible.map((agent) => agent.key));
-  return { visible, hidden: orderDockAgents(agents.filter((agent) => !chosen.has(agent.key))) };
+  return {
+    visible,
+    hidden: orderDockAgents(agents.filter((agent) => !chosen.has(agent.key))),
+  };
 }
 
 /** Running time is `now - startedAt`; a finished run is `endedAt - startedAt`. */

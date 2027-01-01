@@ -33,11 +33,14 @@
  * chooses when to call that tool; nothing chooses when a process exits.
  */
 import { isAbsolute, resolve } from 'path';
+import type { PlatformPath } from 'path';
+import * as nodePath from 'path';
 import { inject, injectable } from 'tsyringe';
 import { SessionHandoffAckStore } from '../session-children/session-handoff-ack.store';
 import { deliveryTarget } from '../session-children/session-handoff-lineage';
 import { TOKENS, Logger } from '@ptah-extension/vscode-core';
 import {
+  FileType,
   PLATFORM_TOKENS,
   type IFileSystemProvider,
 } from '@ptah-extension/platform-core';
@@ -56,7 +59,11 @@ import {
   type ClaimedReports,
   type HeldReport,
 } from './agent-report-coalescer';
-import { buildLaneCompletionEnvelope } from './lane-completion-envelope';
+import {
+  buildLaneCompletionEnvelope,
+  deliverableChecksAttribute,
+  OUTSIDE_TASK_FOLDER_NOTE,
+} from './lane-completion-envelope';
 import {
   clearPendingCompletionRead,
   reconcilePendingCompletionRead,
@@ -168,35 +175,98 @@ export async function checkLaneDeliverable(
   startedMs: number,
   onError: (path: string, error: unknown) => void,
 ): Promise<LaneDeliverableCheck> {
-  const path = resolveDeliverablePath(target, entry);
-  try {
-    if (!(await fileSystem.exists(path))) return { path, exists: false };
-    const stat = await fileSystem.stat(path);
-    return {
-      path,
-      exists: true,
-      bytes: stat.size,
-      ...(Number.isFinite(startedMs)
-        ? { writtenAfterSpawn: stat.mtime >= startedMs }
-        : {}),
-    };
-  } catch (error: unknown) {
-    onError(path, error);
-    return { path, exists: false };
+  const candidates = deliverableCandidates(target, entry);
+  // A lane runs in its working directory, so a path it was told to write
+  // as `.ptah/tmp/x.md` lands there, not under the task folder. Every
+  // existing candidate is read, because an empty or old file in one place
+  // must not hide a fresh file in the other: prefer a non-empty file written
+  // after the spawn, else the first that exists (task folder first). A read
+  // error on one candidate is logged and skipped, so it cannot hide a good
+  // file at the other. When none is found the preferred (task folder) path
+  // is reported as missing.
+  const found: { path: string; size: number; mtime: number }[] = [];
+  for (const candidate of candidates) {
+    try {
+      if (!(await fileSystem.exists(candidate))) continue;
+      const stat = await fileSystem.stat(candidate);
+      // A directory is never a deliverable file, whatever its size or mtime says.
+      if (stat.type !== FileType.File) continue;
+      found.push({ path: candidate, size: stat.size, mtime: stat.mtime });
+    } catch (error: unknown) {
+      onError(candidate, error);
+    }
   }
+  if (found.length === 0) return { path: candidates[0], exists: false };
+  const fresh = (file: { size: number; mtime: number }) =>
+    file.size > 0 && (!Number.isFinite(startedMs) || file.mtime >= startedMs);
+  const chosen = found.find(fresh) ?? found[0];
+  return {
+    path: chosen.path,
+    exists: true,
+    bytes: chosen.size,
+    // Found only through the working-directory fallback and not inside the task folder: another
+    // lane in the same directory could have written it, so it is not proof of this lane's work.
+    // A workspace-relative entry that already names the task folder lands inside it.
+    ...(chosen.path !== candidates[0] &&
+    !isInsideTaskFolder(target, chosen.path)
+      ? { foundOutsideTaskFolder: true }
+      : {}),
+    ...(Number.isFinite(startedMs)
+      ? { writtenAfterSpawn: chosen.mtime >= startedMs }
+      : {}),
+  };
 }
 
-function resolveDeliverablePath(
+/** The task folder as an absolute path, or `undefined` when none was given. */
+function resolvedTaskFolder(target: DeliverableTarget): string | undefined {
+  const { taskFolder, workingDirectory } = target;
+  if (!taskFolder) return undefined;
+  return isAbsolute(taskFolder)
+    ? resolve(taskFolder)
+    : resolve(workingDirectory, taskFolder);
+}
+
+/**
+ * True when `candidate` is `base` or lies below it. A relative check, not a string prefix: a
+ * sibling that only starts with the same name is outside, a `..` segment leaves the folder, and
+ * the path module decides letter case, separators and drive letters (`path.win32` on Windows).
+ */
+export function isPathInside(
+  base: string,
+  candidate: string,
+  api: PlatformPath = nodePath,
+): boolean {
+  const rel = api.relative(base, candidate);
+  if (rel === '') return true;
+  if (api.isAbsolute(rel)) return false; // another drive
+  return rel !== '..' && !rel.startsWith(`..${api.sep}`);
+}
+
+function isInsideTaskFolder(target: DeliverableTarget, path: string): boolean {
+  const base = resolvedTaskFolder(target);
+  return base !== undefined && isPathInside(base, path);
+}
+
+/**
+ * Where a declared deliverable may live, preferred path first. An absolute
+ * entry has one place. A relative entry resolves under the task folder when
+ * one was given, and also under the lane's working directory: the lane's
+ * prompt lists the entry verbatim and the lane writes relative to its own
+ * working directory, so `.ptah/tmp/x.md` is there, not under the task folder.
+ */
+function deliverableCandidates(
   target: DeliverableTarget,
   entry: string,
-): string {
-  if (isAbsolute(entry)) return resolve(entry);
+): readonly [string, ...string[]] {
+  if (isAbsolute(entry)) return [resolve(entry)];
   const { taskFolder, workingDirectory } = target;
-  if (!taskFolder) return resolve(workingDirectory, entry);
-  const base = isAbsolute(taskFolder)
-    ? taskFolder
-    : resolve(workingDirectory, taskFolder);
-  return resolve(base, entry);
+  const fromWorkingDirectory = resolve(workingDirectory, entry);
+  if (!taskFolder) return [fromWorkingDirectory];
+  const base = resolvedTaskFolder(target) as string;
+  const fromTaskFolder = resolve(base, entry);
+  return fromTaskFolder === fromWorkingDirectory
+    ? [fromTaskFolder]
+    : [fromTaskFolder, fromWorkingDirectory];
 }
 
 /** One rendered deliverable line: `- {path} — MISSING | EMPTY | N bytes [(NOT written by this run)]`. */
@@ -209,7 +279,8 @@ function deliverableState(check: LaneDeliverableCheck): string {
   if ((check.bytes ?? 0) === 0) return 'EMPTY';
   const stale =
     check.writtenAfterSpawn === false ? ' (NOT written by this run)' : '';
-  return `${check.bytes} bytes${stale}`;
+  const outside = check.foundOutsideTaskFolder ? OUTSIDE_TASK_FOLDER_NOTE : '';
+  return `${check.bytes} bytes${stale}${outside}`;
 }
 
 /**
@@ -235,10 +306,16 @@ export function sessionChildVerdictOf(
       (check.bytes ?? 0) > 0 &&
       check.writtenAfterSpawn !== false,
   );
-  return allWritten ? 'delivered' : 'no-deliverable';
+  if (!allWritten) return 'no-deliverable';
+  return deliverables.some((check) => check.foundOutsideTaskFolder)
+    ? 'unverified'
+    : 'delivered';
 }
 
-function sessionChildNextAction(verdict: LaneCompletionVerdict): string {
+function sessionChildNextAction(
+  verdict: LaneCompletionVerdict,
+  deliverables: readonly LaneDeliverableCheck[] = [],
+): string {
   const keepOpen =
     'The child stays open in its tab and holds a slot until ' +
     'ptah_session_stop; the user owns merge, PR and worktree cleanup.';
@@ -265,6 +342,14 @@ function sessionChildNextAction(verdict: LaneCompletionVerdict): string {
       );
     case 'unverified':
     default:
+      if (deliverables.some((check) => check.foundOutsideTaskFolder)) {
+        return (
+          'Next: a deliverable was found only outside the task folder, so nothing ties it ' +
+          'to this child. Read it by hand, inspect the child with ptah_session_read and ' +
+          'check its claims against the project tests. ' +
+          keepOpen
+        );
+      }
       return (
         'Next: no deliverables were declared, so nothing was checked. Inspect ' +
         'the child with ptah_session_read and check its claims against the ' +
@@ -305,6 +390,21 @@ export function buildSessionChildCompletionEnvelope(
       ? Math.max(completedMs - startedMs, 0)
       : 0;
 
+  const checksAttribute = deliverableChecksAttribute(
+    subject.deliverables,
+    subject.deliverables.map((entry) => [
+      ...deliverableCandidates(
+        {
+          deliverables: subject.deliverables,
+          taskFolder: subject.taskFolder,
+          workingDirectory: subject.worktreePath,
+          id: subject.childSessionId,
+        },
+        entry,
+      ),
+    ]),
+    deliverables,
+  );
   const attrs = [
     `agent-id="${escapeAttribute(subject.childSessionId)}"`,
     `agent="${escapeAttribute(subject.label)}"`,
@@ -312,6 +412,10 @@ export function buildSessionChildCompletionEnvelope(
     `status="${escapeAttribute(settle.status)}"`,
     `verdict="${escapeAttribute(verdict)}"`,
     `turn="${settle.turn}"`,
+    // Host facts: a later turn of this child supersedes an earlier failed one by time. A replayed
+    // or held signal keeps the time its turn settled at.
+    `completed-at="${escapeAttribute(settle.completedAt)}"`,
+    ...(checksAttribute ? [checksAttribute] : []),
   ].join(' ');
 
   const lines: string[] = [
@@ -341,7 +445,7 @@ export function buildSessionChildCompletionEnvelope(
     );
     if (subject.undeliveredHeldMessages?.length) {
       lines.push(
-        `Not delivered: ${subject.undeliveredHeldMessages.length} held message(s) were lost during the handoff: ` +
+        `Not delivered: handed off to ${subject.succeededBy}, but ${subject.undeliveredHeldMessages.length} held message(s) could not be sent to it: ` +
           subject.undeliveredHeldMessages
             .map((m) => `#${m.index} "${m.preview}"`)
             .join('; ') +
@@ -375,7 +479,7 @@ export function buildSessionChildCompletionEnvelope(
   lines.push(
     subject.neverStartedReason
       ? 'Next: review the reason and start a new child if the task still needs work; this admission holds no slot.'
-      : sessionChildNextAction(verdict),
+      : sessionChildNextAction(verdict, deliverables),
   );
 
   const baseText = `<agent-lane-completed ${attrs}>\n${lines.join(
@@ -1577,6 +1681,18 @@ export class LaneCompletionNotifier {
       ...(info.taskFolder ? { taskFolder: info.taskFolder } : {}),
       taskHeadline: headline(info.task),
       deliverables,
+      declaredDeliverables: info.deliverables ?? [],
+      deliverableCandidates: (info.deliverables ?? []).map((entry) => [
+        ...deliverableCandidates(
+          {
+            deliverables: info.deliverables ?? [],
+            taskFolder: info.taskFolder,
+            workingDirectory: info.workingDirectory,
+            id: info.agentId,
+          },
+          entry,
+        ),
+      ]),
       verdict: LaneCompletionNotifier.verdictOf(
         info.status,
         info.stopReason,
@@ -1697,7 +1813,11 @@ export class LaneCompletionNotifier {
       );
     if (rateLimited && !allFresh) return 'failed';
     if (deliverables.length === 0) return 'unverified';
-    return allFresh ? 'delivered' : 'no-deliverable';
+    if (!allFresh) return 'no-deliverable';
+    // A file that only the working-directory fallback found is not tied to this lane.
+    return deliverables.some((check) => check.foundOutsideTaskFolder)
+      ? 'unverified'
+      : 'delivered';
   }
 
   private completionEnvelope(
@@ -1765,7 +1885,17 @@ export class LaneCompletionNotifier {
       const roots = info.taskFolder
         ? [workingDirectory, resolve(workingDirectory, info.taskFolder)]
         : [workingDirectory];
-      const read = await readReviewDeliverables(deliverables, roots, {
+      // A file that only the working-directory fallback found can belong to
+      // another lane in the shared directory: it is not this reviewer's verdict.
+      const atDeclaredPlace = deliverables.filter(
+        (check) => !check.foundOutsideTaskFolder,
+      );
+      if (atDeclaredPlace.length < deliverables.length)
+        this.logger.warn(
+          '[LaneCompletionNotifier] Review deliverables found outside the task folder not captured',
+          { runId, count: deliverables.length - atDeclaredPlace.length },
+        );
+      const read = await readReviewDeliverables(atDeclaredPlace, roots, {
         fileSystem: this.fileSystem,
       });
       if (read.skipped.length > 0)
