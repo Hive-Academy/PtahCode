@@ -6,7 +6,11 @@ import {
   type ClaimNextBotRunResult,
   type StoredBotRun,
 } from '@ptah-extension/persistence-sqlite';
-import type { BotRunChannel, BotRunSource } from '@ptah-extension/shared';
+import type {
+  BotCallerCap,
+  BotRunChannel,
+  BotRunSource,
+} from '@ptah-extension/shared';
 import {
   logInternalBotFailure,
   mapBusyReasonToDomainError,
@@ -18,6 +22,7 @@ import type { BotHostIdentity, BotSessionHostPort } from './bot-ports';
 import {
   BotRunConfigResolver,
   buildBotSystemPrompt,
+  callerCapOf,
   mapRunRepoError,
   type ResolvedBotExecution,
 } from './bot-run-config';
@@ -252,10 +257,14 @@ export class BotRunPump {
    * at `sessionId`. The end is fenced like a revision retirement, so its
    * `session-ended` event never settles a run claimed afterwards. The next
    * run resumes the session by id.
+   *
+   * With a null `sessionId` it ends the session of the active link whether or
+   * not its id is known: a session without an id is retired by its tab, and
+   * also by its id when that arrives meanwhile.
    */
   async endIdleSession(
     target: BotPumpTarget,
-    sessionId: string,
+    sessionId: string | null,
   ): Promise<boolean> {
     if (this.disposed) return false;
     return this.withConversationLock(target.conversationId, async () => {
@@ -269,11 +278,18 @@ export class BotRunPump {
         snapshot.queued.length > 0 ||
         snapshot.conversation.rolloverToken !== null ||
         link === null ||
-        link.sessionId !== sessionId
+        (sessionId !== null && link.sessionId !== sessionId)
       ) {
         return false;
       }
-      await this.retireForRevisionFenced(link.tabId, sessionId);
+      let boundSessionId = link.sessionId;
+      if (boundSessionId === null) {
+        const retired = await this.safeRetireUnbound(link.tabId);
+        boundSessionId =
+          this.findConversationOrThrow(target).activeLink?.sessionId ?? null;
+        if (boundSessionId === null) return retired;
+      }
+      await this.retireForRevisionFenced(link.tabId, boundSessionId);
       return true;
     });
   }
@@ -711,6 +727,36 @@ export class BotRunPump {
     );
   }
 
+  /**
+   * Cancels the queue of a delegation whose run did not complete. Only a
+   * completed run dispatches the next one, so these follow-ups would hold a
+   * delegation slot for ever. The queue of a direct conversation stays: its
+   * user can continue it. A stop in progress cancels and returns the queue.
+   */
+  cancelDelegationQueue(conversationId: string): void {
+    if (this.isStoppingConversation(conversationId)) return;
+    const { runRepository } = this.deps;
+    try {
+      if (
+        runRepository.findConversationById(conversationId)?.conversation
+          .kind !== 'delegation'
+      ) {
+        return;
+      }
+      this.clearPendingSteerState(
+        runRepository.cancelQueued(conversationId),
+        conversationId,
+      );
+    } catch (error: unknown) {
+      // degradation-audit: reported — logged; a stop or the reconcile of the next start cancels the queue
+      logInternalBotFailure(
+        this.deps.logger,
+        'Failed to cancel the queue of a delegated bot task',
+        error,
+      );
+    }
+  }
+
   async stop(target: BotPumpTarget): Promise<{
     readonly stoppedRunId: string | null;
     readonly cancelled: StoredBotRun[];
@@ -832,6 +878,35 @@ export class BotRunPump {
     }
   }
 
+  /**
+   * Settles the active run as failed without a confirmed interrupt and cancels
+   * the queue. Only for a run that {@link stop} could not stop. Returns false
+   * when nothing was active or queued.
+   */
+  async failActiveRun(
+    { conversationId }: BotPumpTarget,
+    error: string,
+  ): Promise<boolean> {
+    return this.withConversationLock(conversationId, async () => {
+      const { runRepository } = this.deps;
+      const activeRun =
+        runRepository.findConversationById(conversationId)?.activeRun ?? null;
+      let settled = false;
+      if (activeRun !== null) {
+        this.assertActiveRunOwnedByHost(activeRun);
+        settled = runRepository.settleRun({
+          runId: activeRun.id,
+          state: 'failed',
+          error,
+        }).settled;
+        this.clearPendingCancelledPreparationsForConversation(conversationId);
+      }
+      const cancelled = runRepository.cancelQueued(conversationId);
+      this.clearPendingSteerState(cancelled, conversationId);
+      return settled || cancelled.length > 0;
+    });
+  }
+
   dispose(): void {
     this.disposed = true;
     for (const prep of this.inFlightPreparations.values()) {
@@ -916,18 +991,20 @@ export class BotRunPump {
           ? headRunId
           : undefined;
 
+      const callerCap = callerCapOf(snapshot.conversation);
       let resolved: ResolvedBotExecution;
       try {
         resolved = await this.deps.configResolver.resolveForClaim(
           target.botId,
           target.workspaceRoot,
+          callerCap,
         );
       } catch (error: unknown) {
         const errorCode =
           error instanceof BotDomainError
             ? error.code
             : 'BOT_POLICY_UNAVAILABLE';
-        this.failQueuedHeadSafely(headRunId, errorCode);
+        this.failQueuedHeadSafely(target.conversationId, headRunId, errorCode);
         if (propagateConfigError) throw error;
         logInternalBotFailure(
           this.deps.logger,
@@ -961,6 +1038,7 @@ export class BotRunPump {
           return dispatched;
       }
 
+      if (this.callerCapChanged(target, callerCap)) continue;
       let claimResult = this.claimNextRun(
         target,
         snapshot,
@@ -976,13 +1054,18 @@ export class BotRunPump {
           resolved = await this.deps.configResolver.resolveForClaim(
             target.botId,
             target.workspaceRoot,
+            callerCap,
           );
         } catch (error: unknown) {
           const errorCode =
             error instanceof BotDomainError
               ? error.code
               : 'BOT_POLICY_UNAVAILABLE';
-          this.failQueuedHeadSafely(headRunId, errorCode);
+          this.failQueuedHeadSafely(
+            target.conversationId,
+            headRunId,
+            errorCode,
+          );
           if (propagateConfigError) throw error;
           logInternalBotFailure(
             this.deps.logger,
@@ -1008,6 +1091,7 @@ export class BotRunPump {
           if (this.isStoppingConversation(target.conversationId))
             return dispatched;
         }
+        if (this.callerCapChanged(target, callerCap)) continue;
         claimResult = this.claimNextRun(
           target,
           snapshot,
@@ -1055,7 +1139,11 @@ export class BotRunPump {
               !this.pendingSteerRejections.has(run.id),
           )?.id ??
           headRunId;
-        this.failQueuedHeadSafely(currentHeadId, 'BOT_DISABLED');
+        this.failQueuedHeadSafely(
+          target.conversationId,
+          currentHeadId,
+          'BOT_DISABLED',
+        );
         if (propagateConfigError) {
           throw new BotDomainError('BOT_DISABLED', 'Bot is disabled.');
         }
@@ -1198,6 +1286,21 @@ export class BotRunPump {
     return dispatched;
   }
 
+  /**
+   * True when a stricter cap was stored while the configuration was resolved.
+   * The run must then resolve again: its claimed configuration is immutable.
+   */
+  private callerCapChanged(
+    target: BotPumpTarget,
+    used: BotCallerCap | null,
+  ): boolean {
+    if (used === null) return false;
+    const stored = callerCapOf(
+      this.findConversationOrThrow(target).conversation,
+    );
+    return JSON.stringify(stored) !== JSON.stringify(used);
+  }
+
   private claimNextRun(
     target: BotPumpTarget,
     snapshot: BotConversationSnapshot,
@@ -1330,7 +1433,7 @@ export class BotRunPump {
       // degradation-audit: reported — logged; false tells the caller the retirement is unconfirmed
       logInternalBotFailure(
         this.deps.logger,
-        'Failed to retire unbound session during stop',
+        'Failed to retire unbound session',
         error,
       );
       return false;
@@ -1524,7 +1627,11 @@ export class BotRunPump {
     }
   }
 
-  private failQueuedHeadSafely(runId: string, errorCode: string): void {
+  private failQueuedHeadSafely(
+    conversationId: string,
+    runId: string,
+    errorCode: string,
+  ): void {
     try {
       this.deps.runRepository.failQueuedRun(runId, errorCode);
     } catch (error: unknown) {
@@ -1534,6 +1641,7 @@ export class BotRunPump {
         error,
       );
     }
+    this.cancelDelegationQueue(conversationId);
   }
 
   private settleFailedOrCancelledDispatch(
@@ -1570,6 +1678,8 @@ export class BotRunPump {
     });
     if (aborted) {
       prep.settledStopped = true;
+    } else {
+      this.cancelDelegationQueue(conversationId);
     }
   }
 
@@ -1631,9 +1741,8 @@ export class BotRunPump {
   private findConversationOrThrow(
     target: BotPumpTarget,
   ): BotConversationSnapshot {
-    const snapshot = this.deps.runRepository.findConversation(
-      target.botId,
-      target.workspaceRoot,
+    const snapshot = this.deps.runRepository.findConversationById(
+      target.conversationId,
     );
     if (!snapshot) {
       throw new BotDomainError('BOT_NOT_FOUND', 'Bot conversation not found.');

@@ -11,6 +11,7 @@ import { finished } from 'node:stream/promises';
 import type { WriteStream } from 'node:fs';
 import { container as rootContainer } from 'tsyringe';
 import {
+  MIGRATIONS,
   PERSISTENCE_TOKENS,
   SqliteBotRepository,
   SqliteBotRunRepository,
@@ -122,6 +123,14 @@ describe('bots shared host compatibility', () => {
         if (!sql) throw new Error(`Migration SQL missing in ${fileName}`);
         cliDb.exec(sql);
       }
+      const delegationMigration = MIGRATIONS.find(
+        (entry) => entry.version === 110,
+      );
+      if (!delegationMigration?.run) throw new Error('Migration 110 missing');
+      cliDb.exec(
+        'CREATE TABLE schema_migrations (version INTEGER PRIMARY KEY, applied_at INTEGER NOT NULL)',
+      );
+      delegationMigration.run(cliDb);
       child.registerInstance(TOKENS.LOGGER, createMockLogger());
       const logger = child.resolve<Logger>(TOKENS.LOGGER);
       registerPlatformCliServices(child, {
@@ -153,7 +162,7 @@ describe('bots shared host compatibility', () => {
         PERSISTENCE_TOKENS.BOT_RUN_REPOSITORY,
       );
       expect(runRepository).toBeInstanceOf(SqliteBotRunRepository);
-      expect(Object.values(BOTS_TOKENS)).toHaveLength(7);
+      expect(Object.values(BOTS_TOKENS)).toHaveLength(9);
       // 19 includes bots:open, which opens a bot conversation in a chat tab.
       expect(
         Object.keys(BotsRpcSchemas).length +

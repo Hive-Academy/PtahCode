@@ -161,6 +161,14 @@ function host(repository = true) {
     SDK_TOKENS.SDK_SESSION_TURN_STATE_REGISTRY,
     new SessionTurnStateRegistry(),
   );
+  // Registered by the SDK services in production. The delegation caller watches
+  // it for the end of a caller session, so a stand-in keeps the graph resolvable.
+  container.registerInstance(SDK_TOKENS.SDK_SESSION_LIFECYCLE_MANAGER, {
+    find: jest.fn(),
+    isBotSession: jest.fn(() => false),
+    onRecordRemoved: jest.fn(() => () => undefined),
+    onRealSessionIdRebound: jest.fn(() => () => undefined),
+  });
   if (repository) {
     container.registerInstance(PERSISTENCE_TOKENS.SQLITE_DB_PATH, ':memory:');
     registerPersistenceSqliteServices(container, logger);
@@ -619,7 +627,8 @@ describe('CLI bots composition', () => {
           if (
             bootstrapMode === 'minimal' &&
             (token === BOTS_TOKENS.SESSION_HOST ||
-              token === BOTS_TOKENS.CONVERSATION)
+              token === BOTS_TOKENS.CONVERSATION ||
+              token === BOTS_TOKENS.DELEGATION)
           ) {
             continue;
           }

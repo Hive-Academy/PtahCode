@@ -85,8 +85,6 @@ function collectRegisteredMcpToolNames(): Set<string> {
 const NON_DELEGATION_AGENT_SESSION_CRON_READS = new Set<string>([
   'ptah_agent_list',
   'ptah_agent_report',
-  'ptah_session_status',
-  'ptah_session_read',
   'ptah_session_link_task',
   'ptah_cron_list',
   'ptah_cron_get',
@@ -147,7 +145,7 @@ describe('bot-host-denied-tools', () => {
       expect(BOT_HOST_DENIED_TOOLS).toContain(builtin);
       expect(isBotHostDeniedTool(builtin)).toBe(true);
     }
-    for (const base of [
+    const expectedMcpNames = [
       'execute_code',
       'ptah_memory_search',
       'ptah_bot_list',
@@ -170,6 +168,8 @@ describe('bot-host-denied-tools', () => {
       'ptah_session_clear_finished',
       'ptah_session_handoff',
       'ptah_session_handoff_ack',
+      'ptah_session_status',
+      'ptah_session_read',
       ...CRON_MUTATING_TOOL_BASE_NAMES,
       'agent_spawn',
       'agent_message',
@@ -178,8 +178,9 @@ describe('bot-host-denied-tools', () => {
       'agent_status',
       'agent_read',
       'session_submit',
-    ]) {
-      expect(hostDeniedMcpSet.has(base)).toBe(true);
+    ];
+    expect([...hostDeniedMcpSet].sort()).toEqual([...expectedMcpNames].sort());
+    for (const base of expectedMcpNames) {
       expect(BOT_HOST_DENIED_TOOLS).toContain(`mcp__ptah__${base}`);
       expect(isBotHostDeniedTool(`mcp__ptah__${base}`)).toBe(true);
       expect(isBotHostDeniedTool(base)).toBe(true);
@@ -197,7 +198,7 @@ describe('bot-host-denied-tools', () => {
         name === 'execute_code' ||
         /memory|corpus/i.test(name) ||
         /^(?:ptah_)?agent_(?:spawn|message|stop|status|read)/.test(name) ||
-        /^ptah_session_(?:start|send|stop|close|clear_finished|handoff)/.test(
+        /^ptah_session_(?:start|send|stop|close|clear_finished|handoff|status|read)/.test(
           name,
         ) ||
         name === 'session_submit' ||
@@ -284,6 +285,8 @@ describe('bot-host-denied-tools', () => {
     expect(isBotHostDeniedTool('mcp__ptah__agent_status')).toBe(true);
     expect(isBotHostDeniedTool('agent_read')).toBe(true);
     expect(isBotHostDeniedTool('mcp__ptah__agent_read')).toBe(true);
+    expect(isBotHostDeniedTool('mcp__ptah__ptah_session_read')).toBe(true);
+    expect(isBotHostDeniedTool('mcp__ptah__ptah_session_status')).toBe(true);
     expect(isBotHostDeniedTool('CronList')).toBe(false);
     expect(isBotHostDeniedTool('Bash')).toBe(false);
     expect(isBotHostDeniedTool('mcp__ptah__ptah_agent_list')).toBe(false);
@@ -293,6 +296,7 @@ describe('bot-host-denied-tools', () => {
     expect(isBotHostDeniedTool('mcp__other__ptah_memory_search')).toBe(false);
     expect(isBotHostDeniedTool('mcp__other__ptah_agent_status')).toBe(false);
     expect(isBotHostDeniedTool('mcp__other__ptah_agent_read')).toBe(false);
+    expect(isBotHostDeniedTool('mcp__other__ptah_session_read')).toBe(false);
   });
 
   it('matches literal tool names including Bash and Task/Agent equivalence without catalog checks', () => {

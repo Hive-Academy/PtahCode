@@ -352,9 +352,9 @@ export class BotChatCommandRouter {
     }
 
     const scope = this.resolveScope(inspection);
-    const isWrite = this.isWrite(request);
-    if (scope.linkKind === 'delegation' && isWrite) {
-      // A delegated lane is controlled by the agent tools, never by the tab.
+    if (scope.linkKind === 'delegation' && !this.releasesTab(request)) {
+      // The agent tools control and read a delegated task. The handlers below
+      // address the direct conversation of the bot, which is another one.
       throw owned();
     }
 
@@ -383,16 +383,8 @@ export class BotChatCommandRouter {
     };
   }
 
-  private isWrite(request: BotRoutedRequest): boolean {
-    switch (request.method) {
-      case 'chat:resume':
-      case 'chat:queued-list':
-        return false;
-      case 'chat:abort':
-        return !this.isTabRelease(request.params);
-      default:
-        return true;
-    }
+  private releasesTab(request: BotRoutedRequest): boolean {
+    return request.method === 'chat:abort' && this.isTabRelease(request.params);
   }
 
   private isAbortRoutable(params: ChatAbortParams): boolean {

@@ -20,6 +20,8 @@ export interface RunBotReconcileDeps {
   readonly hostIdentity: BotHostIdentity;
   readonly isDispatching: (runId: string) => boolean;
   readonly hasInFlightRollover: (conversationId: string) => boolean;
+  /** True until this process has reconciled once; it then owns no queue yet. */
+  readonly firstOfProcess?: boolean;
   readonly logger?: BotDiagnosticLogger;
 }
 
@@ -83,7 +85,22 @@ export async function runBotReconcile(
       error: 'HOST_RESTARTED',
       releasePendingSteers: true,
     });
-    if (res.settled) interruptedRuns++;
+    if (!res.settled) continue;
+    interruptedRuns++;
+    // Nobody opens a delegation to continue its queue, so its follow-ups end
+    // with the run instead of holding a delegation slot.
+    const owner = deps.runRepository.findConversationById(run.conversationId);
+    if (owner?.conversation.kind === 'delegation') {
+      deps.runRepository.cancelQueued(run.conversationId);
+    }
+  }
+
+  // A queued run records no host process. At the start of this process a
+  // delegation queue without an active run was left behind by an ended one.
+  if (deps.firstOfProcess === true) {
+    for (const conversationId of deps.runRepository.listOrphanedDelegationQueues()) {
+      deps.runRepository.cancelQueued(conversationId);
+    }
   }
 
   const pendingSteers = deps.runRepository.listPendingSteerRuns();
@@ -136,10 +153,7 @@ export async function runBotReconcile(
       : false;
     if (ownerProcessAlive || ownerHostAlive) continue;
 
-    const snapshot = deps.runRepository.findConversation(
-      conv.botId,
-      conv.workspaceRoot,
-    );
+    const snapshot = deps.runRepository.findConversationById(conv.id);
     const candidateSessionId = snapshot?.candidateLink?.sessionId ?? null;
     try {
       deps.runRepository.failRollover(

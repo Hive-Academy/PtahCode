@@ -2,6 +2,7 @@ export * from './lib/bot-ports';
 export * from './lib/bot-avatar-validation';
 export * from './lib/bot-application.service';
 export * from './lib/bot-conversation.service';
+export * from './lib/bot-delegation.service';
 export * from './lib/bot-rollover';
 export * from './lib/bot-run-config';
 export * from './lib/bot-run-pump';

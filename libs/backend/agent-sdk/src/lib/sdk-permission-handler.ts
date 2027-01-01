@@ -87,6 +87,7 @@ import { buildBudgetResumeRefusal } from './helpers/compaction/subagent-resume-a
 import type { HostAttentionCoordinator } from './permission/host-attention-coordinator';
 import {
   buildHostPermissionDenyMessage,
+  buildBotNoPromptDenyMessage,
   formatHostPermissionDenial,
   UNROUTABLE_PERMISSION_TIMEOUT_MS,
   type PermissionDecisionOrigin,
@@ -96,7 +97,11 @@ import {
   type BotRunPolicyLookupIds,
   type BotRunPolicyProvider,
 } from './permission/bot-run-policy.provider';
-import { decideBotToolCall } from './permission/bot-run-policy-gate';
+import {
+  BOT_CALLER_ASK,
+  decideBotToolCall,
+} from './permission/bot-run-policy-gate';
+import type { CallerCapProvider } from './permission/caller-cap.provider';
 import type {
   BotRunAttendancePort,
   PromptAnswerSource,
@@ -427,6 +432,8 @@ export class SdkPermissionHandler implements ISdkPermissionHandler {
     // unattended and its prompts are denied.
     @inject(SDK_TOKENS.BOT_RUN_ATTENDANCE, { isOptional: true })
     private readonly botRunAttendance?: BotRunAttendancePort,
+    @inject(SDK_TOKENS.CALLER_CAP_PROVIDER, { isOptional: true })
+    private readonly callerCapProvider?: CallerCapProvider,
   ) {
     this.ruleStore = new PermissionRuleStore(this.logger);
 
@@ -904,6 +911,7 @@ export class SdkPermissionHandler implements ISdkPermissionHandler {
       };
       const botDecision = decideBotToolCall({
         provider: this.botRunPolicies,
+        callerCapProvider: this.callerCapProvider,
         ids: botLookupIds,
         toolName,
         toolInput: input,
@@ -926,7 +934,12 @@ export class SdkPermissionHandler implements ISdkPermissionHandler {
           interrupt: false,
         };
       }
-      if (botDecision.outcome === 'allow') {
+      const callerAsk =
+        botDecision.outcome === 'ask' || BOT_CALLER_ASK in options;
+      if (callerAsk && !botDecision.isBotSession) {
+        return this.buildBotNoPromptDenial(toolName);
+      }
+      if (botDecision.outcome === 'allow' && !callerAsk) {
         this.logger.debug(
           `[SdkPermissionHandler] Allowed tool by bot policy: ${toolName}`,
           { toolName, toolUseID: options.toolUseID, botId: botDecision.botId },
@@ -1041,6 +1054,15 @@ export class SdkPermissionHandler implements ISdkPermissionHandler {
         }
         return requestUserPermission(toolName, input, options);
       };
+
+      // Questions require their own host answer and bots cannot exit plan mode.
+      if (
+        callerAsk &&
+        toolName !== 'AskUserQuestion' &&
+        toolName !== 'ExitPlanMode'
+      ) {
+        return await requestApproval();
+      }
 
       if (isCronMutatingTool(toolName)) {
         if (activeBotPolicy) {
@@ -1374,17 +1396,9 @@ export class SdkPermissionHandler implements ISdkPermissionHandler {
    * auto-resolve silently.
    */
   private buildBotNoPromptDenial(toolName: string): PermissionResult {
-    const guidance =
-      toolName === 'AskUserQuestion' || toolName === 'ExitPlanMode'
-        ? "The bot's approval rules must allow a tool before it can run without prompting; continue without interactive user input."
-        : "The bot's approval rules must allow this tool before it can run in a bot run.";
     return {
       behavior: 'deny' as const,
-      message: formatHostPermissionDenial(
-        toolName,
-        'this bot run has no interactive surface and cannot ask for approval',
-        guidance,
-      ),
+      message: buildBotNoPromptDenyMessage(toolName),
       interrupt: false,
     };
   }

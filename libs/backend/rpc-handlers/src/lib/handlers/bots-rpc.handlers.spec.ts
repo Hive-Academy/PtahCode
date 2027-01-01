@@ -1329,6 +1329,10 @@ describe('BotsRpcHandlers', () => {
         },
         transaction: (fn) => fn,
       };
+      raw.exec(
+        'CREATE TABLE schema_migrations (version INTEGER PRIMARY KEY, applied_at INTEGER NOT NULL)',
+      );
+      MIGRATIONS.find((entry) => entry.version === 110)?.run?.(db);
       const botRepo = new SqliteBotRepository({ db }, { debug: jest.fn() });
       const runRepo = new SqliteBotRunRepository({ db }, { debug: jest.fn() });
       let now = 10_000;

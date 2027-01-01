@@ -631,12 +631,15 @@ describe('BotChatCommandRouter — delegation links', () => {
   });
 
   it.each([['chat:resume'], ['chat:queued-list']] as const)(
-    'allows the read %s',
+    'refuses the read %s, which would return the direct conversation',
     async (method) => {
-      const { router } = setup(botInspection({ linkKind: 'delegation' }));
+      const { router, service } = setup(
+        botInspection({ linkKind: 'delegation' }),
+      );
       await expect(
         routeAny(router, method, BOT_IDS, ROUTED[method]),
-      ).resolves.toMatchObject({ kind: 'handled' });
+      ).rejects.toMatchObject({ errorCode: 'BOT_SESSION_OWNED' });
+      expect(service.status).not.toHaveBeenCalled();
     },
   );
 });
@@ -691,6 +694,8 @@ function linkStore(
     sessionId: null,
     conversationId: CONVERSATION_ID,
     handoffSummary: null,
+    runtimeKey: null,
+    runtimeSessionId: null,
   };
   return {
     findLinkBySession: jest.fn(
@@ -1114,6 +1119,8 @@ describe('BotChatCommandRouter — link state', () => {
       predecessorId: null,
       successorId: null,
       handoffSummary: null,
+      runtimeKey: null,
+      runtimeSessionId: null,
       failure: null,
       createdAt: 1,
       endedAt: null,

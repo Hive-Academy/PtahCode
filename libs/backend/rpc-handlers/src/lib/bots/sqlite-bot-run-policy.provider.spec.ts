@@ -35,6 +35,8 @@ function makeLink(
     predecessorId: null,
     successorId: null,
     handoffSummary: null,
+    runtimeKey: null,
+    runtimeSessionId: null,
     failure: null,
     createdAt: 100,
     endedAt: null,
@@ -70,6 +72,13 @@ function makeRun(overrides: Partial<StoredBotRun> = {}): StoredBotRun {
     sessionId: 'sdk-1',
     hostPid: 123,
     hostStartedAt: 100,
+    inputTokens: null,
+    outputTokens: null,
+    costUsd: null,
+    costSource: null,
+    runtimeHandle: null,
+    resultText: null,
+    transcriptRef: null,
     error: null,
     queuedAt: 100,
     startedAt: 101,
@@ -490,6 +499,48 @@ describe('SqliteBotRunPolicyProvider', () => {
     expect(provider.lookup({ sessionId: 's1' })).toEqual({
       kind: 'unavailable',
       reason: 'SQLITE_BUSY',
+    });
+  });
+
+  describe('disabled bot', () => {
+    function disabledBot(archivedAt: number | null = null): StoredBot {
+      const bot = makeBot(archivedAt);
+      return {
+        ...bot,
+        definition: bot.definition && { ...bot.definition, enabled: false },
+      };
+    }
+
+    function lookup(state: StoredBotRun['state'], liveBot: StoredBot | null) {
+      const link = makeLink();
+      const { runRepository, botRepository } = createMocks({
+        links: { 'sdk-1': link },
+        runs: { [link.id]: makeRun({ state }) },
+        liveBot,
+      });
+      return new SqliteBotRunPolicyProvider(
+        runRepository,
+        botRepository,
+      ).lookup({ sessionId: 'sdk-1' });
+    }
+
+    it.each(['starting', 'running'] as const)(
+      'keeps the policy of a %s run',
+      (state) => {
+        expect(lookup(state, disabledBot())).toMatchObject({
+          kind: 'active',
+          policy: VALID_POLICY,
+        });
+      },
+    );
+
+    it('refuses a queued run, which has not been claimed', () => {
+      expect(lookup('queued', disabledBot()).kind).toBe('refused');
+    });
+
+    it('refuses the running run of an archived or a deleted bot', () => {
+      expect(lookup('running', disabledBot(500)).kind).toBe('refused');
+      expect(lookup('running', null).kind).toBe('refused');
     });
   });
 });

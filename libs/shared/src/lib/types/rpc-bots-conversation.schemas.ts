@@ -117,6 +117,28 @@ export const BotMessageImagesSchema = z
   .max(CHAT_TURN_ATTACHMENT_LIMITS.maxImages);
 export const BotRunPolicyModeSchema = z.enum(['ask', 'auto', 'deny']);
 export const BotRunInitialLevelSchema = z.enum(['ask', 'yolo']);
+/** Permission levels of a caller, lowest first (`plan` < `ask` < `auto-edit` < `yolo`). */
+export const BotCallerLevelSchema = z.enum([
+  'plan',
+  'ask',
+  'auto-edit',
+  'yolo',
+]);
+/**
+ * Limits of the session that delegated a run to a bot (G26). The stored
+ * `level` is only an upper bound: the gate reads the caller's live level on
+ * every tool call and uses the lower one.
+ */
+export const BotCallerCapSchema = z.strictObject({
+  callerSessionId: TextSchema,
+  level: BotCallerLevelSchema,
+  /** Tool names the caller itself may not use; the bot may not either. */
+  deny: z.array(TextSchema),
+  /** True when a user can answer a prompt; false turns every ask into a deny. */
+  attended: z.boolean(),
+  /** Runtime kind of the caller; G26 accepts only `claude-sdk`. */
+  callerRuntime: z.literal('claude-sdk').optional(),
+});
 export const BotRunPolicySnapshotSchema = z.strictObject({
   mode: BotRunPolicyModeSchema,
   initialLevel: BotRunInitialLevelSchema,
@@ -124,6 +146,12 @@ export const BotRunPolicySnapshotSchema = z.strictObject({
   deny: z.array(TextSchema),
   hostDeny: z.array(TextSchema),
   noTools: z.boolean().optional(),
+  /** True for a run that a caller delegated; it then needs `callerCap`. */
+  delegated: z.boolean().optional(),
+  /** Caller limits of a delegated run. Absent on a direct conversation. */
+  callerCap: BotCallerCapSchema.optional(),
+  /** When set, only these tools exist for the run (from an imported `tools:` list). */
+  available: z.array(TextSchema).nullable().optional(),
 });
 export const BotResolvedConfigSchema = z.strictObject({
   schemaVersion: z.literal(1),
@@ -135,6 +163,14 @@ export const BotResolvedConfigSchema = z.strictObject({
   skills: z.array(BotSkillRefSchema),
   memoryScope: BotMemoryScopeSchema,
   policy: BotRunPolicySnapshotSchema,
+});
+/** Tokens and cost of one run; a field is null when the runtime did not report it. */
+export const BotRunUsageSchema = z.strictObject({
+  inputTokens: NonNegativeIntSchema.nullable(),
+  outputTokens: NonNegativeIntSchema.nullable(),
+  costUsd: z.number().nonnegative().finite().nullable(),
+  /** `reported` by the runtime or `estimated` by Ptah; null with no cost. */
+  costSource: z.enum(['reported', 'estimated']).nullable(),
 });
 export const BotRunSchema = z.strictObject({
   id: UuidSchema,
@@ -156,6 +192,8 @@ export const BotRunSchema = z.strictObject({
   queuedAt: TimestampSchema,
   startedAt: TimestampSchema.nullable(),
   endedAt: TimestampSchema.nullable(),
+  /** Absent for runs stored before usage was recorded. */
+  usage: BotRunUsageSchema.nullable().optional(),
 });
 export const BotSessionLinkStateSchema = z.enum([
   'candidate',

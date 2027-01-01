@@ -1092,10 +1092,25 @@ const reviewed: Record<string, Review> = {
     count: 3,
     nonRpcCaller: 'alignSessionRunsToTurns',
   },
-  'bots/bot-transcript-reader.ts › BotTranscriptReader.readTranscript › set:dynamic':
-    { count: 1, nonRpcCaller: 'BotTranscriptReader.readTranscript' },
+  'bots/bot-transcript-reader.ts › BotTranscriptReader.readConversation › set:dynamic':
+    { count: 1, nonRpcCaller: 'BotTranscriptReader.readConversation' },
   'bots/bot-transcript-reader.ts › BotTranscriptReader.readTurnsBySession › set:dynamic':
     { count: 1, nonRpcCaller: 'BotTranscriptReader.readTurnsBySession' },
+  // Delegation caller limits (G26-1). The caller-end watcher keeps one timer per ended
+  // caller id in a local Map (in memory, never a permission key), and the caller limit
+  // provider keeps the stored phase of a live session record in a WeakMap-like store.
+  // Neither is called from an RPC callback: the watcher runs on a lifecycle event and the
+  // provider on a delegated tool call.
+  'bots/bot-delegation-caller-end.ts › stopDelegationsWhenCallerEnds.schedule › set:dynamic':
+    {
+      count: 1,
+      nonRpcCaller: 'stopDelegationsWhenCallerEnds.schedule',
+    },
+  'bots/chat-session-caller-cap.provider.ts › ChatSessionCallerCapProvider.loadStoredPhase › set:dynamic':
+    {
+      count: 2,
+      nonRpcCaller: 'ChatSessionCallerCapProvider.loadStoredPhase',
+    },
   // continueBotSession is called only by the bot session host (no RPC). It applies
   // the permission level that the bot run policy computed for the live query.
   'chat/session/chat-session.service.ts › ChatSessionService.continueBotSession › setSessionPermissionLevel':

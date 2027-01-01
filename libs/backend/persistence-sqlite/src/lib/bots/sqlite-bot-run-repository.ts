@@ -3,6 +3,7 @@ import { inject, injectable } from 'tsyringe';
 import { z } from 'zod';
 import { TOKENS, type Logger } from '@ptah-extension/vscode-core';
 import {
+  BotCallerCapSchema,
   BotIdSchema,
   BotMessageModeSchema,
   BotResolvedConfigSchema,
@@ -11,6 +12,7 @@ import {
   BotRunKindSchema,
   BotRunSourceSchema,
   RevisionSchema,
+  type BotCallerCap,
   type BotRetention,
   type BotSessionLinkState,
 } from '@ptah-extension/shared';
@@ -35,6 +37,7 @@ import {
   type CommitRolloverResult,
   type ConfirmBotSteerInput,
   type ConfirmBotSteerResult,
+  type CountDelegationRunsInput,
   type EnqueueBotRunInput,
   type EnqueueBotRunResult,
   type FailRolloverResult,
@@ -42,7 +45,10 @@ import {
   type ListBotRunsResult,
   type OpenBotConversationInput,
   type OpenBotConversationWithLinkInput,
+  type OpenBotDelegationConversationInput,
   type PendingSteerRunEntry,
+  type RecordBotRunResultInput,
+  type RecordBotRunUsageInput,
   type ReserveQueuedSteerInput,
   type ReserveQueuedSteerResult,
   type SettleBotRunInput,
@@ -54,6 +60,7 @@ import {
 } from './bot-run-repository';
 import * as codecs from './bot-run-row-codecs';
 import * as sql from './bot-run-queries';
+import { stricterCallerCap } from './bot-caller-cap';
 
 const TERMINAL_STATES = new Set<string>([
   'completed',
@@ -112,7 +119,7 @@ export class SqliteBotRunRepository implements BotRunRepository {
 
     return this.atomic(() => {
       const existing = this.db
-        .prepare(sql.SQL_CONVERSATION_BY_BOT_KEY)
+        .prepare(sql.SQL_DIRECT_CONVERSATION_BY_BOT_KEY)
         .get(botId, key);
       if (existing !== undefined) {
         return this.buildSnapshot(codecs.decodeConversation(existing));
@@ -151,7 +158,7 @@ export class SqliteBotRunRepository implements BotRunRepository {
 
     return this.atomic(() => {
       const existing = this.db
-        .prepare(sql.SQL_CONVERSATION_BY_BOT_KEY)
+        .prepare(sql.SQL_DIRECT_CONVERSATION_BY_BOT_KEY)
         .get(botId, key);
       const now = this.now();
       let conversation: StoredBotConversation;
@@ -183,6 +190,115 @@ export class SqliteBotRunRepository implements BotRunRepository {
     });
   }
 
+  openDelegationConversation(
+    input: OpenBotDelegationConversationInput,
+  ): BotConversationSnapshot {
+    const botId = codecs.parseOrInvalid(BotIdSchema, input.botId);
+    const workspaceRoot = codecs.parseOrInvalid(
+      codecs.NonBlankTextSchema,
+      input.workspaceRoot,
+    );
+    const spawnId = codecs.parseOrInvalid(
+      codecs.NonBlankTextSchema,
+      input.spawnId,
+    );
+    const tabId = codecs.parseOrInvalid(codecs.NonBlankTextSchema, input.tabId);
+    const callerCap = codecs.parseOrInvalid(
+      BotCallerCapSchema,
+      input.callerCap,
+    );
+    const id =
+      input.id === undefined
+        ? this.newId()
+        : codecs.parseOrInvalid(codecs.UuidSchema, input.id);
+    const linkId =
+      input.linkId === undefined
+        ? this.newId()
+        : codecs.parseOrInvalid(codecs.UuidSchema, input.linkId);
+    const key = workspaceKey(workspaceRoot);
+
+    return this.atomic(() => {
+      const existingRaw = this.db
+        .prepare(sql.SQL_CONVERSATION_BY_SPAWN)
+        .get(spawnId);
+      if (existingRaw !== undefined) {
+        const existing = codecs.decodeConversation(existingRaw);
+        if (
+          existing.botId !== botId ||
+          workspaceKey(existing.workspaceRoot) !== key ||
+          existing.callerCap?.callerSessionId !== callerCap.callerSessionId
+        ) {
+          this.fail('conflict');
+        }
+        return this.buildSnapshot(existing);
+      }
+
+      const botRow = this.db.prepare(sql.SQL_BOT_DELETED_AT).get(botId) as
+        { deleted_at: number | null } | undefined;
+      if (!botRow || botRow.deleted_at !== null) this.fail('not-found');
+
+      const now = this.now();
+      this.db
+        .prepare(sql.SQL_INSERT_DELEGATION_CONVERSATION)
+        .run(
+          id,
+          botId,
+          workspaceRoot,
+          key,
+          spawnId,
+          JSON.stringify(callerCap),
+          now,
+          now,
+        );
+      this.db
+        .prepare(sql.SQL_INSERT_ACTIVE_LINK)
+        .run(linkId, id, this.nextOrdinal(id), tabId, now);
+      return this.buildSnapshot(this.loadConversationById(id));
+    });
+  }
+
+  findConversationBySpawnId(spawnId: string): BotConversationSnapshot | null {
+    const validSpawnId = codecs.parseOrInvalid(
+      codecs.NonBlankTextSchema,
+      spawnId,
+    );
+    return this.readAtomic(() => {
+      const raw = this.db
+        .prepare(sql.SQL_CONVERSATION_BY_SPAWN)
+        .get(validSpawnId);
+      return raw === undefined
+        ? null
+        : this.buildSnapshot(codecs.decodeConversation(raw));
+    });
+  }
+
+  tightenCallerCap(
+    conversationId: string,
+    cap: BotCallerCap,
+  ): StoredBotConversation {
+    const validId = codecs.parseOrInvalid(codecs.UuidSchema, conversationId);
+    const validCap = codecs.parseOrInvalid(BotCallerCapSchema, cap);
+
+    return this.atomic(() => {
+      const stored = this.loadConversationById(validId).callerCap;
+      if (
+        stored === null ||
+        stored.callerSessionId !== validCap.callerSessionId
+      ) {
+        this.fail('invalid');
+      }
+      const updated = this.db
+        .prepare(sql.SQL_SET_CALLER_CAP)
+        .run(
+          JSON.stringify(stricterCallerCap(stored, validCap)),
+          this.now(),
+          validId,
+        );
+      if (updated.changes !== 1) this.fail('conflict');
+      return this.loadConversationById(validId);
+    });
+  }
+
   findConversationById(conversationId: string): BotConversationSnapshot | null {
     const validId = codecs.parseOrInvalid(codecs.UuidSchema, conversationId);
     return this.readAtomic(() => {
@@ -203,7 +319,7 @@ export class SqliteBotRunRepository implements BotRunRepository {
     );
     return this.readAtomic(() => {
       const raw = this.db
-        .prepare(sql.SQL_CONVERSATION_BY_BOT_KEY)
+        .prepare(sql.SQL_DIRECT_CONVERSATION_BY_BOT_KEY)
         .get(validBotId, key);
       return raw === undefined
         ? null
@@ -599,6 +715,47 @@ export class SqliteBotRunRepository implements BotRunRepository {
     });
   }
 
+  recordRunUsage(runId: string, usage: RecordBotRunUsageInput): StoredBotRun {
+    const validId = codecs.parseOrInvalid(codecs.UuidSchema, runId);
+    const input = codecs.parseOrInvalid(codecs.runUsageInputSchema, usage);
+    return this.atomic(() => {
+      const run = this.loadRunById(validId);
+      this.db
+        .prepare(sql.SQL_RECORD_RUN_USAGE)
+        .run(
+          input.inputTokens === undefined ? run.inputTokens : input.inputTokens,
+          input.outputTokens === undefined
+            ? run.outputTokens
+            : input.outputTokens,
+          input.costUsd === undefined ? run.costUsd : input.costUsd,
+          input.costSource === undefined ? run.costSource : input.costSource,
+          validId,
+        );
+      return this.loadRunById(validId);
+    });
+  }
+
+  recordRunResult(
+    runId: string,
+    result: RecordBotRunResultInput,
+  ): StoredBotRun {
+    const validId = codecs.parseOrInvalid(codecs.UuidSchema, runId);
+    const input = codecs.parseOrInvalid(codecs.runResultInputSchema, result);
+    return this.atomic(() => {
+      const run = this.loadRunById(validId);
+      this.db
+        .prepare(sql.SQL_RECORD_RUN_RESULT)
+        .run(
+          input.resultText === undefined ? run.resultText : input.resultText,
+          input.transcriptRef === undefined
+            ? run.transcriptRef
+            : input.transcriptRef,
+          validId,
+        );
+      return this.loadRunById(validId);
+    });
+  }
+
   releaseSteerPending(runId: string): StoredBotRun {
     const validId = codecs.parseOrInvalid(codecs.UuidSchema, runId);
     return this.atomic(() => {
@@ -789,6 +946,9 @@ export class SqliteBotRunRepository implements BotRunRepository {
     const validOwner = codecs.parseOrInvalid(codecs.rolloverOwnerSchema, owner);
 
     return this.atomic(() => {
+      if (this.loadConversationById(validId).kind !== 'direct') {
+        this.fail('invalid');
+      }
       this.assertIdleAndNoRollover(validId);
       if (!this.findLinkByState(validId, 'active')) this.fail('conflict');
 
@@ -1065,6 +1225,14 @@ export class SqliteBotRunRepository implements BotRunRepository {
       .map((raw) => codecs.decodeRun(raw));
   }
 
+  listOrphanedDelegationQueues(): string[] {
+    return this.db
+      .prepare(sql.SQL_ORPHANED_DELEGATION_QUEUES)
+      .all()
+      .map((raw) => codecs.parseOrInvalid(codecs.conversationIdRowSchema, raw))
+      .map(({ id }) => id);
+  }
+
   listActiveRollovers(): StoredBotConversation[] {
     return this.db
       .prepare(sql.SQL_ACTIVE_ROLLOVERS)
@@ -1087,6 +1255,26 @@ export class SqliteBotRunRepository implements BotRunRepository {
         rollingOver: rollovers.rolling_over,
       };
     });
+  }
+
+  countDelegationRuns(filter: CountDelegationRunsInput): number {
+    const botId =
+      filter.botId === undefined
+        ? null
+        : codecs.parseOrInvalid(BotIdSchema, filter.botId);
+    const callerSessionId =
+      filter.callerSessionId === undefined
+        ? null
+        : codecs.parseOrInvalid(
+            codecs.NonBlankTextSchema,
+            filter.callerSessionId,
+          );
+    return codecs.parseOrInvalid(
+      codecs.delegationRunCountRowSchema,
+      this.db
+        .prepare(sql.SQL_COUNT_DELEGATION_RUNS)
+        .get(botId, botId, callerSessionId, callerSessionId),
+    ).delegation_runs;
   }
 
   purgeInTransaction(

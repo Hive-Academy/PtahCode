@@ -11,6 +11,7 @@ import type {
 import {
   BotRunConfigResolver,
   buildBotSystemPrompt,
+  callerCapOf,
   toBotRun,
   toToolFreeConfig,
 } from './bot-run-config';
@@ -114,6 +115,59 @@ describe('BotRunConfigResolver', () => {
     expect(Object.isFrozen(resolved.config)).toBe(true);
     expect(Object.isFrozen(resolved.config.policy)).toBe(true);
     expect(Object.isFrozen(resolved.config.policy.deny)).toBe(true);
+  });
+
+  it.each(['plan', 'ask', 'auto-edit'] as const)(
+    'carries the caller cap and never starts in bypass under a caller at %s',
+    async (level) => {
+      const bot = makeBot({ approvalRules: { mode: 'auto' } });
+      const { resolver } = makeDeps(bot);
+      const cap = {
+        callerSessionId: 'caller-1',
+        level,
+        deny: ['Write'],
+        attended: true,
+      };
+
+      const { config } = await resolver.resolveForClaim(bot.id, ROOT, cap);
+
+      expect(config.policy).toMatchObject({
+        mode: 'auto',
+        initialLevel: 'ask',
+        delegated: true,
+        callerCap: cap,
+      });
+      expect(toToolFreeConfig(config).policy).toMatchObject({
+        delegated: true,
+        callerCap: cap,
+      });
+    },
+  );
+
+  it('starts a delegated run in bypass when the bot and its caller both do', async () => {
+    const cap = {
+      callerSessionId: 'caller-1',
+      level: 'yolo' as const,
+      deny: [],
+      attended: true,
+    };
+    for (const [mode, initialLevel] of [
+      ['auto', 'yolo'],
+      ['ask', 'ask'],
+      ['deny', 'ask'],
+    ] as const) {
+      const bot = makeBot({ approvalRules: { mode } });
+      const { resolver } = makeDeps(bot);
+      const { config } = await resolver.resolveForClaim(bot.id, ROOT, cap);
+      expect(config.policy.initialLevel).toBe(initialLevel);
+    }
+  });
+
+  it('refuses a delegation that has no stored caller cap', () => {
+    expect(callerCapOf({ kind: 'direct', callerCap: null })).toBeNull();
+    expect(() => callerCapOf({ kind: 'delegation', callerCap: null })).toThrow(
+      expect.objectContaining({ code: 'BOT_POLICY_UNAVAILABLE' }),
+    );
   });
 
   it('sets initialLevel to ask for ask and deny approval modes', async () => {
@@ -271,8 +325,16 @@ describe('BotRunConfigResolver', () => {
       trigger: 'manual',
       hostPid: 1,
       hostStartedAt: 1,
+      inputTokens: null,
+      outputTokens: null,
+      costUsd: null,
+      costSource: null,
+      runtimeHandle: null,
+      resultText: null,
+      transcriptRef: null,
     });
     expect(dto.botName).toBe('HistoricalName');
+    expect(dto.usage).toBeNull();
   });
 
   it('assertSupportedSubmission rejects lane and mismatched main provider bots', async () => {

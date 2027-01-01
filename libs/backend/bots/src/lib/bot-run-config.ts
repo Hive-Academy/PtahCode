@@ -3,11 +3,13 @@ import {
   BotRunRepositoryError,
   type BotConversationSnapshot,
   type BotRepository,
+  type StoredBotConversation,
   type StoredBotRun,
   type StoredBotSessionLink,
 } from '@ptah-extension/persistence-sqlite';
 import {
   BotResolvedConfigSchema,
+  type BotCallerCap,
   type BotConversation,
   type BotConversationPhase,
   type BotRecord,
@@ -16,6 +18,7 @@ import {
   type BotRolloverPrompt,
   type BotRun,
   type BotRunPolicySnapshot,
+  type BotRunUsage,
   type BotScope,
   type BotSessionLink,
   type BotSkillRef,
@@ -120,18 +123,19 @@ export class BotRunConfigResolver {
     return match;
   }
 
+  /**
+   * `callerCap` is the stored cap of a delegation conversation (see
+   * {@link callerCapOf}) and null for a direct one. A delegated run starts in
+   * bypass only when both the bot and its caller do.
+   */
   async resolveForClaim(
     botId: string,
     workspaceRoot: string,
+    callerCap: BotCallerCap | null = null,
   ): Promise<ResolvedBotExecution> {
     const authorizedRoot = await this.authorizeWorkspace(workspaceRoot);
     const bot = this.loadBot(botId, authorizedRoot);
-    if (bot.archivedAt !== null) {
-      throw new BotDomainError('BOT_ARCHIVED', 'Archived bots cannot run.');
-    }
-    if (!bot.enabled) {
-      throw new BotDomainError('BOT_DISABLED', 'Bot is disabled.');
-    }
+    assertBotCanRun(bot);
     this.assertSupportedRuntimeShape(bot);
 
     let resolution: BotHostResolution;
@@ -182,10 +186,15 @@ export class BotRunConfigResolver {
 
     const policy: BotRunPolicySnapshot = {
       mode: bot.approvalRules.mode,
-      initialLevel: bot.approvalRules.mode === 'auto' ? 'yolo' : 'ask',
+      initialLevel:
+        bot.approvalRules.mode === 'auto' &&
+        (callerCap === null || callerCap.level === 'yolo')
+          ? 'yolo'
+          : 'ask',
       allow: [...bot.toolRequirements.allow],
       deny: [...bot.toolRequirements.deny],
       hostDeny: [...resolution.hostDeny],
+      ...(callerCap === null ? {} : { delegated: true, callerCap }),
     };
 
     const effort =
@@ -294,6 +303,35 @@ export class BotRunConfigResolver {
   }
 }
 
+/** Refuses an archived or disabled bot. */
+export function assertBotCanRun(
+  bot: Pick<BotRecord, 'enabled' | 'archivedAt'>,
+): void {
+  if (bot.archivedAt !== null) {
+    throw new BotDomainError('BOT_ARCHIVED', 'Archived bots cannot run.');
+  }
+  if (!bot.enabled) {
+    throw new BotDomainError('BOT_DISABLED', 'Bot is disabled.');
+  }
+}
+
+/**
+ * The stored caller cap that every run of the conversation carries: null for a
+ * direct conversation. A delegation without a cap is refused, never run.
+ */
+export function callerCapOf(
+  conversation: Pick<StoredBotConversation, 'kind' | 'callerCap'>,
+): BotCallerCap | null {
+  if (conversation.kind !== 'delegation') return null;
+  if (conversation.callerCap === null) {
+    throw new BotDomainError(
+      'BOT_POLICY_UNAVAILABLE',
+      'The delegated bot conversation has no caller limits.',
+    );
+  }
+  return conversation.callerCap;
+}
+
 /**
  * Builds the bot configuration system prompt injected at session start and
  * rebuilt on every resume or rollover candidate launch.
@@ -334,6 +372,12 @@ export function toToolFreeConfig(config: BotResolvedConfig): BotResolvedConfig {
       allow: [],
       deny: [...config.policy.deny],
       hostDeny: [...config.policy.hostDeny],
+      ...(config.policy.delegated === undefined
+        ? {}
+        : { delegated: config.policy.delegated }),
+      ...(config.policy.callerCap === undefined
+        ? {}
+        : { callerCap: config.policy.callerCap }),
       noTools: true,
     },
   });
@@ -363,6 +407,23 @@ export function toBotRun(run: StoredBotRun): BotRun {
     queuedAt: run.queuedAt,
     startedAt: run.startedAt,
     endedAt: run.endedAt,
+    usage: toBotRunUsage(run),
+  };
+}
+
+/** Null when the runtime reported neither tokens nor cost for the run. */
+function toBotRunUsage(run: StoredBotRun): BotRunUsage | null {
+  const inputTokens = run.inputTokens ?? null;
+  const outputTokens = run.outputTokens ?? null;
+  const costUsd = run.costUsd ?? null;
+  if (inputTokens === null && outputTokens === null && costUsd === null) {
+    return null;
+  }
+  return {
+    inputTokens,
+    outputTokens,
+    costUsd,
+    costSource: run.costSource ?? null,
   };
 }
 

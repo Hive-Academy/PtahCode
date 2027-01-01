@@ -1,5 +1,6 @@
 import type { BotRepository } from '@ptah-extension/persistence-sqlite';
 import type {
+  BotCallerCap,
   BotDiagnostic,
   BotEditable,
   BotLaneRuntime,
@@ -268,6 +269,14 @@ export type BotHostEvent =
       readonly error?: string;
       readonly promptTooLong?: boolean;
       readonly contextUsage?: BotRolloverPrompt;
+      /** Tokens and cost the runtime reported for this turn. */
+      readonly usage?: {
+        readonly inputTokens?: number;
+        readonly outputTokens?: number;
+        readonly costUsd?: number;
+      };
+      /** Final assistant text of this turn. */
+      readonly resultText?: string;
     }
   | {
       readonly type: 'session-ended';
@@ -328,6 +337,38 @@ export interface BotSessionHostPort {
   hostIdentity?(): BotHostIdentity;
 }
 
+export type BotDelegationCallerResolution =
+  | {
+      readonly ok: true;
+      readonly cap: BotCallerCap;
+      /** Working tree of the session; null when it is unknown. */
+      readonly workspaceRoot: string | null;
+    }
+  | {
+      readonly ok: false;
+      readonly code: 'BOT_DELEGATION_CALLER_UNSUPPORTED';
+      readonly reason: string;
+    };
+
+/**
+ * Reads the live limits of a session that wants to delegate a task. Only a live
+ * Claude SDK chat session has limits a bot run can carry: the host refuses an
+ * unattended or cron session, a CLI lane, a bot session and an unknown id.
+ * `cap.callerSessionId` must equal the given id. `reason` is shown to the
+ * caller, so it holds no path and no raw error text.
+ */
+export interface BotDelegationCallerPort {
+  resolveCaller(callerSessionId: string): BotDelegationCallerResolution;
+}
+
+/** Most delegated runs (queued or active) at one time. */
+export interface BotDelegationLimits {
+  /** Per bot. */
+  readonly maxParallel: number;
+  /** Per host, over all bots. */
+  readonly maxParallelTotal: number;
+}
+
 /** Predicate reporting whether bot conversation execution is admitted on this host. */
 export type BotExecutionAvailabilityPredicate = () => boolean;
 
@@ -339,6 +380,8 @@ export const BOTS_TOKENS = {
   CATALOG: Symbol.for('PtahBotCatalog'),
   WORKSPACE_AUTHORIZATION: Symbol.for('PtahBotWorkspaceAuthorization'),
   SESSION_HOST: Symbol.for('PtahBotSessionHost'),
+  DELEGATION: Symbol.for('PtahBotDelegation'),
+  DELEGATION_CALLER: Symbol.for('PtahBotDelegationCaller'),
   /** Multi-registration: `BotRetentionParticipant` owners of bot data. */
   RETENTION_PARTICIPANT: Symbol.for('PtahBotRetentionParticipant'),
 } as const;

@@ -14,6 +14,7 @@ import type {
 } from './bot-ports';
 import { BotRolloverCoordinator } from './bot-rollover';
 import { BotRunConfigResolver, toBotConversation } from './bot-run-config';
+import { applyDelegationMigration } from './bot-run-schema.test-support';
 
 const ROOT = '/workspace/project';
 const scope: BotScope = { kind: 'workspace', workspaceRoot: ROOT };
@@ -68,6 +69,7 @@ function createStores() {
     },
     transaction: (fn) => fn,
   };
+  applyDelegationMigration(db);
   let seq = 0;
   const now = 10_000;
   const botRepo = new SqliteBotRepository({ db }, { debug: jest.fn() });

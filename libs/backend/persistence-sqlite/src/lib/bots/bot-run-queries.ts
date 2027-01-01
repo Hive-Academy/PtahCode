@@ -6,8 +6,10 @@ const RUN_SELECT =
 
 export const SQL_CONVERSATION_BY_ID =
   'SELECT * FROM bot_conversations WHERE id = ?';
-export const SQL_CONVERSATION_BY_BOT_KEY =
-  'SELECT * FROM bot_conversations WHERE bot_id = ? AND workspace_key = ?';
+export const SQL_DIRECT_CONVERSATION_BY_BOT_KEY =
+  "SELECT * FROM bot_conversations WHERE bot_id = ? AND workspace_key = ? AND kind = 'direct'";
+export const SQL_CONVERSATION_BY_SPAWN =
+  'SELECT * FROM bot_conversations WHERE spawn_id = ?';
 export const SQL_ACTIVE_ROLLOVERS =
   'SELECT * FROM bot_conversations WHERE rollover_token IS NOT NULL ORDER BY rollover_started_at ASC';
 export const SQL_INSERT_CONVERSATION = `INSERT INTO bot_conversations (
@@ -15,6 +17,11 @@ export const SQL_INSERT_CONVERSATION = `INSERT INTO bot_conversations (
   rollover_token, rollover_started_at, rollover_owner_pid, rollover_owner_started_at,
   last_rollover_failure, created_at, updated_at
 ) VALUES (?, ?, ?, ?, NULL, NULL, NULL, NULL, NULL, ?, ?)`;
+export const SQL_INSERT_DELEGATION_CONVERSATION = `INSERT INTO bot_conversations (
+  id, bot_id, workspace_root, workspace_key, kind, spawn_id, caller_cap_json, created_at, updated_at
+) VALUES (?, ?, ?, ?, 'delegation', ?, ?, ?, ?)`;
+export const SQL_SET_CALLER_CAP =
+  "UPDATE bot_conversations SET caller_cap_json = ?, updated_at = ? WHERE id = ? AND kind = 'delegation'";
 export const SQL_TOUCH_CONVERSATION =
   'UPDATE bot_conversations SET updated_at = ? WHERE id = ?';
 
@@ -75,6 +82,10 @@ export const SQL_SETTLE_RUN =
   "UPDATE bot_runs SET state = ?, error_code = ?, ended_at = ? WHERE id = ? AND state IN ('starting', 'running')";
 export const SQL_SETTLE_RUN_CLEAR_STARTED =
   "UPDATE bot_runs SET state = 'stopped', error_code = ?, started_at = NULL, ended_at = ? WHERE id = ? AND state = 'starting'";
+export const SQL_RECORD_RUN_USAGE =
+  'UPDATE bot_runs SET input_tokens = ?, output_tokens = ?, cost_usd = ?, cost_source = ? WHERE id = ?';
+export const SQL_RECORD_RUN_RESULT =
+  'UPDATE bot_runs SET result_text = ?, transcript_ref = ? WHERE id = ?';
 export const SQL_FAIL_QUEUED_RUN =
   "UPDATE bot_runs SET state = 'failed', steer_pending = 0, error_code = ?, ended_at = ? WHERE id = ? AND state = 'queued'";
 export const SQL_CANCEL_QUEUED =
@@ -117,6 +128,17 @@ export const SQL_QUEUED_RUN_ID =
 
 export const SQL_COUNT_RUNS_FOR_BOT =
   "SELECT COUNT(*) AS total, COALESCE(SUM(CASE WHEN state IN ('starting', 'running') THEN 1 ELSE 0 END), 0) AS active FROM bot_runs WHERE bot_id = ?";
+export const SQL_COUNT_DELEGATION_RUNS = `SELECT COUNT(*) AS delegation_runs
+  FROM bot_conversations c JOIN bot_runs r ON r.conversation_id = c.id
+  WHERE c.kind = 'delegation' AND r.state IN ('queued', 'starting', 'running')
+    AND (? IS NULL OR c.bot_id = ?)
+    AND (? IS NULL OR json_extract(c.caller_cap_json, '$.callerSessionId') = ?)`;
+export const SQL_ORPHANED_DELEGATION_QUEUES = `SELECT c.id
+  FROM bot_conversations c
+  WHERE c.kind = 'delegation'
+    AND EXISTS (SELECT 1 FROM bot_runs r WHERE r.conversation_id = c.id AND r.state = 'queued')
+    AND NOT EXISTS (SELECT 1 FROM bot_runs r WHERE r.conversation_id = c.id AND r.state IN ('starting', 'running'))
+  ORDER BY c.created_at ASC`;
 export const SQL_COUNT_ROLLOVERS_FOR_BOT =
   'SELECT COUNT(*) AS rolling_over FROM bot_conversations WHERE bot_id = ? AND rollover_token IS NOT NULL';
 export const SQL_ACTIVE_RUN_FOR_BOT =
