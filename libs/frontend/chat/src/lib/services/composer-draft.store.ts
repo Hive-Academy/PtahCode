@@ -86,8 +86,8 @@ export class ComposerDraftStore {
   private readonly sending = new Map<string, string[]>();
   private readonly notKeptTabs = signal<ReadonlySet<string>>(new Set());
   /**
-   * Remote client only: the tabs whose text is not kept for a reload, because
-   * it is too long, storage is full or another page kept a newer draft.
+   * Tabs whose unsent text the remote client could not save for a reload.
+   * This includes blocked storage and a pairing that changed or ended.
    */
   readonly notKept = this.notKeptTabs.asReadonly();
 

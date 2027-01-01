@@ -105,8 +105,8 @@ export class RemoteDraftStorage {
   }
 
   /**
-   * Returns false if another page replaced the text before a mark change, or
-   * if the text exceeds the limit or the available storage. Only a send in
+   * Returns false when nonblank text cannot be saved, including when storage
+   * is blocked or this page no longer owns the pairing. Only a send in
    * flight keeps an older copy of this page's text on failure, so a refused
    * send and a dead page still leave a draft to restore.
    */
@@ -160,7 +160,7 @@ export class RemoteDraftStorage {
         }
         this.ownText.set(tabId, text);
         return true;
-      }) ?? true
+      }) ?? false
     );
   }
 

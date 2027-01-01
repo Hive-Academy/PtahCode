@@ -98,9 +98,9 @@ describe('RemoteDraftStorage', () => {
       const before = new Map(storage.values);
 
       expect(page.read('a')).toBeUndefined();
-      page.write('a', 'late text');
-      page.write('b', 'late text');
-      page.write('a', '');
+      expect(page.write('a', 'late text')).toBe(false);
+      expect(page.write('b', 'late text')).toBe(false);
+      expect(page.write('a', '')).toBe(true);
       page.remove('a');
       page.prune();
       expect(storage.values).toEqual(before);
@@ -110,8 +110,9 @@ describe('RemoteDraftStorage', () => {
       storage.removeItem(TOKEN_KEY);
       storage.put('a', entry('text'));
       const page = openPage(storage);
+      expect(page.write('b', 'text')).toBe(false);
       storage.setItem(TOKEN_KEY, 'pairing-2');
-      page.write('b', 'text');
+      expect(page.write('b', 'text')).toBe(false);
       page.remove('a');
       expect(page.read('a')).toBeUndefined();
       expect(storage.tabIds()).toEqual(['a']);
@@ -512,8 +513,8 @@ describe('RemoteDraftStorage', () => {
     expect(storage.tabIds()).toEqual([]);
   });
 
-  it('does not throw when the browser blocks the storage', () => {
-    const blockedFromTheStart = new RemoteDraftStorage({
+  it('reports a failed write when the browser blocks storage', () => {
+    const blockedGetter = new RemoteDraftStorage({
       get localStorage(): DraftStorage {
         throw new DOMException('blocked', 'SecurityError');
       },
@@ -522,10 +523,12 @@ describe('RemoteDraftStorage', () => {
     jest.spyOn(storage, 'getItem').mockImplementation(() => {
       throw new DOMException('blocked', 'SecurityError');
     });
-    for (const page of [blockedFromTheStart, blockedLater]) {
+    const blockedOnFirstRead = openPage(storage);
+    for (const page of [blockedGetter, blockedOnFirstRead, blockedLater]) {
       expect(page.read('a')).toBeUndefined();
+      expect(page.write('a', 'text')).toBe(false);
+      expect(page.write('a', ' ')).toBe(true);
       expect(() => {
-        page.write('a', 'text');
         page.remove('a');
         page.prune();
       }).not.toThrow();

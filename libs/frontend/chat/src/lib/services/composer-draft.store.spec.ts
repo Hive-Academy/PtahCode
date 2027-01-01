@@ -180,10 +180,15 @@ describe('ComposerDraftStore', () => {
     });
 
     it('stores nothing when sign-out removed the token before pagehide', () => {
-      create(true).save('a', draft('one'));
+      const store = create(true);
+      store.save('a', draft('one'));
       window.localStorage.removeItem(REMOTE_DEVICE_TOKEN_STORAGE_KEY);
       window.dispatchEvent(new Event('pagehide'));
       expect(stored('a')).toBeUndefined();
+      expect(store.get('a')?.text).toBe('one');
+      expect(store.notKept().has('a')).toBe(true);
+      store.clear('a');
+      expect(store.notKept().has('a')).toBe(false);
     });
 
     it('an old page stores, restores and removes nothing after a new pairing', () => {
@@ -192,10 +197,13 @@ describe('ComposerDraftStore', () => {
       store.save('kept', draft('kept'));
       window.localStorage.setItem(REMOTE_DEVICE_TOKEN_STORAGE_KEY, 'token-2');
       store.beginSend('kept', ['kept']);
+      expect(store.notKept().has('kept')).toBe(false);
       put('new', 'text of the new pairing');
 
       jest.advanceTimersByTime(REMOTE_DRAFT_DEBOUNCE_MS);
       store.endSend('kept', ['kept']);
+      expect(store.notKept().has('kept')).toBe(true);
+      expect(store.notKept().has('a')).toBe(true);
       store.save('b', draft('late'));
       window.dispatchEvent(new Event('pagehide'));
       expect(store.restoreFor('new')).toBeUndefined();
@@ -624,6 +632,35 @@ describe('ComposerDraftStore', () => {
     });
 
     describe('text that the storage cannot keep', () => {
+      it('keeps the edit in memory when storage is blocked at startup', () => {
+        jest.spyOn(Storage.prototype, 'getItem').mockImplementation(() => {
+          throw new DOMException('blocked', 'SecurityError');
+        });
+        const store = create(true);
+        store.save('a', draft('text'));
+        jest.advanceTimersByTime(REMOTE_DRAFT_DEBOUNCE_MS);
+        expect(store.get('a')?.text).toBe('text');
+        expect(store.notKept().has('a')).toBe(true);
+        store.save('a', draft(' '));
+        expect(store.notKept().has('a')).toBe(false);
+      });
+
+      it('clears the warning when an edit succeeds after a blocked read', () => {
+        const store = create(true);
+        store.save('a', draft('text'));
+        jest.spyOn(Storage.prototype, 'getItem').mockImplementationOnce(() => {
+          throw new DOMException('blocked', 'SecurityError');
+        });
+        jest.advanceTimersByTime(REMOTE_DRAFT_DEBOUNCE_MS);
+        expect(store.notKept().has('a')).toBe(true);
+        expect(store.get('a')?.text).toBe('text');
+        expect(stored('a')).toBeUndefined();
+        store.save('a', draft('edited'));
+        jest.advanceTimersByTime(REMOTE_DRAFT_DEBOUNCE_MS);
+        expect(stored('a')).toBe('edited');
+        expect(store.notKept().has('a')).toBe(false);
+      });
+
       it('is reported in notKept, and cleared when the text is short again', () => {
         const store = create(true);
         store.save('a', draft('x'.repeat(REMOTE_DRAFT_MAX_CHARS + 1)));
@@ -668,7 +705,7 @@ describe('ComposerDraftStore', () => {
         expect(store.notKept().has('b')).toBe(false);
       });
 
-      it('is never reported outside a paired browser', () => {
+      it('is never reported on desktop', () => {
         const store = create(false);
         store.save('a', draft('x'.repeat(REMOTE_DRAFT_MAX_CHARS + 1)));
         window.dispatchEvent(new Event('pagehide'));

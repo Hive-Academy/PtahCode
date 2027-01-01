@@ -34,7 +34,7 @@
 - Restore of a marked copy reads the messages of the tab when the composer is created. Messages that are not loaded yet, or a message that waits in the follow-up queue, are not seen: the text then comes back in the composer (shown, never sent), so the user can send it twice.
 - A send whose text has not reached the draft store yet (no save since the last keystroke) has no marked copy: a refused send and a dead page lose that text.
 - A message that the chat queues behind a running turn counts as accepted when it is queued. The follow-up queue is in memory only (same on main), so a page that dies before the queue drains loses it; the draft feature does not change that.
-- Drafts that another chat loses because a new draft needs their room are removed without a notice in that chat. A blocked storage, or a page whose pairing is gone, stores nothing and shows no notice.
+- When a new draft displaces a draft in another chat, that chat receives no notice. If browser storage is blocked or the pairing changes or ends, the composer keeps unsent edits in memory and warns that they will be lost on reload.
 - A text that goes out and is too long or does not fit keeps the older copy of that chat until the send ends (a refused send then brings back the older text, not the longest one).
 - Every write reads the other drafts of the pairing to keep the budget (up to 1 000 000 characters); it is a few milliseconds and happens at most every 300 ms.
 - The token and the pairing id are read when the draft store is created, not when the bridge connects.
