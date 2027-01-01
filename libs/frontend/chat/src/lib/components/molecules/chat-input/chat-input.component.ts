@@ -412,7 +412,7 @@ let nextTrayId = 0;
                   [announce]="!isCompact()"
                   (action)="onVoiceAction($event)"
                   (delegateEnable)="onDelegateHintEnable()"
-                  (delegateDismiss)="delegateHint.dismiss()"
+                  (delegateDismiss)="onDelegateHintDismiss()"
                   (modeChange)="onVoiceModeChange($event)"
                   (retryClip)="onFailedClip($event, true)"
                   (removeClip)="onFailedClip($event, false)"
@@ -1087,7 +1087,7 @@ export class ChatInputComponent implements OnInit, OnDestroy {
     () => this.resolvedTab()?.delegateFirst === true,
   );
 
-  protected readonly delegateHint = inject(DelegateFirstHintService);
+  private readonly delegateHint = inject(DelegateFirstHintService);
 
   /** The one-time offer of Delegate first while live voice runs in this chat. */
   protected readonly delegateHintOffer = computed(() =>
@@ -1100,7 +1100,12 @@ export class ChatInputComponent implements OnInit, OnDestroy {
   protected onDelegateHintEnable(): void {
     const tabId = this.composerTabId();
     if (tabId) this.tabManager.setDelegateFirst(tabId, true);
+    this.onDelegateHintDismiss();
+  }
+
+  protected onDelegateHintDismiss(): void {
     this.delegateHint.dismiss();
+    this.textareaRef()?.nativeElement.focus({ preventScroll: true });
   }
 
   protected onDelegateFirstChange(event: Event): void {

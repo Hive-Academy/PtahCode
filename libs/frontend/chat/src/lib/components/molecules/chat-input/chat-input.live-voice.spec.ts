@@ -501,9 +501,19 @@ describe('ChatInputComponent live voice', () => {
     const KEY = 'ptah.voice.delegateFirstHint.dismissed';
     const hint = () => byId('chat-voice-delegate-hint');
 
+    function focusAndClick(id: string): HTMLElement {
+      const control = byId<HTMLElement>(id);
+      if (!control) throw new Error(`Missing control ${id}`);
+      control.focus();
+      expect(document.activeElement).toBe(control);
+      control.click();
+      return control;
+    }
+
     async function clickToolbarToggle(enabled: boolean): Promise<void> {
-      byId('composer-delegate-first-toggle')?.click();
+      const control = focusAndClick('composer-delegate-first-toggle');
       await settle();
+      expect(document.activeElement).toBe(control);
       expect(setDelegateFirst).toHaveBeenLastCalledWith('a', enabled);
     }
 
@@ -518,7 +528,9 @@ describe('ChatInputComponent live voice', () => {
       await create();
       expect(hint()).toBeNull();
       await toggle();
-      expect(hint()?.textContent).toContain('Delegate first');
+      expect(hint()?.querySelector('[role="status"]')?.textContent).toContain(
+        'Delegate first',
+      );
       expect(setDelegateFirst).not.toHaveBeenCalled();
     });
 
@@ -526,8 +538,9 @@ describe('ChatInputComponent live voice', () => {
       configure();
       await create();
       await toggle();
-      byId('chat-voice-delegate-hint-enable')?.click();
+      focusAndClick('chat-voice-delegate-hint-enable');
       await settle();
+      expect(document.activeElement).toBe(field());
       expect(setDelegateFirst).toHaveBeenCalledWith('a', true);
       expect(localStorage.getItem(KEY)).toBe('true');
       expect(hint()).toBeNull();
@@ -561,8 +574,9 @@ describe('ChatInputComponent live voice', () => {
       configure();
       await create();
       await toggle();
-      byId('chat-voice-delegate-hint-dismiss')?.click();
+      focusAndClick('chat-voice-delegate-hint-dismiss');
       await settle();
+      expect(document.activeElement).toBe(field());
       expect(hint()).toBeNull();
       expect(setDelegateFirst).not.toHaveBeenCalled();
       await toggle();

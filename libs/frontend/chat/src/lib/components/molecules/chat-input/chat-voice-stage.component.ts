@@ -230,6 +230,7 @@ export function chatVoiceOrb(
         <ptah-alert
           class="w-full"
           tone="info"
+          live="polite"
           [compact]="true"
           data-testid="chat-voice-delegate-hint"
         >
