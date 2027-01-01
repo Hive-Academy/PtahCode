@@ -185,6 +185,7 @@ details > .tablewrap { margin-bottom: 12px; }
   .rows li { grid-template-columns: minmax(0, 1fr); }
   th, td { min-width: 6em; }
 }
+@media (max-width: 359px) { .seg { gap: 1px; } }
 @media (prefers-reduced-motion: reduce) { * { transition: none !important; animation: none !important; } }
 /* ptah-page-kit:css:end */
 </style>
@@ -340,9 +341,13 @@ const DATA = {
     if (Math.abs(n) > Number.MAX_SAFE_INTEGER) throw new Error('The number is too large to show exactly');
     return n;
   };
-  // At most 2 decimals, but a value below 1 keeps 3 digits: a nonzero value never reads 0.
-  const fmt = (n) => (n === 0 ? '0' : n.toLocaleString('en-US',
-    Math.abs(n) < 1 ? { maximumSignificantDigits: 3 } : { maximumFractionDigits: 2 }));
+  // Normally 2 decimals, or 3 significant digits for a value below 1.
+  const fmt = (n) => {
+    if (n === 0) return '0';
+    const text = n.toLocaleString('en-US', Math.abs(n) < 1 ? { maximumSignificantDigits: 3 } : { maximumFractionDigits: 2 });
+    // A value that is not whole never reads as a whole number (99.999 is not 100).
+    return Number.isInteger(n) || text.includes('.') ? text : n.toLocaleString('en-US', { maximumSignificantDigits: 17 });
+  };
   // One formatter for all values of a chart: at least 2 decimals, and as many as needed to keep
   // different values different, a nonzero value off 0, and each axis tick exact. Values that
   // differ only after the 15th digit still look the same: "close" says so.
@@ -354,7 +359,7 @@ const DATA = {
       || ticks.some((t) => at(t, digits) !== t))) digits += 1;
     const show = (n) => {
       const text = at(n, digits).toLocaleString('en-US', { maximumFractionDigits: digits }).replace(/^-0$/, '0');
-      return text === '0' ? fmt(n) : text;
+      return !Number.isInteger(n) && !text.includes('.') ? fmt(n) : text;
     };
     const each = [...new Set(values)];
     show.close = new Set(each.map(show)).size < each.length ? ' Some values that look the same differ slightly.' : '';
@@ -366,7 +371,10 @@ const DATA = {
   const read = (value) => {
     if (typeof value === 'number') return { n: Number.isNaN(value) ? null : safe(value), est: false };
     const hit = typeof value === 'string' ? /^\s*([-+]?(?:\d+(?:\.\d+)?|\.\d+))\s*(\(\s*estimate\s*\))?\s*$/i.exec(value) : null;
-    return { n: hit ? safe(Number(hit[1])) : null, est: Boolean(hit?.[2]) };
+    if (!hit) return { n: null, est: false };
+    const n = safe(Number(hit[1]));
+    if (Number.isInteger(n) && /\.\d*[1-9]/.test(hit[1])) throw new Error('The number is too precise to show its fraction');
+    return { n, est: Boolean(hit[2]) };
   };
   const withUnit = (n, unit, show = fmt) => show(n) + (unit ? (unit === '%' ? '%' : ' ' + unit) : '');
   const about = ({ n, est }, unit, show = fmt) => (n === null ? 'unknown' : withUnit(n, unit, show) + (est ? ' (estimate)' : ''));
@@ -395,12 +403,15 @@ const DATA = {
   // Missing or uncertain values become a dashed chip, never 0.
   // One list of words makes the chip and takes the success away, so the two cannot disagree.
   const GUESS = /\(\s*estimate\s*\)/i;
-  const UNSURE = new RegExp('\\b(?:unknown|unavailable|unverified|untested|unchecked|unconfirmed|pending|awaiting|skipped|n/a|tb[acd]'
-    + '|(?:not|never|\\w+n[\'\\u2019]t)[\\s-]+(?:(?:yet|been|fully|all)\\s+)*(?:run|measured|checked|verified|tested|confirmed|reviewed'
+  const UNSURE = new RegExp('\\b(?:unknown|unavailable|unverified|untested|unchecked|unconfirmed|pending|awaiting|skipped|n/a|n\\.a|tb[acd]'
+    + '|nan|undefined|missing|incomplete|todo|no\\s+(?:data|evidence)'
+    + '|(?:not|never|cannot|unable\\s+to|\\w+n[\'\\u2019]t)[\\s-]+(?:(?:yet|been|fully|all|be|able\\s+to)\\s+)*(?:run|ran|measure(?:d)?|check(?:ed)?|verif(?:y|ied)|test(?:ed)?|confirm(?:ed)?|review(?:ed)?'
     + '|known|available|applicable|started|finished|completed?|done))\\b', 'i');
+  // A lone dash states no value.
+  const NO_VALUE = /^[\s\-\u2013\u2014]+$/;
   const HONEST = new RegExp(`${GUESS.source}|${UNSURE.source}`, 'gi');
   const isUnsure = (value) => (typeof value === 'number' ? !Number.isFinite(value)
-    : typeof value !== 'string' || !value.trim() || UNSURE.test(value));
+    : typeof value !== 'string' || !value.trim() || UNSURE.test(value) || NO_VALUE.test(value));
   const honest = (value) => {
     if (typeof value === 'number' && Number.isFinite(value)) return [fmt(safe(value))];
     const text = typeof value === 'number' || typeof value === 'boolean' ? '' : str(value).trim();
@@ -435,11 +446,14 @@ const DATA = {
   };
   const cellText = (cell) => {
     const text = isObject(cell) ? cell.text : cell;
-    return typeof text === 'string' || typeof text === 'number' ? String(text) : '';
+    return typeof text === 'string' || Number.isFinite(text) ? String(text) : '';
   };
   const NUMERIC = /^[-+~<>\u2264\u2265\u2212$\u20AC\u00A3]?\s?\d[\d,.]*(?:\s?[-\u2013]\s?\d[\d,.]*)?\s?(?:%|[A-Za-z]{1,7})?$/;
   const table = (name, where, columns, rows, pick) => {
     const heads = list(columns, `${where}.columns`);
+    heads.forEach((head, i) => {
+      if (typeof head !== 'string' && typeof head !== 'number') throw new Error(`${where}.columns[${i}] must be a text`);
+    });
     const body = list(rows, `${where}.rows`);
     const valid = body.filter(Array.isArray);
     const width = Math.max(1, heads.length, ...valid.map((row) => row.length));
@@ -456,7 +470,9 @@ const DATA = {
       const at = `${where}.rows[${r}]`;
       try {
         if (!Array.isArray(row)) throw new Error(`${at} must be a list`);
+        if (r === pick && !cellText(row[0]).trim()) throw new Error('The recommended row needs an option name');
         return el('tr', r === pick ? 'pick' : '', cols.map((i) => {
+          if (r === pick && i < row.length && !Object.hasOwn(row, i)) throw new Error(`${at}[${i}] is missing`);
           const kids = cellNodes(row[i]);
           if (i === 0 && r === pick) kids.push(' ', el('span', 'rec', 'Recommended'));
           return cell(el(i ? 'td' : 'th', '', kids), i, i ? '' : 'row');
@@ -535,8 +551,10 @@ const DATA = {
       const known = rows.filter((row) => row.value.n !== null);
       const show = scaled(known.map((row) => row.value.n));
       const max = Math.max(0, ...known.map((row) => row.value.n));
-      const ties = known.filter((row) => row.value.n === max).length - 1;
-      const summary = max > 0 ? `Highest: ${str(known[0].label)}${ties ? ` and ${ties} more` : ''}, ${about(known[0].value, v.unit, show)}. ${plural(total, 'row')}, highest first.${show.close}`
+      const tied = known.filter((row) => row.value.n === max);
+      const ties = tied.length - 1;
+      const guessed = ties && tied.some((row) => row.value.est) && !known[0].value.est ? ' (some are estimates)' : '';
+      const summary = max > 0 ? `Highest: ${str(known[0].label)}${ties ? ` and ${ties} more` : ''}, ${about(known[0].value, v.unit, show)}${guessed}. ${plural(total, 'row')}, highest first.${show.close}`
         : `${known.length ? 'No value above 0' : 'No known value'}. ${plural(total, 'row')}.`;
       const bars = build(rows, faults, (row) => el('li', '',
         el('div', '', str(row.label), row.state ? [' ', tag(stateOf(row.state))] : null, row.note ? el('p', 'more muted', honest(row.note)) : null),
@@ -576,6 +594,7 @@ const DATA = {
       const rough = (hi - lo > size * 1e-13 ? hi - lo : size || 1) / 4;
       const power = 10 ** Math.floor(Math.log10(rough));
       const step = [1, 2, 2.5, 5, 10].map((m) => m * power).find((s) => s >= rough * 0.999);
+      if (!step) throw new Error('The values are too small for the line axis');
       const start = Math.floor(lo / step);
       const from = start * step;
       const count = Math.max(1, Math.ceil((hi - from) / step - 1e-9));
@@ -593,8 +612,8 @@ const DATA = {
       const change = last.n - first.n;
       const slight = !(Number.isInteger(first.n) && Number.isInteger(last.n)) && first.n.toPrecision(15) === last.n.toPrecision(15);
       const show = scaled(values, ticks);
-      // The change has the decimals of the chart, or 3 digits when those would show 0.
-      const moved = show(Math.abs(change)) === '0' ? fmt(Math.abs(change)) : show(Math.abs(change));
+      // Remove subtraction noise without rounding large integer differences.
+      const moved = show(Math.abs(Number.isInteger(change) ? change : Number(change.toPrecision(15))));
       const amount = v.unit === '%' ? `${moved} point${moved === '1' ? '' : 's'}` : withUnit(change, v.unit, () => moved);
       const way = change > 0 ? 'up' : 'down';
       const guess = first.est || last.est ? ' (estimate)' : '';
@@ -619,7 +638,9 @@ const DATA = {
         node.style.top = yOf(y) + '%';
         return node;
       };
-      const dots = known.filter((p) => points.length <= 24 || p === last).map((p) => at(el('span', 'dot'), xOf(p.i), p.n));
+      // A point with a gap on either side has no visible line segment.
+      const isolated = (p) => isMissing(points[p.i - 1]?.n) && isMissing(points[p.i + 1]?.n);
+      const dots = known.filter((p) => points.length <= 24 || p === last || isolated(p)).map((p) => at(el('span', 'dot'), xOf(p.i), p.n));
       const names = points.map((p) => p.x);
       const ends = names.length > 4 ? [names[0], names.length % 2 ? names[(names.length - 1) / 2] : null, names[names.length - 1]] : names;
       const quiet = { 'aria-hidden': 'true' };
@@ -635,18 +656,19 @@ const DATA = {
     steps(v) {
       const { good, faults, total, broken } = sift(v.steps, 'DATA.visual.steps', ['label']);
       if (broken) return faults;
-      if (!total) return null;
+      if (!total) throw new Error('DATA.visual.steps has no steps to draw');
       const current = good.findIndex((step) => step.state === 'running');
       const nodes = build(good, faults, (step, k) => {
         const [glyph, word, tone] = stateOf(step.state);
-        // A value below 100 never reads 100: a step that is not done must not look done.
-        const shown = (p) => (p < 100 && fmt(p) === '100' ? '99.99' : fmt(p));
         const { n, est } = read(typeof step.percent === 'string' ? step.percent.replace(/%(?=\s*(?:\(\s*estimate\s*\))?\s*$)/i, '') : step.percent);
-        const percent = n === null || n < 0 || n > 100 ? null : n;
+        const invalid = n === null || n < 0 || n > 100;
+        const conflict = !invalid && ((step.state === 'done' && n < 100) || (step.state === 'queued' && n > 0));
+        const percent = invalid || conflict ? null : n;
+        const reason = conflict ? `The percent contradicts the ${step.state} state` : 'It must be a number from 0 to 100';
         const item = el('li', '', attrs(el('div', 'mark t-' + tone, el('i', '', glyph)), { 'aria-hidden': 'true' }),
           el('div', '', el('h3', '', str(step.label)),
-            el('p', 'st t-' + tone, word + (percent === null ? '' : `, ${shown(percent)}%`), est && percent !== null ? [' ', el('span', 'chip', 'estimate')] : null),
-            percent === null && !isMissing(step.percent) ? fault(new Error('It must be a number from 0 to 100'), `${step.where}.percent`) : null,
+            el('p', 'st t-' + tone, word + (percent === null ? '' : `, ${fmt(percent)}%`), est && percent !== null ? [' ', el('span', 'chip', 'estimate')] : null),
+            percent === null && !isMissing(step.percent) ? fault(new Error(reason), `${step.where}.percent`) : null,
             percent === null ? null : track(percent, tone),
             step.note ? el('p', 'more muted', honest(step.note)) : null));
         return k === current ? attrs(item, { 'aria-current': 'step' }) : item;
@@ -695,14 +717,16 @@ const DATA = {
     },
     compare(v) {
       const rows = list(v.rows, 'DATA.visual.rows');
+      if (!rows.length) throw new Error('DATA.visual.rows has no rows to compare');
       const valid = Number.isInteger(v.pick) && v.pick >= 0 && v.pick < rows.length;
       const why = str(v.pickWhy);
       let after = null;
-      if (valid && why) after = el('p', 'why', el('b', '', `Why ${cellText([].concat(rows[v.pick])[0]) || 'this option'}: `), why);
+      const comparison = table(v.title, 'DATA.visual', v.columns, rows, valid ? v.pick : -1);
+      if (why && comparison.querySelector('tr.pick')) after = el('p', 'why', el('b', '', `Why ${cellText(rows[v.pick][0]).trim()}: `), why);
       if (!valid && !(isMissing(v.pick) && !why)) {
         after = fault(new Error(`It must be a row index from 0 to ${Math.max(0, rows.length - 1)}`), 'DATA.visual.pick');
       }
-      return [table(v.title, 'DATA.visual', v.columns, rows, valid ? v.pick : -1), after];
+      return [comparison, after];
     },
   };
 
@@ -718,7 +742,12 @@ const DATA = {
   const options = (item) => {
     const where = `${item.where}.options`;
     const { good, faults, total } = sift(item.options, where, ['label']);
-    const marked = good.filter((option) => option.recommended);
+    for (const option of good) {
+      if ('recommended' in option && typeof option.recommended !== 'boolean') {
+        faults.push(fault(new Error('Use true or false'), `${option.where}.recommended`));
+      }
+    }
+    const marked = good.filter((option) => option.recommended === true);
     // The page does not choose for the author.
     const best = marked.length === 1 ? marked[0] : null;
     if (marked.length > 1) faults.push(fault(new Error('Only one option can be recommended, so none is marked'), where));
@@ -781,7 +810,8 @@ const DATA = {
       return items.total || always ? make(items) : null;
     });
     part('tiles', ['label'], tiles);
-    for (const visual of [report.visual ?? []].flat()) {
+    const visuals = Array.isArray(report.visual) ? Array.from(report.visual) : isMissing(report.visual) ? [] : [report.visual];
+    for (const visual of visuals) {
       draw('DATA.visual', main, () => {
         if (!isObject(visual) || !Object.hasOwn(VISUALS, str(visual.type))) throw new Error('The visual type is unknown');
         const named = { ...visual, title: str(visual.title) || 'Overview', unit: str(visual.unit).trim() };
@@ -794,7 +824,7 @@ const DATA = {
     part('details', ['title'], details);
 
     draw('DATA.asOf', footer, () =>
-      el('p', '', report.asOf ? [el('b', '', 'As of '), str(report.asOf)] : [el('b', '', 'Data time: '), el('span', 'chip', 'unknown')]));
+      el('p', '', str(report.asOf).trim() ? [el('b', '', 'As of '), str(report.asOf).trim()] : [el('b', '', 'Data time: '), el('span', 'chip', 'unknown')]));
     const texts = (key, label, none) => draw(`DATA.${key}`, footer, () => {
       const faults = [];
       const good = list(report[key], `DATA.${key}`).filter((item, i) => {
@@ -810,6 +840,7 @@ const DATA = {
 
   // The bridge below must start in every case, so nothing may leave this block.
   try {
+    document.title = 'Report';
     let report = null;
     try {
       report = DATA;

@@ -46,6 +46,8 @@ function region(html: string, name: 'css' | 'js' | 'data'): string {
   return html.slice(html.indexOf(start) + start.length, html.indexOf(end));
 }
 
+const observers: MutationObserver[] = [];
+
 /** Loads a page and runs its scripts, optionally with another DATA object or source. */
 function render(
   file: string,
@@ -61,11 +63,22 @@ function render(
   }
   // Each page gets its own window, as it does in the host's frame.
   const frame = document.body.appendChild(document.createElement('iframe'));
-  const view = frame.contentWindow;
   const page = frame.contentDocument;
+  const view = page?.defaultView;
   if (!view || !page) throw new Error('jsdom gave the frame no window');
   const errors: unknown[] = [];
+  page.open();
+  view.addEventListener('error', (event) => {
+    errors.push(event.message);
+    event.preventDefault();
+  });
   Object.assign(view, {
+    MutationObserver: class extends view.MutationObserver {
+      constructor(callback: MutationCallback) {
+        super(callback);
+        observers.push(this);
+      }
+    },
     // jsdom has no layout; the bridge only needs the constructor.
     ResizeObserver: class {
       observe(): void {
@@ -73,9 +86,7 @@ function render(
       }
     },
     console: { ...console, error: (...args: unknown[]) => errors.push(args) },
-    onerror: (message: unknown) => errors.push(message),
   });
-  page.open();
   page.write(html);
   page.close();
   const body = page.body.cloneNode(true) as HTMLElement;
@@ -171,7 +182,11 @@ describe('page kit files', () => {
 });
 
 describe('page kit rendering', () => {
-  afterEach(() => document.body.replaceChildren());
+  afterEach(() => {
+    // A pending height callback would run after its frame lost its document.
+    for (const observer of observers.splice(0)) observer.disconnect();
+    document.body.replaceChildren();
+  });
 
   const MARKUP = '<img src=x onerror=alert(1)>';
   const base = {
@@ -200,6 +215,14 @@ describe('page kit rendering', () => {
     expect(count).toBeLessThanOrEqual(5);
     const headings = texts(document, 'main > section > h2');
     expect(headings.slice(-3)).toEqual(['Needs you', 'Risks', 'Details']);
+  });
+
+  it('clears the sample tab title when the report title is blank', () => {
+    const { document } = render('page-kit.html', { ...base, title: ' ' });
+    expect(document.title).toBe('Report');
+    expect(texts(document, '#kit-header .fault')).toEqual([
+      expect.stringContaining('DATA.title'),
+    ]);
   });
 
   it('shows the headline, each tile and an unknown value that is not 0', () => {
@@ -238,7 +261,7 @@ describe('page kit rendering', () => {
     expect(risks.querySelector('details')).toBeNull();
   });
 
-  const needsWith = (...marks: boolean[][]): Element[] => {
+  const needsWith = (...marks: (boolean | string)[][]): Element[] => {
     const { document } = render('page-kit.html', {
       ...base,
       needs: marks.map((flags, n) => ({
@@ -270,6 +293,15 @@ describe('page kit rendering', () => {
     const [need] = needsWith([false, false]);
     expect(recommendedOf(need)).toEqual([]);
     expect(texts(need, '.fault')).toEqual([]);
+  });
+
+  it('rejects text in a recommendation flag and keeps the option', () => {
+    const [need] = needsWith(['false']);
+    expect(recommendedOf(need)).toEqual([]);
+    expect(texts(need, '.opts b')).toEqual(['1A']);
+    expect(texts(need, '.fault')).toEqual([
+      expect.stringContaining('DATA.needs[0].options[0].recommended'),
+    ]);
   });
 
   it('shows a fault for two recommended options in one decision', () => {
@@ -578,12 +610,142 @@ describe('page kit rendering', () => {
     expect(text).not.toContain('nothing named');
   });
 
-  it('omits a steps visual without steps', () => {
+  it.each([
+    ['steps', { type: 'steps', title: 'Plan', steps: [] }, 'no steps'],
+    ['steps', { type: 'steps', title: 'Plan' }, 'no steps'],
+    [
+      'compare',
+      { type: 'compare', title: 'Options', columns: ['A', 'B'], rows: [] },
+      'no rows',
+    ],
+    ['compare', { type: 'compare', title: 'Options' }, 'no rows'],
+  ])(
+    'shows a fault for a %s visual with nothing to draw (%#)',
+    (_n, visual, word) => {
+      const { document } = render('page-kit.html', { ...base, visual });
+      const faults = texts(document, 'main .fault');
+      expect(faults).toHaveLength(1);
+      expect(faults[0]).toContain(`has ${word}`);
+      expect(document.querySelectorAll('main table')).toHaveLength(0);
+    },
+  );
+
+  it('shows a fault for a hole in the list of visuals', () => {
+    const bars = {
+      type: 'bars',
+      title: 'Bars',
+      rows: [{ label: 'a', value: 1 }],
+    };
+    const source = `const DATA = ${JSON.stringify({
+      ...base,
+      visual: ['HOLE', bars],
+    }).replace('"HOLE"', '')};`;
+    const { document, text } = render('page-kit.html', source);
+    expect(text).toContain('The visual type is unknown');
+    expect(texts(document, 'main .fault')).toHaveLength(1);
+    expect(sectionOf(document, 'Bars')).toBeTruthy();
+  });
+
+  it('shows a fault for a hole in the columns of a table', () => {
+    const source = `const DATA = ${JSON.stringify({
+      ...base,
+      visual: {
+        type: 'compare',
+        title: 'Options',
+        columns: ['A', 'B', 'C'],
+        rows: [['x', 'y', 'z']],
+      },
+    }).replace('"B"', '')};`;
+    const { document } = render('page-kit.html', source);
+    const faults = texts(document, 'main .fault');
+    expect(faults).toHaveLength(1);
+    expect(faults[0]).toContain('columns[1]');
+  });
+
+  it.each(['', '   '])(
+    'reads a blank asOf %j as an unknown data time',
+    (asOf) => {
+      const { document } = render('page-kit.html', { ...base, asOf });
+      expect(texts(document, '#kit-footer .chip')).toContain('unknown');
+      expect(document.querySelector('#kit-footer')?.textContent).not.toContain(
+        'As of',
+      );
+    },
+  );
+
+  it('marks a highest-value tie that holds an estimate', () => {
+    const { visual } = view({
+      type: 'bars',
+      rows: [
+        { label: 'a', value: '42' },
+        { label: 'b', value: '42 (estimate)' },
+        { label: 'c', value: 5 },
+      ],
+    });
+    expect(texts(visual, '.summary')[0]).toContain('42 (some are estimates)');
+  });
+
+  it.each([
+    [99.999, '99.999'],
+    [99.9999999, '99.9999999'],
+    [0.9996, '0.9996'],
+    [1234567.001, '1,234,567.001'],
+    [99.5, '99.5'],
+    [100, '100'],
+    [12.345, '12.35'],
+  ])(
+    'prints the tile value %s as %s, never as a round number',
+    (value, shown) => {
+      const { document } = render('page-kit.html', {
+        ...base,
+        tiles: [{ label: 'Coverage', value }],
+      });
+      expect(texts(document, '.tile .val')).toEqual([shown]);
+    },
+  );
+
+  it.each([
+    'NaN',
+    'undefined',
+    'missing',
+    'no data',
+    'No evidence',
+    'n.a.',
+    'could not verify login',
+    "didn't test the retry",
+    'Unable to run the suite',
+    '\u2014',
+  ])('takes the success away from the text %j', (value) => {
     const { document } = render('page-kit.html', {
       ...base,
-      visual: { type: 'steps', title: 'Steps', steps: [] },
+      tiles: [{ label: 'a', value, state: 'ok' }],
+      visual: {
+        type: 'findings',
+        title: 'Findings',
+        verdict: { state: 'ok', label: 'Ready' },
+        items: [{ severity: 'passed', text: value }],
+      },
     });
-    expect(texts(document, 'main h2')).toEqual(['Risks']);
+    expect(document.querySelectorAll('.t-done')).toHaveLength(0);
+    expect(texts(document, '.sr').join()).not.toContain('OK');
+    expect(texts(document, '.sr').join()).not.toContain('Passed');
+  });
+
+  it.each([
+    ['report-status.html', ['segments', 'bars']],
+    ['report-review.html', ['findings']],
+    ['report-comparison.html', ['compare']],
+    ['report-plan.html', ['steps']],
+  ])('keeps the visual type of %s as the skill table says', (file, types) => {
+    const data = region(readPage(file), 'data');
+    const visual = /visual:\s*\{\s*type:\s*'(\w+)'/.exec(data);
+    expect(types).toContain(visual?.[1]);
+    const skill = fs.readFileSync(path.join(PLUGIN_SKILL, 'SKILL.md'), 'utf8');
+    const row = skill
+      .split('\n')
+      .find((line) => line.includes(`references/${file}`));
+    expect(row).toBeDefined();
+    for (const type of types) expect(row).toContain(`\`${type}\``);
   });
 
   it('keeps the state word unless the text is exactly that word', () => {
@@ -902,6 +1064,45 @@ describe('page kit rendering', () => {
     ]);
   });
 
+  it.each([
+    '[]',
+    "['  ']",
+    '[null]',
+    '[{state:"ok"}]',
+    'false',
+    '',
+    '["A",,3]',
+    '["A",{}]',
+    '[NaN]',
+  ])(
+    'withholds the recommendation and reason for an unusable row %s',
+    (source) => {
+      const { document } = render(
+        'page-kit.html',
+        `const DATA = {
+        title: 'Review', headline: 'Compare options',
+        visual: { type: 'compare', rows: [${source}, ['B']], pick: 0, pickWhy: 'Because' }
+      };`,
+      );
+      expect(texts(document, 'tbody th')).toEqual(['B']);
+      expect(texts(document, '.fault')).toEqual([
+        expect.stringContaining('DATA.visual.rows[0]'),
+      ]);
+      expect(document.querySelector('.rec, .why, .pick')).toBeNull();
+    },
+  );
+
+  it('shows the reason for a rendered comparison pick', () => {
+    const { visual } = view({
+      type: 'compare',
+      rows: [[{ text: 'A' }], ['B']],
+      pick: 0,
+      pickWhy: 'Faster',
+    });
+    expect(texts(visual, '.pick .rec')).toEqual(['Recommended']);
+    expect(texts(visual, '.why')).toEqual(['Why A: Faster']);
+  });
+
   it.each([2, -1, 0.5, '0'])('shows a fault for the pick %j', (pick) => {
     const { visual } = view({
       type: 'compare',
@@ -1058,17 +1259,38 @@ describe('page kit rendering', () => {
   it('never prints 100% for a step that is below 100', () => {
     const { visual } = view({
       type: 'steps',
-      steps: [99.999, 99.996, '99.999 (estimate)', 100, 99.5].map(
+      steps: [99.999, 99.9999999, '99.99999 (estimate)', 100, 99.5].map(
         (percent, i) => ({ label: `s${i}`, state: 'running', percent }),
       ),
     });
     expect(texts(visual, 'h3 + .st')).toEqual([
-      'Running, 99.99%',
-      'Running, 99.99%',
-      'Running, 99.99% estimate',
+      'Running, 99.999%',
+      'Running, 99.9999999%',
+      'Running, 99.99999% estimate',
       'Running, 100%',
       'Running, 99.5%',
     ]);
+  });
+
+  it('flags a percent that contradicts a done or queued step', () => {
+    const { visual } = view({
+      type: 'steps',
+      steps: [
+        { label: 'a', state: 'done', percent: 10 },
+        { label: 'b', state: 'queued', percent: '100% (estimate)' },
+        { label: 'c', state: 'failed', percent: 50 },
+      ],
+    });
+    expect(texts(visual, 'h3 + .st')).toEqual([
+      'Done',
+      'Queued',
+      'Failed, 50%',
+    ]);
+    expect(texts(visual, '.fault')).toEqual([
+      expect.stringContaining('contradicts the done state'),
+      expect.stringContaining('contradicts the queued state'),
+    ]);
+    expect(visual.querySelectorAll('.track')).toHaveLength(1);
   });
 
   it('shows no estimate chip next to a percent it rejects', () => {
@@ -1138,6 +1360,38 @@ describe('page kit rendering', () => {
       points: ys.map((y, i) => ({ x: `p${i}`, y })),
     });
     expect(texts(visual, '.summary')[0]).toContain(words);
+  });
+
+  it('keeps isolated samples visible in long line charts', () => {
+    const { visual } = view({
+      type: 'line',
+      points: Array.from({ length: 25 }, (_, i) => ({
+        x: String(i),
+        y: i % 12 === 0 ? i : null,
+      })),
+    });
+    expect(visual.querySelectorAll('.dot')).toHaveLength(3);
+  });
+
+  it('shows a fault when the line axis step underflows', () => {
+    const { document } = render('page-kit.html', {
+      ...base,
+      visual: { type: 'line', points: [{ x: 'a', y: Number.MIN_VALUE }] },
+    });
+    expect(texts(document, 'main .fault')).toEqual([
+      expect.stringContaining('too small for the line axis'),
+    ]);
+    expect(document.querySelector('svg')).toBeNull();
+  });
+
+  it('keeps a single bar below 100% in the label and summary', () => {
+    const { visual } = view({
+      type: 'bars',
+      unit: '%',
+      rows: [{ label: 'Coverage', value: 99.999 }],
+    });
+    expect(texts(visual, '.num')).toEqual(['99.999%']);
+    expect(texts(visual, '.summary')[0]).toContain('99.999%');
   });
 
   it('keeps different bar values different', () => {
@@ -1359,43 +1613,60 @@ describe('page kit rendering', () => {
     );
   });
 
-  it.each(['9007199254740993', '-9007199254740993', '9'.repeat(310)])(
-    'shows a fault for the number %s that would change',
-    (big) => {
-      const kinds: [Record<string, unknown>, string][] = [
-        [{ type: 'bars', rows: [{ label: 'x', value: big }] }, 'rows[0]'],
-        [{ type: 'segments', parts: [{ label: 'x', value: big }] }, 'parts[0]'],
-        [{ type: 'line', points: [{ x: 'x', y: big }] }, 'points[0]'],
-        [
-          {
-            type: 'line',
-            points: [{ x: 'x', y: 1 }],
-            baseline: { label: 'B', value: big },
-          },
-          'baseline',
-        ],
-        [
-          {
-            type: 'steps',
-            steps: [{ label: 'x', state: 'running', percent: big }],
-          },
-          'steps[0]',
-        ],
-      ];
-      for (const [data, where] of kinds) {
-        const { visual } = view(data);
-        expect(texts(visual, '.fault')).toEqual([
-          expect.stringContaining(`DATA.visual.${where}. The number is too`),
-        ]);
-        expect(visual.textContent).not.toMatch(/9,007|\u221e|100%/);
-      }
-      const exact = view({
-        type: 'bars',
-        rows: [{ label: 'x', value: '9007199254740991' }],
-      });
-      expect(texts(exact.visual, '.num')).toEqual(['9,007,199,254,740,991']);
-    },
-  );
+  it('rejects a percent whose fraction disappears during conversion', () => {
+    const { visual } = view({
+      type: 'steps',
+      steps: [
+        { label: 'a', state: 'running', percent: '99.99999999999999999%' },
+        { label: 'b', state: 'running', percent: '90.00%' },
+      ],
+    });
+    expect(texts(visual, '.fault')).toEqual([
+      expect.stringContaining('DATA.visual.steps[0]'),
+    ]);
+    expect(texts(visual, 'h3 + .st')).toEqual(['Running, 90%']);
+    expect(visual.textContent).not.toContain('100%');
+  });
+
+  it.each([
+    '9007199254740993',
+    '-9007199254740993',
+    '9'.repeat(310),
+    '9007199254740991.1',
+  ])('shows a fault for the number %s that would change', (big) => {
+    const kinds: [Record<string, unknown>, string][] = [
+      [{ type: 'bars', rows: [{ label: 'x', value: big }] }, 'rows[0]'],
+      [{ type: 'segments', parts: [{ label: 'x', value: big }] }, 'parts[0]'],
+      [{ type: 'line', points: [{ x: 'x', y: big }] }, 'points[0]'],
+      [
+        {
+          type: 'line',
+          points: [{ x: 'x', y: 1 }],
+          baseline: { label: 'B', value: big },
+        },
+        'baseline',
+      ],
+      [
+        {
+          type: 'steps',
+          steps: [{ label: 'x', state: 'running', percent: big }],
+        },
+        'steps[0]',
+      ],
+    ];
+    for (const [data, where] of kinds) {
+      const { visual } = view(data);
+      expect(texts(visual, '.fault')).toEqual([
+        expect.stringContaining(`DATA.visual.${where}. The number is too`),
+      ]);
+      expect(visual.textContent).not.toMatch(/9,007|\u221e|100%/);
+    }
+    const exact = view({
+      type: 'bars',
+      rows: [{ label: 'x', value: '9007199254740991' }],
+    });
+    expect(texts(exact.visual, '.num')).toEqual(['9,007,199,254,740,991']);
+  });
 
   it('lets a segment shrink below the width of its count', () => {
     const css = region(readPage('page-kit.html'), 'css');
