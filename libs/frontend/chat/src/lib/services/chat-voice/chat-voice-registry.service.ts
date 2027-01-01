@@ -62,6 +62,17 @@ export interface ChatVoiceComposer {
 export type ChatVoiceStart = 'on' | 'no-provider' | 'send-locked' | 'cancelled';
 
 const INFO_TOAST_MS = 4000;
+
+/**
+ * The spoken words continue the stored text: they start with it, and the next
+ * character is no letter or digit ("use" is not the start of "user guide").
+ */
+function wordsBuildOn(words: string, stored: string): boolean {
+  const start = words.trim();
+  const prefix = stored.trim();
+  if (!start.startsWith(prefix)) return false;
+  return !/^[\p{L}\p{N}]/u.test(start.slice(prefix.length));
+}
 /** Shown when a tap to listen waits for the send that still runs. */
 const LISTEN_AFTER_SEND = 'Ptah listens when the message is sent.';
 
@@ -751,8 +762,7 @@ export class ChatVoiceRegistry {
     const revision = this.drafts.revisionOf(tabId);
     // The composer saved the words typed so far, and the voice words build on
     // them. Any other stored text is an edit that the voice words do not hold.
-    const builds =
-      !stored?.text.trim() || text.trim().startsWith(stored.text.trim());
+    const builds = !stored?.text.trim() || wordsBuildOn(text, stored.text);
     const marks = builds ? [text, stored?.text ?? ''] : [text];
     // Nothing went out: the words stay unsent, all of them, unless the user
     // has edited the draft since or the stored text is another one.
@@ -796,6 +806,8 @@ export class ChatVoiceRegistry {
         { text, files: stored?.files ?? [], images: stored?.images ?? [] },
         builds ? revision : null,
       );
+      // That other text stays, but the attachments went out with the words.
+      if (!builds && stored) this.dropSentAttachments(tabId, stored);
       // The user can have come back to the tab while the send ran.
       if (stored)
         for (const composer of this.composers.get(tabId) ?? [])
@@ -806,6 +818,24 @@ export class ChatVoiceRegistry {
       if (!sent) keepWords();
       this.drafts.endSend(tabId, marks);
     }
+  }
+
+  /** Takes the attachments of `sent` out of the draft of a tab; its text stays. */
+  private dropSentAttachments(tabId: string, sent: ComposerDraft): void {
+    const current = this.drafts.get(tabId);
+    if (!current) return;
+    const files = current.files.filter(
+      (file) => !sent.files.some((other) => other.path === file.path),
+    );
+    const images = current.images.filter(
+      (image) => !sent.images.some((other) => other.id === image.id),
+    );
+    if (
+      files.length === current.files.length &&
+      images.length === current.images.length
+    )
+      return;
+    this.drafts.save(tabId, { text: current.text, files, images });
   }
 
   /** The approval or question that waits in a tab. `answer` exists when speech can answer it. */

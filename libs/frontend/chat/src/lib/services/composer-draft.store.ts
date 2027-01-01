@@ -7,6 +7,9 @@ import {
   RemoteDraftStorage,
 } from './remote-draft-storage';
 
+/** The clock of the chat host can differ from the clock of this browser. */
+const CLOCK_DIFFERENCE_MS = 60_000;
+
 export interface ComposerDraftImage {
   id: string;
   data: string;
@@ -126,10 +129,15 @@ export class ComposerDraftStore {
     if (stored === undefined) return undefined;
     // The page died during a send. When the chat already shows the text as its
     // last message, the host took it; else it comes back, and is never sent.
-    if (stored.sending && this.isLastUserMessage(tabId, stored.text)) {
+    if (
+      stored.sending &&
+      this.isLastUserMessage(tabId, stored.text, stored.updatedAt)
+    ) {
       this.remoteDrafts?.remove(tabId);
       return undefined;
     }
+    // Shown again, it is an ordinary draft: the mark goes.
+    if (stored.sending) this.store(tabId, stored.text, false);
     const restored: ComposerDraft = {
       text: stored.text,
       files: [],
@@ -189,7 +197,7 @@ export class ComposerDraftStore {
       next.delete(tabId);
       return next;
     });
-    // A send in flight keeps its mark: its own `endSend` removes it.
+    // Also the marked copy of a send in flight: the newest state wins.
     this.forgetStored(tabId);
   }
 
@@ -288,7 +296,8 @@ export class ComposerDraftStore {
   private store(tabId: string, text: string, sending: boolean): void {
     if (!this.remoteDrafts) return;
     const kept = this.remoteDrafts.write(tabId, text, { sending });
-    this.setNotKept(tabId, !kept);
+    // Text that is leaving is not a loss; a refused send stores it again.
+    this.setNotKept(tabId, !kept && !sending);
   }
 
   private setNotKept(tabId: string, notKept: boolean): void {
@@ -301,12 +310,23 @@ export class ComposerDraftStore {
     });
   }
 
-  /** The chat shows `text` as its last message of the user. */
-  private isLastUserMessage(tabId: string, text: string): boolean {
+  /**
+   * The chat shows `text` as its last message of the user, sent since the text
+   * was stored (a minute of difference between the clocks is allowed). An
+   * older message of the same words, such as "continue", is not that send.
+   */
+  private isLastUserMessage(
+    tabId: string,
+    text: string,
+    storedAt: number,
+  ): boolean {
     const messages =
       this.tabManager.findTabByIdAcrossWorkspaces(tabId)?.tab.messages ?? [];
     const last = messages.filter((message) => message.role === 'user').at(-1);
-    return last?.rawContent?.trim() === text.trim();
+    return (
+      last?.rawContent?.trim() === text.trim() &&
+      last.timestamp >= storedAt - CLOCK_DIFFERENCE_MS
+    );
   }
 
   /**

@@ -8,7 +8,7 @@
 - Text only. Debounced write (300 ms), plus a flush on `visibilitychange` (hidden) and `pagehide`.
   The write reads the draft in memory at write time, so a late timer cannot bring back a sent draft.
 - Restore: when a composer shows a tab that has no draft in memory. Never sent automatically.
-- Limits: 7 days, 20 000 characters (above: memory only), 50 drafts (oldest out). Expired and invalid entries are removed when the app starts.
+- Limits: 7 days, 200 000 characters per chat (above: memory only, and the composer says so), 1 000 000 characters for all chats of the pairing and 50 drafts (the oldest go first, also when the browser storage is full; a draft marked "being sent" goes last). Expired and invalid entries are removed when the app starts.
 - Pairing id: the pair page stores a random, non-secret id (`ptah.remote.pairingId.v1`, 32 hex characters) for each pairing. A page of an older pairing
   can only write under its own id, which a newer page never reads and removes at its start.
 - Legacy pairing: a device that was paired before the id existed has a token only. Its pages derive the prefix from `[null, token]`, so they agree without a write. Only `pair.js` writes an id.
@@ -19,7 +19,7 @@
   (sign-out, revoked, expired, access turned off from this browser), and the pair page on a new pairing (old drafts out, new id, new token, old drafts out again; if a step fails the device is not paired and no new id or token stays).
   Both remove every key with the prefix; the bridge also removes the pairing id. No other key is touched.
 - Two browser tabs on one chat: last write wins. A write or removal touches only its own chat.
-- One rule for what is stored: the entry holds the newest unsent text. A page removes only text that it wrote or read itself, and the text of a send in flight is kept out of the storage, not other text. So a late acknowledgement of a send cannot delete a newer edit of another tab, and text typed during a send is stored.
+- One rule for what is stored: the entry holds the newest unsent text. A page removes only text that it wrote or read itself, and only the text of a send in flight is special: its stored copy is marked "being sent" and stays until the host answers. An accepted send removes it. If the page dies and the host refused the send, a reload brings the text back into the composer (shown, never sent), unless the loaded chat shows it as its last message of the user, sent since it was stored. So a late acknowledgement of a send cannot delete a newer edit of another tab, and text typed during a send is stored.
 - A failed or withdrawn voice send for a chat without a composer stores all the submitted words, unless the tab is gone or the user edited the draft since.
 - A running page follows its pairing: after a sign-out or a new pairing in another tab, or a reconnect with another token or pairing id, the bridge reloads the page before it re-synchronises.
 
@@ -30,7 +30,10 @@
   is removed without a warning when that chat is closed. Text typed while no chat tab exists is not stored.
 - Cross-tab races: the pairing check and the storage call are two steps. An old page that passed the check can still write once under its old id after a new
   pairing; nobody reads that entry, and the next page start removes it. Eviction at 51 entries can drop a chat that another tab updated at the same moment.
-- A voice send for a chat without a composer settles by the revision it started from: when it is accepted, text stored for that chat that the spoken words did not build on is dropped with them (a failed send keeps it). The case needs stored text that is not the start of the spoken words.
+- A voice send for a chat without a composer keeps stored text that the spoken words did not build on (the words must start with it and continue at a word boundary); the attachments of that draft go out with the words and leave it. Limits of that case (it needs a second page or composer that changed the text): a refused send followed by the end of voice stores the voice words over that text; a composer that binds during such a send can replace it with the voice draft.
+- Restore of a marked copy reads the messages of the tab when the composer is created. Messages that are not loaded yet, or a message that waits in the follow-up queue, are not seen: the text then comes back in the composer (shown, never sent), so the user can send it twice.
+- A send whose text has not reached the draft store yet (no save since the last keystroke) has no marked copy: a refused send and a dead page lose that text.
+- Every write reads the other drafts of the pairing to keep the budget (up to 1 000 000 characters); it is a few milliseconds and happens at most every 300 ms.
 - The token and the pairing id are read when the draft store is created, not when the bridge connects.
 - Newer text kept by a voice send, then shown by a composer that returns while voice stays on, is replaced by the empty voice draft (same on main; see follow-ups).
 

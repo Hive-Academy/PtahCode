@@ -34,7 +34,10 @@ const showing = (shown: ComposerDraft): LiveComposer => ({
 describe('ComposerDraftStore', () => {
   let closeTab: (tabId: string) => void;
   /** The messages that the chat of each tab shows. */
-  let chatMessages: Record<string, { role: string; rawContent?: string }[]>;
+  let chatMessages: Record<
+    string,
+    { role: string; rawContent?: string; timestamp: number }[]
+  >;
 
   function create(isRemoteClient: boolean): ComposerDraftStore {
     TestBed.resetTestingModule();
@@ -452,7 +455,9 @@ describe('ComposerDraftStore', () => {
     describe('a page that died during a send', () => {
       it('brings the text back when the chat does not show it', () => {
         put('a', 'lost send', Date.now(), true);
-        chatMessages['a'] = [{ role: 'user', rawContent: 'an older one' }];
+        chatMessages['a'] = [
+          { role: 'user', rawContent: 'an older one', timestamp: Date.now() },
+        ];
         const store = create(true);
         expect(store.restoreFor('a')?.text).toBe('lost send');
         // It is shown, never sent; the next edit stores it as a plain draft.
@@ -464,9 +469,9 @@ describe('ComposerDraftStore', () => {
       it('drops the text when the chat shows it as its last message', () => {
         put('a', 'taken text', Date.now(), true);
         chatMessages['a'] = [
-          { role: 'user', rawContent: 'first' },
-          { role: 'assistant', rawContent: 'answer' },
-          { role: 'user', rawContent: ' taken text ' },
+          { role: 'user', rawContent: 'first', timestamp: Date.now() - 9 },
+          { role: 'assistant', rawContent: 'answer', timestamp: Date.now() },
+          { role: 'user', rawContent: ' taken text ', timestamp: Date.now() },
         ];
         const store = create(true);
         expect(store.restoreFor('a')).toBeUndefined();
@@ -476,15 +481,36 @@ describe('ComposerDraftStore', () => {
       it('brings the text back when the chat shows it, but not as the last message', () => {
         put('a', 'again', Date.now(), true);
         chatMessages['a'] = [
-          { role: 'user', rawContent: 'again' },
-          { role: 'user', rawContent: 'newer' },
+          { role: 'user', rawContent: 'again', timestamp: Date.now() },
+          { role: 'user', rawContent: 'newer', timestamp: Date.now() },
         ];
         expect(create(true).restoreFor('a')?.text).toBe('again');
       });
 
+      it('brings the text back when the same words were sent long before', () => {
+        put('a', 'continue', Date.now(), true);
+        chatMessages['a'] = [
+          {
+            role: 'user',
+            rawContent: 'continue',
+            timestamp: Date.now() - 10 * 60_000,
+          },
+        ];
+        expect(create(true).restoreFor('a')?.text).toBe('continue');
+      });
+
+      it('stores a restored text as an ordinary draft, without the mark', () => {
+        put('a', 'lost send', Date.now(), true);
+        create(true).restoreFor('a');
+        expect(stored('a')).toBe('lost send');
+        expect(marked('a')).toBe(false);
+      });
+
       it('restores text without a mark even when the chat shows it', () => {
         put('a', 'same text');
-        chatMessages['a'] = [{ role: 'user', rawContent: 'same text' }];
+        chatMessages['a'] = [
+          { role: 'user', rawContent: 'same text', timestamp: Date.now() },
+        ];
         expect(create(true).restoreFor('a')?.text).toBe('same text');
       });
     });
@@ -509,6 +535,16 @@ describe('ComposerDraftStore', () => {
         });
         store.save('a', draft('text'));
         window.dispatchEvent(new Event('pagehide'));
+        expect(store.notKept().has('a')).toBe(true);
+      });
+
+      it('is not reported while the too long text is leaving, only when a refused send keeps it', () => {
+        const store = create(true);
+        const long = 'x'.repeat(REMOTE_DRAFT_MAX_CHARS + 1);
+        store.save('a', draft(long));
+        store.beginSend('a', [long]);
+        expect(store.notKept().has('a')).toBe(false);
+        store.endSend('a', [long]);
         expect(store.notKept().has('a')).toBe(true);
       });
 

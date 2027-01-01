@@ -50,6 +50,8 @@ export interface ReadDraft {
   text: string;
   /** Set when the page that stored it died during the send of this text. */
   sending: boolean;
+  /** When the text was stored (epoch ms, the clock of this browser). */
+  updatedAt: number;
 }
 
 /**
@@ -95,7 +97,11 @@ export class RemoteDraftStorage {
     );
     if (!entry) return undefined;
     this.ownText.set(tabId, entry.text);
-    return { text: entry.text, sending: entry.sending === true };
+    return {
+      text: entry.text,
+      sending: entry.sending === true,
+      updatedAt: entry.updatedAt,
+    };
   }
 
   /**
@@ -120,11 +126,23 @@ export class RemoteDraftStorage {
           updatedAt: Date.now(),
           ...(options?.sending && { sending: true as const }),
         };
-        if (!setWithRoom(storage, ownPrefix, key, JSON.stringify(draft))) {
-          // degradation-audit: optional-capability — the storage is full; the
-          // draft stays in memory and its older version must not return
-          storage.removeItem(key);
-          this.ownText.delete(tabId);
+        let written = false;
+        try {
+          written = setWithRoom(
+            storage,
+            ownPrefix,
+            key,
+            JSON.stringify(draft),
+            text.length,
+          );
+        } catch {
+          // degradation-audit: optional-capability — the storage fails while
+          // it is read; the draft stays in memory
+        }
+        if (!written) {
+          // The older version of this page must not return; a newer text of
+          // another page stays (see `remove`).
+          this.remove(tabId);
           return false;
         }
         this.ownText.set(tabId, text);
@@ -215,18 +233,25 @@ function readEntry(
 }
 
 /**
- * Writes `value` under `key`. The oldest other drafts go while there are more
- * than `REMOTE_DRAFTS_MAX`, while the text of all drafts passes the total
- * budget, and while the browser says the storage is full. Returns false when
- * nothing more can go and the write still fails.
+ * Writes `value` (a draft of `size` characters of text) under `key`. The oldest
+ * other drafts go while there are more than `REMOTE_DRAFTS_MAX`, while the text
+ * of all drafts passes the total budget, and while the browser says the storage
+ * is full. A draft marked "being sent" goes last: its text is not stored
+ * anywhere else. Returns false when nothing more can go and the write still fails.
  */
 function setWithRoom(
   storage: DraftStorage,
   ownPrefix: string,
   key: string,
   value: string,
+  size: number,
 ): boolean {
-  const others: { key: string; updatedAt: number; size: number }[] = [];
+  const others: {
+    key: string;
+    updatedAt: number;
+    size: number;
+    sending: boolean;
+  }[] = [];
   for (const other of draftKeys(storage, ownPrefix)) {
     if (other === key) continue;
     const entry = readEntry(storage, other);
@@ -235,11 +260,16 @@ function setWithRoom(
         key: other,
         updatedAt: entry.updatedAt,
         size: entry.text.length,
+        sending: entry.sending === true,
       });
   }
-  // The oldest last, so `pop` takes it.
-  others.sort((a, b) => b.updatedAt - a.updatedAt);
-  let total = others.reduce((sum, entry) => sum + entry.size, 0) + value.length;
+  // The next to go last, so `pop` takes it: plain drafts go before marked
+  // ones, the oldest first.
+  others.sort(
+    (a, b) =>
+      Number(b.sending) - Number(a.sending) || b.updatedAt - a.updatedAt,
+  );
+  let total = others.reduce((sum, entry) => sum + entry.size, 0) + size;
   while (
     others.length > REMOTE_DRAFTS_MAX - 1 ||
     (total > REMOTE_DRAFTS_TOTAL_CHARS && others.length > 0)

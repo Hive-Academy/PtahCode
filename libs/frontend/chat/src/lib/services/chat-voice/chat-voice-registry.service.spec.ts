@@ -656,6 +656,30 @@ describe('ChatVoiceRegistry', () => {
       expect(stored()).toBe('other note');
     });
 
+    it('the attachments go out with the words, and the other note stays without them', async () => {
+      const { registry, chat, drafts } = setup({ isRemoteClient: true });
+      const file = { path: '/ws/a.ts', name: 'a.ts' } as never;
+      drafts.save('a', { text: 'other note', files: [file], images: [] });
+      await registry.turnOn('a', () => 'use main');
+      expect(await registry.activeFor('a')?.loop.finishDraft()).toBe('sent');
+      expect(chat.sendOrQueueMessage.mock.calls[0][1].files).toHaveLength(1);
+      expect(drafts.get('a')).toEqual({
+        text: 'other note',
+        files: [],
+        images: [],
+      });
+      expect(stored()).toBe('other note');
+    });
+
+    it('a stored text that only starts like the words is still another text', async () => {
+      const { registry, drafts } = setup({ isRemoteClient: true });
+      drafts.save('a', { text: 'use', files: [], images: [] });
+      await registry.turnOn('a', () => 'user guide');
+      expect(await registry.activeFor('a')?.loop.finishDraft()).toBe('sent');
+      expect(drafts.get('a')?.text).toBe('use');
+      expect(stored()).toBe('use');
+    });
+
     it('a newer edit, not the failed words, when the user typed during the send', async () => {
       const { drafts, finish, settle } = await sending();
       const sent = finish();

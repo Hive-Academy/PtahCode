@@ -403,11 +403,62 @@ describe('RemoteDraftStorage', () => {
     storage.put('a', entry('older'));
     storage.put('b', entry('other'));
     const page = openPage(storage);
+    expect(page.read('a')).toBe('older');
     jest.spyOn(storage, 'setItem').mockImplementation(() => {
       throw new DOMException('full', 'QuotaExceededError');
     });
     expect(page.write('a', 'newer')).toBe(false);
     expect(storage.tabIds()).toEqual([]);
+  });
+
+  it('keeps the newer text of another page when its own write fails', () => {
+    storage.put('a', entry('older'));
+    const page = openPage(storage);
+    expect(page.read('a')).toBe('older');
+    const other = openPage(storage);
+    other.write('a', 'newer text of another page');
+    jest.spyOn(storage, 'setItem').mockImplementation(() => {
+      throw new DOMException('full', 'QuotaExceededError');
+    });
+    expect(page.write('a', 'mine')).toBe(false);
+    expect(other.read('a')).toBe('newer text of another page');
+  });
+
+  it('says so when the storage fails while it is read', () => {
+    const page = openPage(storage);
+    jest.spyOn(storage, 'key').mockImplementation(() => {
+      throw new Error('blocked');
+    });
+    storage.put('b', entry('x'));
+    expect(page.write('a', 'text')).toBe(false);
+  });
+
+  it('removes draft of "being sent" text last, when it makes room', () => {
+    const page = openPage(storage);
+    // The highest index is the oldest draft; the oldest one is marked.
+    for (let i = 0; i < REMOTE_DRAFTS_MAX; i++)
+      storage.put(
+        `tab-${i}`,
+        i === REMOTE_DRAFTS_MAX - 1
+          ? { ...entry('going out', NOW - i), sending: true }
+          : entry('text', NOW - i),
+      );
+    expect(page.write('new', 'text')).toBe(true);
+    expect(storage.tabIds()).toContain(`tab-${REMOTE_DRAFTS_MAX - 1}`);
+    expect(storage.tabIds()).not.toContain(`tab-${REMOTE_DRAFTS_MAX - 2}`);
+  });
+
+  it('counts the text of the new draft, not its JSON, against the budget', () => {
+    const page = openPage(storage);
+    // Newlines double in JSON; the budget counts characters of text.
+    const others = Math.floor(
+      (REMOTE_DRAFTS_TOTAL_CHARS - REMOTE_DRAFT_MAX_CHARS) /
+        REMOTE_DRAFT_MAX_CHARS,
+    );
+    for (let i = 0; i < others; i++)
+      storage.put(`old-${i}`, entry('x'.repeat(REMOTE_DRAFT_MAX_CHARS)));
+    page.write('new', 'a\n'.repeat(REMOTE_DRAFT_MAX_CHARS / 2));
+    expect(storage.tabIds()).toHaveLength(others + 1);
   });
 
   it('stores the "being sent" mark with the text, and reads it back', () => {
@@ -416,11 +467,13 @@ describe('RemoteDraftStorage', () => {
     expect(openPage(storage).readDraft('a')).toEqual({
       text: 'going out',
       sending: true,
+      updatedAt: NOW,
     });
     page.write('a', 'going out');
     expect(openPage(storage).readDraft('a')).toEqual({
       text: 'going out',
       sending: false,
+      updatedAt: NOW,
     });
   });
 
