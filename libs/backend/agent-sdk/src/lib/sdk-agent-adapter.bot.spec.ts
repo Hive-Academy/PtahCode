@@ -292,6 +292,7 @@ function makeAdapterHarness(
 
   return {
     adapter,
+    authManager,
     metadataStore,
     sessionLifecycle,
     triggerInit: async (realId: string = REAL_SESSION_ID) => {
@@ -470,6 +471,76 @@ describe('SdkAgentAdapter — bot sessions & runtime enforcement', () => {
         model: 'gpt-5',
       }),
     ).rejects.toMatchObject({ code: 'BOT_RUNTIME_UNSUPPORTED' });
+  });
+
+  describe('a bot chat in a worktree', () => {
+    const WORKTREE = `${WORKSPACE}/.worktrees/one`;
+    const harness = (providers: { workspace: string; worktree: string }) => {
+      const h = makeAdapterHarness({
+        botRunPolicies: activeProvider(),
+        storedMetadata: {
+          sessionId: REAL_SESSION_ID,
+          name: 'Bot Session',
+          workspaceId: WORKSPACE,
+          createdAt: 1,
+          lastActiveAt: 1,
+          totalCost: 0,
+          totalTokens: { input: 0, output: 0 },
+          botId: BOT_ID,
+        },
+      });
+      h.authManager.resolveActiveAuthForPath.mockImplementation(
+        (path: string) => ({
+          authMethod: 'apiKey',
+          providerId:
+            path === WORKSPACE ? providers.workspace : providers.worktree,
+        }),
+      );
+      const config = { projectPath: WORKTREE, model: 'claude-sonnet-4' };
+      return {
+        ...h,
+        start: () =>
+          h.adapter.startChatSession({
+            ...config,
+            tabId: TAB_ID,
+            workspaceId: WORKSPACE,
+            botId: BOT_ID,
+          }),
+        resume: () =>
+          h.adapter.resumeSession(REAL_SESSION_ID, {
+            ...config,
+            tabId: TAB_ID,
+          }),
+      };
+    };
+    const live = (h: ReturnType<typeof harness>) =>
+      h.sessionLifecycle.find.mockReturnValue({
+        tabId: TAB_ID,
+        realSessionId: REAL_SESSION_ID,
+        query: createFakeAsyncGenerator<SDKMessage>([]),
+        config: { projectPath: WORKTREE, workspaceId: WORKSPACE },
+      } as never);
+
+    it('is refused when the provider of its workspace is not supported', async () => {
+      const providers = { workspace: 'openai-codex', worktree: 'anthropic' };
+      const refused = { code: 'BOT_RUNTIME_UNSUPPORTED' };
+
+      await expect(harness(providers).start()).rejects.toMatchObject(refused);
+      await expect(harness(providers).resume()).rejects.toMatchObject(refused);
+      const h = harness(providers);
+      live(h);
+      await expect(h.resume()).rejects.toMatchObject(refused);
+    });
+
+    it('is not refused for the provider of the worktree folder', async () => {
+      const providers = { workspace: 'anthropic', worktree: 'openai-codex' };
+
+      await expect(harness(providers).start()).resolves.toBeDefined();
+      await expect(harness(providers).resume()).resolves.toBeDefined();
+      const h = harness(providers);
+      live(h);
+      await expect(h.resume()).resolves.toBeDefined();
+    });
   });
 
   it('refuses BOT_POLICY_UNAVAILABLE when botId is set without an active policy', async () => {
