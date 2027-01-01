@@ -160,6 +160,17 @@ describe('BotTabSyncService', () => {
       );
     });
 
+    it('gives an unbound tab the session of a pushed snapshot', () => {
+      openTab();
+
+      sync.apply(conversation(TAB_1, SESSION_1, { phase: 'working' }));
+
+      expect(tabs.activeTab()).toMatchObject({
+        id: TAB_1,
+        claudeSessionId: SESSION_1,
+      });
+    });
+
     it('does not carry a draft that is being sent', () => {
       openTab(SESSION_1);
       const draft = { text: '/rollover', files: [], images: [] };

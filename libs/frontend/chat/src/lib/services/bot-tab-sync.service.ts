@@ -100,6 +100,8 @@ export class BotTabSyncService {
     if (request === undefined) this.store.set(conversation);
     else if (!this.store.setFromReply(conversation, request)) return false;
     this.followActiveLink(conversation);
+    // A first turn started elsewhere gives an open, unbound tab its session.
+    this.attachMissingSession(conversation);
     return true;
   }
 
@@ -184,9 +186,7 @@ export class BotTabSyncService {
       const result = await this.rpc.call('bots:open', { botId, workspaceRoot });
       if (result.isSuccess()) {
         const { conversation } = result.data;
-        if (this.apply(conversation, request)) {
-          this.attachMissingSession(conversation);
-        }
+        this.apply(conversation, request);
       } else {
         const reason =
           result.errorCode && UNAVAILABLE_BY_CODE[result.errorCode];
