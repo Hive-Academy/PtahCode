@@ -199,24 +199,25 @@ details > .tablewrap { margin-bottom: 12px; }
    Leave out a part that you do not have; the page skips it (Risks always shows). null = unknown, never 0.
    kind: 'status' | 'review' | 'comparison' | 'plan'
    title, headline: string (headline = the conclusion as one sentence); asOf: string | null
-   sources, notChecked: string[]
+   sources, notChecked: (string | number)[]
    Required: title, headline, each label, risks[].text, needs[].title, details[].title, items[].text.
    A wrong shape shows a fault line on the page. Chart values (value, y): number, '42', '42 (estimate)' or null.
+   A number above 9007199254740991 is a fault.
    tiles (3-5): { label, value: string | number | null, note?, state?, key? }   one tile may have key: true
    visual, ONE of:
      { type: 'segments', title, parts: [{ label, value, state }] }
      { type: 'bars', title, unit?, rows: [{ label, value, state?, note? }] }            the kit sorts, highest first
      { type: 'line', title, unit?, baseline: { label, value }, points: [{ x, y }] }
      { type: 'steps', title, steps: [{ label, state, note?, percent? }] }   percent: 60, '60%' or '60 (estimate)'
-     { type: 'findings', title, verdict: { state: 'ok' | 'warn' | 'error', label },
+     { type: 'findings', title, verdict: { state: 'ok' | 'warn' | 'error', label },   ok is green only with items that prove it
        items: [{ severity: 'blocking' | 'fix' | 'note' | 'passed', text, location? }] }  the kit sorts by severity
      { type: 'compare', title, columns: [], rows: [[cell]], pick?: row index from 0, pickWhy? }
-   needs: [{ title, why?, options: [{ label, why?, recommended? }] }]
+   needs: [{ title, why?, options: [{ label, why?, recommended? }] }]   at most one recommended option in each
    risks: [{ level: 'high' | 'medium' | 'low', text, detail? }]
    details: [{ title, columns: [], rows: [[cell]], open?: boolean }]   more than 12 rows always start closed
    cell: string | { text, state }. An unknown or missing text hides ok, done and running. Put the rows that need the user first.
    state: done running queued review blocked failed skipped unknown, or ok warn error
-   The words (estimate), unknown, not run, not measured, unavailable get a dashed chip in values and cells. */
+   Words such as (estimate), unknown, not run, not checked, pending, skipped, N/A and TBD get a dashed chip in values and cells. */
 /* ptah-page-kit:data:start */
 const DATA = {
   kind: 'status',
@@ -345,51 +346,71 @@ const DATA = {
     return item;
   };
   // Splits a list of objects: one bad item gives one fault line and does not hide the others.
+  // A value that is no list gives one fault, and then there is nothing to count (broken).
   const sift = (value, name, keys) => {
     const good = [];
     const faults = [];
-    try {
-      list(value, name).forEach((item, i) => {
-        const where = `${name}[${i}]`;
-        try {
-          good.push({ ...need(item, where, keys), i, where });
-        } catch (cause) {
-          faults.push(fault(cause, where));
-        }
-      });
-    } catch (cause) {
-      faults.push(fault(cause, name));
+    if (!isMissing(value) && !Array.isArray(value)) {
+      return { good, faults: [fault(new Error(`${name} must be a list`), name)], total: 0, broken: true };
     }
-    return { good, faults, total: good.length + faults.length };
+    list(value, name).forEach((item, i) => {
+      const where = `${name}[${i}]`;
+      try {
+        good.push({ ...need(item, where, keys), i, where });
+      } catch (cause) {
+        faults.push(fault(cause, where));
+      }
+    });
+    return { good, faults, total: good.length + faults.length, broken: false };
   };
-  const build = (items, faults, make) => items.flatMap((item, k) => {
-    try {
-      return [make(item, k)];
-    } catch (cause) {
-      faults.push(fault(cause, item.where));
-      return [];
-    }
-  });
+  // An item that cannot be drawn becomes a fault and leaves the list, so that no count includes it.
+  const build = (items, faults, make) => {
+    const kept = [];
+    const made = [];
+    items.forEach((item, k) => {
+      try {
+        made.push(make(item, k));
+        kept.push(item);
+      } catch (cause) {
+        faults.push(fault(cause, item.where));
+      }
+    });
+    items.splice(0, items.length, ...kept);
+    return made;
+  };
 
+  // Above this size a number loses digits, so the page would show another value than DATA has.
+  const safe = (n) => {
+    if (Math.abs(n) > Number.MAX_SAFE_INTEGER) throw new Error('The number is too large to show exactly');
+    return n;
+  };
   // At most 2 decimals, but a value below 1 keeps 3 digits: a nonzero value never reads 0.
   const fmt = (n) => (n === 0 ? '0' : n.toLocaleString('en-US',
     Math.abs(n) < 1 ? { maximumSignificantDigits: 3 } : { maximumFractionDigits: 2 }));
   // One formatter for all values of a chart: at least 2 decimals, and as many as needed to keep
-  // different values different, a nonzero value off 0, and each axis tick exact.
+  // different values different, a nonzero value off 0, and each axis tick exact. Values that
+  // differ only after the 15th digit still look the same: "close" says so.
   const scaled = (values, ticks = []) => {
     const exact = [...new Set([0, ...values].map((n) => Number(n.toPrecision(15))))];
     const at = (n, digits) => Number(n.toFixed(digits));
     let digits = 2;
     while (digits < 20 && (new Set(exact.map((n) => at(n, digits))).size < exact.length
       || ticks.some((t) => at(t, digits) !== t))) digits += 1;
-    return (n) => at(n, digits).toLocaleString('en-US', { maximumFractionDigits: digits }).replace(/^-0$/, '0');
+    const show = (n) => {
+      const text = at(n, digits).toLocaleString('en-US', { maximumFractionDigits: digits }).replace(/^-0$/, '0');
+      return text === '0' ? fmt(n) : text;
+    };
+    const each = [...new Set(values)];
+    show.close = new Set(each.map(show)).size < each.length ? ' Some values that look the same differ slightly.' : '';
+    return show;
   };
   const plural = (n, word) => `${fmt(n)} ${word}${n === 1 ? '' : 's'}`;
-  // Reads a chart value: a number, or a text such as '42' or '42 (estimate)'. All else is unknown (n is null).
+  // Reads a chart value: a number, or a text such as '42' or '42 (estimate)'. All else is unknown (n is null),
+  // but a number that is too large is a fault.
   const read = (value) => {
-    if (typeof value === 'number') return { n: Number.isFinite(value) ? value : null, est: false };
-    const hit = typeof value === 'string' ? /^\s*([-+]?(?:\d+(?:\.\d+)?|\.\d+))\s*(\(estimate\))?\s*$/i.exec(value) : null;
-    return { n: hit ? Number(hit[1]) : null, est: Boolean(hit?.[2]) };
+    if (typeof value === 'number') return { n: Number.isNaN(value) ? null : safe(value), est: false };
+    const hit = typeof value === 'string' ? /^\s*([-+]?(?:\d+(?:\.\d+)?|\.\d+))\s*(\(\s*estimate\s*\))?\s*$/i.exec(value) : null;
+    return { n: hit ? safe(Number(hit[1])) : null, est: Boolean(hit?.[2]) };
   };
   const withUnit = (n, unit, show = fmt) => show(n) + (unit ? (unit === '%' ? '%' : ' ' + unit) : '');
   const about = ({ n, est }, unit, show = fmt) => (n === null ? 'unknown' : withUnit(n, unit, show) + (est ? ' (estimate)' : ''));
@@ -416,27 +437,33 @@ const DATA = {
   const needRank = (state) => (NEED_ORDER.indexOf(state) + NEED_ORDER.length + 1) % (NEED_ORDER.length + 1);
 
   // Missing or uncertain values become a dashed chip, never 0.
-  const HONEST = /\(estimate\)|\b(?:unknown|not run|not measured|unavailable)\b/gi;
-  const UNSURE = /\b(?:unknown|not run|not measured|unavailable)\b/i;
+  // One list of words makes the chip and takes the success away, so the two cannot disagree.
+  const GUESS = /\(\s*estimate\s*\)/i;
+  const UNSURE = new RegExp('\\b(?:unknown|unavailable|unverified|untested|unchecked|unconfirmed|pending|awaiting|skipped|n/a|tb[acd]'
+    + '|(?:not|never|\\w+n[\'\\u2019]t)[\\s-]+(?:(?:yet|been|fully|all)\\s+)*(?:run|measured|checked|verified|tested|confirmed|reviewed'
+    + '|known|available|applicable|started|finished|completed?|done))\\b', 'i');
+  const HONEST = new RegExp(`${GUESS.source}|${UNSURE.source}`, 'gi');
   const isUnsure = (value) => (typeof value === 'number' ? !Number.isFinite(value)
     : typeof value !== 'string' || !value.trim() || UNSURE.test(value));
   const honest = (value) => {
-    if (typeof value === 'number' && Number.isFinite(value)) return [fmt(value)];
+    if (typeof value === 'number' && Number.isFinite(value)) return [fmt(safe(value))];
     const text = typeof value === 'number' || typeof value === 'boolean' ? '' : str(value).trim();
     if (!text) return [el('span', 'chip', 'unknown')];
     const out = [];
     let from = 0;
     for (const hit of text.matchAll(HONEST)) {
-      out.push(text.slice(from, hit.index), el('span', 'chip', hit[0].replace(/[()]/g, '')));
+      out.push(text.slice(from, hit.index), el('span', 'chip', hit[0].replace(/[()]/g, '').replace(/\s+/g, ' ').trim()));
       from = hit.index + hit[0].length;
     }
     return [...out, text.slice(from)];
   };
 
+  // The name of a part, such as "Pending", is no uncertain value, so it gets no chip.
+  const nameOf = (label) => el('span', '', str(label));
   const tag = ([glyph, word, tone], text) => {
-    const same = text === undefined || !word || str(text).trim().toLowerCase() === word.toLowerCase();
+    const own = text === undefined || text instanceof Node || str(text).trim().toLowerCase() === word.toLowerCase();
     return el('span', 'st t-' + tone + (word === UNKNOWN[1] ? ' chip' : ''), attrs(el('i', '', glyph), { 'aria-hidden': 'true' }),
-      ...(text === undefined ? [word] : honest(text)), same ? null : el('span', 'sr', ` (${word})`));
+      ...(own ? [text ?? word] : honest(text)), (own && !(text instanceof Node)) || !word ? null : el('span', 'sr', ` (${word})`));
   };
   // A missing or uncertain text never looks like a success.
   const CLAIMS = ['ok', 'done', 'running', 'unknown'];
@@ -445,6 +472,7 @@ const DATA = {
   const stateCell = (state) => ({ text: stateOf(state)[1], state });
 
   const cellNodes = (cell) => {
+    if (cell instanceof Node) return [cell];
     if (!isObject(cell)) return honest(cell);
     if (!('text' in cell) && !('state' in cell)) throw new Error('A cell object needs text');
     return cell.state ? stated(cell.state, cell.text) : honest(cell.text);
@@ -504,40 +532,47 @@ const DATA = {
     .concat([['not readable', faults.length]])
     .filter(([, n]) => n > 0).map(([word, n]) => `${n} ${word}`).join(', ');
 
-  const VERDICTS = { warn: 'Fix first', err: 'Do not merge yet' };
+  // Each part of the strip needs 3px and a gap of 2px. More parts than this do not fit in the
+  // 328px of a 360px page; the legend and the data table then show them all.
+  const STRIP_MAX = 66;
   const VISUALS = {
     segments(v) {
-      const { good, faults, total: all } = sift(v.parts, 'DATA.visual.parts', ['label']);
-      const parts = good.map((part) => {
+      const { good, faults, total: all, broken } = sift(v.parts, 'DATA.visual.parts', ['label']);
+      if (broken) return faults;
+      const parts = build(good, faults, (part) => {
         const value = read(part.value);
         return { ...part, value: value.n < 0 ? { n: null, est: false } : value };
       });
       const known = parts.filter((part) => part.value.n !== null);
-      const total = known.reduce((sum, part) => sum + part.value.n, 0);
+      const total = safe(known.reduce((sum, part) => sum + part.value.n, 0));
       const missing = all - known.length;
       const show = scaled([total, ...known.map((part) => part.value.n)]);
       const size = (part) => about(part.value, '', show);
       const guess = known.some((part) => part.value.est) ? ' (estimate)' : '';
       const shown = known.filter((part) => part.value.n > 0);
       const bar = el('div', 'seg', shown.map((part) => {
-        const piece = el('span', 't-' + stateOf(part.state)[2], el('b', '', show(part.value.n)));
+        const piece = el('span', 't-' + stateOf(part.state)[2], el('b', '', size(part)));
         piece.style.flexGrow = String((part.value.n / total) * 100);
         return piece;
       }));
       attrs(bar, { role: 'img', 'aria-label': `${v.title}: ${parts.map((part) => `${part.label} ${size(part)}`).join(', ')}` });
-      const share = (n) => fmt(n / total >= 0.001 ? Math.round((n / total) * 1000) / 10 : (n / total) * 100) + '%';
+      // A share needs the whole: with an unknown part it is unknown, and with an estimate it is one.
+      const percent = scaled(total ? [100, ...known.map((part) => (part.value.n / total) * 100)] : []);
+      const share = (n) => (n === null || missing || !total ? null : `${percent((n / total) * 100)}%${guess}`);
       return [el('p', 'summary', !known.length ? 'Total unknown.'
-        : `Total ${show(total)}${guess}${missing ? `, without ${plural(missing, 'part')} of unknown size` : ''}.`),
-      ...faults, shown.length ? bar : null,
+        : `Total ${show(total)}${guess}${missing ? `, without ${plural(missing, 'part')} of unknown size` : ''}.${show.close || (missing ? '' : percent.close)}`),
+      ...faults, shown.length && shown.length <= STRIP_MAX ? bar : null,
       el('ul', 'legend', parts.map((part) => el('li', '',
-        hides(part.state, about(part.value)) ? part.label : tag(stateOf(part.state), part.label), ' ', el('b', '', honest(size(part)))))),
-      dataTable(v.title, ['Part', 'State', 'Count', 'Share'], parts.map((part) => [str(part.label),
+        hides(part.state, about(part.value)) ? nameOf(part.label) : tag(stateOf(part.state), nameOf(part.label)), ' ', el('b', '', honest(size(part)))))),
+      dataTable(v.title, ['Part', 'State', 'Count', 'Share'], parts.map((part) => [nameOf(part.label),
         hides(part.state, about(part.value)) ? null : stateCell(part.state), size(part),
-        part.value.n === null || !total ? null : share(part.value.n)]))];
+        share(part.value.n)]))];
     },
     bars(v) {
-      const { good, faults, total } = sift(v.rows, 'DATA.visual.rows', ['label']);
-      const rows = good.map((row) => {
+      const { good, faults, total, broken } = sift(v.rows, 'DATA.visual.rows', ['label']);
+      if (broken) return faults;
+      const rows = build(good, faults, (row) => {
+        str(row.note);
         const value = read(row.value);
         return { ...row, value, state: row.state && !hides(row.state, about(value)) ? row.state : null };
       }).sort((a, b) => (a.value.n === null) - (b.value.n === null) || b.value.n - a.value.n || needRank(a.state) - needRank(b.state));
@@ -545,7 +580,7 @@ const DATA = {
       const show = scaled(known.map((row) => row.value.n));
       const max = Math.max(0, ...known.map((row) => row.value.n));
       const ties = known.filter((row) => row.value.n === max).length - 1;
-      const summary = max > 0 ? `Highest: ${str(known[0].label)}${ties ? ` and ${ties} more` : ''}, ${about(known[0].value, v.unit, show)}. ${plural(total, 'row')}, highest first.`
+      const summary = max > 0 ? `Highest: ${str(known[0].label)}${ties ? ` and ${ties} more` : ''}, ${about(known[0].value, v.unit, show)}. ${plural(total, 'row')}, highest first.${show.close}`
         : `${known.length ? 'No value above 0' : 'No known value'}. ${plural(total, 'row')}.`;
       const bars = build(rows, faults, (row) => el('li', '',
         el('div', '', str(row.label), row.state ? [' ', tag(stateOf(row.state))] : null, row.note ? el('p', 'more muted', honest(row.note)) : null),
@@ -553,27 +588,36 @@ const DATA = {
         el('div', 'num', honest(about(row.value, v.unit, show)))));
       return [el('p', 'summary', summary), ...faults, el('ul', 'bars', bars),
         dataTable(v.title, ['Item', v.unit ? `Value (${v.unit})` : 'Value', 'State', 'Note'], rows.map((row) =>
-          [str(row.label), about(row.value, '', show), row.state ? stateCell(row.state) : '\u2013', row.note || '\u2013']))];
+          [nameOf(row.label), about(row.value, '', show), row.state ? stateCell(row.state) : '\u2013', row.note || '\u2013']))];
     },
     line(v) {
-      const { good, faults, total } = sift(v.points, 'DATA.visual.points', ['x']);
+      const { good, faults, broken } = sift(v.points, 'DATA.visual.points', ['x']);
+      if (broken) return faults;
       // A point that is not readable stays a gap in the line.
-      const slots = Array.isArray(v.points) ? v.points.length : total;
-      const points = Array.from({ length: slots }, (_, i) => ({ i, x: '?', ...read(null) }));
-      for (const p of good) points[p.i] = { i: p.i, x: str(p.x), ...read(p.y) };
+      const points = Array.from({ length: (v.points ?? []).length }, (_, i) => ({ i, x: '?', ...read(null) }));
+      build(good, faults, (p) => {
+        points[p.i].x = str(p.x);
+        Object.assign(points[p.i], read(p.y));
+      });
       const known = points.filter((p) => p.n !== null);
-      const base = isMissing(v.baseline) ? null : read(need(v.baseline, 'DATA.visual.baseline', []).value);
-      const baseLabel = base ? str(v.baseline.label) || 'Baseline' : '';
+      const where = 'DATA.visual.baseline';
+      const [base = null] = isMissing(v.baseline) ? [] : build([{ where }], faults, () => {
+        const { label, value } = need(v.baseline, where, []);
+        return { ...read(value), label: str(label) || 'Baseline' };
+      });
+      const baseLabel = base ? base.label : '';
       const level = base && base.n;
       const data = (show) => dataTable(v.title, ['Point', v.unit ? `Value (${v.unit})` : 'Value'],
-        [...points.map((p) => [p.x, about(p, '', show)]), ...(base ? [[baseLabel, about(base, '', show)]] : [])]);
+        [...points.map((p) => [nameOf(p.x), about(p, '', show)]), ...(base ? [[nameOf(baseLabel), about(base, '', show)]] : [])]);
       if (!known.length) return [el('p', 'summary', 'Values: ', honest(null)), ...faults, data(fmt)];
 
       const values = known.map((p) => p.n).concat(level === null ? [] : [level]);
       let lo = Math.min(...values);
       const hi = Math.max(...values);
       if (lo > 0 && lo <= hi * 0.6) lo = 0;
-      const rough = (hi - lo || Math.abs(hi) || 1) / 4;
+      const size = Math.max(Math.abs(hi), Math.abs(lo));
+      // An axis cannot show a spread that is smaller than the digits of a number.
+      const rough = (hi - lo > size * 1e-13 ? hi - lo : size || 1) / 4;
       const power = 10 ** Math.floor(Math.log10(rough));
       const step = [1, 2, 2.5, 5, 10].map((m) => m * power).find((s) => s >= rough * 0.999);
       const start = Math.floor(lo / step);
@@ -581,24 +625,32 @@ const DATA = {
       const count = Math.max(1, Math.ceil((hi - from) / step - 1e-9));
       const yOf = (y) => 100 - ((y - from) / (count * step)) * 100;
       const xOf = (i) => (points.length > 1 ? (i / (points.length - 1)) * 100 : 50);
-      const ticks = Array.from({ length: count + 1 }, (_, i) => Number(((start + i) * step).toPrecision(15)));
+      const ticks = Array.from({ length: count + 1 }, (_, i) => {
+        const raw = (start + i) * step;
+        const neat = Number(raw.toPrecision(15));
+        return Math.abs(neat - raw) < step * 1e-3 ? neat : raw;
+      });
 
       const first = known[0];
       const last = known[known.length - 1];
-      // A difference this small against the values is noise such as 0.1 + 0.2 - 0.3.
-      const size = Math.max(Math.abs(first.n), Math.abs(last.n)) || 1;
-      const change = Math.abs(last.n - first.n) < size * 1e-12 ? 0 : last.n - first.n;
+      // The points themselves decide what changed. A difference after the 15th digit has no exact size.
+      const change = last.n - first.n;
+      const slight = !(Number.isInteger(first.n) && Number.isInteger(last.n)) && first.n.toPrecision(15) === last.n.toPrecision(15);
       const show = scaled(values, ticks);
       // The change has the decimals of the chart, or 3 digits when those would show 0.
       const moved = show(Math.abs(change)) === '0' ? fmt(Math.abs(change)) : show(Math.abs(change));
       const amount = v.unit === '%' ? `${moved} point${moved === '1' ? '' : 's'}` : withUnit(change, v.unit, () => moved);
-      const side = level === null ? '' : last.n === level ? ` It is equal to ${baseLabel} (${about(base, v.unit, show)}).`
-        : ` It is ${last.n > level ? 'above' : 'below'} ${baseLabel} (${about(base, v.unit, show)}).`;
+      const way = change > 0 ? 'up' : 'down';
+      const guess = first.est || last.est ? ' (estimate)' : '';
+      const moves = change === 0 ? `the same as ${first.x}${guess}` : `${slight ? `slightly ${way}` : `${way} ${amount}`}${guess} from ${first.x}`;
+      const place = level === null || last.n === level ? 'equal to' : last.n > level ? 'above' : 'below';
+      const side = level === null ? ''
+        : ` It is${last.est || base.est ? ', by estimate,' : ''} ${place} ${baseLabel} (${about(base, v.unit, show)}).`;
       const gaps = points.length - known.length;
       const text = `Latest: ${about(last, v.unit, show)} (${last.x})`
-        + (known.length > 1 ? `, ${change === 0 ? 'the same as' : `${change > 0 ? 'up' : 'down'} ${amount} from`} ${first.x}.` : '.')
+        + (known.length > 1 ? `, ${moves}.` : '.')
         + side + (gaps ? ` ${plural(gaps, 'point')} unknown.` : '')
-        + (ticks[0] > 0 ? ` The axis starts at ${show(ticks[0])}, not at 0.` : '');
+        + (ticks[0] > 0 ? ` The axis starts at ${show(ticks[0])}, not at 0.` : '') + show.close;
 
       const NS = 'http://www.w3.org/2000/svg';
       const svg = attrs(document.createElementNS(NS, 'svg'), { viewBox: '0 0 100 100', preserveAspectRatio: 'none', role: 'img', 'aria-label': `${v.title}. ${text}` });
@@ -625,13 +677,14 @@ const DATA = {
         data(show)];
     },
     steps(v) {
-      const { good, faults, total } = sift(v.steps, 'DATA.visual.steps', ['label']);
+      const { good, faults, total, broken } = sift(v.steps, 'DATA.visual.steps', ['label']);
+      if (broken) return faults;
       if (!total) return null;
       const current = good.findIndex((step) => step.state === 'running');
       const nodes = build(good, faults, (step, k) => {
         const [glyph, word, tone] = stateOf(step.state);
-        const { n, est } = read(typeof step.percent === 'string' ? step.percent.replace(/%(?=\s*(?:\(estimate\))?\s*$)/i, '') : step.percent);
-        const percent = n === null ? null : Math.max(0, Math.min(100, n));
+        const { n, est } = read(typeof step.percent === 'string' ? step.percent.replace(/%(?=\s*(?:\(\s*estimate\s*\))?\s*$)/i, '') : step.percent);
+        const percent = n === null || n < 0 || n > 100 ? null : n;
         const item = el('li', '', attrs(el('div', 'mark t-' + tone, el('i', '', glyph)), { 'aria-hidden': 'true' }),
           el('div', '', el('h3', '', str(step.label)),
             el('p', 'st t-' + tone, word + (percent === null ? '' : `, ${fmt(percent)}%`), est ? [' ', el('span', 'chip', 'estimate')] : null),
@@ -644,26 +697,42 @@ const DATA = {
         ...faults, el('ol', 'steps' + (good.length <= 6 ? ' across' : ''), nodes)];
     },
     findings(v) {
-      const { good, faults } = sift(v.items, 'DATA.visual.items', ['text']);
+      const { good, faults, broken } = sift(v.items, 'DATA.visual.items', ['text']);
+      // A check that did not run did not pass.
+      for (const item of good) {
+        item.unsure = item.severity === 'passed' && isUnsure(item.text);
+        if (item.unsure) item.severity = 'unknown';
+      }
       const rank = (item) => orderOf(SEVERITIES, item.severity);
       const nodes = build(good.sort((a, b) => rank(a) - rank(b)), faults, (item) => el('li', '',
         el('div', '', tag(SEVERITIES[keyIn(SEVERITIES, item.severity)])),
-        el('div', '', el('p', '', str(item.text)), item.location ? el('p', 'loc', str(item.location)) : null)));
+        el('div', '', el('p', '', item.unsure ? honest(item.text) : str(item.text)), item.location ? el('p', 'loc', str(item.location)) : null)));
+      const has = (severity) => good.some((item) => keyIn(SEVERITIES, item.severity) === severity);
       let verdict;
+      let doubt = '';
       try {
-        const { state, label } = need(v.verdict, 'DATA.visual.verdict', ['label']);
-        const [glyph, , tone] = stateOf(state);
-        // "Error" means that something in Ptah failed, so a verdict does not start with it.
-        // With a good state the two disagree: that is no verdict, and never an approval.
-        const renamed = /^\W*errors?\b(?!-)/i.test(label);
-        const words = renamed ? VERDICTS[tone] || 'No clear verdict' : label;
-        const unsure = isUnsure(label) || /\(estimate\)/i.test(label);
-        verdict = !VERDICTS[tone] && (renamed || unsure) ? el('span', 'st t-idle', honest(words)) : tag([glyph, '', tone], words);
+        const given = need(v.verdict, 'DATA.visual.verdict', ['label']);
+        const label = str(given.label);
+        const [glyph, , tone] = stateOf(given.state);
+        // "Error" alone means that something in Ptah failed: it is no verdict. All other words stay as written.
+        const bare = label.trim().toLowerCase() === 'error';
+        const words = bare ? 'No clear verdict' : label;
+        // The findings must prove a success; the state alone does not.
+        if (tone === 'done') {
+          doubt = broken || faults.length ? 'not all findings are readable'
+            : !good.length ? 'no finding supports it'
+              : has('blocking') ? 'a blocking finding is listed'
+                : has('unknown') ? 'a finding has no known result' : '';
+        }
+        const weak = doubt || bare || isUnsure(label) || GUESS.test(label);
+        verdict = weak && tone !== 'warn' && tone !== 'err' ? el('span', 'st t-idle', honest(words)) : tag([glyph, '', tone], words);
       } catch (cause) {
         verdict = fault(cause, 'DATA.visual.verdict');
       }
+      const counts = tally(SEVERITIES, good.map((item) => item.severity), broken ? [] : faults);
       return [el('div', 'verdict', verdict,
-        el('span', 'muted', tally(SEVERITIES, good.map((item) => item.severity), faults) || 'No findings listed')),
+        broken ? null : el('span', 'muted', counts || 'No findings listed'),
+        doubt ? el('span', 'muted', `Not shown as a success: ${doubt}.`) : null),
       ...faults, el('ul', 'rows', nodes)];
     },
     compare(v) {
@@ -689,11 +758,15 @@ const DATA = {
   };
 
   const options = (item) => {
-    const { good, faults, total } = sift(item.options, `${item.where}.options`, ['label']);
-    const best = good.find((option) => option.recommended);
+    const where = `${item.where}.options`;
+    const { good, faults, total } = sift(item.options, where, ['label']);
+    const marked = good.filter((option) => option.recommended);
+    // The page does not choose for the author.
+    const best = marked.length === 1 ? marked[0] : null;
+    if (marked.length > 1) faults.push(fault(new Error('Only one option can be recommended, so none is marked'), where));
     const nodes = build(good, faults, (option) => el('li', '', el('b', '', str(option.label)),
       option === best ? el('span', 'rec', 'Recommended') : null, option.why ? el('p', 'muted', str(option.why)) : null));
-    return total ? [...faults, el('ul', 'opts', nodes)] : [];
+    return [...faults, total ? el('ul', 'opts', nodes) : null];
   };
   const needs = ({ good, faults, total }) => {
     const nodes = build(good, faults, (item) => el('li', 'need', el('span', 'n', String(item.i + 1)),
@@ -706,14 +779,17 @@ const DATA = {
     const nodes = build(good.sort((a, b) => rank(a) - rank(b)), faults, (risk) => el('li', '',
       el('div', '', tag(LEVELS[keyIn(LEVELS, risk.level)]), el('span', 'sr', ' risk')),
       el('div', '', el('p', '', el('b', '', str(risk.text))), risk.detail ? el('p', 'muted', str(risk.detail)) : null)));
-    return section('Risks', '', ...faults, total ? el('ul', 'rows', nodes) : el('p', 'muted', 'No risk named.'));
+    return section('Risks', '', ...faults, total ? el('ul', 'rows', nodes) : faults.length ? null : el('p', 'muted', 'No risk named.'));
   };
 
   const details = ({ good, faults }) => {
     const nodes = build(good, faults, (item) => {
       const count = list(item.rows, `${item.where}.rows`).length;
-      const node = el('details', '', el('summary', '', str(item.title), ' ', el('span', 'muted', `(${plural(count, 'row')})`)),
-        table(str(item.title), item.where, item.columns, item.rows));
+      const body = table(str(item.title), item.where, item.columns, item.rows);
+      const bad = body.querySelectorAll('.fault').length;
+      // The table can be closed, so its summary line names the rows that are not readable.
+      const node = el('details', '', el('summary', '', str(item.title), ' ', el('span', 'muted', `(${plural(count, 'row')})`),
+        bad ? [' ', el('span', 'st t-err', `${plural(bad, 'row')} not readable`)] : null), body);
       node.open = count <= 12 && item.open !== false;
       return node;
     });
@@ -743,6 +819,7 @@ const DATA = {
     // Draws a list of objects and leaves the part out when the list is empty.
     const part = (key, keys, make, always) => draw(`DATA.${key}`, main, () => {
       const items = sift(report[key], `DATA.${key}`, keys);
+      if (items.broken && !always) return items.faults;
       return items.total || always ? make(items) : null;
     });
     part('tiles', ['label'], tiles);
