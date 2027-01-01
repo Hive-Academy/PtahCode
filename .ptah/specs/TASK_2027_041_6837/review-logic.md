@@ -112,3 +112,68 @@ The limit plumbing is correct. One child route is not detected (S1), so the scor
 - A robust version would add: the delegate-first check, a composition spec and a decision log.
 
 REVISE
+
+## Re-review of c9055b4b91
+
+Scope: `git diff -w 5c6472de94..c9055b4b91`. Focused Jest passed: the two Electron specs 45/45,
+`codex-thread-limits.spec.ts` 14/14, `codex-chat-adapter.spec.ts` 211/211. Typecheck and lint were
+not run.
+
+### Earlier findings
+
+| Finding | State | Evidence |
+| --- | --- | --- |
+| S1 child successor after a chat handoff | Closed | `codex-chat-thread-limits.ts:76-84`; `begin(tabId, 'child')` runs before dispatch on both paths (`chat-session.service.ts` `startAdapter`, and before `launchSdkSession` in `startHandoffSession`). The fix brings N1. |
+| M1 / lane 1 wiring tests | Mostly closed | `withCodexChatThreadLimits` is tested. See N2. |
+| M2 decision log | Closed | One `info` line with ids and limits. |
+| m1 / lane 4 sub-agent rule in docs | Closed | `providers/codex.md:41`. |
+| m2 retry inside the open | Closed | New runtime spec. |
+| Lane 2 help text and docs | Closed | The text now separates Claude and Codex and states when an open chat takes the values. See N3. |
+| Lane 3 `config.toml` precedence | Closed | `providers/codex.md:41`. |
+| Lane 5 codex-api and `apiLaunch` tests | Closed | Adapter assertion and merge spec. |
+
+`withCodexChatThreadLimits` keeps the earlier behaviour: resolve before the profile, the same two
+arguments, a shallow copy that keeps `releasePtahCredential`, and `preparedTabs` keyed on the
+returned object. `createCodexChatHostPorts` uses no `this`, so passing `ports.profile` unbound is safe.
+
+### N1 (Moderate): a reused tab can mark a top-level chat as a child
+
+- File: `apps/ptah-electron/src/di/codex-chat-thread-limits.ts:82` (`sessionState({ tabId })`), and
+  the tab-id lookups in the registry and spawner checks above it.
+- `DelegateFirstService.resolveRecord` (`delegate-first.service.ts:436-455`) returns the tab record
+  for a tab-only reference whatever session the record belongs to. With a `sessionId` it returns it
+  only when the record has that session or none.
+- Scenario: a tab held a child, and a different top-level session is then resumed into that tab
+  (the renderer has `switchSession` with `targetTabId`). At profile time the old `child` record is
+  still there; `onSessionIdResolved` detaches it only after the open. The chat opens without
+  sub-agents. `chat-session.service.ts` guards this same reuse by addressing records by session id.
+- The registry check has the same shape: an ended child record keyed by the tab id answers
+  `isChild(tabId)`. This part was already in 5c6472de94, and my first review missed it.
+- A new `chat:start` in a reused tab is safe: `begin(tabId, 'chat')` replaces the record first.
+- Likelihood is low (a child's tab must be retargeted). I read this from the code and did not run it.
+- Fix: call `sessionState({ tabId, sessionId })`. For a resume, ignore a registry record found by
+  tab id when its `sdkSessionId` is set and differs from `sessionId`. Add a spec with a stale child
+  tab record and another `sessionId`.
+
+### N2 (Minor): the composition's use of the wrapper has no spec
+
+- File: `apps/ptah-electron/src/di/codex-runtime-composition.ts:1215-1220`.
+- `codex-runtime-composition.spec.ts` never mentions `threadLimits`. A return to `ports.profile`
+  there passes every spec.
+- Fix: one assertion on the registered `profile` port.
+
+### N3 (Minor): one docs sentence reads as compaction on open
+
+- File: `apps/ptah-docs/src/content/docs/settings/context-management.md:77` (repeated at `:93`).
+- "a Codex chat compacts at 127,500 tokens when it starts or resumes" says that compaction happens
+  at start or resume. It happens when the context reaches that size.
+- Fix: "a Codex chat compacts when its context reaches 127,500 tokens. An open chat takes a changed
+  value when it next starts or resumes."
+- The repeat of this paragraph under "Background query limits" is already on `origin/main`.
+
+### Verdict
+
+No blocking or serious finding remains. N1 is a small fix for the false positive that this re-review
+was asked to rule out.
+
+REVISE

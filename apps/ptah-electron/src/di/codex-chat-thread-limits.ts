@@ -62,24 +62,28 @@ async function isChildSession({
   tabId,
   sessionId,
 }: CodexChatThreadLimitsInput): Promise<boolean> {
-  const ids = [tabId, sessionId].filter((id) => id !== undefined);
-  if (container.isRegistered(SessionChildRegistry, true)) {
-    const registry = container.resolve(SessionChildRegistry);
-    if (ids.some((id) => registry.isChild(id))) return true;
-  }
-  if (container.isRegistered(CLI_AGENT_RUNTIME_TOKENS.SESSION_SPAWNER, true)) {
-    const spawner = container.resolve<ISessionSpawner>(
-      CLI_AGENT_RUNTIME_TOKENS.SESSION_SPAWNER,
-    );
-    if (ids.some((id) => spawner.isChildSession(id))) return true;
-  }
+  // A tab can show another session later, so a resume goes by the session id.
+  const id = sessionId ?? tabId;
+  if (id === undefined) return false;
+  if (
+    container.isRegistered(SessionChildRegistry, true) &&
+    container.resolve(SessionChildRegistry).isChild(id)
+  )
+    return true;
+  if (
+    container.isRegistered(CLI_AGENT_RUNTIME_TOKENS.SESSION_SPAWNER, true) &&
+    container
+      .resolve<ISessionSpawner>(CLI_AGENT_RUNTIME_TOKENS.SESSION_SPAWNER)
+      .isChildSession(id)
+  )
+    return true;
   // The successor of a child after a chat handoff is in neither of them yet.
   if (
-    tabId !== undefined &&
     container.isRegistered(SDK_TOKENS.SDK_DELEGATE_FIRST_SERVICE, true) &&
     container
       .resolve<DelegateFirstService>(SDK_TOKENS.SDK_DELEGATE_FIRST_SERVICE)
-      .sessionState({ tabId })?.kind === 'child'
+      .sessionState(sessionId === undefined ? { tabId: id } : { sessionId })
+      ?.kind === 'child'
   )
     return true;
   if (sessionId === undefined) return false;

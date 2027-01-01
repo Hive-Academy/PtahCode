@@ -74,7 +74,7 @@ If there are no scores, the section shows **No capability matrix yet**.
 | **Compact idle chats**            | On                          | —                           | Before the prompt cache of a long chat expires, PtahCode compacts the chat, so that your next message costs less                                                                                          |
 | **Smallest idle chat to compact** | `750,000` tokens            | 100,000 to 5,000,000        | Idle compaction skips smaller chats. This does not change when an active chat compacts                                                                                                                    |
 
-**Compact a chat at** (`compaction.threshold`) controls size-based compaction by the model runtime. It is unset by default, so Claude uses its model's own window, and a Codex chat compacts at 127,500 tokens when it starts or resumes. **Compact idle chats** is separate: Ptah compacts a long idle chat shortly before its 1-hour prompt cache expires to reduce the cost of the next message.
+**Compact a chat at** (`compaction.threshold`) controls size-based compaction by the model runtime. It is unset by default, so Claude uses its model's own window, and a Codex chat compacts when its context reaches 127,500 tokens. **Compact idle chats** is separate: Ptah compacts a long idle chat shortly before its 1-hour prompt cache expires to reduce the cost of the next message.
 
 The setting keys start with `compaction.`, for example `compaction.toolOutputBudgetTokens`.
 
@@ -90,7 +90,7 @@ Codex CLI lanes also use **Tool output size**, and they compact at floor(**Budge
 | **Parallel queries per feature** | `1`         | 1–16          | The maximum number of background calls for one feature, such as memory or skills |
 | **Queue wait limit**             | `60,000` ms | 1,000–600,000 | How long a background query waits for a free slot before it stops                |
 
-**Compact a chat at** (`compaction.threshold`) controls size-based compaction by the model runtime. It is unset by default, so Claude uses its model's own window, and a Codex chat compacts at 127,500 tokens when it starts or resumes. **Compact idle chats** is separate: Ptah compacts a long idle chat shortly before its 1-hour prompt cache expires to reduce the cost of the next message.
+**Compact a chat at** (`compaction.threshold`) controls size-based compaction by the model runtime. It is unset by default, so Claude uses its model's own window, and a Codex chat compacts when its context reaches 127,500 tokens. **Compact idle chats** is separate: Ptah compacts a long idle chat shortly before its 1-hour prompt cache expires to reduce the cost of the next message.
 
 The setting keys start with `internalQuery.`, for example `internalQuery.maxConcurrent`.
 

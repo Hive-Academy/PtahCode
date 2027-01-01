@@ -59,9 +59,12 @@ describe('resolveCodexChatThreadLimits', () => {
     ).resolves.toEqual({ toolOutputTokens: 2_500 });
   });
 
-  it.each(['tab', 'session'])(
+  it.each([
+    ['tab', undefined],
+    ['session', 'session'],
+  ])(
     'removes the sub-agents of a live child known by its %s id',
-    async (known) => {
+    async (known, sessionId) => {
       container.register(SessionChildRegistry, {
         useValue: { isChild: (id: string) => id === known } as never,
       });
@@ -70,11 +73,35 @@ describe('resolveCodexChatThreadLimits', () => {
           container,
           readMetadata,
           tabId: 'tab',
-          sessionId: 'session',
+          sessionId,
         }),
       ).resolves.toMatchObject({ nativeSubagents: false });
     },
   );
+
+  it('keeps the sub-agents of a chat that resumes in the tab of an old child', async () => {
+    const isTab = (id: string) => id === 'tab';
+    container.register(SessionChildRegistry, {
+      useValue: { isChild: isTab } as never,
+    });
+    container.register(CLI_AGENT_RUNTIME_TOKENS.SESSION_SPAWNER, {
+      useValue: { isChildSession: isTab },
+    });
+    container.register(SDK_TOKENS.SDK_DELEGATE_FIRST_SERVICE, {
+      useValue: {
+        sessionState: (ref: { tabId?: string }) =>
+          ref.tabId === 'tab' ? { kind: 'child' } : undefined,
+      },
+    });
+    await expect(
+      resolveCodexChatThreadLimits({
+        container,
+        readMetadata,
+        tabId: 'tab',
+        sessionId: 'session',
+      }),
+    ).resolves.toEqual({ autoCompactTokens: 127_500, toolOutputTokens: 2_500 });
+  });
 
   it('removes the sub-agents of a child that only the spawner knows', async () => {
     container.register(CLI_AGENT_RUNTIME_TOKENS.SESSION_SPAWNER, {

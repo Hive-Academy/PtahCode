@@ -19,3 +19,6 @@
   value in the user's own Codex `config.toml`.
 - D5: `thread/resume` with the keys was also accepted by Codex 0.180.0, with a
   copied thread and no model turn.
+- Fixed after the re-review of c9055b4b91: a resume goes by the session id only,
+  so a chat in the former tab of a child keeps its sub-agents (N1). The wiring
+  guard spec names the wrapper (N2). The docs say when a chat compacts (N3).
