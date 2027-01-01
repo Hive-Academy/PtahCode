@@ -277,6 +277,64 @@ describe('containers', () => {
   });
 });
 
+describe('systemd scope launch', () => {
+  const NO_EXPANSION = '--expand-environment=no';
+  afterEach(() => jest.restoreAllMocks());
+
+  /** The launch on a Linux host whose `systemd-run` reports this version. */
+  async function launchOn(version: string) {
+    jest
+      .spyOn(
+        jest.requireActual<{ execFile: (...args: unknown[]) => unknown }>(
+          'node:child_process',
+        ),
+        'execFile',
+      )
+      .mockImplementation((...args) => {
+        const done = args.at(-1) as (error: null, result: object) => void;
+        done(null, { stdout: `${version}\n+PAM +AUDIT\n`, stderr: '' });
+      });
+    const ownership = createProcessOwnership({
+      containerName: UNIT,
+      host: createProcessHost('linux'),
+      sync: async () => undefined,
+      onError: () => undefined,
+    });
+    await ownership.prepare();
+    return ownership.wrap({
+      command: 'claude',
+      args: ['--header', '${PTAH_TEST_VALUE}'],
+      env: {},
+      signal: new AbortController().signal,
+    });
+  }
+
+  it.each(['systemd 254 (254.5-1)', 'systemd 259 (259.9-0ubuntu0.1)'])(
+    'keeps variable names in the arguments on %s',
+    async (version) => {
+      const { command, args } = await launchOn(version);
+      expect(command).toBe('systemd-run');
+      const end = args.indexOf('--');
+      expect(args.slice(0, end)).toContain(NO_EXPANSION);
+      expect(args.slice(end + 1)).toEqual([
+        'claude',
+        '--header',
+        '${PTAH_TEST_VALUE}',
+      ]);
+    },
+  );
+
+  it('omits the option on a version that refuses it', async () => {
+    const { command, args } = await launchOn('systemd 253 (253.5-1)');
+    expect(command).toBe('systemd-run');
+    expect(args).not.toContain(NO_EXPANSION);
+  });
+
+  it('launches without a scope when the version is unreadable', async () => {
+    expect((await launchOn('unknown')).command).toBe('claude');
+  });
+});
+
 describe('recoverProcessOwnership', () => {
   const recover = (
     h: ReturnType<typeof setup>,

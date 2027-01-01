@@ -554,10 +554,21 @@ const SERVICE_MANAGER_ENV = [
   'DBUS_SESSION_BUS_ADDRESS',
 ] as const;
 
+/** The first version with `--expand-environment`. An older one refuses it. */
+const EXPANSION_OPTION_VERSION = 254;
+/** Set by `available()`, which runs before each launch. */
+let systemdVersion: number | null = null;
+
 const systemdUserScopes: ScopeManager = {
   async available() {
     try {
-      await run('systemd-run', ['--version'], { timeout: COMMAND_TIMEOUT_MS });
+      const { stdout } = await run('systemd-run', ['--version'], {
+        timeout: COMMAND_TIMEOUT_MS,
+      });
+      const version = /^systemd (\d+)/.exec(stdout)?.[1];
+      // Without the version nothing proves that the arguments stay as they are.
+      if (version === undefined) return false;
+      systemdVersion = Number(version);
       await run('systemctl', ['--user', 'show', '--property=Version'], {
         timeout: COMMAND_TIMEOUT_MS,
       });
@@ -573,6 +584,13 @@ const systemdUserScopes: ScopeManager = {
     // PID, the pipes and the working directory stay those of the launch.
     const env = { ...options.env };
     for (const key of SERVICE_MANAGER_ENV) env[key] ??= process.env[key];
+    // Newer versions replace variable names in the arguments with their values,
+    // and every local user can read the arguments. A version without the option
+    // never does that for a scope.
+    const keepArguments =
+      systemdVersion === null || systemdVersion >= EXPANSION_OPTION_VERSION
+        ? ['--expand-environment=no']
+        : [];
     return {
       ...options,
       env,
@@ -583,6 +601,7 @@ const systemdUserScopes: ScopeManager = {
         '--quiet',
         '--collect',
         `--unit=${unit}`,
+        ...keepArguments,
         '--',
         options.command,
         ...options.args,
