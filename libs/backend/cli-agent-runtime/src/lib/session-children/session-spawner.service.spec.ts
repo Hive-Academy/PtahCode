@@ -5930,6 +5930,27 @@ describe('SessionSpawnerService.send', () => {
       );
     });
 
+    it('sends no notice for a held message that is rejected at shutdown', async () => {
+      const { h, send } = await setup('generating');
+      let lose!: (error: Error) => void;
+      h.adapter.sendMessageToSession.mockImplementationOnce(
+        (_id: string, _text: string, options: SendOptions) =>
+          new Promise<void>((_resolve, reject) => {
+            lose = reject;
+            options.onQueued?.();
+          }),
+      );
+      await send('queue');
+
+      h.spawner.dispose();
+      lose(new Error('session closed'));
+      await flush();
+      await flush();
+
+      expect(h.adapter.sendMessageToSession).toHaveBeenCalledTimes(1);
+      expect(h.lines.join('\n')).toContain('was held but not delivered');
+    });
+
     describe('dropped with the session record', () => {
       type Held = HeldPeerMessagesDropped['messages'][number];
       const held = (
@@ -6035,6 +6056,56 @@ describe('SessionSpawnerService.send', () => {
         expect(h.lines.join('\n')).toContain(
           `${id} lost 2 held message(s) that its parent did not send`,
         );
+      });
+
+      it('names the messages of a parent that handed off after it sent them', async () => {
+        const { h, id } = await setup('generating');
+        const oldParent = 'old-parent-tab';
+        h.scope.register(CLI_AGENT_RUNTIME_TOKENS.SESSION_HANDOFF_ACK_STORE, {
+          useValue: {
+            records: async () => [
+              {
+                state: 'kept',
+                predecessorTabId: oldParent,
+                successorTabId: PARENT,
+              },
+            ],
+          },
+        });
+        await drop(
+          h,
+          [id],
+          [
+            held('mine', `ptah-session:${oldParent}`),
+            held('other', `ptah-session:${OTHER}`),
+          ],
+        );
+        expect(notices(h)).toEqual([
+          [
+            PARENT,
+            `1 held message(s) to child session ${id} not delivered, because the session ended before they ran: "mine". Send again what is still needed.`,
+          ],
+        ]);
+        expect(h.lines.join('\n')).toContain(
+          `${id} lost 1 held message(s) that its parent did not send`,
+        );
+      });
+
+      it('does not name a sender that the handoff records do not link to the parent', async () => {
+        const { h, id } = await setup('generating');
+        h.scope.register(CLI_AGENT_RUNTIME_TOKENS.SESSION_HANDOFF_ACK_STORE, {
+          useValue: {
+            records: async () => [
+              {
+                state: 'kept',
+                predecessorTabId: 'unrelated-tab',
+                successorTabId: 'unrelated-successor',
+              },
+            ],
+          },
+        });
+        await drop(h, [id], [held('theirs', 'ptah-session:unrelated-tab')]);
+        expect(notices(h)).toEqual([]);
       });
 
       it('sends no notice when the parent wrote none of the messages', async () => {

@@ -2633,7 +2633,8 @@ export class SessionSpawnerService implements ISessionSpawner {
           }
           const text = `A message to child session ${child.childSessionId} was held but not delivered: ${errorMessage(error)}. Send it again if it is still needed.`;
           this.log(text);
-          await this.sendParentNotice(child, text);
+          // On shutdown every held message rejects at once; the parent is not told about each.
+          if (!this.disposed) await this.sendParentNotice(child, text);
         }
       };
       void send();
@@ -5842,12 +5843,59 @@ export class SessionSpawnerService implements ISessionSpawner {
     reason: string,
   ): void {
     const owner = this.registry.get(child.childSessionId) ?? child;
-    const fromParent = messages.filter(
-      ({ origin }) =>
-        origin.kind === 'peer' &&
-        origin.from.startsWith(SESSION_ORIGIN_PREFIX) &&
-        this.isParentOf(origin.from.slice(SESSION_ORIGIN_PREFIX.length), owner),
+    const senderOf = ({ origin }: HeldPeerMessage): string | undefined =>
+      origin.kind === 'peer' && origin.from.startsWith(SESSION_ORIGIN_PREFIX)
+        ? origin.from.slice(SESSION_ORIGIN_PREFIX.length)
+        : undefined;
+    const direct = messages.filter((message) => {
+      const sender = senderOf(message);
+      return sender !== undefined && this.isParentOf(sender, owner);
+    });
+    const handoffs = this.handoffStore();
+    const unmatched = messages.filter(
+      (message) => !direct.includes(message) && senderOf(message) !== undefined,
     );
+    if (!handoffs || unmatched.length === 0) {
+      this.finishLostHeld(child, messages, direct, reason);
+      return;
+    }
+    // A parent that handed off after it sent the message is no longer the child's parent id,
+    // but its handoff lineage still leads to the current parent.
+    void (async () => {
+      const onError = (error: Error) =>
+        this.log(`held message lineage lookup failed: ${error.message}`);
+      const parentNow = await deliveryTarget(
+        handoffs,
+        owner.parentSessionId,
+        onError,
+      );
+      const successors: HeldPeerMessage[] = [];
+      for (const message of unmatched) {
+        const sender = senderOf(message) as string;
+        if ((await deliveryTarget(handoffs, sender, onError)) === parentNow)
+          successors.push(message);
+      }
+      this.finishLostHeld(
+        child,
+        messages,
+        messages.filter(
+          (message) => direct.includes(message) || successors.includes(message),
+        ),
+        reason,
+      );
+    })().catch((error: unknown) =>
+      this.log(
+        `${child.childSessionId} lost-message report failed: ${errorMessage(error)}`,
+      ),
+    );
+  }
+
+  private finishLostHeld(
+    child: SessionChildRecord,
+    messages: readonly HeldPeerMessage[],
+    fromParent: readonly HeldPeerMessage[],
+    reason: string,
+  ): void {
     const others = messages.length - fromParent.length;
     if (others > 0) {
       this.log(
@@ -5861,15 +5909,19 @@ export class SessionSpawnerService implements ISessionSpawner {
     );
   }
 
+  private handoffStore(): SessionHandoffAckStore | null {
+    const token = CLI_AGENT_RUNTIME_TOKENS.SESSION_HANDOFF_ACK_STORE;
+    return this.container?.isRegistered(token, true)
+      ? this.container.resolve<SessionHandoffAckStore>(token)
+      : null;
+  }
+
   private async sendParentNotice(
     child: SessionChildRecord,
     message: string,
   ): Promise<void> {
     try {
-      const token = CLI_AGENT_RUNTIME_TOKENS.SESSION_HANDOFF_ACK_STORE;
-      const handoffs = this.container?.isRegistered(token, true)
-        ? this.container.resolve<SessionHandoffAckStore>(token)
-        : null;
+      const handoffs = this.handoffStore();
       // The record can be cleared before the notice; the given one still names the parent.
       const { parentSessionId } =
         this.registry.get(child.childSessionId) ?? child;
