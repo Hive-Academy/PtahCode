@@ -61,6 +61,10 @@ export {
   bindCodexSpawnGate,
   isCodexSpawnRefusal,
 } from './lib/codex-spawn-gate';
+export {
+  CODEX_DEFAULT_AUTO_COMPACT_TOKENS,
+  type CodexThreadLimits,
+} from './lib/codex-thread-limits';
 export { CodexActiveSkillCatalog } from './lib/codex-active-skill-catalog';
 export { ownCodexContext } from './lib/owned-codex-context';
 export { CodexContextStateError } from './lib/codex-context-state-error';

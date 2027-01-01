@@ -13,6 +13,11 @@ import {
   buildCodexThreadConfig,
   mergeCodexApiProviderConfig,
 } from './codex-mcp-config';
+import {
+  applyCodexThreadLimits,
+  type CodexThreadLimits,
+} from './codex-thread-limits';
+import { isCodexSpawnRefusal } from './codex-spawn-gate';
 import { CodexResumeProfileChangedError } from './codex-resume-profile-error';
 import {
   CodexSessionHistoryError,
@@ -37,7 +42,6 @@ import {
   type CodexExecutableSelection,
   type CodexSelection,
 } from './select-codex-executable';
-import { isCodexSpawnRefusal } from './codex-spawn-gate';
 import type { IProcessSpawner } from './codex-runtime-ports';
 import type {
   CodexApiLaunchCredentialPort,
@@ -95,6 +99,8 @@ export interface CodexOpenOptions {
    * caller uses it for a check that must hold at the moment of the spawn.
    */
   readonly beforeSpawn?: () => void;
+  /** Usage limits of a chat or gateway thread; never part of the fingerprint. */
+  readonly threadLimits?: CodexThreadLimits;
 }
 
 function requireApiCredential(
@@ -278,6 +284,10 @@ export class CodexRuntime implements RuntimePort, CodexHistoryReader {
   private readonly apiCredentials = new WeakMap<
     CodexContext,
     CodexApiLaunchCredentialPort
+  >();
+  private readonly threadLimits = new WeakMap<
+    CodexContext,
+    CodexThreadLimits
   >();
   private closed = false;
 
@@ -479,7 +489,11 @@ export class CodexRuntime implements RuntimePort, CodexHistoryReader {
       );
     // Built before any spawn; an unresolved secret reference refuses the open.
     const isApi = profile.providerId === 'codex-api';
-    const consumerConfig = buildCodexThreadConfig(profile, secrets);
+    const consumerConfig = applyCodexThreadLimits(
+      buildCodexThreadConfig(profile, secrets),
+      profile.consumer,
+      options?.threadLimits,
+    );
     const openedSelection =
       selection ?? (await this.options.selectionSnapshot.selectForOpen());
     let executable: CodexExecutableSelection = openedSelection.selected;
@@ -569,6 +583,8 @@ export class CodexRuntime implements RuntimePort, CodexHistoryReader {
         this.assertOpen(signal);
         observer?.activate();
         if (apiCredential) this.apiCredentials.set(context, apiCredential);
+        if (options?.threadLimits)
+          this.threadLimits.set(context, options.threadLimits);
         this.contextSelections.set(
           context,
           executable === openedSelection.selected
@@ -746,6 +762,7 @@ export class CodexRuntime implements RuntimePort, CodexHistoryReader {
         { selected: fallback },
         {
           apiCredential: this.apiCredentials.get(context),
+          threadLimits: this.threadLimits.get(context),
         },
       );
     });
