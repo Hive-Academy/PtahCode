@@ -1048,6 +1048,94 @@ async function remoteRun(size: Size): Promise<void> {
       });
     }
 
+    // Step 4c: a question that arrives while the sheet covers the chat.
+    if (size === 'phone') {
+      await step(`${size}:4c`, async () => {
+        const out: Record<string, unknown> = {};
+        r['step4c_needsYou'] = out;
+        await page.setViewportSize({ width: 390, height: 844 });
+        await page.waitForTimeout(400);
+        const chipSel =
+          'ptah-chat-view [data-testid="ptah-ui-display-chip-open"]';
+        if (!(await page.locator('ptah-remote-display-sheet').count())) {
+          await domClick(page, chipSel);
+          await page.waitForTimeout(800);
+        }
+        const tabId = (await activeTabId(page)) ?? '';
+        const state = (): Promise<Record<string, unknown>> =>
+          page.evaluate(() => {
+            const sheet = document.querySelector('ptah-remote-display-sheet');
+            const live = sheet?.querySelector('[role="status"]');
+            const btn = Array.from(
+              sheet?.querySelectorAll('button') ?? [],
+            ).find((b) => /go to chat/i.test(b.textContent ?? ''));
+            const rect = btn?.getBoundingClientRect();
+            const active = document.activeElement as HTMLElement | null;
+            return {
+              sheetShown: !!sheet,
+              statusText:
+                (live as HTMLElement | null)?.innerText?.trim() ?? null,
+              goToChat: rect
+                ? { w: Math.round(rect.width), h: Math.round(rect.height) }
+                : null,
+              activeLabel:
+                active?.getAttribute('aria-label') ?? active?.tagName ?? null,
+              questionInChat: (
+                document.querySelector('ptah-chat-view')?.textContent ?? ''
+              ).includes('Which release channel'),
+              docOverflowX:
+                document.documentElement.scrollWidth > window.innerWidth,
+            };
+          });
+        out['before'] = await state();
+        await hostPush({
+          type: 'ask-user-question:request',
+          payload: {
+            id: randomUUID(),
+            toolName: 'AskUserQuestion',
+            questions: [
+              {
+                question: 'Which release channel should the demo use?',
+                header: 'Channel',
+                options: [
+                  { label: 'Stable', description: 'Invented option one' },
+                  { label: 'Beta', description: 'Invented option two' },
+                ],
+                multiSelect: false,
+              },
+            ],
+            timestamp: Date.now(),
+            timeoutAt: 0,
+            tabId,
+          },
+        });
+        await page.waitForTimeout(1_200);
+        out['arrived'] = await state();
+        for (const mode of ['dark', 'light'] as const) {
+          await page.evaluate((light) => {
+            const root = document.documentElement;
+            root.setAttribute('data-theme', light ? 'anubis-light' : 'anubis');
+            root.setAttribute('data-theme-mode', light ? 'light' : 'dark');
+          }, mode === 'light');
+          await page.waitForTimeout(500);
+          await shot(page, `v-needs-you-390-${mode}`);
+        }
+        await page.evaluate(() => {
+          const root = document.documentElement;
+          root.setAttribute('data-theme', 'anubis');
+          root.setAttribute('data-theme-mode', 'dark');
+        });
+        const go = page.getByRole('button', { name: /go to chat/i }).first();
+        out['goClick'] = await go
+          .click({ timeout: 5_000 })
+          .then(() => 'clicked')
+          .catch((e) => String(e).slice(0, 200));
+        await page.waitForTimeout(800);
+        out['after'] = await state();
+        await shot(page, 'v-needs-you-after-go-390');
+      });
+    }
+
     // Step 5: reload.
     await step(`${size}:5`, async () => {
       const t0 = await page.evaluate(() => Date.now());
