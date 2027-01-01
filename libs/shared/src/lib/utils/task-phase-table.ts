@@ -62,18 +62,23 @@ const cells = (line: string): string[] =>
     .map((cell) => cell.trim());
 
 // Emphasis marks, links and case do not matter.
-// A cell longer than any state or column name cannot match one. It reads as an
-// empty name (an open state), never as a cut-off word, and the cap keeps the link
-// regex below linear on hostile text.
+// A cell longer than any state or column name cannot match one. The cap keeps
+// the link regex below linear on hostile text. A state cell over the cap reads as
+// an empty name (an open state), never as a cut-off word. A header cell over the
+// cap keeps its first 200 characters, so a long Phase or PR column name is still
+// found and the table is still read (and held), not skipped.
 const MAX_CELL_CHARS = 200;
-const plain = (cell: string): string => {
-  const trimmed = cell.trim();
-  if (trimmed.length > MAX_CELL_CHARS) return '';
-  return trimmed
+const strip = (text: string): string =>
+  text
     .replace(/\[([^\]]*)\]\([^)]*\)/g, '$1')
     .replace(/[*_`~]/g, '')
     .trim()
     .toLowerCase();
+const plain = (cell: string): string =>
+  strip(cell.trim().slice(0, MAX_CELL_CHARS));
+const plainState = (cell: string): string => {
+  const trimmed = cell.trim();
+  return trimmed.length > MAX_CELL_CHARS ? '' : strip(trimmed);
 };
 
 // A line that starts a phase table in any shape: it has pipes, the next line is
@@ -158,8 +163,12 @@ export function readPhaseTables(contextMd: string): PhaseTableReading {
         add(j + 1, 'malformed', 'a row must start and end with a pipe');
       } else if (row.length !== HEADER.length) {
         add(j + 1, 'malformed', `a row must have ${HEADER.length} cells`);
-      } else if (!CLOSED.has(plain(row[2]))) {
-        add(j + 1, 'open', `"${plain(row[0])}" is ${row[2] || 'empty'}`);
+      } else if (!CLOSED.has(plainState(row[2]))) {
+        add(
+          j + 1,
+          'open',
+          `"${plain(row[0])}" is ${row[2].slice(0, 40) || 'empty'}`,
+        );
       }
     }
     if (j === i + 2) add(i + 1, 'malformed', 'the table has no rows');

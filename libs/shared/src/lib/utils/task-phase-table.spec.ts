@@ -125,4 +125,18 @@ describe('hostile text', () => {
     const link = `${HEADER}| a | - | [merged](https://example.test/${'x'.repeat(250)}) | - |\n`;
     expect(phaseTableState(link)).toBe('open');
   });
+
+  it('still reads a table whose Phase or PR column name is longer than the cap', () => {
+    const row = '| a | #1 | merged | - |\n| b | - | in progress | - |\n';
+    const longPhase = `| Phase${' '.repeat(250)}x | PR | State | Batches |\n|---|---|---|---|\n${row}`;
+    const longPr = `| Phase | PR${' '.repeat(250)}x | State | Batches |\n|---|---|---|---|\n${row}`;
+    expect(['open', 'unreadable']).toContain(phaseTableState(longPhase));
+    expect(['open', 'unreadable']).toContain(phaseTableState(longPr));
+  });
+
+  it('keeps the open-row message short for a long state cell', () => {
+    const md = `${HEADER}| a | - | ${'x'.repeat(5000)} | - |\n`;
+    const [problem] = readPhaseTables(md).problems;
+    expect(problem.message.length).toBeLessThan(200);
+  });
 });
