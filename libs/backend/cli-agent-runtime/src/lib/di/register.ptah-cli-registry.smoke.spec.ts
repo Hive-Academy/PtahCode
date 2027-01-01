@@ -18,7 +18,6 @@ import type { DependencyContainer } from 'tsyringe';
 import { TOKENS, type Logger } from '@ptah-extension/vscode-core';
 import { PLATFORM_TOKENS } from '@ptah-extension/platform-core';
 import { SDK_TOKENS, registerSdkServices } from '@ptah-extension/agent-sdk';
-import { MEMORY_CONTRACT_TOKENS } from '@ptah-extension/memory-contracts';
 import {
   AUTH_PROVIDERS_TOKENS,
   registerAuthProvidersServices,
@@ -153,10 +152,6 @@ function buildSmokeContainer(): DependencyContainer {
   });
 
   registerAuthProvidersServices(c, logger);
-  // The memory reader and lister come from the host; the lane and subagent
-  // paths resolve the prompt injector that needs them.
-  c.register(MEMORY_CONTRACT_TOKENS.MEMORY_READER, { useValue: {} });
-  c.register(MEMORY_CONTRACT_TOKENS.MEMORY_LISTER, { useValue: {} });
   registerSdkServices(c, logger);
   // SessionLifecycleManager pulls in full query runner and auth strategy platform stacks.
   // Stub it after registerSdkServices to isolate the PtahCliRegistry container resolution.

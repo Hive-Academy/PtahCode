@@ -2020,8 +2020,6 @@ describe('Electron DI — session organization recorder binding (TASK_2026_580 R
           AUTH_PROVIDERS_TOKENS.SDK_MODEL_RESOLVER,
           AUTH_PROVIDERS_TOKENS.SDK_AUTH_MANAGER,
           SDK_TOKENS.PRICING_PROVIDER,
-          MEMORY_CONTRACT_TOKENS.MEMORY_READER,
-          MEMORY_CONTRACT_TOKENS.MEMORY_LISTER,
         ] as InjectionToken[]) {
           if (!c.isRegistered(token, true)) c.register(token, { useValue: {} });
         }
