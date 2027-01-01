@@ -207,7 +207,8 @@ export async function checkLaneDeliverable(
     // Found only through the working-directory fallback and not inside the task folder: another
     // lane in the same directory could have written it, so it is not proof of this lane's work.
     // A workspace-relative entry that already names the task folder lands inside it.
-    ...(chosen.path !== candidates[0] && !isInsideTaskFolder(target, chosen.path)
+    ...(chosen.path !== candidates[0] &&
+    !isInsideTaskFolder(target, chosen.path)
       ? { foundOutsideTaskFolder: true }
       : {}),
     ...(Number.isFinite(startedMs)
@@ -220,7 +221,9 @@ export async function checkLaneDeliverable(
 function resolvedTaskFolder(target: DeliverableTarget): string | undefined {
   const { taskFolder, workingDirectory } = target;
   if (!taskFolder) return undefined;
-  return isAbsolute(taskFolder) ? resolve(taskFolder) : resolve(workingDirectory, taskFolder);
+  return isAbsolute(taskFolder)
+    ? resolve(taskFolder)
+    : resolve(workingDirectory, taskFolder);
 }
 
 /**
@@ -1882,7 +1885,17 @@ export class LaneCompletionNotifier {
       const roots = info.taskFolder
         ? [workingDirectory, resolve(workingDirectory, info.taskFolder)]
         : [workingDirectory];
-      const read = await readReviewDeliverables(deliverables, roots, {
+      // A file that only the working-directory fallback found can belong to
+      // another lane in the shared directory: it is not this reviewer's verdict.
+      const atDeclaredPlace = deliverables.filter(
+        (check) => !check.foundOutsideTaskFolder,
+      );
+      if (atDeclaredPlace.length < deliverables.length)
+        this.logger.warn(
+          '[LaneCompletionNotifier] Review deliverables found outside the task folder not captured',
+          { runId, count: deliverables.length - atDeclaredPlace.length },
+        );
+      const read = await readReviewDeliverables(atDeclaredPlace, roots, {
         fileSystem: this.fileSystem,
       });
       if (read.skipped.length > 0)

@@ -16,6 +16,7 @@ import {
   realpathSync,
   rmSync,
   statSync,
+  mkdirSync,
   writeFileSync,
 } from 'fs';
 import { tmpdir } from 'os';
@@ -2873,6 +2874,37 @@ describe('LaneCompletionNotifier review capture', () => {
       reviewerRunId: `${AGENT_ID}:${COMPLETED_AT}`,
       text: 'Reviewed-Run: agent-x\nVerdict: REVISE',
     });
+  });
+
+  it('does not capture a review file found only in the shared working directory', async () => {
+    // Another lane in the same directory wrote review.md; this lane wrote none.
+    mkdirSync(join(dir, 'tasks', 'T1'), { recursive: true });
+    writeFileSync(join(dir, 'review.md'), 'Reviewed-Run: other\nVerdict: OK');
+    const h = captureHarness();
+    const delivery = await h.notifier.signal(
+      reviewInfo({ taskFolder: 'tasks/T1', deliverables: ['review.md'] }),
+    );
+    expect(delivery.signal?.verdict).toBe('unverified');
+    await flushCapture();
+    expect(h.captureReview).not.toHaveBeenCalled();
+  });
+
+  it('captures a review file written in the task folder', async () => {
+    mkdirSync(join(dir, 'tasks', 'T1'), { recursive: true });
+    writeFileSync(
+      join(dir, 'tasks', 'T1', 'review.md'),
+      'Reviewed-Run: agent-x\nVerdict: REVISE',
+    );
+    const h = captureHarness();
+    await h.notifier.signal(
+      reviewInfo({ taskFolder: 'tasks/T1', deliverables: ['review.md'] }),
+    );
+    await flushCapture(() => h.captureReview.mock.calls.length > 0);
+    expect(h.captureReview).toHaveBeenCalledWith(
+      expect.objectContaining({
+        text: 'Reviewed-Run: agent-x\nVerdict: REVISE',
+      }),
+    );
   });
 
   it('does not capture a failed review run', async () => {

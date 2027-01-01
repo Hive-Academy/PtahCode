@@ -80,6 +80,7 @@ export async function transferHeldPeerMessages(
   successorId: SessionId,
   log: (message: string) => void,
   claimed: readonly HeldPeerMessage[] = [],
+  onAllQueued?: () => void,
 ): Promise<readonly UndeliveredHeldMessage[]> {
   let heldSince: readonly HeldPeerMessage[] = [];
   try {
@@ -95,35 +96,60 @@ export async function transferHeldPeerMessages(
     [...claimed, ...heldSince],
     successorId,
     log,
+    onAllQueued,
   );
 }
 
 /**
  * Send claimed messages to a session in order. A failed replay does not stop
  * later messages; every failure is returned.
+ *
+ * Each message takes its FIFO slot before the next is sent, but the replay
+ * does not wait for a turn to run. `onAllQueued` runs once every message
+ * holds its slot (or failed): from then on a new message queues behind them.
  */
 export async function replayHeldPeerMessages(
   adapter: IAgentAdapter,
   held: readonly HeldPeerMessage[],
   targetId: SessionId,
   log: (message: string) => void,
+  onAllQueued?: () => void,
 ): Promise<readonly UndeliveredHeldMessage[]> {
   const undelivered: UndeliveredHeldMessage[] = [];
+  const admissions: Promise<void>[] = [];
   for (const [index, message] of held.entries()) {
-    try {
-      await adapter.sendMessageToSession(targetId, message.content, {
-        origin: message.origin,
-        files: message.files ? [...message.files] : undefined,
-        images: message.images,
-        renderAtDelivery: message.renderAtDelivery,
-      });
-      // degradation-audit: reported - a failed replay is logged and returned to the caller for the parent.
-    } catch (error: unknown) {
+    const fail = (error: unknown): void => {
       undelivered.push({ index: index + 1, preview: previewOfHeld(message) });
       log(
         `held peer message ${index + 1}/${held.length} to ${targetId} not delivered: ${error instanceof Error ? error.message : String(error)}`,
       );
-    }
+    };
+    let queued!: () => void;
+    const slot = new Promise<void>((resolve) => (queued = resolve));
+    // degradation-audit: reported - a failed replay is logged and returned to the caller for the parent.
+    const sent = Promise.resolve()
+      .then(() =>
+        adapter.sendMessageToSession(targetId, message.content, {
+          origin: message.origin,
+          files: message.files ? [...message.files] : undefined,
+          images: message.images,
+          renderAtDelivery: message.renderAtDelivery,
+          onQueued: queued,
+        }),
+      )
+      .catch(fail)
+      .finally(queued);
+    admissions.push(sent);
+    await slot;
   }
-  return undelivered;
+  try {
+    onAllQueued?.();
+  } catch (error: unknown) {
+    // degradation-audit: reported - the callback only ends a send refusal; logged.
+    log(
+      `replay callback failed: ${error instanceof Error ? error.message : String(error)}`,
+    );
+  }
+  await Promise.all(admissions);
+  return undelivered.sort((a, b) => a.index - b.index);
 }
