@@ -29,7 +29,7 @@ const usage = z
   .object({
     input_tokens: z.number().int().nonnegative().default(0),
     cached_input_tokens: z.number().int().nonnegative().default(0),
-    cache_write_input_tokens: z.number().int().nonnegative().default(0),
+    cache_write_input_tokens: z.number().int().nonnegative().catch(0),
     output_tokens: z.number().int().nonnegative().default(0),
   })
   .passthrough();
@@ -51,7 +51,11 @@ const payloadSchema = z
     type: z.string().optional(),
     info: z
       .object({
-        last_token_usage: usage.optional(),
+        last_token_usage: z
+          .record(z.string(), z.unknown())
+          .refine((last) => 'input_tokens' in last || 'output_tokens' in last)
+          .pipe(usage)
+          .optional(),
         total_token_usage: z.unknown().optional(),
       })
       .optional(),
@@ -616,31 +620,27 @@ export class CodexSource implements UsageSource {
       const current = totalsSchema.safeParse(
         payload.data.info?.total_token_usage,
       );
-      if (current.success) {
-        const previous = JSON.stringify(totals);
-        totals = current.data;
-        if (previous === JSON.stringify(totals)) continue;
-      }
-      const tokens = usage.safeParse(payload.data.info?.last_token_usage);
-      if (!tokens.success) {
-        malformed++;
+      if (
+        current.success &&
+        JSON.stringify(totals) === JSON.stringify(current.data)
+      )
         continue;
-      }
+      const tokens = payload.data.info?.last_token_usage;
       const timestampMs = Date.parse(entry.data.timestamp ?? '');
       if (
+        !tokens ||
         !Number.isFinite(timestampMs) ||
-        tokens.data.cached_input_tokens > tokens.data.input_tokens
+        tokens.cached_input_tokens > tokens.input_tokens
       ) {
         malformed++;
         continue;
       }
       // Clamp writes to the gross input remaining after reads. An inconsistent
       // cache breakdown cannot increase the provider's reported input.
-      const remaining =
-        tokens.data.input_tokens - tokens.data.cached_input_tokens;
-      const writes = Math.min(remaining, tokens.data.cache_write_input_tokens);
+      const remaining = tokens.input_tokens - tokens.cached_input_tokens;
+      const writes = Math.min(remaining, tokens.cache_write_input_tokens);
       const eventId = createHash('sha256')
-        .update(JSON.stringify([entry.data.timestamp, model, tokens.data]))
+        .update(JSON.stringify([entry.data.timestamp, model, tokens]))
         .digest('hex');
       facts.push({
         key: `${sessionId ?? path.basename(file)}:${eventId}`,
@@ -652,12 +652,13 @@ export class CodexSource implements UsageSource {
         modelId: model,
         workspaceRoot: cwd,
         inputUncachedTokens: remaining - writes,
-        cacheReadTokens: tokens.data.cached_input_tokens,
+        cacheReadTokens: tokens.cached_input_tokens,
         cacheWriteTokens: writes,
-        outputTokens: tokens.data.output_tokens,
+        outputTokens: tokens.output_tokens,
         sourceId: 'codex',
         requestCount: 1,
       });
+      if (current.success) totals = current.data;
     }
     return { facts, malformed, partial: signal?.aborted ?? false };
   }

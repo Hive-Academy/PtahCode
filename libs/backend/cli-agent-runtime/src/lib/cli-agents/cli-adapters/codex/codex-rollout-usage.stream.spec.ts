@@ -669,60 +669,72 @@ describe('CodexRolloutUsageCollector', () => {
     },
   );
 
-  it.each([1, 2])(
-    'rejects a file that is swapped after %i range reads',
-    async (afterReads) => {
-      const rollout = (id: string) => [
-        JSON.stringify({ type: 'session_meta', payload: { id } }),
+  describe('file changes within one collection time slice', () => {
+    beforeEach(() => {
+      // These cases schedule changes by range count. A slow runner may otherwise
+      // end the collection's 20 ms slice before reaching the scheduled range.
+      jest.spyOn(Date, 'now').mockReturnValue(0);
+    });
+
+    afterEach(() => {
+      jest.restoreAllMocks();
+    });
+
+    it.each([1, 2])(
+      'rejects a file that is swapped after %i range reads',
+      async (afterReads) => {
+        const rollout = (id: string) => [
+          JSON.stringify({ type: 'session_meta', payload: { id } }),
+          turnContext('gpt-5'),
+          // Longer than one range, so the records take more than one read.
+          JSON.stringify({ type: 'response_item', text: 'x'.repeat(300_000) }),
+          count(20, 4),
+        ];
+        const replay = fixture(rollout(thread));
+        replay.swapAfter(
+          afterReads,
+          rollout('22222222-2222-4222-8222-222222222222'),
+        );
+        await expect(
+          replay.collector.collect(file, null, 1024 * 1024),
+        ).rejects.toThrow('File changed');
+        // The retry reads one file and sees that another thread owns it.
+        expect(
+          (await replay.collector.collect(file, null, 1024 * 1024)).events,
+        ).toMatchObject([
+          { billable: false, missingReason: 'unmatched-provider-event' },
+        ]);
+      },
+    );
+
+    it('accepts a writer that appends while a collection is reading', async () => {
+      const replay = fixture([
+        JSON.stringify({ type: 'session_meta', payload: { id: thread } }),
         turnContext('gpt-5'),
-        // Longer than one range, so the records take more than one read.
         JSON.stringify({ type: 'response_item', text: 'x'.repeat(300_000) }),
         count(20, 4),
-      ];
-      const replay = fixture(rollout(thread));
-      replay.swapAfter(
-        afterReads,
-        rollout('22222222-2222-4222-8222-222222222222'),
-      );
-      await expect(
-        replay.collector.collect(file, null, 1024 * 1024),
-      ).rejects.toThrow('File changed');
-      // The retry reads one file and sees that another thread owns it.
-      expect(
-        (await replay.collector.collect(file, null, 1024 * 1024)).events,
-      ).toMatchObject([
-        { billable: false, missingReason: 'unmatched-provider-event' },
       ]);
-    },
-  );
-
-  it('accepts a writer that appends while a collection is reading', async () => {
-    const replay = fixture([
-      JSON.stringify({ type: 'session_meta', payload: { id: thread } }),
-      turnContext('gpt-5'),
-      JSON.stringify({ type: 'response_item', text: 'x'.repeat(300_000) }),
-      count(20, 4),
-    ]);
-    replay.appendAfter(1, [count(30, 6)]);
-    const first = await replay.collector.collect(file, null, 1024 * 1024);
-    const totals = (
-      events: readonly {
-        models: readonly {
-          modelId: string | null;
-          inputTokens: number | null;
-          outputTokens: number | null;
-        }[];
-      }[],
-    ) =>
-      events.map(({ models }) => [
-        models[0].modelId,
-        models[0].inputTokens,
-        models[0].outputTokens,
+      replay.appendAfter(1, [count(30, 6)]);
+      const first = await replay.collector.collect(file, null, 1024 * 1024);
+      const totals = (
+        events: readonly {
+          models: readonly {
+            modelId: string | null;
+            inputTokens: number | null;
+            outputTokens: number | null;
+          }[];
+        }[],
+      ) =>
+        events.map(({ models }) => [
+          models[0].modelId,
+          models[0].inputTokens,
+          models[0].outputTokens,
+        ]);
+      expect(totals(first.events)).toEqual([['gpt-5', 20, 4]]);
+      expect(totals((await collectAll(replay, first.next)).events)).toEqual([
+        ['gpt-5', 10, 2],
       ]);
-    expect(totals(first.events)).toEqual([['gpt-5', 20, 4]]);
-    expect(totals((await collectAll(replay, first.next)).events)).toEqual([
-      ['gpt-5', 10, 2],
-    ]);
+    });
   });
 
   it('reports the bytes of the backward search as consumed', async () => {

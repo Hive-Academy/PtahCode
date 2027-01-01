@@ -44,14 +44,18 @@ function vanish(target: string): void {
 /** One `token_count` record with the usage of its last request. */
 function tokenCount(
   timestamp: string,
-  lastTokenUsage: Record<string, number>,
+  lastTokenUsage: Record<string, unknown> | undefined,
+  totalTokenUsage?: Record<string, number>,
 ): string {
   return JSON.stringify({
     timestamp,
     type: 'event_msg',
     payload: {
       type: 'token_count',
-      info: { last_token_usage: lastTokenUsage },
+      info: {
+        last_token_usage: lastTokenUsage,
+        total_token_usage: totalTokenUsage,
+      },
     },
   });
 }
@@ -992,6 +996,35 @@ describe('CodexSource', () => {
     ).toBe(100);
   });
 
+  it.each([null, -1, 1.5, '20'])(
+    'keeps usage when the optional cache-write count is %p',
+    async (writes) => {
+      const timestamp = '2026-10-20T00:00:01Z';
+      await fs.writeFile(
+        path.join(await rolloutFolder(), rolloutName('wanted')),
+        tokenCount(timestamp, {
+          input_tokens: 100,
+          cached_input_tokens: 30,
+          cache_write_input_tokens: writes,
+          output_tokens: 3,
+        }),
+      );
+      const result = await new CodexSource(home).read(
+        '',
+        0,
+        Date.parse(timestamp) + 1,
+      );
+      expect(result.contributions).toMatchObject([
+        {
+          inputUncachedTokens: 70,
+          cacheReadTokens: 30,
+          cacheWriteTokens: 0,
+          outputTokens: 3,
+        },
+      ]);
+    },
+  );
+
   it('caps cache writes at the gross input left after reads', async () => {
     const timestamp = '2026-10-20T00:00:01Z';
     await fs.writeFile(
@@ -1158,6 +1191,41 @@ describe('CodexSource', () => {
     ).toEqual([
       ['gpt-5', 1],
       [expected, 2],
+    ]);
+    expect(result.status.malformedRecords).toBe(1);
+  });
+
+  it.each<[string, Record<string, number> | undefined, string]>([
+    ['missing usage', undefined, '2026-10-20T00:00:01Z'],
+    ['empty usage', {}, '2026-10-20T00:00:01Z'],
+    ['invalid timestamp', { input_tokens: 10 }, 'bad'],
+    [
+      'excess cache reads',
+      { input_tokens: 10, cached_input_tokens: 11 },
+      '2026-10-20T00:00:01Z',
+    ],
+  ])('accepts a repeated snapshot after %s', async (_name, last, time) => {
+    const total = { input_tokens: 10, output_tokens: 1 };
+    const retry = '2026-10-20T00:00:02Z';
+    await fs.writeFile(
+      path.join(await rolloutFolder(), rolloutName('wanted')),
+      [
+        tokenCount(time, last, total),
+        tokenCount(retry, total, total),
+        tokenCount('2026-10-20T00:00:03Z', total, total),
+      ].join('\n'),
+    );
+    const result = await new CodexSource(home).read(
+      '',
+      0,
+      Date.parse('2026-10-21T00:00:00Z'),
+    );
+    expect(result.contributions).toMatchObject([
+      {
+        timestampMs: Date.parse(retry),
+        inputUncachedTokens: 10,
+        outputTokens: 1,
+      },
     ]);
     expect(result.status.malformedRecords).toBe(1);
   });
