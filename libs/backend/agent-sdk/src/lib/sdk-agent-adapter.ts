@@ -2264,8 +2264,14 @@ export class SdkAgentAdapter implements IAgentAdapter {
         config?.pluginConfigAncestorRoots,
       );
     const { checkBeforeDispatch, ...configWithoutCheck } = config ?? {};
+    // The caller names the folder the session runs in. Its provider belongs to
+    // the workspace it is stored under, as at the start.
+    const workspaceId =
+      blankToUndefined(config?.workspaceId) ??
+      blankToUndefined(storedMetadata?.workspaceId);
     const sessionConfigWithProfileModel = {
       ...configWithoutCheck,
+      ...(workspaceId ? { workspaceId } : {}),
       ...(botAdmission.botId ? { botId: botAdmission.botId } : {}),
       pluginConfigAncestorRoots,
       ...(providerProfile ? { model: providerProfile.model } : {}),
@@ -3233,9 +3239,18 @@ export class SdkAgentAdapter implements IAgentAdapter {
       ? slashPhase.data
       : this.phaseBySession.get(sessionId as string);
     const slashBotId = sessionBotId(slashMetadata);
+    const slashWorkspaceId = blankToUndefined(sessionConfig?.workspaceId)
+      ? undefined
+      : blankToUndefined(slashMetadata?.workspaceId);
     const slashSessionConfig =
-      slashBotId && !sessionConfig?.botId
-        ? { ...sessionConfig, botId: slashBotId }
+      slashWorkspaceId || (slashBotId && !sessionConfig?.botId)
+        ? {
+            ...sessionConfig,
+            ...(slashWorkspaceId ? { workspaceId: slashWorkspaceId } : {}),
+            ...(slashBotId && !sessionConfig?.botId
+              ? { botId: slashBotId }
+              : {}),
+          }
         : sessionConfig;
     const {
       sdkQuery,
