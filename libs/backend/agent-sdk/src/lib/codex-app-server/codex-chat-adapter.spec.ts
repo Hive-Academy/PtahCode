@@ -2167,10 +2167,13 @@ describe('CodexChatAdapter', () => {
       new CodexTurnTooLargeError('images', 24 * 1024 * 1024),
     );
     const notices: string[] = [];
+    const messageIds: string[] = [];
     jest.mocked(h.ports.publish).mockImplementation(async (_id, stream) => {
       try {
         for await (const event of stream) {
           if (event.eventType === 'text_delta') notices.push(event.delta);
+          if (event.eventType === 'message_start')
+            messageIds.push(event.messageId);
         }
       } catch {
         // The host broadcaster already published the notice.
@@ -2184,6 +2187,13 @@ describe('CodexChatAdapter', () => {
       expect.stringContaining('attached images are too large'),
     ]);
     expect(h.adapter.isSessionActive(id)).toBe(true);
+    // A second refusal in the same session is a new message, not the first again.
+    h.context.startTurn.mockRejectedValueOnce(
+      new CodexTurnTooLargeError('images', 24 * 1024 * 1024),
+    );
+    await h.adapter.sendMessageToSession(id, 'follow-up');
+    expect(messageIds).toHaveLength(2);
+    expect(new Set(messageIds).size).toBe(2);
     await h.adapter.dispose();
   });
 

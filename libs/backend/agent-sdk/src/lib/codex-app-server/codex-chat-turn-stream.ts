@@ -84,13 +84,17 @@ export interface CodexChatSession {
   lastSessionStats?: SessionStatsEntry;
 }
 
+let noticeSequence = 0;
+
 function failureNotice(
   session: CodexChatSession,
   turnId: string | undefined,
   notice = CODEX_FAILURE_NOTICE,
 ): FlatStreamEventUnion[] {
   if (session.consumer === 'gateway') return [];
-  const messageId = `codex-error:${session.id}:${turnId ?? 'start'}`;
+  // A refusal before any turn id exists can repeat in one session; each one
+  // needs its own id, or the renderer drops the later ones as already shown.
+  const messageId = `codex-error:${session.id}:${turnId ?? `start-${++noticeSequence}`}`;
   const base = {
     timestamp: Date.now(),
     sessionId: session.id,
