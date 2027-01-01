@@ -1,4 +1,7 @@
-import type { IReviewStatusPort } from '@ptah-extension/review-contracts';
+import {
+  ReviewStatusUpdateSchema,
+  type IReviewStatusPort,
+} from '@ptah-extension/review-contracts';
 import type { Logger } from '@ptah-extension/vscode-core';
 import type {
   IReviewRepository,
@@ -6,6 +9,7 @@ import type {
 } from '../persistence/review-repository.interface';
 import type { ReviewQueueAttempt } from '../review-queue.service';
 import { ReviewStatusCoordinatorService } from './review-status-coordinator.service';
+import { reviewStatusConclusion } from './review-status-conclusion';
 
 const attempt: ReviewQueueAttempt = {
   repo: { owner: 'acme', name: 'repo' },
@@ -744,6 +748,99 @@ describe('ReviewStatusCoordinatorService', () => {
       expect(f.records.get('new')?.retryAt).toBe('2026-01-01T00:01:00.000Z');
       await f.service.finished(attempt, 'complete', []);
       expect(f.port.upsertStatus).toHaveBeenCalledTimes(2);
+    });
+  });
+
+  describe('a status text over the 140 character limit', () => {
+    const longest = {
+      completedLenses: 0,
+      totalLenses: 12,
+      salvagedLenses: 12,
+      published: true,
+      withheldFindings: 12,
+      unverifiedSeverities: ['Critical', 'Major', 'Minor', 'Nitpick'],
+      interruption: { reason: 'heartbeat-failed', stage: 'verification' },
+    } as const;
+
+    /** The real adapter parses with this schema before it writes; a long text fails it. */
+    function strictPort(f: ReturnType<typeof fixture>) {
+      f.port.upsertStatus.mockImplementation(async (update) => {
+        ReviewStatusUpdateSchema.parse(update);
+        return {
+          target: update.target,
+          provider: 'commit_status' as const,
+          externalId: 'remote',
+        };
+      });
+    }
+
+    it('sends the longest partial conclusion, severity first, and stores the same text', async () => {
+      const f = fixture();
+      strictPort(f);
+      // Without the fix this text goes to the schema as it is, and the schema refuses it.
+      expect(
+        reviewStatusConclusion('partial', ['Critical'], longest).description
+          .length,
+      ).toBeGreaterThan(140);
+      await f.service.finished(attempt, 'partial', ['Critical'], longest);
+      const stored = f.records.get('new');
+      expect(stored?.description.length).toBeLessThanOrEqual(140);
+      expect(
+        stored?.description.startsWith(
+          'Critical finding; review stopped at verification',
+        ),
+      ).toBe(true);
+      expect(stored?.syncPending).toBe(false);
+      const sent = f.port.upsertStatus.mock.calls[0][0] as unknown as {
+        description: string;
+      };
+      expect(sent.description).toBe(stored?.description);
+      expect(stored?.syncedDescription).toBe(sent.description);
+    });
+
+    it('writes no second status when the same text is sent again', async () => {
+      const f = fixture();
+      strictPort(f);
+      await f.service.finished(attempt, 'partial', ['Critical'], longest);
+      await f.service.finished(attempt, 'partial', ['Critical'], longest);
+      expect(f.port.upsertStatus).toHaveBeenCalledTimes(1);
+    });
+
+    it('sends an old stored record that is over the limit, shortened, and does not fail at every retry', async () => {
+      const f = fixture();
+      strictPort(f);
+      const long = `Critical finding; review stopped at verification (lease heartbeat write failed): no lens finished; partial output of 12 lenses was reviewed; accepted findings are posted; 12 withheld; unverified: Critical, Major, Minor, Nitpick`;
+      expect(long.length).toBeGreaterThan(140);
+      f.records.set('new', {
+        attemptId: 'new',
+        generation: 0,
+        targetHeadSha: attempt.headSha,
+        machineId: f.service.machineId,
+        state: 'failure',
+        description: long,
+        externalId: null,
+        syncPending: true,
+        retryAt: null,
+        errorSummary: 'Invalid status update',
+        syncedState: null,
+        syncedDescription: null,
+      });
+      await f.service.retryDue();
+      expect(f.port.upsertStatus).toHaveBeenCalledTimes(1);
+      const stored = f.records.get('new');
+      expect(stored?.syncPending).toBe(false);
+      expect(stored?.description.length).toBeLessThanOrEqual(140);
+      expect(
+        stored?.description.startsWith('Critical finding; review stopped'),
+      ).toBe(true);
+      expect(
+        (
+          f.port.upsertStatus.mock.calls[0][0] as unknown as {
+            description: string;
+          }
+        ).description,
+      ).toBe(stored?.description);
+      expect(stored?.syncedDescription).toBe(stored?.description);
     });
   });
 

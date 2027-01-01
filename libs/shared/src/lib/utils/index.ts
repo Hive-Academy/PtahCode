@@ -1,5 +1,5 @@
-export { stripSpokenBlock } from './strip-spoken-block';
-export { isInsideFence } from './markdown-fence';
+export { removeSpokenMatches, stripSpokenBlock } from './strip-spoken-block';
+export { fenceSpans, isInsideFence } from './markdown-fence';
 export {
   scanSpokenDirectives,
   type SpokenDirectiveMatch,
@@ -34,6 +34,8 @@ export {
   parseJoinedLaneNotices,
   parseLaneEnvelope,
   type LaneEnvelope,
+  type LaneDeliverableCheckFact,
+  type LaneDeliverableState,
   type LaneEnvelopeKind,
 } from './lane-envelope';
 export {

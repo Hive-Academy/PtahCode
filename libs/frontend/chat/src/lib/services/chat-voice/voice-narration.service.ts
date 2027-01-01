@@ -1,23 +1,29 @@
 import { inject, Injectable } from '@angular/core';
+import { SPOKEN_BLOCK_FORMAT } from '@ptah-extension/shared';
 import {
-  commandCenterPersonaFor,
   TabManagerService,
+  validCommandCenterOrigin,
   VoiceOwnerService,
 } from '@ptah-extension/chat-state';
 
 /** Lines the model receives with a message; the chat never shows them. */
 export const CHAT_SPOKEN_FORMAT = {
-  full: `Write invisible spoken blocks in this format: <!-- spoken: ... -->. If this reply needs tools, first write one short block, before your first tool call: 1-2 natural sentences that say what you understood and what you will do now. Then do the work. Start the final text with one more block that says the result in 1-4 short sentences. If no tools are needed, write one block only, at the start, with the answer. Write sentences a person can listen to, in the language of the user's last message. Inside a block use no URLs, file paths, commit hashes, IDs, code, inline code, tables or Markdown, and never "--" or "-->". Put the full written reply outside the blocks.`,
+  full: SPOKEN_BLOCK_FORMAT,
   reminder:
-    'Keep writing the invisible spoken blocks: with tools, a short opening block before the first tool call and a closing block with the result; without tools, one block with the answer.',
+    'Keep writing the invisible spoken blocks: with tools, a short opening block before the first tool call and a closing block with the result; without tools, one block with the answer. Start each block on its own line, with no text before it.',
   stop: 'Live voice is off. Stop writing the spoken block.',
 } as const;
 
 /**
  * Instruction lines that earlier versions sent. A stored or queued prompt can
- * still end with one of them, so they stay removable from the visible text.
+ * still carry one of them (last, or before a Command Center status block), so
+ * they stay removable from the visible text.
  */
 const LEGACY_CHAT_SPOKEN_FORMAT = [
+  `Write invisible spoken blocks in this format: <!-- spoken: ... -->. If this reply needs tools, first write one short block, before your first tool call: 1-2 natural sentences that say what you understood and what you will do now. Then do the work. After the work, write one closing block that says the result in 1-4 short sentences. If no tools are needed, write one block only, at the start, with the answer. The chat shows only the written reply, so it must answer on its own, once; it must not copy a block word for word. Write sentences a person can listen to, in the language of the user's last message. Inside a block use no URLs, file paths, commit hashes, IDs, code, inline code, tables or Markdown, and never "--" or "-->". Start each block on its own line, with no indentation and no text before it on that line. Put the full written reply outside the blocks.`,
+  `Write invisible spoken blocks in this format: <!-- spoken: ... -->. If this reply needs tools, first write one short block, before your first tool call: 1-2 natural sentences that say what you understood and what you will do now. Then do the work. After the work, write one closing block that says the result in 1-4 short sentences. If no tools are needed, write one block only, at the start, with the answer. The chat shows only the written reply, so it must answer on its own, once; it must not copy a block word for word. Write sentences a person can listen to, in the language of the user's last message. Inside a block use no URLs, file paths, commit hashes, IDs, code, inline code, tables or Markdown, and never "--" or "-->". Put the full written reply outside the blocks.`,
+  'Keep writing the invisible spoken blocks: with tools, a short opening block before the first tool call and a closing block with the result; without tools, one block with the answer.',
+  `Write invisible spoken blocks in this format: <!-- spoken: ... -->. If this reply needs tools, first write one short block, before your first tool call: 1-2 natural sentences that say what you understood and what you will do now. Then do the work. Start the final text with one more block that says the result in 1-4 short sentences. If no tools are needed, write one block only, at the start, with the answer. Write sentences a person can listen to, in the language of the user's last message. Inside a block use no URLs, file paths, commit hashes, IDs, code, inline code, tables or Markdown, and never "--" or "-->". Put the full written reply outside the blocks.`,
   `Start this reply with exactly one invisible spoken block, in the first text segment only, in this format: <!-- spoken: ... -->. Write 1-4 short, natural sentences a person can listen to. Match the language of the user's last message. Give the answer or outcome first, then say what is running, done or failed. Inside the block use no URLs, file paths, commit hashes, IDs, code, inline code, tables or Markdown, and never "--" or "-->". Put the full written reply after the block.`,
   'Keep starting each reply with the one invisible spoken block, in the first text segment only.',
 ] as const;
@@ -49,9 +55,12 @@ const NO_STAMP: NarrationStamp = {
 const MAX_QUEUED_STAMPS = 100;
 
 /**
- * Asks the model of the chat session that owns live voice for a spoken block.
- * No chat runtime takes a new system prompt inside a session, so the request
- * travels with the message in a `<system-reminder>` block.
+ * Asks the model of the chat session that owns live voice for invisible
+ * spoken blocks: an opening block before the first tool call and a closing
+ * block with the result. A first message gets the full instruction, later
+ * messages a short reminder, and the first message after voice ends a stop
+ * line. No chat runtime takes a new system prompt inside a session, so each
+ * request travels with the message in a `<system-reminder>` block.
  */
 @Injectable({ providedIn: 'root' })
 export class VoiceNarrationService {
@@ -111,14 +120,11 @@ export class VoiceNarrationService {
   ): SpokenPhase | null {
     // The rest of a slash command is its arguments.
     if (origin || content.trimStart().startsWith('/')) return null;
-    const tab = this.tabs.findTabByIdAcrossWorkspaces(tabId)?.tab;
-    // The Command Center persona already asks for the block.
-    if (tab && commandCenterPersonaFor(tab)) return null;
-    const owner = this.owner.owner();
+    const tab = this.tabOf(tabId);
     const has = (id: string | undefined) =>
       id !== undefined && !!tab?.messages.some((message) => message.id === id);
     const record = this.instructionOf(tabId, has);
-    if (owner?.surface !== 'chat' || owner.tabId !== tabId) {
+    if (!this.owner.isActive(tabId) && !this.awaitsRebind(tabId)) {
       if (!record) return null;
       if (!has(record.stopMessageId)) return 'stop';
       this.instructed.delete(tabId);
@@ -131,6 +137,20 @@ export class VoiceNarrationService {
     return record && !record.stopMessageId && has(record.messageId)
       ? 'reminder'
       : 'full';
+  }
+
+  /**
+   * True for the first turn of a new Command Center. Its voice was claimed
+   * before the tab existed, and the claim gets the tab id only after this send.
+   */
+  private awaitsRebind(tabId: string): boolean {
+    const owner = this.owner.owner();
+    if (owner?.surface !== 'command-center' || owner.tabId !== '') return false;
+    const tab = this.tabOf(tabId);
+    return (
+      !tab?.claudeSessionId &&
+      validCommandCenterOrigin(tab?.commandCenterOrigin)
+    );
   }
 
   /** Forgets the instruction when `/clear` or a loaded session replaced its session. */
@@ -158,8 +178,28 @@ function blockOf(line: string): string {
   return `\n\n<system-reminder>\n${line}\n</system-reminder>`;
 }
 
-/** The text the user wrote, from a prompt the backend gives back. */
+const REMINDER_OPEN = '\n\n<system-reminder>\n';
+const CLOSE_TAG = '</system-reminder>';
+const REMINDER_CLOSE = `\n${CLOSE_TAG}`;
+
+/**
+ * The text the user wrote, from a prompt the backend gives back. A Command
+ * Center status block can follow the instruction; it stays where it is.
+ */
 export function withoutNarration(prompt: string): string {
+  const stripped = withoutTrailingNarration(prompt);
+  if (stripped !== prompt) return stripped;
+  const at = prompt.lastIndexOf(REMINDER_OPEN);
+  if (at < 0 || !prompt.endsWith(REMINDER_CLOSE)) return prompt;
+  const tail = prompt.slice(at);
+  // A tail with an earlier closing tag is not one block.
+  if (tail.indexOf(CLOSE_TAG) !== tail.length - CLOSE_TAG.length) return prompt;
+  const head = prompt.slice(0, at);
+  const headStripped = withoutTrailingNarration(head);
+  return headStripped === head ? prompt : headStripped + tail;
+}
+
+function withoutTrailingNarration(prompt: string): string {
   for (const line of [
     ...Object.values(CHAT_SPOKEN_FORMAT),
     ...LEGACY_CHAT_SPOKEN_FORMAT,

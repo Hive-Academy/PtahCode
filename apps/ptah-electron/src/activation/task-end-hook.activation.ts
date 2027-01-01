@@ -14,6 +14,7 @@ import {
 } from '@ptah-extension/task-end-hook';
 import {
   TASK_SPECS_TOKENS,
+  readTaskPhaseReading,
   type TaskIndexService,
 } from '@ptah-extension/task-specs';
 import {
@@ -75,9 +76,12 @@ export async function startTaskEndHook(
   }
 
   let disposed = false;
-  const continuationTimers = new Map<string, ReturnType<typeof setTimeout>>();
+  const continuationTimers = new Map<
+    string,
+    { timer: ReturnType<typeof setTimeout>; dueAt: number }
+  >();
   const clearContinuations = (): void => {
-    for (const timer of continuationTimers.values()) clearTimeout(timer);
+    for (const { timer } of continuationTimers.values()) clearTimeout(timer);
     continuationTimers.clear();
   };
   let reconcileSubscription: IDisposable | null = null;
@@ -177,9 +181,11 @@ export async function startTaskEndHook(
                 TASK_END_HOOK_DEFAULTS.autoClearFinishedSessions,
               ) === true,
             scheduleContinuation: (delayMs) => schedule(root, delayMs),
-            reconcile: (input, hasCloseOut) =>
+            readPhaseState: (root, taskId) =>
+              readTaskPhaseReading(root, taskId),
+            reconcile: (input, hasCloseOut, isHeld) =>
               isActive()
-                ? prReconciler.reconcile(input, hasCloseOut)
+                ? prReconciler.reconcile(input, hasCloseOut, isHeld)
                 : Promise.resolve({ kind: 'unknown' }),
             resumeStored: (run, request) =>
               isActive() ? closeOut.run(request) : Promise.resolve(run),
@@ -204,21 +210,27 @@ export async function startTaskEndHook(
         const schedule = (root: string, delayMs = 0): void => {
           if (!isActive()) return;
           const key = normalizeWorkspaceRoot(root);
-          const timer = continuationTimers.get(key);
+          const pending = continuationTimers.get(key);
           if (delayMs > 0) {
-            if (timer === undefined) {
-              continuationTimers.set(
-                key,
-                setTimeout(() => {
-                  continuationTimers.delete(key);
-                  schedule(root);
-                }, delayMs),
-              );
+            // One timer per root. A shorter delay replaces a longer pending one
+            // (a 5-minute lookup retry must not wait behind the 30-minute held
+            // recheck); a longer or equal delay never replaces a pending one.
+            const dueAt = performance.now() + delayMs;
+            if (pending !== undefined) {
+              if (dueAt >= pending.dueAt) return;
+              clearTimeout(pending.timer);
             }
+            continuationTimers.set(key, {
+              timer: setTimeout(() => {
+                continuationTimers.delete(key);
+                schedule(root);
+              }, delayMs),
+              dueAt,
+            });
             return;
           }
-          if (timer !== undefined) {
-            clearTimeout(timer);
+          if (pending !== undefined) {
+            clearTimeout(pending.timer);
             continuationTimers.delete(key);
           }
           const running = scans.get(key);

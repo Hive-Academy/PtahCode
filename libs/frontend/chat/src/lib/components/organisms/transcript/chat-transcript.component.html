@@ -86,6 +86,7 @@
                     monitoredLaneAgents().get(row.agentId)?.providerId ?? null
                   "
                   [laterCompleted]="laneRowsBeforeCompletion().has(row.rowKey)"
+                  [stale]="staleLaneRows().get(row.rowKey) ?? null"
                   [isSessionActive]="vm().isSessionActive"
                   (branchRequested)="branchRequested.emit($event)"
                   (rewindRequested)="rewindRequested.emit($event)"

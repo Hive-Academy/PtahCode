@@ -24,12 +24,69 @@ function duration(ms: number): string {
   return `${Math.floor(seconds / 60)}m ${seconds % 60}s`;
 }
 
+/** Appended to the deliverable line of a file that only the working-directory fallback found. */
+export const OUTSIDE_TASK_FOLDER_NOTE =
+  ' (found outside the task folder, check by hand)';
+
+/** What the disk check found for one deliverable, as the machine-readable facts name it. */
+function deliverableState(check: LaneDeliverableCheck): string {
+  if (!check.exists) return 'missing';
+  if ((check.bytes ?? 0) === 0) return 'empty';
+  if (check.writtenAfterSpawn === false) return 'stale';
+  return check.foundOutsideTaskFolder ? 'outside' : 'written';
+}
+
+/**
+ * The `deliverable-checks` attribute: one `[declared, state, places]` triple per declared
+ * deliverable, or nothing when the parallel lists do not match (a reader then has no fact).
+ */
+export function deliverableChecksAttribute(
+  declared: readonly string[] | undefined,
+  candidates: readonly (readonly string[])[] | undefined,
+  checks: readonly LaneDeliverableCheck[],
+): string | undefined {
+  if (
+    !declared ||
+    !candidates ||
+    declared.length === 0 ||
+    declared.length !== checks.length ||
+    declared.length !== candidates.length
+  )
+    return undefined;
+  return `deliverable-checks="${escape(
+    JSON.stringify(
+      checks.map((check, index) => [declared[index], deliverableState(check), candidates[index]]),
+    ),
+  )}"`;
+}
+
+/**
+ * Facts that a reader may rely on without parsing the text below: the CLI session, the host's
+ * completion time and, per declared deliverable, what the disk check found. They sit in the
+ * opening tag, escaped, so a quoted report in the body cannot forge them.
+ */
+function factAttributes(signal: LaneCompletionSignal): string[] {
+  const checks = deliverableChecksAttribute(
+    signal.declaredDeliverables,
+    signal.deliverableCandidates,
+    signal.deliverables,
+  );
+  return [
+    ...(signal.cliSessionId
+      ? [`cli-session-id="${escape(signal.cliSessionId)}"`]
+      : []),
+    `completed-at="${escape(signal.completedAt)}"`,
+    ...(checks ? [checks] : []),
+  ];
+}
+
 function deliverableLine(check: LaneDeliverableCheck): string {
   if (!check.exists) return `- ${check.path} — MISSING`;
   if ((check.bytes ?? 0) === 0) return `- ${check.path} — EMPTY`;
   const stale =
     check.writtenAfterSpawn === false ? ' (NOT written by this run)' : '';
-  return `- ${check.path} — ${check.bytes} bytes${stale}`;
+  const outside = check.foundOutsideTaskFolder ? OUTSIDE_TASK_FOLDER_NOTE : '';
+  return `- ${check.path} — ${check.bytes} bytes${stale}${outside}`;
 }
 
 /**
@@ -101,6 +158,7 @@ export function buildLaneCompletionEnvelope(
     `status="${escape(signal.status)}"`,
     `verdict="${escape(signal.verdict)}"`,
     ...(signal.stopReason ? [`stop-reason="${escape(signal.stopReason)}"`] : []),
+    ...factAttributes(signal),
   ].join(' ');
   const lines: string[] = [
     `Lane ${signal.agentLabel} finished: ${signal.status}` +

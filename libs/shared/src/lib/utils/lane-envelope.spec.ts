@@ -9,6 +9,38 @@ import {
 } from './lane-envelope';
 
 describe('parseLaneEnvelope', () => {
+  it('reads the host facts of a completion tag and ignores malformed ones', () => {
+    const tag = (extra: string) =>
+      `<agent-lane-completed agent-id="a" agent="w" cli="claude" status="completed" verdict="no-deliverable" ${extra}>\nbody\n</agent-lane-completed>`;
+    const good = tag(
+      'cli-session-id="s1" completed-at="2026-11-08T00:00:01.000Z" deliverable-checks="[[&quot;a.md&quot;,&quot;written&quot;,[&quot;/ws/a.md&quot;]],[&quot;b.md&quot;,&quot;missing&quot;,[&quot;/t/b.md&quot;,&quot;/ws/b.md&quot;]]]"',
+    );
+    expect(parseLaneEnvelope(good)).toMatchObject({
+      cliSessionId: 's1',
+      completedAt: Date.parse('2026-11-08T00:00:01.000Z'),
+      deliverableChecks: [
+        { declared: 'a.md', state: 'written', candidates: ['/ws/a.md'] },
+        { declared: 'b.md', state: 'missing', candidates: ['/t/b.md', '/ws/b.md'] },
+      ],
+    });
+    for (const bad of [
+      'deliverable-checks="not json"',
+      'deliverable-checks="{}"',
+      'deliverable-checks="[[&quot;a.md&quot;,&quot;fine&quot;,[&quot;/a.md&quot;]]]"',
+      'deliverable-checks="[[1,&quot;written&quot;,[&quot;/a.md&quot;]]]"',
+      // Without the places the host looked, a fact cannot name a file.
+      'deliverable-checks="[[&quot;a.md&quot;,&quot;written&quot;]]"',
+      'deliverable-checks="[[&quot;a.md&quot;,&quot;written&quot;,[]]]"',
+      'deliverable-checks="[[&quot;a.md&quot;,&quot;written&quot;,[1]]]"',
+      'completed-at="yesterday"',
+    ]) {
+      const parsed = parseLaneEnvelope(tag(bad));
+      expect(parsed?.deliverableChecks).toBeUndefined();
+      expect(parsed?.completedAt).toBeUndefined();
+    }
+    expect(parseLaneEnvelope(tag(''))?.cliSessionId).toBeUndefined();
+  });
+
   it('reads a typed stop reason from a completion envelope', () => {
     const text =
       '<agent-lane-completed agent-id="a" agent="worker" cli="claude" status="stopped" verdict="delivered" stop-reason="budget">\nDone\n</agent-lane-completed>';
@@ -215,6 +247,31 @@ describe('parseLaneEnvelope', () => {
   });
 });
 
+describe('parseJoinedLaneBatch labels and outside state', () => {
+  it('returns the sender label of each part header', () => {
+    const part = (id: string) =>
+      `<agent-lane-completed agent-id="${id}" agent="${id}" cli="codex" status="completed" verdict="delivered">\nx\n</agent-lane-completed>`;
+    const text = [
+      joinedNoticeHeader(2),
+      '',
+      joinedNoticePartHeader(1, 2, 'codex · a'),
+      part('a'),
+      '',
+      joinedNoticePartHeader(2, 2, 'codex · b'),
+      part('b'),
+    ].join('\n');
+    expect(parseJoinedLaneBatch(text)?.labels).toEqual(['codex · a', 'codex · b']);
+  });
+
+  it('reads the outside state of a deliverable check', () => {
+    const text =
+      '<agent-lane-completed agent-id="a" agent="w" cli="codex" status="completed" verdict="unverified" deliverable-checks="[[&quot;x.md&quot;,&quot;outside&quot;,[&quot;/t/x.md&quot;,&quot;/w/x.md&quot;]]]">\nb\n</agent-lane-completed>';
+    expect(parseLaneEnvelope(text)?.deliverableChecks).toEqual([
+      { declared: 'x.md', state: 'outside', candidates: ['/t/x.md', '/w/x.md'] },
+    ]);
+  });
+});
+
 describe('laneEnvelopePeerLabel', () => {
   it('replays a budget-monitor handoff with its live origin name', () => {
     const envelope = parseLaneEnvelope(
@@ -343,7 +400,7 @@ describe('parseJoinedLaneNotices', () => {
       parseJoinedLaneBatch(
         `${batch}\n\n${JOINED_CARRIED_SECTION_HEADER}\n${notes}`,
       ),
-    ).toEqual({ envelopes: parseJoinedLaneNotices(batch), carried: notes });
+    ).toMatchObject({ envelopes: parseJoinedLaneNotices(batch), carried: notes });
     expect(parseJoinedLaneBatch(batch)).not.toHaveProperty('carried');
   });
 
