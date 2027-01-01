@@ -546,6 +546,35 @@ maybe('the knowledge exchange file', () => {
       );
     });
 
+    it('refuses a document that the import would refuse for its headings', async () => {
+      const base = await seed();
+      // Every small section repeats the long heading above it in its path.
+      const sections = (count: number) =>
+        `# ${'h'.repeat(200)}\n\n${PROSE}\n\n` + '## c\nthe\n'.repeat(count);
+      addDocument(sender, base.sourceId, 'few.md', sections(100));
+      const file = exportFile(base.baseId);
+      expect(file.base.sources[0].documents).toHaveLength(3);
+
+      const text = sections(25_000);
+      const forged = forge(file, ({ sources }) => {
+        sources[0].documents[0].text = text;
+      });
+      const refusal = {
+        code: 'too-large',
+        message:
+          'This knowledge base file cannot be imported, because its documents ' +
+          'have too many sections or headings that are too long.',
+      };
+      await expect(
+        importKnowledgeExport(receiver, forged),
+      ).rejects.toMatchObject(refusal);
+
+      addDocument(sender, base.sourceId, 'many.md', text);
+      const run = () => buildKnowledgeExport(sender.store, base.baseId);
+      expect(codeOf(run)).toBe(refusal.code);
+      expect(run).toThrow(refusal.message);
+    });
+
     it('refuses an empty base and one above a cap', async () => {
       const { store } = sender;
       const empty = store.createBase({ name: 'Empty' }).id;
@@ -605,6 +634,32 @@ maybe('the knowledge exchange file', () => {
           parseKnowledgeExport(new Uint8Array(MAX_EXCHANGE_FILE_BYTES + 1)),
         ),
       ).toBe('too-large');
+    });
+
+    it('refuses too many lists and objects before it parses the JSON', () => {
+      const raw = Buffer.from(
+        '{"format":"ptah-knowledge-base","formatVersion":1,"memories":[' +
+          '[],'.repeat(3_000_000) +
+          '[]]}',
+      );
+      const parse = jest.spyOn(JSON, 'parse');
+      try {
+        for (const input of [raw, raw.toString()]) {
+          expect(codeOf(() => parseKnowledgeExport(input))).toBe('too-large');
+        }
+        expect(parse).not.toHaveBeenCalled();
+      } finally {
+        parse.mockRestore();
+      }
+    });
+
+    it('accepts any number of brackets, quotes and backslashes in a text', async () => {
+      const brackets = '[{"\\'.repeat(EXCHANGE_LIMITS.containers / 2 + 1);
+      const file = forge(exportFile((await seed()).baseId), ({ sources }) => {
+        sources[0].documents[0].text = brackets;
+      });
+      const parsed = parseKnowledgeExport(Buffer.from(JSON.stringify(file)));
+      expect(parsed.base.sources[0].documents[0].text === brackets).toBe(true);
     });
 
     it('refuses a file that breaks the schema, even with a valid digest', async () => {

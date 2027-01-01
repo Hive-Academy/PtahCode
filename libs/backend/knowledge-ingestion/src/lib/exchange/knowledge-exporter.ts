@@ -5,8 +5,8 @@
  * `ready`, their kept documents, and links the user confirmed. Database ids are
  * replaced with file-local refs, because a ULID carries a timestamp.
  */
-import { headingAnchor } from '../pipeline/chunker';
-import { DERIVED_LIMITS } from '../pipeline/derived-limits';
+import { chunkDocument, headingAnchor } from '../pipeline/chunker';
+import { DERIVED_LIMITS, DerivedBudget } from '../pipeline/derived-limits';
 import { sha256 } from '../pipeline/extractors';
 import type {
   KnowledgeConceptRow,
@@ -89,6 +89,8 @@ class BaseExporter {
     documents: new Map(),
   };
   private textBytes = 0;
+  /** One for the whole file, as the import has one for all its sources. */
+  private readonly derivedBudget = new DerivedBudget();
 
   constructor(
     private readonly store: KnowledgeStore,
@@ -154,6 +156,12 @@ class BaseExporter {
   ): ExportedDocument {
     const { text } = this.redact.body(row.extractedText);
     this.countText(text);
+    // The import derives these sections from this text and refuses the file
+    // above its budget, so such a file could be written but never read.
+    chunkDocument(
+      text,
+      this.derivedBudget.forDocument(Buffer.byteLength(text)),
+    );
     return {
       ref,
       relativePath: uniqueName(

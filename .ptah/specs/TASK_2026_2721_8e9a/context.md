@@ -16,7 +16,7 @@ are never in the file; migrations stay additive (none were added); the file is p
 sha256 digest that detects damage only.
 
 Recorded follow-ups, not done in this task: redaction boundaries for known roots (both
-redactors), duplicate check root for memories, atomic save in Electron, link confirmation path
+redactors), duplicate check root for memories, link confirmation path
 for imported concepts, dialog time against the RPC timeout, one shared root matcher in
 `libs/shared`, one typed constant for the preview mock replies.
 
@@ -37,6 +37,19 @@ Also recorded after the review round (not fixed here):
   removes the second from the screen.
 - The memory seed writer matches held imports by subject, but the redaction of imported text
   destroys the marker it looks for, so it never touches them. That protection is indirect.
+
+Also recorded after the final review (not fixed here):
+
+- The shared save helper now writes a temp file and renames it. A read-only file in a writable
+  folder is replaced and stays read-only; a writable file in a read-only folder cannot be saved;
+  a private export over an existing file keeps that file's mode; a process killed between the
+  open and the rename leaves a hidden `.ptah-*.tmp` file. Not verified on Windows.
+- The wire results of export and import use boolean pairs; a discriminated union would remove an
+  impossible state. `saveFile` is optional on the save port although both adapters implement it.
+- A verdict that the import wrote (`keep`) cannot be told from the user's verdict in the review
+  list; nothing gates on it.
+- Minor structure notes: one busy signal for the exchange state, one confirm pattern in the pane,
+  one wrapper in the exchange RPC helper, one shared control-character pattern.
 
 Also deferred: `knowledge:addSource` on a base that an import still runs (not refused), and the
 size of `knowledge-rpc.handlers.spec.ts` (split it by area).

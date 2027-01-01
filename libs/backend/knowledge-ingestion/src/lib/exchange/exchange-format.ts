@@ -47,6 +47,11 @@ export const EXCHANGE_LIMITS = {
   links: 100_000,
   /** Values of the `memories` section, whatever their shape. */
   memoryValues: 1_000_000,
+  /**
+   * Lists and objects of the whole file. The other caps allow about 1 281 000:
+   * one for each memory value, two for each source, document, concept and link.
+   */
+  containers: 2_000_000,
   /** A name, a title, a slug, an anchor. */
   label: 1_000,
   /** A description, a reason, a note. */
@@ -350,6 +355,44 @@ export function validateExchangeFile(
   return parsed.data;
 }
 
+const QUOTE = 0x22;
+const BACKSLASH = 0x5c;
+const OPEN_LIST = 0x5b;
+const OPEN_OBJECT = 0x7b;
+
+/**
+ * Counts the lists and objects without parsing. `JSON.parse` turns each `[]`
+ * of three bytes into an object of many more, so a file below the size cap
+ * could use gigabytes before the other counts run. Brackets inside a string are
+ * text and are not counted: a base of code samples may hold any number of them.
+ */
+function assertContainerCount(raw: string | Uint8Array): void {
+  // No byte of a multi-byte UTF-8 character equals one of these four codes.
+  const codeAt =
+    typeof raw === 'string'
+      ? (index: number) => raw.charCodeAt(index)
+      : (index: number) => raw[index];
+  let count = 0;
+  let inString = false;
+  for (let index = 0; index < raw.length; index += 1) {
+    const code = codeAt(index);
+    if (code === QUOTE) {
+      inString = !inString;
+    } else if (inString) {
+      // The escaped character cannot end the string.
+      if (code === BACKSLASH) index += 1;
+    } else if (code === OPEN_LIST || code === OPEN_OBJECT) {
+      count += 1;
+      if (count > EXCHANGE_LIMITS.containers) {
+        throw new KnowledgeExchangeError(
+          'too-large',
+          'This knowledge base file has more entries than the limit.',
+        );
+      }
+    }
+  }
+}
+
 function parseJsonObject(raw: string | Uint8Array): Record<string, unknown> {
   let value: unknown;
   try {
@@ -416,9 +459,9 @@ function assertCounts(base: unknown): void {
 /**
  * Reads an untrusted exchange file.
  *
- * The order of the checks is part of the contract: size, JSON, format marker,
- * version, counts, schema, digest. A newer file must report its version, not a schema
- * failure that the newer format explains.
+ * The order of the checks is part of the contract: size, number of lists and
+ * objects, JSON, format marker, version, counts, schema, digest. A newer file
+ * must report its version, not a schema failure that the newer format explains.
  */
 export function parseKnowledgeExport(
   raw: string | Uint8Array,
@@ -428,6 +471,7 @@ export function parseKnowledgeExport(
   if (size > MAX_EXCHANGE_FILE_BYTES) {
     throw new KnowledgeExchangeError('too-large');
   }
+  assertContainerCount(raw);
   const value = parseJsonObject(raw);
   if (value['format'] !== KNOWLEDGE_EXCHANGE_FORMAT) {
     throw new KnowledgeExchangeError('not-a-knowledge-file');
