@@ -22,6 +22,7 @@ import {
   admission,
   breakStale,
   defaultLockDir,
+  lockPaths,
   markPassed,
   minFreeBytes,
   prepareLockDir,
@@ -1187,7 +1188,7 @@ test('old single-holder clients and new clients never share a slot', async (t) =
   );
 });
 
-test('defaults: 2 slots and a 5 GB memory gate when the variables are unset', () => {
+test('defaults: 3 heavy slots with a hard cap and a 12 GiB memory gate', () => {
   const saved = {
     slots: process.env.PTAH_VERIFY_SLOTS,
     minFree: process.env.PTAH_VERIFY_MIN_FREE_GB,
@@ -1195,12 +1196,18 @@ test('defaults: 2 slots and a 5 GB memory gate when the variables are unset', ()
   delete process.env.PTAH_VERIFY_SLOTS;
   delete process.env.PTAH_VERIFY_MIN_FREE_GB;
   try {
-    assert.equal(slotCount(), 2);
+    assert.equal(slotCount(), 3);
     process.env.PTAH_VERIFY_SLOTS = '3';
     assert.equal(slotCount(), 3);
-    process.env.PTAH_VERIFY_SLOTS = '0';
+    process.env.PTAH_VERIFY_SLOTS = '99';
+    assert.equal(slotCount(), 3);
+    process.env.PTAH_VERIFY_SLOTS = '1';
+    assert.equal(slotCount(), 1);
+    process.env.PTAH_VERIFY_SLOTS = '2';
     assert.equal(slotCount(), 2);
-    assert.equal(minFreeBytes(), 5 * GB);
+    process.env.PTAH_VERIFY_SLOTS = '0';
+    assert.equal(slotCount(), 3);
+    assert.equal(minFreeBytes(), 12 * GB);
   } finally {
     if (saved.slots === undefined) delete process.env.PTAH_VERIFY_SLOTS;
     else process.env.PTAH_VERIFY_SLOTS = saved.slots;
@@ -1208,4 +1215,772 @@ test('defaults: 2 slots and a 5 GB memory gate when the variables are unset', ()
       process.env.PTAH_VERIFY_MIN_FREE_GB = saved.minFree;
     }
   }
+});
+
+// ---- Independent pools and shared memory ---------------------------------
+
+const pooled = {
+  now: 100_000,
+  freeBytes: 64 * GB,
+  minFree: 12 * GB,
+  settle: 0,
+  maxWait: 10_000,
+  ticketName: 'new',
+  queue: [{ ...ticket('new'), startedAt: 95_000 }],
+  holders: [],
+};
+
+test('heavy and light admission clamp explicit limits to three and two', () => {
+  for (const [light, cap] of [
+    [false, 3],
+    [true, 2],
+  ]) {
+    const request = { ...pooled, light, slots: 99 };
+    for (let count = 0; count < cap; count++) {
+      assert.deepEqual(
+        admission({
+          ...request,
+          holders: Array.from({ length: count }, (_, i) => holder(i)),
+        }),
+        { take: count },
+      );
+    }
+    assert.match(
+      admission({
+        ...request,
+        holders: Array.from({ length: cap }, (_, i) => holder(i)),
+      }).wait,
+      /waiting for a slot/,
+    );
+    // Displaced holders count even when a normal slot is free.
+    assert.match(
+      admission({
+        ...request,
+        holders: Array.from({ length: cap }, (_, i) => holder(i + 5)),
+      }).wait,
+      /waiting for a slot/,
+    );
+  }
+});
+
+test('diagnostics retain requested one/two-slot limits and show the heavy cap', () => {
+  for (const [slots, count, total] of [
+    [1, 1, 2],
+    [2, 2, 2],
+    [3, 3, 3],
+  ]) {
+    const result = admission({
+      ...pooled,
+      slots,
+      holders: Array.from({ length: count }, (_, i) => holder(i)),
+    });
+    assert.ok(result.wait.includes(`${count} of ${total} slots held`));
+  }
+});
+
+test('young holders in both pools reserve memory until exactly 30 seconds', () => {
+  for (const light of [false, true]) {
+    for (const age of [0, 29_999, 30_000, 30_001]) {
+      const young = age < 30_000;
+      // One holder in each pool: 6 GiB young reserve, plus the vacant
+      // opposite slots (one light or two heavy), regardless of its queue.
+      const needed = (12 + (young ? 6 : 0) + (light ? 8 : 2)) * GB;
+      const request = {
+        ...pooled,
+        light,
+        holders: [holder(0, pooled.now - age)],
+        otherHolders: [holder(0, pooled.now - age)],
+      };
+      assert.match(
+        admission({ ...request, freeBytes: needed - 1 }).wait,
+        /^waiting for memory/,
+      );
+      assert.deepEqual(admission({ ...request, freeBytes: needed }), {
+        take: 1,
+      });
+    }
+  }
+});
+
+test('unknown holder start times conservatively retain startup reserves', () => {
+  for (const extra of [
+    { startedAt: undefined },
+    { unreadable: true, reason: 'read' },
+  ]) {
+    const request = {
+      ...pooled,
+      holders: [holder(0, 0, extra)],
+      freeBytes: 20 * GB,
+    };
+    assert.deepEqual(admission(request), { take: 1 });
+    assert.match(
+      admission({ ...request, freeBytes: 20 * GB - 1 }).wait,
+      /^waiting for memory/,
+    );
+  }
+});
+
+test('opposite vacant slots reserve potential starts even without queued tickets', () => {
+  for (const light of [false, true]) {
+    const needed = (12 + (light ? 12 : 4)) * GB;
+    const request = { ...pooled, light, holders: [holder(0)] };
+    assert.match(
+      admission({ ...request, freeBytes: needed - 1 }).wait,
+      /^waiting for memory/,
+    );
+    assert.deepEqual(admission({ ...request, freeBytes: needed }), { take: 1 });
+  }
+});
+
+test('an empty local pool cannot bypass a live opposite holder or an unreadable pool', () => {
+  for (const light of [false, true]) {
+    assert.match(
+      admission({
+        ...pooled,
+        light,
+        otherHolders: [holder(0)],
+        freeBytes: 0,
+      }).wait,
+      /^waiting for memory/,
+    );
+    assert.match(
+      admission({ ...pooled, light, otherHolders: null }).wait,
+      /cannot be read/,
+    );
+  }
+});
+
+test('no default settle; explicit settle applies only to heavy admissions and holders', (t) => {
+  privateLock(t);
+  delete process.env.PTAH_VERIFY_SETTLE_SEC;
+  const { settle: _settle, ...request } = pooled;
+  const young = [holder(0, pooled.now - 1)];
+  assert.deepEqual(admission({ ...request, holders: young }), { take: 1 });
+  process.env.PTAH_VERIFY_SETTLE_SEC = '5';
+  assert.match(
+    admission({ ...request, holders: young }).wait,
+    /newest run to settle/,
+  );
+  assert.deepEqual(admission({ ...request, light: true, holders: young }), {
+    take: 1,
+  });
+  assert.deepEqual(admission({ ...request, otherHolders: young }), { take: 0 });
+  assert.deepEqual(
+    admission({
+      ...request,
+      holders: [holder(0, pooled.now - 5000)],
+    }),
+    { take: 1 },
+  );
+});
+
+test('cross-pool overdue fairness pauses newer opposite starts under pressure', () => {
+  const old = { ...ticket('old'), startedAt: 1, maxWait: 10_000 };
+  for (const light of [false, true]) {
+    // Heavy with one old holder needs 16 GiB; the light pool needs 20.
+    // With two old heavy holders, both pools need 16 GiB: 15 is pressure.
+    const request = light
+      ? {
+          ...pooled,
+          light,
+          holders: [],
+          otherHolders: [holder(0), holder(1)],
+          freeBytes: 15 * GB,
+        }
+      : {
+          ...pooled,
+          holders: [holder(0)],
+          freeBytes: 18 * GB,
+        };
+    const blocked = admission({ ...request, otherQueue: [old] });
+    assert.match(
+      blocked.wait,
+      /drains for overdue .*\[old\] in w since .* in the other pool/,
+    );
+    assert.doesNotMatch(
+      admission({ ...request, freeBytes: 64 * GB, otherQueue: [old] }).wait ??
+        '',
+      /drains for/,
+    );
+    assert.deepEqual(
+      admission({
+        ...request,
+        holders: [],
+        otherHolders: [],
+        queue: [old],
+        ticketName: 'old',
+        otherQueue: pooled.queue,
+        freeBytes: 0,
+      }),
+      { take: 0 },
+    );
+  }
+});
+
+test('both overdue pools select one deterministic oldest ticket, including ties', () => {
+  for (const [heavyName, lightName, heavyWins] of [
+    ['a', 'b', true],
+    ['b', 'a', false],
+    ['same', 'same', true],
+  ]) {
+    const heavyTicket = { ...ticket(heavyName), maxWait: 0 };
+    const lightTicket = { ...ticket(lightName), maxWait: 0 };
+    for (const light of [false, true]) {
+      const own = light ? lightTicket : heavyTicket;
+      const other = light ? heavyTicket : lightTicket;
+      const result = admission({
+        ...pooled,
+        light,
+        queue: [own],
+        ticketName: own.name,
+        otherQueue: [other],
+        freeBytes: 0,
+      });
+      if (light !== heavyWins) assert.deepEqual(result, { take: 0 });
+      else assert.match(result.wait, /waiting on queued/);
+    }
+  }
+});
+
+test('an overdue ticket its own pool cannot start does not pause the other pool', () => {
+  const overdue = (name, extra = {}) => ({
+    ...ticket(name),
+    startedAt: 1,
+    maxWait: 10_000,
+    minFree: 32 * GB,
+    ...extra,
+  });
+  for (const light of [false, true]) {
+    const otherCap = light ? 3 : 2;
+    const request = {
+      ...pooled,
+      light,
+      holders: [holder(0)],
+      // Above this pool's own gate, below the overdue ticket's 32 GB floor.
+      freeBytes: 30 * GB,
+    };
+    const blockedByOwnLimit = {
+      otherHolders: [holder(0)],
+      otherQueue: [overdue('limit-one', { slots: 1 })],
+    };
+    const blockedByCap = {
+      otherHolders: Array.from({ length: otherCap }, (_, i) => holder(i)),
+      otherQueue: [overdue('full', { slots: 99 })],
+    };
+    const blockedByDrain = {
+      otherHolders: [holder(0)],
+      otherQueue: [
+        overdue('drains', { slots: 1, passed: true }),
+        overdue('behind-drain', { slots: 2 }),
+      ],
+    };
+    for (const other of [blockedByOwnLimit, blockedByCap, blockedByDrain]) {
+      assert.deepEqual(admission({ ...request, ...other }), { take: 1 });
+    }
+  }
+});
+
+test('a blocked older ticket does not hide an overdue memory waiter', () => {
+  const blocked = { ...ticket('blocked'), startedAt: 1, maxWait: 0, slots: 1 };
+  const waiter = { ...ticket('waiter'), startedAt: 2, maxWait: 0, slots: 2 };
+  const result = admission({
+    ...pooled,
+    queue: [blocked, { ...ticket('new'), startedAt: 3 }],
+    holders: [holder(0)],
+    otherHolders: [holder(0)],
+    otherQueue: [waiter],
+    freeBytes: 18 * GB,
+  });
+  assert.match(result.wait, /drains for overdue .*\[waiter\]/);
+});
+
+test('unreadable and not-yet-overdue opposite tickets do not trigger a drain', () => {
+  for (const other of [
+    { name: 'old', unreadable: true },
+    { ...ticket('old'), startedAt: pooled.now - 9999, maxWait: 10_000 },
+  ]) {
+    assert.deepEqual(
+      admission({
+        ...pooled,
+        holders: [holder(0)],
+        otherQueue: [other],
+        freeBytes: 18 * GB,
+      }),
+      { take: 1 },
+    );
+  }
+});
+
+test('old single-holder and format-2 heavy clients retain FIFO beside light holders', () => {
+  const request = {
+    ...pooled,
+    slots: 3,
+    holders: [holder(0)],
+    otherHolders: [holder(0), holder(1)],
+  };
+  assert.deepEqual(
+    admission({
+      ...request,
+      queue: [ticket('old', 0), ...pooled.queue],
+    }),
+    { take: 1 },
+  );
+  assert.match(
+    admission({
+      ...request,
+      holders: [],
+      queue: [ticket('old', 0), ...pooled.queue],
+    }).wait,
+    /waiting on queued .*\[old\]/,
+  );
+  assert.match(
+    admission({
+      ...request,
+      queue: [limited('old-format-2', 3), ...pooled.queue],
+    }).wait,
+    /waiting on queued .*\[old-format-2\]/,
+  );
+});
+
+const immediate = {
+  task: 'pool-test',
+  worktree: 'w',
+  onWait: (message) => {
+    if (!message.startsWith('stale slot')) throw new Error(message);
+  },
+};
+const ampleMemory = {
+  PTAH_VERIFY_SLOTS: '3',
+  PTAH_VERIFY_SETTLE_SEC: '0',
+  PTAH_VERIFY_MIN_FREE_GB: '12',
+  PTAH_VERIFY_FAKE_FREE_GB: '64',
+};
+
+test('light paths, caps, nested token, child PID and release stay independent', async (t) => {
+  const root = privateLock(t, { ...ampleMemory, PTAH_VERIFY_SLOTS: '1' });
+  const first = await acquire({ ...immediate, light: true });
+  const second = await acquire({ ...immediate, light: true });
+  t.after(() => {
+    first.release();
+    second.release();
+  });
+  assert.equal(first.entry.format, 2);
+  assert.equal(first.entry.slots, 2);
+  assert.equal(first.slot, 0);
+  assert.equal(second.slot, 1);
+  assert.equal(lockPaths().dir, root);
+  assert.equal(lockPaths({ light: true }).dir, path.join(root, 'light'));
+  assert.deepEqual(readHolders(), []);
+  assert.equal(readHolders(true).length, 2);
+  await assert.rejects(
+    acquire({ ...immediate, light: true }),
+    /waiting for a slot/,
+  );
+  process.env.PTAH_VERIFY_LOCK_TOKEN = first.entry.token;
+  const nested = await acquire({ ...immediate, light: true });
+  assert.equal(nested.reentrant, true);
+  assert.equal(nested.entry.token, first.entry.token);
+  nested.release();
+  recordChild(first.entry, process.pid, first.slot, true);
+  assert.equal(readHolders(true)[0].holder.childPid, process.pid);
+  assert.deepEqual(readHolders(), []);
+  await assert.rejects(
+    acquire(immediate),
+    /heavy check cannot run inside a light/,
+  );
+  assert.deepEqual(readHolders(), []);
+  first.release();
+  second.release();
+  assert.deepEqual(readHolders(true), []);
+});
+
+test('heavy tokens cover nested light work without creating a light holder', async (t) => {
+  privateLock(t, ampleMemory);
+  const heavy = await acquire(immediate);
+  t.after(heavy.release);
+  process.env.PTAH_VERIFY_LOCK_TOKEN = heavy.entry.token;
+  const nested = await acquire({ ...immediate, light: true });
+  assert.equal(nested.reentrant, true);
+  assert.equal(nested.entry.token, heavy.entry.token);
+  nested.release();
+  assert.equal(readHolders().length, 1);
+  assert.deepEqual(readHolders(true), []);
+});
+
+test('stale light holders are replaced; stale opposite holders only get ignored', async (t) => {
+  const root = privateLock(t, {
+    ...ampleMemory,
+    PTAH_VERIFY_FAKE_FREE_GB: '0',
+  });
+  prepareLockDir(lockPaths({ light: true }));
+  const heavyFile = path.join(root, 'holder.json');
+  const lightFile = path.join(root, 'light', 'holder.json');
+  writeFile(heavyFile, liveEntry('stale-heavy', { startedAt: 0 }));
+  writeFile(lightFile, liveEntry('stale-light', { startedAt: 0 }));
+  const light = await acquire({ ...immediate, light: true });
+  assert.equal(light.slot, 0);
+  assert.equal(readFile(heavyFile).token, 'stale-heavy');
+  assert.equal(readFile(lightFile).token, light.entry.token);
+  light.release();
+  writeFile(lightFile, liveEntry('stale-light-again', { startedAt: 0 }));
+  const heavy = await acquire(immediate);
+  assert.equal(heavy.slot, 0);
+  assert.equal(readFile(lightFile).token, 'stale-light-again');
+  heavy.release();
+});
+
+test('light queue pruning and passed markers never touch the heavy queue', (t) => {
+  const root = privateLock(t);
+  prepareLockDir(lockPaths({ light: true }));
+  const heavyQueue = path.join(root, 'queue');
+  const lightQueue = path.join(root, 'light', 'queue');
+  for (const dir of [heavyQueue, lightQueue])
+    writeFile(path.join(dir, '1.json'), liveEntry('one'));
+  writeFile(path.join(lightQueue, '2.json'), liveEntry('two', { slots: 2 }));
+  markPassed({
+    queue: readQueue(Date.now(), true),
+    ticketName: '2.json',
+    slots: 2,
+    light: true,
+  });
+  assert.equal(readQueue()[0].passed, false);
+  assert.equal(readQueue(Date.now(), true)[0].passed, true);
+  const silent = new Date(Date.now() - 6 * 60_000);
+  fs.utimesSync(path.join(lightQueue, '1.json'), silent, silent);
+  assert.deepEqual(
+    readQueue(Date.now(), true).map((t) => t.name),
+    ['2.json'],
+  );
+  assert.deepEqual(
+    readQueue().map((t) => t.name),
+    ['1.json'],
+  );
+});
+
+test('light stale-replacement race preserves displaced holders in the light pool', async (t) => {
+  const root = privateLock(t, ampleMemory);
+  const second = await acquire({ ...immediate, light: true });
+  t.after(second.release);
+  const file = path.join(root, 'light', 'holder.json');
+  const stale = liveEntry('stale');
+  writeFile(file, stale);
+  beforeRename(t, () => writeFile(file, second.entry));
+  const link = t.mock.method(fs, 'linkSync', (from, to) => {
+    link.mock.restore();
+    writeFile(to, liveEntry('third'));
+    fs.linkSync(from, to);
+  });
+  breakStale(0, stale, true);
+  assert.deepEqual(
+    readHolders(true).map((h) => [h.slot, h.holder.token]),
+    [
+      [0, 'third'],
+      [1, second.entry.token],
+    ],
+  );
+  assert.deepEqual(readHolders(), []);
+  recordChild(second.entry, process.pid, second.slot, true);
+  assert.equal(readHolders(true)[1].holder.childPid, process.pid);
+  second.release();
+  assert.deepEqual(
+    readHolders(true).map((h) => h.holder.token),
+    ['third'],
+  );
+});
+
+test('both overdue pools drain toward the same winner, then the other progresses', () => {
+  const heavy = { ...ticket('heavy'), startedAt: 1, maxWait: 0 };
+  const lightTicket = { ...ticket('light'), startedAt: 2, maxWait: 0 };
+  for (const light of [false, true]) {
+    const own = light ? lightTicket : heavy;
+    const other = light ? heavy : lightTicket;
+    const request = {
+      ...pooled,
+      light,
+      ticketName: own.name,
+      queue: [own],
+      otherQueue: [other],
+      holders: [holder(0)],
+      otherHolders: [holder(0)],
+      freeBytes: 0,
+    };
+    const waiting = admission(request);
+    if (light) assert.match(waiting.wait, /drains for overdue .*\[heavy\]/);
+    else assert.match(waiting.wait, /^waiting for memory/);
+    const drained = admission({ ...request, holders: [], otherHolders: [] });
+    if (light) assert.match(drained.wait, /waiting on queued .*\[heavy\]/);
+    else assert.deepEqual(drained, { take: 0 });
+    assert.deepEqual(
+      admission({ ...request, holders: [], otherHolders: [], otherQueue: [] }),
+      { take: 0 },
+    );
+  }
+});
+
+test('missing old-client maxWait uses the same cross-pool deadline for both callers', () => {
+  const old = { ...ticket('old', 0), startedAt: 1 };
+  const request = {
+    ...pooled,
+    now: 700_000,
+    holders: [holder(0)],
+    otherQueue: [old],
+    freeBytes: 18 * GB,
+  };
+  for (const maxWait of [0, 1_000_000])
+    assert.match(
+      admission({ ...request, maxWait }).wait,
+      /drains for overdue .*\[old\]/,
+    );
+});
+
+test('heavy acquisition enforces three slots even when an old shell requests more', async (t) => {
+  privateLock(t, { ...ampleMemory, PTAH_VERIFY_SLOTS: '99' });
+  const locks = [];
+  t.after(() => locks.forEach((lock) => lock.release()));
+  for (let slot = 0; slot < 3; slot++) {
+    const lock = await acquire(immediate);
+    locks.push(lock);
+    assert.equal(lock.slot, slot);
+    assert.equal(lock.entry.slots, 3);
+    assert.equal(lock.entry.format, 2);
+  }
+  await assert.rejects(acquire(immediate), /waiting for a slot/);
+  assert.equal(readHolders().length, 3);
+});
+
+test('--check-token accepts heavy tokens and rejects light tokens', async (t) => {
+  privateLock(t, ampleMemory);
+  const check = (token) =>
+    spawnSync(process.execPath, [NEW_SCRIPT, '--check-token'], {
+      env: {
+        ...process.env,
+        PTAH_VERIFY_LOCK_TOKEN: token,
+        PTAH_VERIFY_SLOTS: '3',
+        PTAH_VERIFY_SETTLE_SEC: '5',
+        PTAH_VERIFY_MIN_FREE_GB: '12',
+      },
+      encoding: 'utf8',
+    });
+  const light = await acquire({ ...immediate, light: true });
+  t.after(light.release);
+  const rejected = check(light.entry.token);
+  assert.equal(rejected.status, 1, rejected.stderr);
+  const heavy = await acquire(immediate);
+  t.after(heavy.release);
+  const accepted = check(heavy.entry.token);
+  assert.equal(accepted.status, 0, accepted.stderr);
+});
+
+test('overdue opposite floor stops lower-floor starts until the lock drains', () => {
+  for (const light of [false, true]) {
+    const old = {
+      ...ticket('old'),
+      startedAt: 1,
+      maxWait: 10_000,
+      minFree: 32 * GB,
+    };
+    const request = {
+      ...pooled,
+      light,
+      holders: [holder(0)],
+      minFree: 12 * GB,
+      freeBytes: 30 * GB,
+    };
+    assert.deepEqual(admission(request), { take: 1 });
+    assert.match(
+      admission({ ...request, otherQueue: [old] }).wait,
+      /drains for overdue .*\[old\] in w since .* in the other pool/,
+    );
+    const needed = (32 + (light ? 2 : 8)) * GB;
+    assert.match(
+      admission({ ...request, otherQueue: [old], freeBytes: needed - 1 }).wait,
+      /drains for overdue/,
+    );
+    assert.deepEqual(
+      admission({ ...request, otherQueue: [old], freeBytes: needed }),
+      { take: 1 },
+    );
+    assert.deepEqual(
+      admission({
+        ...request,
+        light: !light,
+        holders: [],
+        queue: [old],
+        ticketName: old.name,
+        otherQueue: pooled.queue,
+        minFree: old.minFree,
+      }),
+      { take: 0 },
+    );
+    for (const minFree of [undefined, -1, NaN, '32']) {
+      assert.deepEqual(
+        admission({ ...request, otherQueue: [{ ...old, minFree }] }),
+        { take: 1 },
+      );
+    }
+  }
+});
+
+test('queued tickets publish their configured memory floor in bytes', async (t) => {
+  const root = privateLock(t, {
+    ...ampleMemory,
+    PTAH_VERIFY_SLOTS: '1',
+    PTAH_VERIFY_MIN_FREE_GB: '32',
+  });
+  writeFile(path.join(root, 'holder.json'), liveEntry('running'));
+  await assert.rejects(
+    acquire({
+      task: 'floor-test',
+      worktree: 'w',
+      onWait: () => {
+        const queue = readQueue();
+        assert.equal(queue.length, 1);
+        assert.equal(queue[0].minFree, 32 * GB);
+        throw new Error('floor observed');
+      },
+    }),
+    /floor observed/,
+  );
+});
+
+test('empty pools start independently with ample memory and serialize only under pressure', () => {
+  for (const light of [false, true]) {
+    for (const floor of [12, 32]) {
+      for (const otherFloor of [12, 32, undefined]) {
+        const old = {
+          ...ticket('old'),
+          startedAt: 1,
+          minFree: otherFloor === undefined ? undefined : otherFloor * GB,
+        };
+        const request = {
+          ...pooled,
+          light,
+          minFree: floor * GB,
+          otherQueue: [old],
+        };
+        // Reserve every vacant opposite slot from each pool's perspective.
+        const needed =
+          Math.max(
+            floor + (light ? 12 : 4),
+            (otherFloor ?? floor) + (light ? 4 : 12),
+          ) * GB;
+        for (const freeBytes of [64 * GB, needed]) {
+          assert.deepEqual(admission({ ...request, freeBytes }), { take: 0 });
+        }
+        for (const freeBytes of [0, needed - 1]) {
+          assert.match(
+            admission({ ...request, freeBytes }).wait,
+            /waiting on queued .*\[old\] in w since .* in the other pool/,
+          );
+          // The deterministic oldest ticket still gets empty-lock progress.
+          assert.deepEqual(
+            admission({
+              ...request,
+              light: !light,
+              queue: [old],
+              ticketName: old.name,
+              otherQueue: pooled.queue,
+              minFree: (otherFloor ?? floor) * GB,
+              freeBytes,
+            }),
+            { take: 0 },
+          );
+        }
+      }
+    }
+  }
+});
+
+for (const light of [false, true]) {
+  test(`empty publish race rechecks opposite holders (${light ? 'light' : 'heavy'})`, async (t) => {
+    privateLock(t, { ...ampleMemory, PTAH_VERIFY_FAKE_FREE_GB: '0' });
+    prepareLockDir(lockPaths({ light: !light }));
+    const opposite = lockPaths({ light: !light }).holder;
+    const other = liveEntry('concurrent-opposite');
+    const link = fs.linkSync;
+    const mock = t.mock.method(fs, 'linkSync', (from, to) => {
+      mock.mock.restore();
+      link(from, to);
+      // The opposite caller published after our empty read, before we return.
+      writeFile(opposite, other);
+    });
+    let waits = 0;
+    let queuedToken;
+    const lock = await acquire({
+      task: 'publish-race',
+      worktree: 'w',
+      light,
+      onWait: (message) => {
+        assert.equal(++waits, 1, 'must make progress on the next poll');
+        assert.match(message, /waiting for memory/);
+        assert.deepEqual(readHolders(light), []);
+        assert.deepEqual(readFile(opposite), other);
+        const queue = readQueue(Date.now(), light);
+        assert.equal(queue.length, 1, 'rollback must preserve our ticket');
+        queuedToken = queue[0].token;
+        // Memory becomes available; the opposite holder stays untouched.
+        process.env.PTAH_VERIFY_FAKE_FREE_GB = '64';
+      },
+    });
+    t.after(lock.release);
+    assert.equal(waits, 1);
+    assert.equal(lock.entry.token, queuedToken);
+    assert.deepEqual(readQueue(Date.now(), light), []);
+    assert.deepEqual(readFile(opposite), other);
+  });
+
+  for (const stale of [false, true]) {
+    test(`empty publish preserves ${stale ? 'stale' : 'ample-memory'} opposite holder (${light ? 'light' : 'heavy'})`, async (t) => {
+      privateLock(t, {
+        ...ampleMemory,
+        PTAH_VERIFY_FAKE_FREE_GB: stale ? '0' : '64',
+      });
+      prepareLockDir(lockPaths({ light: !light }));
+      const opposite = lockPaths({ light: !light }).holder;
+      const other = liveEntry('opposite', stale ? { startedAt: 0 } : {});
+      const link = fs.linkSync;
+      const mock = t.mock.method(fs, 'linkSync', (from, to) => {
+        mock.mock.restore();
+        link(from, to);
+        writeFile(opposite, other);
+      });
+      const lock = await acquire({ ...immediate, light });
+      t.after(lock.release);
+      assert.equal(lock.reentrant, false);
+      assert.deepEqual(readFile(opposite), other);
+    });
+  }
+}
+
+test('empty publish rolls back when the opposite pool becomes unreadable', async (t) => {
+  privateLock(t, ampleMemory);
+  prepareLockDir(lockPaths({ light: true }));
+  const opposite = lockPaths({ light: true }).dir;
+  const link = fs.linkSync;
+  const readDir = fs.readdirSync;
+  const mock = t.mock.method(fs, 'linkSync', (from, to) => {
+    mock.mock.restore();
+    link(from, to);
+    const unreadable = t.mock.method(fs, 'readdirSync', (dir, ...args) => {
+      if (dir === opposite) {
+        unreadable.mock.restore();
+        throw fsError('EACCES');
+      }
+      return readDir(dir, ...args);
+    });
+  });
+  let waits = 0;
+  const lock = await acquire({
+    task: 'unreadable-publish',
+    worktree: 'w',
+    onWait: (message) => {
+      assert.equal(++waits, 1);
+      assert.match(message, /opposite lock files cannot be read/);
+      assert.deepEqual(readHolders(), []);
+      assert.equal(readQueue().length, 1);
+    },
+  });
+  t.after(lock.release);
+  assert.equal(waits, 1);
+  assert.deepEqual(readQueue(), []);
 });
