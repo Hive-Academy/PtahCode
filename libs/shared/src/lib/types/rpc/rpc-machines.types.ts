@@ -283,7 +283,19 @@ const ChatRefSchema = ChatScopeSchema.extend({
   generation: ChatCounterSchema,
 });
 const ChatModeSchema = z.enum(['ask', 'auto-edit', 'plan', 'yolo']);
-const ChatQuestionMsSchema = z.int().positive().nullable();
+// `.nullable()` makes a key optional for a consumer that compiles this source
+// without `strictNullChecks`, and `ChatIPC` needs the key. The check below
+// keeps the same accepted values: `null` or what the inner schema accepts. It
+// returns the input as it came, so the inner schema must only validate: it may
+// not trim, default, strip or transform (the three uses are a positive integer,
+// an enum and a length-bound string). The spec of this schema checks that a
+// valid call parses to itself.
+function chatNullable<Inner extends z.ZodType>(inner: Inner) {
+  return z.custom<z.output<Inner> | null>(
+    (value) => value === null || inner.safeParse(value).success,
+  );
+}
+const ChatQuestionMsSchema = chatNullable(z.int().positive());
 const ChatCommandSchema = z.strictObject({ operationId: IdSchema });
 const ChatWorkCommandSchema = ChatCommandSchema.extend(ChatRefSchema.shape);
 const ChatPageSchema = z.strictObject({ cursor: IdSchema.optional() });
@@ -297,18 +309,42 @@ const ChatTurnSchema = ChatCommandSchema.extend({
   settings: z.strictObject({
     mode: ChatModeSchema,
     model: z.string().min(1),
-    effort: z.enum(['low', 'medium', 'high', 'xhigh', 'max']).nullable(),
+    effort: chatNullable(z.enum(['low', 'medium', 'high', 'xhigh', 'max'])),
     catalogRevision: ChatCounterSchema,
   }),
 });
-function chatCall<Method extends PublicMethod, Params extends z.ZodType>(
+const ChatConnectionSchema = MachineParamsSchema.extend({
+  workerId: IdSchema,
+  connectionGeneration: ChatCounterSchema,
+});
+const ChatViewLeaseSchema = z.strictObject({
+  ownerId: IdSchema,
+  leaseId: IdSchema,
+});
+// One object per public call shape, joined by a single top-level union. A
+// union or `.nullable()` as the value of a key makes that key optional for a
+// consumer that compiles this source without `strictNullChecks`, and the
+// params would then no longer match `ChatIPC`. So a call whose params hold a
+// choice (`target`, `value`) has one entry per choice.
+function chatViewCall<Method extends PublicMethod, Params extends z.ZodType>(
   method: Method,
   params: Params,
 ) {
-  return z.strictObject({ method: z.literal(method), params });
+  return ChatConnectionSchema.extend({
+    call: z.strictObject({ method: z.literal(method), params }),
+    view: ChatViewLeaseSchema,
+  });
 }
-const ChatViewCallSchema = z.discriminatedUnion('method', [
-  chatCall(
+function chatPlainCall<Method extends PublicMethod, Params extends z.ZodType>(
+  method: Method,
+  params: Params,
+) {
+  return ChatConnectionSchema.extend({
+    call: z.strictObject({ method: z.literal(method), params }),
+  });
+}
+export const MachinesChatParamsSchema = z.union([
+  chatViewCall(
     'session.attach',
     ChatSessionSchema.extend({
       ...ChatPageSchema.shape,
@@ -317,71 +353,74 @@ const ChatViewCallSchema = z.discriminatedUnion('method', [
         .optional(),
     }),
   ),
-  chatCall('session.detach', ChatSessionSchema),
-]);
-const ChatPlainCallSchema = z.discriminatedUnion('method', [
-  chatCall('session.start', ChatTurnSchema),
-  chatCall('session.continue', ChatTurnSchema.extend(ChatSessionSchema.shape)),
-  chatCall('models.list', ChatScopeSchema),
-  chatCall(
+  chatViewCall('session.detach', ChatSessionSchema),
+
+  chatPlainCall('session.start', ChatTurnSchema),
+  chatPlainCall(
+    'session.continue',
+    ChatTurnSchema.extend(ChatSessionSchema.shape),
+  ),
+  chatPlainCall('models.list', ChatScopeSchema),
+  chatPlainCall(
     'session.mode.set',
     ChatCommandSchema.extend({
-      target: z.union([ChatRefSchema, ChatSessionSchema]),
+      target: ChatRefSchema,
       revision: ChatCounterSchema,
       mode: ChatModeSchema,
     }),
   ),
-  chatCall(
-    'operation.get',
-    ChatCommandSchema.extend({ workspaceId: IdSchema.nullable() }),
+  chatPlainCall(
+    'session.mode.set',
+    ChatCommandSchema.extend({
+      target: ChatSessionSchema,
+      revision: ChatCounterSchema,
+      mode: ChatModeSchema,
+    }),
   ),
-  chatCall('work.list', ChatPageSchema),
-  chatCall(
+  chatPlainCall(
+    'operation.get',
+    ChatCommandSchema.extend({ workspaceId: chatNullable(IdSchema) }),
+  ),
+  chatPlainCall('work.list', ChatPageSchema),
+  chatPlainCall(
     'work.watch',
     z.strictObject({ epoch: ChatEpochSchema, revision: ChatCounterSchema }),
   ),
-  chatCall('work.get', ChatRefSchema),
-  chatCall(
+  chatPlainCall('work.get', ChatRefSchema),
+  chatPlainCall(
     'work.policy.set',
     ChatWorkCommandSchema.extend({ questionMs: ChatQuestionMsSchema }),
   ),
-  chatCall('work.stop', ChatWorkCommandSchema),
-  chatCall(
+  chatPlainCall('work.stop', ChatWorkCommandSchema),
+  chatPlainCall(
     'permission.respond',
     ChatWorkCommandSchema.extend({
       requestId: IdSchema,
-      value: z.discriminatedUnion('decision', [
-        z.strictObject({ decision: z.enum(['allow', 'always']) }),
-        z.strictObject({
-          decision: z.literal('deny'),
-          reason: z.string().optional(),
-        }),
-      ]),
+      value: z.strictObject({ decision: z.enum(['allow', 'always']) }),
     }),
   ),
-  chatCall(
+  chatPlainCall(
+    'permission.respond',
+    ChatWorkCommandSchema.extend({
+      requestId: IdSchema,
+      value: z.strictObject({
+        decision: z.literal('deny'),
+        reason: z.string().optional(),
+      }),
+    }),
+  ),
+  chatPlainCall(
     'question.respond',
     ChatWorkCommandSchema.extend({
       requestId: IdSchema,
       answers: z.record(z.string(), z.string()),
     }),
   ),
-  chatCall('capacity.get', EmptyParamsSchema),
-  chatCall(
+  chatPlainCall('capacity.get', EmptyParamsSchema),
+  chatPlainCall(
     'capacity.set',
     ChatCommandSchema.extend({ limit: ChatCounterSchema }),
   ),
-]);
-const ChatConnectionSchema = MachineParamsSchema.extend({
-  workerId: IdSchema,
-  connectionGeneration: ChatCounterSchema,
-});
-export const MachinesChatParamsSchema = z.union([
-  ChatConnectionSchema.extend({
-    call: ChatViewCallSchema,
-    view: z.strictObject({ ownerId: IdSchema, leaseId: IdSchema }),
-  }),
-  ChatConnectionSchema.extend({ call: ChatPlainCallSchema }),
 ]);
 
 export type MachinesListParams = z.infer<typeof MachinesListParamsSchema>;
