@@ -471,6 +471,35 @@ describe('CodexRolloutUsageCollector', () => {
     },
   );
 
+  it.each([false, true])(
+    'bounds backward reads on a token-free pass (restarted: %s)',
+    async (restarted) => {
+      const filler = JSON.stringify({
+        type: 'response_item',
+        payload: { text: 'x'.repeat(32_000) },
+      });
+      const replay = fixture([meta, ...Array<string>(50).fill(filler)]);
+      const { cursor } = await collectAll(replay);
+      const collector = restarted
+        ? new CodexRolloutUsageCollector(replay.files)
+        : replay.collector;
+      replay.append([filler]);
+      replay.files.readFileRangeNoFollow.mockClear();
+      const result = await collector.collect(file, cursor, 64 * 1024);
+      expect(result.events).toEqual([]);
+      expect(result.more).toBe(false);
+      const forward = Buffer.byteLength(filler) + 1;
+      const modelSearch = restarted ? 1024 * 1024 : 0;
+      expect(result.consumedBytes).toBe(forward + modelSearch);
+      // Allow the 64 KiB first-line identity check and 4 KiB cursor tail.
+      const requested = replay.files.readFileRangeNoFollow.mock.calls.reduce(
+        (sum, [, , length]) => sum + length,
+        0,
+      );
+      expect(requested).toBeLessThanOrEqual(forward + modelSearch + 68 * 1024);
+    },
+  );
+
   it('reads far back for the totals, which have no search bound', async () => {
     const filler = JSON.stringify({
       type: 'response_item',

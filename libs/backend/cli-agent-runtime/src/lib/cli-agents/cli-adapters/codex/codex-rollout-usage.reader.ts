@@ -280,16 +280,10 @@ export class CodexRolloutUsageCollector implements UsageCollector {
     const originalOffset = offset;
     /** The cursor is inside a record, so the bytes up to the next newline are only its tail. */
     const cutsRecord = offset > 0 && hasUnread && tail.at(-1) !== 10;
-    // The totals always come from the present file: the bytes before the cursor may have changed.
-    const previous: PriorState =
-      offset > 0 && hasUnread
-        ? await this.scanBack(file, offset, cutsRecord, {
-            model: !resume,
-          })
-        : { totals: null, model: null, readBytes: 0 };
-    let recoveredBytes = previous.readBytes;
-    let totals = previous.totals;
-    let model = resume ? resume.model : previous.model;
+    let recoveredBytes = 0;
+    let totals: Totals | null = null;
+    // Undefined needs recovery. Null is a decision, including a model withdrawn on this pass.
+    let model = offset === 0 ? null : resume?.model;
     const events: SessionUsageContribution[] = [];
     const decoder = new TextDecoder();
     const started = Date.now();
@@ -337,6 +331,19 @@ export class CodexRolloutUsageCollector implements UsageCollector {
           ) {
             const current = record.payload.info?.total_token_usage;
             if (current) {
+              // Recover the baseline from the current file only when a delta needs it.
+              // Otherwise each token-free pass could read all the way back to byte zero.
+              if (!totals && originalOffset > 0) {
+                const previous = await this.scanBack(
+                  file,
+                  originalOffset,
+                  cutsRecord,
+                  model === undefined ? 'totals-and-model' : 'totals',
+                );
+                recoveredBytes += previous.readBytes;
+                totals = previous.totals;
+                if (model === undefined) model = previous.model;
+              }
               // Most rollouts never report writes. Only search older records
               // when a reported count actually needs an omitted baseline.
               if (
@@ -348,7 +355,7 @@ export class CodexRolloutUsageCollector implements UsageCollector {
                   file,
                   originalOffset,
                   cutsRecord,
-                  { writes: true },
+                  'writes',
                 );
                 recoveredBytes += prior.readBytes;
                 totals = {
@@ -407,7 +414,7 @@ export class CodexRolloutUsageCollector implements UsageCollector {
                   revision: lineOffset,
                   models: [
                     {
-                      modelId: model,
+                      modelId: model ?? null,
                       inputTokens: Math.max(0, input - cache - cacheWrite),
                       // A rollout that reports no cache writes means zero, not unknown: the
                       // valuation filter skips a row whose cache-write count is NULL.
@@ -453,6 +460,17 @@ export class CodexRolloutUsageCollector implements UsageCollector {
       if (Date.now() - started >= 20)
         await new Promise<void>((resolve) => setImmediate(resolve));
     }
+    // Preserve the model before it falls outside the search window on a later pass.
+    if (hasUnread && !cutsRecord && model === undefined) {
+      const previous = await this.scanBack(
+        file,
+        originalOffset,
+        cutsRecord,
+        'model',
+      );
+      recoveredBytes += previous.readBytes;
+      model = previous.model;
+    }
     await this.assertUnchanged(file, stat);
     // A model judged by the head of a cut record alone is settled by the next read, where that
     // record is whole.
@@ -462,7 +480,7 @@ export class CodexRolloutUsageCollector implements UsageCollector {
         fingerprint,
         ino: stat.ino,
         tailHash: hash(tail),
-        model,
+        model: model ?? null,
       });
     return {
       events,
@@ -543,7 +561,7 @@ export class CodexRolloutUsageCollector implements UsageCollector {
     file: string,
     offset: number,
     cutsRecord: boolean,
-    wanted: { readonly model?: boolean; readonly writes?: boolean },
+    wanted: 'totals' | 'totals-and-model' | 'model' | 'writes',
   ): Promise<PriorState> {
     if (!this.files.readFileRangeNoFollow)
       throw new Error('Bounded range read is unavailable');
@@ -551,7 +569,8 @@ export class CodexRolloutUsageCollector implements UsageCollector {
     let totals: Totals | null = null;
     let newer: Totals | null = null;
     /** Undefined until a record decides it; null once a record withdrew the model. */
-    let model: string | null | undefined = wanted.model ? undefined : null;
+    let model: string | null | undefined =
+      wanted === 'model' || wanted === 'totals-and-model' ? undefined : null;
     let cutLine = cutsRecord;
     let discardLine = false;
     let suffix: Uint8Array = new Uint8Array(0);
@@ -559,11 +578,17 @@ export class CodexRolloutUsageCollector implements UsageCollector {
     // leaves that record unreadable, so its counters are no baseline.
     let end = offset - 1;
     const evidenceStart = end - EVIDENCE_SEARCH_BYTES;
-    const isDone = () =>
-      totals !== null &&
-      ((model !== undefined &&
-        (!wanted.writes || totals.cache_write_input_tokens !== undefined)) ||
-        end <= evidenceStart);
+    const isDone = () => {
+      if (wanted === 'model')
+        return model !== undefined || end <= evidenceStart;
+      return (
+        totals !== null &&
+        ((model !== undefined &&
+          (wanted !== 'writes' ||
+            totals.cache_write_input_tokens !== undefined)) ||
+          end <= evidenceStart)
+      );
+    };
     while (end > 0 && !isDone()) {
       const start = Math.max(0, end - MAX_RANGE);
       const part = await this.files.readFileRangeNoFollow(
