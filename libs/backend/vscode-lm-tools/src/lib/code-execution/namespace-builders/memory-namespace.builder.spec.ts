@@ -246,8 +246,8 @@ describe('buildMemoryNamespace — search (workspace scope options)', () => {
     expect('reason' in result ? result.reason : undefined).toBeUndefined();
   });
 
-  it('{ workspace: true } with no workspace open → falls back to global, result includes reason=no_workspace', async () => {
-    const reader = makeReader();
+  it('{ workspace: true } with no workspace open → no hits, no search, reason=no_workspace and a hint for global', async () => {
+    const reader = makeReader([makeHit()]);
     const ns = buildMemoryNamespace(
       makeDeps({
         getMemorySearch: () => reader,
@@ -257,11 +257,11 @@ describe('buildMemoryNamespace — search (workspace scope options)', () => {
 
     const result = await ns.search('query', { workspace: true });
 
-    expect(reader.search).toHaveBeenCalledWith('query', 10, {
-      kind: 'all-workspaces',
-    });
-    expect('scope' in result && result.scope).toBe('global');
+    expect(reader.search).not.toHaveBeenCalled();
+    expect(result.hits).toEqual([]);
+    expect('scope' in result && result.scope).toBe('workspace');
     expect('reason' in result && result.reason).toBe('no_workspace');
+    expect('message' in result && result.message).toContain('global: true');
   });
 
   it('{ workspaceRoot: "/explicit" } → service called with /explicit', async () => {

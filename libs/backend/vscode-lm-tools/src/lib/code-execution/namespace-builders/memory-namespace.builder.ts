@@ -78,6 +78,8 @@ export type MemorySearchResult =
       scope: 'workspace' | 'global';
       /** Present only when `workspace: true` was requested but no workspace was open. */
       reason?: 'no_workspace';
+      /** Explains `reason` and how to search all workspaces on purpose. */
+      message?: string;
     }
   | { hits: []; bm25Only: true; scope: 'global' | 'workspace'; error: string };
 
@@ -194,6 +196,9 @@ function resolveSearchScope(
   };
 }
 
+const NO_WORKSPACE_MESSAGE =
+  'No workspace is open, so no memories were searched. To search the memories of all workspaces on purpose, pass global: true (ptah_memory_search).';
+
 export function buildMemoryNamespace(
   deps: MemoryNamespaceDependencies,
 ): MemoryNamespace {
@@ -228,6 +233,18 @@ export function buildMemoryNamespace(
           ? optionsOrMaxResults
           : (validatedOpts?.maxResults ?? 10);
 
+      if (noWorkspaceFallback) {
+        // A workspace-scoped request never widens to every workspace: without
+        // a workspace root there is nothing to search.
+        return {
+          hits: [],
+          bm25Only: true,
+          scope: 'workspace',
+          reason: 'no_workspace',
+          message: NO_WORKSPACE_MESSAGE,
+        };
+      }
+
       try {
         const result = await reader.search(
           query,
@@ -244,9 +261,6 @@ export function buildMemoryNamespace(
           logger?.warn('ptah.memory.search use recording failed', {
             error: error instanceof Error ? error.message : String(error),
           });
-        }
-        if (noWorkspaceFallback) {
-          return { ...result, scope, reason: 'no_workspace' as const };
         }
         return { ...result, scope };
       } catch (err) {
