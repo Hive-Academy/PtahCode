@@ -1,12 +1,14 @@
 ---
 id: TASK_2027_043_6aa4
-status: in_progress
+status: in_review
 type: BUGFIX
-title: "Give a provider switch current facts, not only the old chat"
+title: 'Give a provider switch current facts, not only the old chat'
 depends_on: []
-created: "2027-01-01T21:26:28.884Z"
-updated: "2027-01-01T21:26:28.884Z"
-description: "A chat carried to another provider did not say how old it was or that newer chats had taken over, and showed agent reports as user words."
+created: '2027-01-01T21:26:28.884Z'
+updated: '2027-01-01T22:29:58.965Z'
+description: >-
+  A chat carried to another provider did not say how old it was or that newer
+  chats had taken over, and showed agent reports as user words.
 estimate: S
 ---
 
