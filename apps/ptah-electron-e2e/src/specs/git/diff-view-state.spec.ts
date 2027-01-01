@@ -91,7 +91,9 @@ async function openCanvas(ui: UiDriver): Promise<void> {
   });
   await expect(ui.reviewTab(/^Changes, \d+ changed files/)).toBeVisible();
   await expect(
-    ui.reviewFileSection(filePath(0)).getByText('f0v20 = worktree'),
+    ui
+      .reviewFileSection(filePath(0), 'Working tree')
+      .getByText('f0v20 = worktree'),
   ).toBeVisible({ timeout: 60_000 });
 }
 
