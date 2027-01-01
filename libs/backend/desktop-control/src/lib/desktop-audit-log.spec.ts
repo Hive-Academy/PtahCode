@@ -38,7 +38,7 @@ describe('DesktopAuditLog', () => {
   const content = (): string =>
     fs.readFileSync(path.join(logsDir, FILE), 'utf8');
 
-  it('reads a function of forbidden roots again for each append', async () => {
+  it('reads live forbidden roots again for append and explicit prune', async () => {
     const roots = [workspaceDir];
     const liveLog = new DesktopAuditLog({
       logsDir,
@@ -53,8 +53,16 @@ describe('DesktopAuditLog', () => {
     } as const;
     await liveLog.append(entry);
     const before = content();
+    const expiredFile = path.join(logsDir, 'desktop-audit-2025-01-01.jsonl');
+    fs.writeFileSync(expiredFile, before, { mode: 0o600 });
     roots.push(root);
     await expect(liveLog.append(entry)).rejects.toThrow(/outside workspaces/);
+    expect(content()).toBe(before);
+    expect(() => liveLog.prune()).toThrow(/outside workspaces/);
+    expect(fs.readFileSync(expiredFile, 'utf8')).toBe(before);
+    roots.pop();
+    expect(liveLog.prune()).toBe(1);
+    expect(fs.existsSync(expiredFile)).toBe(false);
     expect(content()).toBe(before);
   });
 

@@ -267,6 +267,7 @@ export class DesktopAuditLog implements DesktopAuditWriter {
     ) {
       return 0;
     }
+    validateLogsDir(this.logsDir, this.forbiddenRoots);
     const time = this.readValidNow();
     const anchor = this.openExistingSecureDir();
     if (!anchor) {

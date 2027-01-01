@@ -405,6 +405,87 @@ describe('wrapper arguments that arrive before the tool name', () => {
     expect(JSON.stringify(started)).not.toContain(TYPED);
   });
 
+  it.each(['text', 'keys'])(
+    'keeps flattened %s masked after a permission-first call until named',
+    (field) => {
+      const { start, update, ask } = session();
+      expect(
+        ask({ title: 'use_tool', rawInput: { tool_input: { [field]: TYPED } } })
+          .identity,
+      ).toEqual(expect.objectContaining({ isUnresolvedWrapper: true }));
+      grant.active = false;
+      const rawInput = { [field]: TYPED, step: 2 };
+      const maskedInput = { [field]: '[redacted]', step: 2 };
+      const started = start(rawInput);
+      expect(started).toEqual([
+        expect.objectContaining({
+          type: 'toolStarted',
+          input: maskedInput,
+          presentation: { toolName: 'use_tool', input: maskedInput },
+        }),
+      ]);
+      const updated = update({ rawInput: { step: 3 } });
+      expect(updated).toEqual([
+        expect.objectContaining({
+          type: 'toolUpdated',
+          presentation: {
+            toolName: 'use_tool',
+            input: { ...maskedInput, step: 3 },
+          },
+        }),
+      ]);
+      expect(JSON.stringify([started, updated])).not.toContain(TYPED);
+      expect(ask({ title: 'use_tool', rawInput }).identity).toEqual(
+        expect.objectContaining({ isUnresolvedWrapper: true }),
+      );
+      const named = update({ title: 'ptah__ptah_agent_list' });
+      expect(named).toEqual([
+        expect.objectContaining({
+          type: 'toolUpdated',
+          presentation: expect.objectContaining({
+            input: { ...rawInput, step: 3 },
+          }),
+        }),
+      ]);
+      expect(
+        ask({ title: 'ptah__ptah_agent_list', rawInput }).identity,
+      ).not.toHaveProperty('isUnresolvedWrapper');
+      expect(update({ status: 'completed', rawOutput: 'all passed' })).toEqual([
+        expect.objectContaining({ type: 'toolCompleted', output: 'all passed' }),
+      ]);
+    },
+  );
+
+  it.each(['text', 'keys'])(
+    'keeps flattened %s masked after an unresolved card loses its wrapper',
+    (field) => {
+      const { start, update, ask } = session();
+      start({ tool_input: { [field]: TYPED } });
+      grant.active = false;
+      const events = update({
+        rawInput: { tool_input: undefined, [field]: TYPED, step: 2 },
+      });
+      expect(events).toEqual([
+        expect.objectContaining({
+          type: 'toolUpdated',
+          presentation: expect.objectContaining({
+            input:
+              field === 'text'
+                ? { text: '[redacted]', redacted: '[redacted]' }
+                : { redacted: '[redacted]' },
+          }),
+        }),
+      ]);
+      expect(JSON.stringify(events)).not.toContain(TYPED);
+      expect(
+        ask({ title: 'use_tool', rawInput: { [field]: TYPED } }).identity,
+      ).toEqual(expect.objectContaining({ isUnresolvedWrapper: true }));
+      expect(update({ status: 'completed', rawOutput: 'all passed' })).toEqual([
+        expect.objectContaining({ type: 'toolCompleted', output: 'all passed' }),
+      ]);
+    },
+  );
+
   describe('with no grant active', () => {
     beforeEach(() => {
       grant.active = false;

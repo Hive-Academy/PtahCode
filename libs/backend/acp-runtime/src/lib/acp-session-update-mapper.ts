@@ -7,6 +7,7 @@ import {
   isAgentDispatchTool,
   isTaskToolInput,
   isUnresolvedAcpWrapper,
+  maskAcpDesktopFields,
   maskAcpWrapperArguments,
   maskUnresolvedAcpWrapper,
   redactAcpDesktopInput,
@@ -466,14 +467,27 @@ export function createAcpSessionUpdateMapper(
     // Once a card was masked it stays masked, also when the grant ends
     // before a frame names the tool: the first frame was hidden on the
     // assumption that a later frame may name a desktop tool.
-    const maskedArguments =
+    const wrapperMask =
       isDesktopSecret || isToolNamed
         ? undefined
         : remembered?.isUnresolvedWrapper ||
             maskedPermissionCalls.has(toolCallId)
           ? maskAcpWrapperArguments(candidateInput)
           : maskUnresolvedAcpWrapper(candidateInput);
-    const isUnresolvedWrapper = maskedArguments !== undefined;
+    // Remember the unresolved call independently of the current input shape.
+    const isUnresolvedWrapper =
+      !isDesktopSecret &&
+      !isToolNamed &&
+      (remembered?.isUnresolvedWrapper === true ||
+        maskedPermissionCalls.has(toolCallId) ||
+        wrapperMask !== undefined);
+    const maskedArguments = isUnresolvedWrapper
+      ? (wrapperMask ??
+        maskAcpDesktopFields(
+          'mcp__ptah__ptah_desktop_type_text',
+          extractAcpMcpArguments(candidateInput) ?? candidateInput,
+        ))
+      : undefined;
     const rawPresentation = presentTool({
       name,
       kind,
