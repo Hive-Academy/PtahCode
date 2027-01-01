@@ -724,6 +724,97 @@ describe('Electron Codex lanes', () => {
     }
   });
 
+  it('passes a spawn gate refusal of the lane admission on, not as a missing sign-in', async () => {
+    const scope = container.createChildContainer();
+    const home = realpathSync(mkdtempSync(join(tmpdir(), 'codex-refusal-')));
+    const open = jest.spyOn(CodexRuntime.prototype, 'open');
+    const refusal = new Error('desktop grant active');
+    const admit = jest.fn(async () => {
+      assertCodexSpawnAllowed();
+      return true;
+    });
+    scope.registerInstance(
+      CODEX_RUNTIME_TOKENS.SelectionSnapshot,
+      snapshot('0.177.3'),
+    );
+    scope.registerInstance(AUTH_PROVIDERS_TOKENS.SDK_CODEX_HOME_AUTH, {
+      admit,
+    });
+    scope.registerInstance(SDK_TOKENS.SDK_SESSION_METADATA_STORE, {});
+    scope.registerInstance(SDK_TOKENS.SDK_PROCESS_SPAWNER, {});
+    scope.registerInstance(PLATFORM_TOKENS.WORKSPACE_PROVIDER, {
+      getConfiguration: (_section: string, _key: string, fallback: unknown) =>
+        fallback,
+    });
+    const release = bindCodexSpawnGate(() => {
+      throw refusal;
+    });
+    try {
+      registerElectronCodexLaneFactory(scope, logger, {
+        env: { CODEX_HOME: home },
+        platform: { platform: 'linux', arch: 'x64' },
+        isPackaged: true,
+        resourcesPath: '/fixture',
+        appPath: '/fixture',
+      });
+      const { runtime } = scope
+        .resolve<CodexAdapterFactory>(
+          CLI_AGENT_RUNTIME_TOKENS.CODEX_ADAPTER_FACTORY,
+        )
+        .create() as unknown as { runtime: CodexLaneRuntimeProvider };
+      await expect(runtime.openCatalog('/installed', home)).rejects.toBe(
+        refusal,
+      );
+      expect(admit).toHaveBeenCalledWith(home, 'openai-codex');
+      // Any other admission error keeps the fixed sign-in text.
+      admit.mockRejectedValueOnce(new Error('private probe detail'));
+      await expect(runtime.openCatalog('/installed', home)).rejects.toThrow(
+        /^Codex lane account unavailable\. Sign in to Codex with ChatGPT/,
+      );
+      expect(open).not.toHaveBeenCalled();
+    } finally {
+      release();
+      open.mockRestore();
+      await scope.dispose();
+      rmSync(home, { recursive: true, force: true });
+    }
+  });
+
+  it('passes a spawn gate refusal of the chat admission on, not as an unavailable account', async () => {
+    const scope = container.createChildContainer();
+    const refusal = new Error('desktop grant active');
+    const admit = jest.fn(async () => {
+      assertCodexSpawnAllowed();
+      return true;
+    });
+    scope.registerInstance(AUTH_PROVIDERS_TOKENS.SDK_CODEX_HOME_AUTH, {
+      admit,
+    });
+    const open = jest.fn();
+    const runtime = createElectronCodexHomeAuth(scope).guardChatRuntime({
+      open,
+    } as unknown as CodexRuntime);
+    const profile = Object.freeze({
+      normalizedHome: '/fixture',
+      providerId: 'openai-codex',
+    }) as unknown as CodexExecutionProfile;
+    const release = bindCodexSpawnGate(() => {
+      throw refusal;
+    });
+    try {
+      await expect(runtime.open(profile)).rejects.toBe(refusal);
+      // Any other admission error keeps the fixed account text.
+      admit.mockRejectedValueOnce(new Error('private probe detail'));
+      await expect(runtime.open(profile)).rejects.toThrow(
+        /^Codex account unavailable for the selected connection\.$/,
+      );
+      expect(open).not.toHaveBeenCalled();
+    } finally {
+      release();
+      await scope.dispose();
+    }
+  });
+
   it('admits only the requested chat connection before forwarding the original profile', async () => {
     const scope = container.createChildContainer();
     const admit = jest.fn().mockResolvedValue(false);

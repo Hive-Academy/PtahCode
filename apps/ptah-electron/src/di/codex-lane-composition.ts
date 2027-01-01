@@ -386,7 +386,12 @@ export function registerElectronCodexLaneFactory(
       if (
         options?.apiCredential ||
         !(await admitChatDispatch(normalizedHome, providerId).catch(
-          () => false,
+          (error: unknown) => {
+            // A refusal of the host spawn gate is no answer about the account:
+            // it reaches the caller as it is, and is not a missing sign-in.
+            if (isCodexSpawnRefusal(error)) throw error;
+            return false;
+          },
         ))
       )
         throw new Error(
