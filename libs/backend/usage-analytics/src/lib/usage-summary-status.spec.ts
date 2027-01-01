@@ -316,5 +316,38 @@ describe('valueLedgerRows with stored model rates', () => {
       );
       expect(overrides).toMatchObject([{ rowId: 1, modelId: 'gpt-5' }]);
     });
+
+    it('still resolves the model of a row from another producer that reports no cache writes', async () => {
+      const { overrides } = await value(
+        { ...codexRow, producer: 'codex-checkpoint', cacheWriteTokens: 0 },
+        models,
+      );
+      expect(overrides).toMatchObject([{ rowId: 1, modelId: 'gpt-5' }]);
+    });
+
+    it('leaves a withdrawn row with a positive cache-write count unresolved', async () => {
+      const { overrides, pricing } = await value(
+        { ...codexRow, cacheWriteTokens: 40 },
+        models,
+      );
+      expect(pricing.price).not.toHaveBeenCalled();
+      expect(overrides).toEqual([]);
+    });
+
+    it('resolves only the legacy rows of a thread that also has withdrawn rows', async () => {
+      const { overrides } = await valueLedgerRows(
+        [
+          valuationRow({ ...codexRow, rowId: 1, cacheWriteTokens: null }),
+          valuationRow({ ...codexRow, rowId: 2, cacheWriteTokens: 0 }),
+          valuationRow({ ...codexRow, rowId: 3, cacheWriteTokens: 40 }),
+        ],
+        models,
+        priceStub(),
+        new AbortController().signal,
+        new AbortController(),
+      );
+      expect(overrides).toMatchObject([{ rowId: 1, modelId: 'gpt-5' }]);
+      expect(overrides).toHaveLength(1);
+    });
   });
 });

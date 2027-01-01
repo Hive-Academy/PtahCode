@@ -1097,6 +1097,8 @@ describe('CodexSource', () => {
         tokenCount('2026-10-20T00:00:01Z', { input_tokens: 1 }),
         unreadable,
         tokenCount('2026-10-20T00:00:02Z', { input_tokens: 2 }),
+        JSON.stringify({ type: 'turn_context', payload: { model: 'gpt-b' } }),
+        tokenCount('2026-10-20T00:00:03Z', { input_tokens: 3 }),
       ].join('\n'),
     );
     const result = await new CodexSource(home).read(
@@ -1107,6 +1109,7 @@ describe('CodexSource', () => {
     expect(result.contributions).toMatchObject([
       { modelId: 'gpt-a', inputUncachedTokens: 1 },
       { modelId: expected, inputUncachedTokens: 2 },
+      { modelId: 'gpt-b', inputUncachedTokens: 3 },
     ]);
   });
 

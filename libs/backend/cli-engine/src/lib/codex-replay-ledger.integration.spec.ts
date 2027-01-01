@@ -21,13 +21,15 @@ const context = JSON.stringify({
   type: 'turn_context',
   payload: { model: 'gpt-5' },
 });
-const count = (input: number): string =>
+const count = (input: number, extra: object = {}): string =>
   JSON.stringify({
     type: 'event_msg',
     timestamp: '2026-01-01T00:00:00Z',
     payload: {
       type: 'token_count',
-      info: { total_token_usage: { input_tokens: input, output_tokens: 0 } },
+      info: {
+        total_token_usage: { input_tokens: input, output_tokens: 0, ...extra },
+      },
     },
   });
 const text = (lines: string[]): string => `${lines.join('\n')}\n`;
@@ -81,31 +83,53 @@ describe('Codex replay ledger totals', () => {
       .map((row) => (row as { input: number }).input);
   }
 
+  const unrelated = JSON.stringify({ type: 'response_item', payload: {} });
+
   it('does not count moved history again', async () => {
-    await writeFile(file, text([meta, context, count(10)]));
+    await writeFile(file, text([meta, context, unrelated, count(10)]));
+    await importOnce();
+    // The same bytes up to the cursor in another order, so the count has another offset.
+    await replace([meta, context, count(10), unrelated, count(20)]);
     expect(await importOnce()).toBe(false);
-    expect(await billedInputs()).toEqual([10]);
-
-    const unrelated = JSON.stringify({ type: 'response_item', payload: {} });
-    await replace([meta, context, unrelated, count(10), count(20)]);
-    expect(await importOnce()).toBe(true);
-    // The request behind the new total is reported as not imported, never as 10 + 10 + 10.
-    expect(await billedInputs()).toEqual([10]);
-
-    await appendFile(file, text([count(27)]));
-    expect(await importOnce()).toBe(false);
-    expect(await billedInputs()).toEqual([10, 7]);
+    expect(await billedInputs()).toEqual([10, 10]);
   });
 
-  it('writes no row from rewritten history and bills later requests in full', async () => {
+  it('does not count a moved record again when the cursor cuts it', async () => {
+    await writeFile(file, text([meta, context, count(10)]));
+    await importOnce();
+    await replace([meta, context, unrelated, count(10)]);
+    await importOnce();
+    expect(await billedInputs()).toEqual([10]);
+
+    await appendFile(file, text([count(20)]));
+    await importOnce();
+    expect(await billedInputs()).toEqual([10, 10]);
+  });
+
+  it('bills only the growth after rewritten history of equal length', async () => {
     await writeFile(file, text([meta, context, count(100)]));
     await importOnce();
     await replace([meta, context, count(500), count(510)]);
-    expect(await importOnce()).toBe(true);
-    expect(await billedInputs()).toEqual([100]);
-
-    await appendFile(file, text([count(530)]));
     expect(await importOnce()).toBe(false);
-    expect(await billedInputs()).toEqual([100, 20]);
+    expect(await billedInputs()).toEqual([100, 10]);
   });
+
+  it.each([[null], [0.5]])(
+    'commits a count whose cache writes are %p',
+    async (writes) => {
+      const extra = { output_tokens: 2, cache_write_input_tokens: writes };
+      await writeFile(file, text([meta, context, count(10, extra)]));
+      await importOnce();
+      const db = await database.ready();
+      expect(
+        db
+          .prepare(
+            `SELECT input_tokens AS input, output_tokens AS output,
+               cache_write_tokens AS writes FROM session_usage_turns`,
+          )
+          .all()
+          .map((row) => ({ ...(row as object) })),
+      ).toEqual([{ input: 10, output: 2, writes: 0 }]);
+    },
+  );
 });

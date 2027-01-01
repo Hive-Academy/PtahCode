@@ -82,7 +82,15 @@ const number = z.number().finite().nonnegative();
 const totalsSchema = z.object({
   input_tokens: number,
   cached_input_tokens: number.optional(),
-  cache_write_input_tokens: number.optional(),
+  // Optional evidence: an unusable value means "not reported" and keeps the other counters.
+  cache_write_input_tokens: z
+    .unknown()
+    .transform((value) =>
+      typeof value === 'number' && Number.isSafeInteger(value) && value >= 0
+        ? value
+        : undefined,
+    )
+    .optional(),
   output_tokens: number,
 });
 const replayRecordSchema = z.object({
@@ -93,7 +101,8 @@ const replayRecordSchema = z.object({
       type: z.string().optional(),
       id: z.string().optional(),
       cwd: z.string().optional(),
-      model: z.string().nullish(),
+      // Any type: an unusable model must not invalidate the counters beside it.
+      model: z.unknown().optional(),
       info: z
         .object({ total_token_usage: totalsSchema.optional() })
         .nullable()
@@ -116,7 +125,7 @@ const MAX_RESUME_STATES = 256;
 interface ReplayState {
   readonly totals: Totals | null;
   readonly model: string | null;
-  /** The offset is inside an oversized record, so the bytes up to the next newline are its tail. */
+  /** The offset is inside a record, so the bytes up to the next newline are its tail. */
   readonly midRecord: boolean;
 }
 
@@ -150,8 +159,6 @@ interface ResumeState {
   readonly state: ReplayState | null;
   /** An unfinished recovery of that state. */
   readonly scan: StateScan | null;
-  /** The cursor offset from which replaced content was skipped, in case that skip was not committed. */
-  readonly skippedFrom?: number;
 }
 
 interface FileIdentity {
@@ -173,7 +180,8 @@ function startScan(
   return {
     end: offset,
     suffix: new Uint8Array(0),
-    discardLine: false,
+    // The cut record belongs to neither side of the offset, so its counters are not a baseline.
+    discardLine: midRecord,
     totals: null,
     newer: null,
     model: undefined,
@@ -198,13 +206,12 @@ function scannedState(scan: StateScan): ReplayState {
   };
 }
 
+/** Whether a new cumulative epoch starts. A decrease of cache writes alone is a correction. */
 function resetBetween(older: Totals, newer: Totals): boolean {
   return (
     newer.input_tokens < older.input_tokens ||
     newer.output_tokens < older.output_tokens ||
-    (newer.cached_input_tokens ?? 0) < (older.cached_input_tokens ?? 0) ||
-    (newer.cache_write_input_tokens !== undefined &&
-      newer.cache_write_input_tokens < (older.cache_write_input_tokens ?? 0))
+    (newer.cached_input_tokens ?? 0) < (older.cached_input_tokens ?? 0)
   );
 }
 
@@ -256,7 +263,7 @@ export class CodexRolloutUsageCollector implements UsageCollector {
     events: readonly SessionUsageContribution[];
     next: UsageSourceCursor;
     more: boolean;
-    /** Usage in this file is not imported yet, or was skipped because the file was replaced. */
+    /** Usage in this file is not imported yet: the state before the cursor is still being recovered. */
     incomplete?: boolean;
     consumedBytes: number;
   }> {
@@ -303,7 +310,6 @@ export class CodexRolloutUsageCollector implements UsageCollector {
       before: Uint8Array,
       state: ReplayState | null,
       scan: StateScan | null = null,
-      skippedFrom?: number,
     ) => {
       await this.assertUnchanged(file, stat);
       this.rememberState(file, {
@@ -315,50 +321,41 @@ export class CodexRolloutUsageCollector implements UsageCollector {
         tailHash: hash(before),
         state,
         scan,
-        skippedFrom,
       });
     };
 
-    let offset = cursor?.sourcePath === file ? cursor.byteOffset : 0;
-    let replaced =
-      offset > 0 && (cursor?.fingerprint !== fingerprint || offset > stat.size);
-    let resume: ResumeState | undefined;
-    let tail: Uint8Array = new Uint8Array(0);
-    if (offset > 0 && !replaced) {
-      const known = this.resumeStates.get(file);
-      if (known?.offset === offset && known.fingerprint === fingerprint)
-        resume = known;
-      if (resume || offset < stat.size)
-        tail = await this.tailBefore(file, offset);
-      replaced = resume
-        ? isOtherFile(resume, stat) || resume.tailHash !== hash(tail)
-        : known?.skippedFrom === offset && known.fingerprint === fingerprint;
-    }
-    if (replaced) {
-      // The ledger holds usage from other content at this path. Its keys are byte offsets, so a
-      // replay would count moved records twice and drop changed ones. Skip the present content;
-      // the next call takes it as the baseline for later records.
-      const end = await this.recordStart(file, stat.size);
-      await remember(
-        end.offset,
-        await this.tailBefore(file, end.offset),
-        null,
-        null,
-        offset,
-      );
-      return {
-        events: [],
-        next: cursorAt(end.offset),
-        more: false,
-        incomplete: true,
-        consumedBytes: end.readBytes,
-      };
-    }
-
+    let offset =
+      cursor?.sourcePath === file &&
+      cursor.fingerprint === fingerprint &&
+      cursor.byteOffset <= stat.size
+        ? cursor.byteOffset
+        : 0;
     // An unchanged file has nothing to attribute, so it needs no state.
     const hasUnread = offset < stat.size;
+    const known = this.resumeStates.get(file);
+    let resume =
+      offset > 0 &&
+      known?.offset === offset &&
+      known.fingerprint === fingerprint
+        ? known
+        : undefined;
+    let tail: Uint8Array =
+      offset > 0 && (resume || hasUnread)
+        ? await this.tailBefore(file, offset)
+        : new Uint8Array(0);
+    if (
+      resume &&
+      (isOtherFile(resume, stat) || resume.tailHash !== hash(tail))
+    ) {
+      // Other content is at this path now. Keep the offset, as the ledger keys depend on it, and
+      // recover the totals and the model from the present file.
+      this.resumeStates.delete(file);
+      resume = undefined;
+    }
     let previous: ReplayState | null = null;
     let recoveredBytes = 0;
+    /** The recovered offset cuts a record, which neither the search nor this read can use. */
+    let cutsRecord = false;
     if (offset > 0 && hasUnread) {
       const sameInode = Boolean(resume?.ino) && resume?.ino === stat.ino;
       const untouched =
@@ -366,23 +363,10 @@ export class CodexRolloutUsageCollector implements UsageCollector {
       if (resume?.state && sameInode) {
         previous = resume.state;
       } else {
-        let scan: StateScan;
-        if (resume?.scan && (sameInode || untouched)) {
-          scan = { ...resume.scan };
-        } else {
-          let midRecord = false;
-          if (tail.at(-1) !== 10) {
-            // Only an oversized record is read in parts. Any other record starts again.
-            const start = await this.recordStart(file, offset);
-            recoveredBytes += start.readBytes;
-            midRecord = start.offset === offset;
-            if (!midRecord) {
-              offset = start.offset;
-              tail = await this.tailBefore(file, offset);
-            }
-          }
-          scan = startScan(offset, midRecord);
-        }
+        const scan: StateScan =
+          resume?.scan && (sameInode || untouched)
+            ? { ...resume.scan }
+            : startScan(offset, tail.at(-1) !== 10);
         recoveredBytes += await this.scanBack(file, scan, limit);
         if (!scan.done) {
           await remember(offset, tail, null, scan);
@@ -395,6 +379,7 @@ export class CodexRolloutUsageCollector implements UsageCollector {
           };
         }
         previous = scannedState(scan);
+        cutsRecord = scan.midRecord;
       }
     }
     const originalOffset = offset;
@@ -408,6 +393,8 @@ export class CodexRolloutUsageCollector implements UsageCollector {
     let pending = new Uint8Array(0);
     let discardLine = previous?.midRecord ?? false;
     let readBytes = 0;
+    /** The cut record ended and no later count replaced it as the baseline. */
+    let stateOutdated = false;
     // The budget and the time slice end a call only after the cursor advanced, so a record
     // longer than the budget is still read; MAX_PARTIAL_LINE bounds that overrun.
     while (
@@ -487,12 +474,16 @@ export class CodexRolloutUsageCollector implements UsageCollector {
                 (current.cached_input_tokens ?? 0) -
                   (totals?.cached_input_tokens ?? 0),
               );
-              const cacheWrite = Math.min(
-                input - cache,
-                (current.cache_write_input_tokens ?? 0) -
-                  (totals?.cache_write_input_tokens ?? 0),
+              const cacheWrite = Math.max(
+                0,
+                Math.min(
+                  input - cache,
+                  (current.cache_write_input_tokens ?? 0) -
+                    (totals?.cache_write_input_tokens ?? 0),
+                ),
               );
               totals = current;
+              stateOutdated = false;
               if (
                 input !== 0 ||
                 output !== 0 ||
@@ -548,6 +539,7 @@ export class CodexRolloutUsageCollector implements UsageCollector {
             }
           }
         }
+        if (cutsRecord && offset === originalOffset) stateOutdated = true;
         discardLine = false;
         start = i + 1;
         offset = lineOffset;
@@ -569,7 +561,12 @@ export class CodexRolloutUsageCollector implements UsageCollector {
         await new Promise<void>((resolve) => setImmediate(resolve));
     }
     if (hasUnread)
-      await remember(offset, tail, { totals, model, midRecord: discardLine });
+      // Without a state, the next call recovers it from the file, where the cut record is whole.
+      await remember(
+        offset,
+        tail,
+        stateOutdated ? null : { totals, model, midRecord: discardLine },
+      );
     else await this.assertUnchanged(file, stat);
     return {
       events,
@@ -641,38 +638,6 @@ export class CodexRolloutUsageCollector implements UsageCollector {
     return { bytes: Buffer.concat(parts, length), complete };
   }
 
-  /** The start of the record that contains `offset`, or `offset` itself inside an oversized one. */
-  private async recordStart(
-    file: string,
-    offset: number,
-  ): Promise<{ offset: number; readBytes: number }> {
-    if (!this.files.readFileRangeNoFollow)
-      throw new Error('Bounded range read is unavailable');
-    const floor = Math.max(0, offset - MAX_PARTIAL_LINE);
-    let end = offset;
-    let length = TAIL_CHECK_BYTES;
-    while (end > floor) {
-      const start = Math.max(floor, end - length);
-      const { bytes } = await this.files.readFileRangeNoFollow(
-        file,
-        start,
-        end - start,
-      );
-      const newline = bytes.lastIndexOf(10);
-      if (newline >= 0)
-        return {
-          offset: start + newline + 1,
-          readBytes: offset - start,
-        };
-      end = start;
-      length = MAX_RANGE;
-    }
-    return {
-      offset: offset < MAX_PARTIAL_LINE ? 0 : offset,
-      readBytes: offset - floor,
-    };
-  }
-
   /**
    * Search backwards for the cumulative totals and the model in force, for about `budgetBytes`.
    * `scan.done` tells whether both are known or the file start was reached.
@@ -712,7 +677,10 @@ export class CodexRolloutUsageCollector implements UsageCollector {
               RECORD_HEAD_BYTES,
             );
             readBytes += head.bytes.length;
-            scan.model = unreadableChange(new TextDecoder().decode(head.bytes));
+            // A short record ends inside this range. Do not judge it by the next one.
+            scan.model = unreadableChange(
+              new TextDecoder().decode(head.bytes).split('\n', 1)[0],
+            );
           }
           scan.discardLine = false;
           lineEnd = i;
@@ -781,6 +749,8 @@ function modelChange(
   if (record.type !== 'turn_context' && record.type !== 'session_meta')
     return undefined;
   const model = record.payload?.model;
+  if (typeof model !== 'string' && model !== null && model !== undefined)
+    return null;
   if (model && model !== 'unknown' && !isUsageSentinelModelId(model))
     return model;
   return record.type === 'turn_context' ? null : undefined;
