@@ -150,8 +150,10 @@ interface StreamBlockEntry {
   readonly sentences: StreamSentence[];
   /** The Retry attempt that speaks this block's failed sentences again. */
   retryAttempt?: number;
-  /** That Retry failed too, so the block did not play. */
+  /** A sentence of that Retry failed. */
   retryFailed?: boolean;
+  /** A sentence of that Retry started playing. */
+  retryHeard?: boolean;
 }
 
 interface StreamSentence {
@@ -1162,6 +1164,7 @@ export class VoiceSessionLoop {
         continue;
       entry.retryAttempt = group.attempt;
       entry.retryFailed = false;
+      entry.retryHeard = false;
       for (const sentence of entry.sentences)
         if (sentence.state === 'failed' || sentence.state === 'waiting')
           sentence.state = 'retried';
@@ -1672,9 +1675,7 @@ export class VoiceSessionLoop {
             ? unclosed.rest
             : // A reply of only an unclosed block has no prose: read the block.
               toSpokenText(assistantText, 'reply') ||
-              (authored.length === 0
-                ? (this.unclosedBlocks(assistantText).pop() ?? '')
-                : '');
+              (this.unclosedBlocks(assistantText).pop() ?? '');
       this.applyPendingBump();
       const group = this.replyGroupForTurn();
       if (group && !finished) {
@@ -1713,11 +1714,11 @@ export class VoiceSessionLoop {
     state: 'ended' | 'discarded' | 'held' | 'paused' | 'playing',
     failed: boolean,
   ): void {
-    // A failed sentence of a Retry: the Retry did not play the block either.
-    if (state === 'discarded' && failed) {
-      for (const entry of this.streamBlocks.values())
-        if (entry.retryAttempt === sentence.group.attempt)
-          entry.retryFailed = true;
+    // The sentences of a Retry are not listed on the block: their fate is.
+    for (const entry of this.streamBlocks.values()) {
+      if (entry.retryAttempt !== sentence.group.attempt) continue;
+      if (state === 'playing') entry.retryHeard = true;
+      else if (state === 'discarded' && failed) entry.retryFailed = true;
     }
     for (const entry of this.streamBlocks.values()) {
       const item = entry.sentences.find((other) => other.id === sentence.id);
@@ -1742,13 +1743,36 @@ export class VoiceSessionLoop {
   }
 
   /**
+   * True when the listener got the block: each sentence played or still
+   * waits, or (after a cut) something of it was heard and nothing failed. A
+   * failed sentence, a block cut before anything started, or a Retry that
+   * failed with nothing heard did not play.
+   */
+  private streamBlockPlayed(entry: StreamBlockEntry): boolean {
+    if (entry.sentences.some((sentence) => sentence.state === 'failed'))
+      return false;
+    if (entry.retryFailed && !entry.retryHeard) return false;
+    if (entry.cut)
+      return (
+        entry.retryHeard === true ||
+        entry.sentences.some(
+          (sentence) => sentence.state === 'done' || sentence.heard,
+        )
+      );
+    return entry.sentences.every(
+      (sentence) =>
+        sentence.state === 'done' ||
+        sentence.state === 'waiting' ||
+        sentence.state === 'retried',
+    );
+  }
+
+  /**
    * The unclosed block of `text` that the streamed sentences of one block
-   * lead, with the part of it that no sentence covers yet. A sentence counts
-   * when it played, plays now or still waits, or when the listener heard it
-   * before a cut (a cut block is then not spoken on). It does not count when it
-   * failed, was cut before it played, or its Retry failed. Null when the block
-   * did not play, and also when the played text does not lead the block: the
-   * rest cannot be told safely, so the visible text is read, not lost.
+   * lead, with the part of it that no sentence covers yet (none after a cut:
+   * the listener stopped it). Null when that block did not play, and also when
+   * the played text does not lead the block: the rest cannot be told safely,
+   * so the visible text is read, not lost.
    */
   private heardUnclosedBlock(text: string): { rest: string } | null {
     const blocks = this.unclosedBlocks(text);
@@ -1762,17 +1786,8 @@ export class VoiceSessionLoop {
         .map((block) => textAfter(block, offered))
         .find((after) => after !== null);
       if (rest === undefined || rest === null) continue;
-      const alive = entry.sentences.every(
-        (sentence) =>
-          sentence.state === 'done' ||
-          (sentence.heard &&
-            (sentence.state === 'cut' ||
-              (entry.cut && sentence.state === 'waiting'))) ||
-          (!entry.cut &&
-            (sentence.state === 'waiting' ||
-              (sentence.state === 'retried' && !entry.retryFailed))),
-      );
-      if (alive) return { rest: entry.cut ? '' : rest };
+      if (!this.streamBlockPlayed(entry)) continue;
+      return { rest: entry.cut ? '' : rest };
     }
     return null;
   }

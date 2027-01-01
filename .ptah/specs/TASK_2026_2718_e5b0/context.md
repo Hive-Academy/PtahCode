@@ -20,8 +20,9 @@ Changes on this branch:
   drops an ended sentence), speaks the part of the block that the stream held back, and reads
   the visible text only when the block did not play (its speech failed, it was cut before it
   started, or its Retry failed) or when the played text cannot be matched with the block. A
-  block that the listener heard and then cut with Skip or mute is not read again and not spoken
-  on. A reply that holds only an unclosed block reads that block, not the fallback line.
+  block that the listener heard (even one sentence of it) and then cut with Skip or mute is not
+  read again and not spoken on; a failed sentence before the cut, or a Retry that failed with
+  nothing heard, still reads the visible text. A reply that holds only an unclosed block reads that block, not the fallback line.
 - `withoutNarration` also removes the instruction that sits before a Command Center status
   block.
 - A Command Center tab gets the voice instruction, including its first turn before the
