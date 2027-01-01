@@ -127,3 +127,27 @@ test('the manifest ignores OS files, and lists a new file that git does not igno
   ]);
   assert.notEqual(withNew.contentHash, clean.contentHash);
 });
+
+test('OS files under a re-included folder are left out, with the real .gitignore', (t) => {
+  // The real rules re-include `.claude/skills/**`, which wins over the
+  // `.DS_Store` rule there. Use the real file in a throwaway repository.
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'git-ignored-real-'));
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  git(root, 'init', '--quiet');
+  fs.copyFileSync(
+    path.join(scripts, '..', '.gitignore'),
+    path.join(root, '.gitignore'),
+  );
+  write(path.join(root, '.claude/skills/a/SKILL.md'), 'a\n');
+  write(path.join(root, '.claude/skills/a/.DS_Store'));
+  write(path.join(root, '.claude/skills/Thumbs.db'));
+  write(path.join(root, 'plugins/ptah-core/skills/a/.DS_Store'));
+  write(path.join(root, '.claude/skills/a/new.md'));
+
+  const isIgnored = createIgnoredPredicate(root, ['plugins', '.claude/skills']);
+  assert.equal(isIgnored('.claude/skills/a/.DS_Store'), true);
+  assert.equal(isIgnored('.claude/skills/Thumbs.db'), true);
+  assert.equal(isIgnored('plugins/ptah-core/skills/a/.DS_Store'), true);
+  assert.equal(isIgnored('.claude/skills/a/new.md'), false);
+  assert.equal(isIgnored('.claude/skills/a/SKILL.md'), false);
+});

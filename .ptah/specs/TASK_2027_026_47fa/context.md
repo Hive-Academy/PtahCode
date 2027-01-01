@@ -23,6 +23,10 @@ could fail on a commit that a clean CI checkout passes.
 - `scripts/generate-content-manifest.js` and `scripts/validate-skill-mirrors.mjs` skip ignored paths.
 - `scripts/git-ignored.test.mjs` and two cases in `scripts/validate-skill-mirrors.test.mjs`: an
   ignored file is left out, a new unignored file is seen. The workflow and the guard run the new test.
+- Second finding: the real `.gitignore` re-includes `.claude/skills/**` after the OS-file rules, so
+  git does not ignore a `.DS_Store` there. The predicate also skips the two fixed names
+  (`.DS_Store`, `Thumbs.db`) when the file is untracked; a tracked one stays visible. A test uses a
+  copy of the real `.gitignore`.
 - The content hash of `content-manifest.json` does not change.
 
 ## Checked
