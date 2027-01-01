@@ -26,6 +26,12 @@ import { selectionForKey } from '../../../services/display-window/display-window
 
 const LINK_ERROR_MS = 5000;
 
+/** Requests of the shown tab that wait for an answer in the chat. */
+export interface RemoteDisplayNeedsYou {
+  readonly questions: number;
+  readonly permissions: number;
+}
+
 /**
  * The display panel in the page, for a paired browser that cannot have the
  * detached Display window. It renders the view the window would get and applies
@@ -83,6 +89,36 @@ const LINK_ERROR_MS = 5000;
         Close
       </button>
     </header>
+    <!-- The status element stays mounted: a live region announces only changes. -->
+    <div
+      data-testid="remote-display-needs-you"
+      [class]="
+        needsYouText() === null
+          ? ''
+          : 'flex shrink-0 items-center gap-2 border-b border-warning/70 bg-warning/15 px-3 py-1'
+      "
+    >
+      <p
+        role="status"
+        aria-live="polite"
+        class="m-0 min-w-0 flex-1 text-sm font-semibold"
+      >
+        {{ needsYouText() }}
+      </p>
+      @if (needsYouText() !== null) {
+        <button
+          type="button"
+          ptahButton
+          variant="primary"
+          size="sm"
+          class="!min-h-11 !min-w-11 shrink-0"
+          data-testid="remote-display-go-to-chat"
+          (click)="close()"
+        >
+          Go to chat
+        </button>
+      }
+    </div>
     @if (linkError()) {
       <p role="alert" class="m-0 px-3 py-1 text-xs text-error">
         Could not open the link.
@@ -143,6 +179,11 @@ export class RemoteDisplaySheetComponent {
   readonly tabId = input.required<string>();
   /** Cover the whole chat view (a phone) instead of taking a right column. */
   readonly overlay = input(false);
+  /** A cover hides the cards of these requests, so it names them. */
+  readonly needsYou = input<RemoteDisplayNeedsYou>({
+    questions: 0,
+    permissions: 0,
+  });
 
   private readonly sync = inject(DisplayWindowSync);
   private readonly artifacts = inject(ArtifactStore);
@@ -165,6 +206,17 @@ export class RemoteDisplaySheetComponent {
       return selectionForKey(selectedKey)?.kind === 'artifact';
     return artifacts.length > 0 && this.otherKey() === null;
   });
+  /** Only for a cover: beside the chat, the cards stay visible and usable. */
+  protected readonly needsYouText = computed(() => {
+    if (!this.overlay()) return null;
+    const { questions, permissions } = this.needsYou();
+    const total = questions + permissions;
+    if (total === 0) return null;
+    if (total > 1) return `Ptah needs you: ${total} requests are waiting.`;
+    return questions === 1
+      ? 'Ptah needs you: a question is waiting.'
+      : 'Ptah needs you: a permission request is waiting.';
+  });
   /** Belongs to the shown tab: a direct tab switch keeps this instance. */
   protected readonly linkError = linkedSignal({
     source: this.tabId,
@@ -178,11 +230,8 @@ export class RemoteDisplaySheetComponent {
     // Covering makes the chat inert, so the focus moves in: on mount and when
     // a column turns into a cover. A column leaves the focus where it is, and
     // focus outside this chat view (another pane) is never taken.
-    afterRenderEffect(() => {
+    const takeFocus = (): void => {
       if (!this.overlay()) return;
-      // A change of these removes the focused button or panel: check again.
-      this.artifactOnly();
-      this.otherKey();
       const active = this.document.activeElement;
       if (host.contains(active)) return;
       if (active !== null && active !== this.document.body) {
@@ -190,6 +239,17 @@ export class RemoteDisplaySheetComponent {
         opener = active;
       }
       this.closeButton().nativeElement.focus();
+    };
+    afterRenderEffect(() => {
+      // A change of these removes the focused button or panel: check again.
+      this.artifactOnly();
+      this.otherKey();
+      takeFocus();
+    });
+    // The row goes away with its button when the request is settled elsewhere.
+    // Its arrival must not move the focus: that would interrupt its message.
+    afterRenderEffect(() => {
+      if (this.needsYouText() === null) takeFocus();
     });
     inject(DestroyRef).onDestroy(() => {
       this.clearLinkErrorTimer();

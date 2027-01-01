@@ -370,8 +370,7 @@ export interface SessionChildSendRequest {
 export type SessionChildSendResult =
   | {
       readonly delivered: true;
-      readonly effect:
-        'started-turn' | 'held-until-turn-end' | 'interrupted-and-started';
+      readonly effect: 'started-turn' | 'held-until-turn-end';
     }
   | {
       readonly delivered: false;
