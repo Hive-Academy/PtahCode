@@ -606,12 +606,12 @@ export function notes(report) {
     );
   if (report.staleTasks === 'unknown')
     out.push(
-      'Task list: unknown (git or the carrier reader could not read the task carriers on the base).',
+      'Task list: unknown (git could not read the task carriers on the base, or the carrier reader could not load).',
     );
   const unreadable = report.unreadableTasks?.length ?? 0;
   if (unreadable)
     out.push(
-      `${unreadable} task carriers on the base cannot be read: their status is unknown and they are not in the task count.`,
+      `Task carriers on the base that cannot be read: ${unreadable} (status unknown, not in the task count).`,
     );
   return out;
 }

@@ -197,6 +197,49 @@ test('taskFromCarrier keeps a carrier that cannot be read, as unknown with the r
   );
 });
 
+test('collect reads the carriers on the base like the board and lists the unreadable ones', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'ow-carriers-'));
+  try {
+    const repo = join(dir, 'repo');
+    mkdirSync(repo);
+    gitIn(repo, ['init', '-q', '-b', 'main']);
+    const put = (folder, text) => {
+      mkdirSync(join(repo, '.ptah', 'specs', folder), { recursive: true });
+      writeFileSync(join(repo, '.ptah', 'specs', folder, 'task.md'), text);
+    };
+    put('TASK_A', '\uFEFF' + carrier('in_progress'));
+    put('TASK_B', carrier('In_Progress'));
+    put('TASK_C', carrier('in_progress # waiting'));
+    put('TASK_D', carrier('done'));
+    put('TASK_E', carrier('waiting'));
+    put('TASK_F', 'no frontmatter at all');
+    gitIn(repo, ['add', '.']);
+    gitIn(repo, ['commit', '-q', '-m', 'carriers']);
+    const report = await collectIsolated(
+      { staleDays: 2, base: 'main', showPaths: false },
+      repo,
+    );
+    assert.deepEqual(report.staleTasks.map((t) => t.id).sort(), [
+      'TASK_A',
+      'TASK_B',
+      'TASK_C',
+    ]);
+    assert.deepEqual(
+      report.unreadableTasks.map((t) => [t.id, t.reason]).sort(),
+      [
+        ['TASK_E', 'invalid_status'],
+        ['TASK_F', 'no_frontmatter'],
+      ],
+    );
+    assert.match(
+      output(report, { staleDays: 2, public: true }),
+      /Task carriers on the base that cannot be read: 2/,
+    );
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
 test('notes and render name unreadable carriers: a count in public text, the ids in private', () => {
   const report = {
     checkedAt: '2027-01-01T00:00:00.000Z',
@@ -215,7 +258,7 @@ test('notes and render name unreadable carriers: a count in public text, the ids
   };
   const opts = { staleDays: 14, showPaths: false, all: false, json: false };
   const pub = output(report, { ...opts, public: true });
-  assert.match(pub, /1 task carriers on the base cannot be read/);
+  assert.match(pub, /Task carriers on the base that cannot be read: 1/);
   assert.doesNotMatch(pub, /TASK_SECRET_1/);
   const priv = output(report, opts);
   assert.match(priv, /TASK_SECRET_1: invalid_status/);
