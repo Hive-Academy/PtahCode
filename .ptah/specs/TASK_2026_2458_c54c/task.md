@@ -1,6 +1,6 @@
 ---
 id: TASK_2026_2458_c54c
-status: in_review
+status: in_progress
 type: FEATURE
 title: Remote browser access to Ptah over Tailscale (program)
 depends_on: []
