@@ -277,6 +277,7 @@ export class CodexRolloutUsageCollector implements UsageCollector {
         : undefined;
     if (known && !resume) this.resumeModels.delete(file);
     const originalOffset = offset;
+    let recoveryOffset = offset;
     const cursorTail = tail;
     /** The cursor is inside a record, so the bytes up to the next newline are only its tail. */
     const cutsRecord = offset > 0 && hasUnread && tail.at(-1) !== 10;
@@ -324,6 +325,10 @@ export class CodexRolloutUsageCollector implements UsageCollector {
         if (joined[i] !== 10) continue;
         const lineOffset = baseOffset + i + 1;
         if (discardLine) {
+          // Never emit the record containing the cursor. Its complete counters
+          // still form the baseline for a later count in this same pass.
+          if (cutsRecord && offset === originalOffset)
+            recoveryOffset = lineOffset;
           if (hidesModel(joined.subarray(start, i))) model = null;
         } else {
           const line = decoder.decode(joined.subarray(start, i));
@@ -338,13 +343,13 @@ export class CodexRolloutUsageCollector implements UsageCollector {
             if (current) {
               // Recover the baseline from the current file only when a delta needs it.
               // Otherwise each token-free pass could read all the way back to byte zero.
-              if (!totals && originalOffset > 0) {
+              if (!totals && recoveryOffset > 0) {
                 const previous = await this.scanBack(
                   file,
-                  originalOffset,
+                  recoveryOffset,
                   cutsRecord,
                   model === undefined ? 'totals-and-model' : 'totals',
-                  cursorTail,
+                  recoveryOffset === originalOffset ? cursorTail : undefined,
                 );
                 recoveredBytes += previous.readBytes;
                 totals = previous.totals;
@@ -359,7 +364,7 @@ export class CodexRolloutUsageCollector implements UsageCollector {
               ) {
                 const prior = await this.scanBack(
                   file,
-                  originalOffset,
+                  recoveryOffset,
                   cutsRecord,
                   'writes',
                 );
@@ -480,8 +485,8 @@ export class CodexRolloutUsageCollector implements UsageCollector {
       model = previous.model;
     }
     await this.assertUnchanged(file, stat);
-    // A model judged by the head of a cut record alone is settled by the next read, where that
-    // record is whole.
+    // A cold start inside a record cannot establish a model from that record.
+    // Leave the model uncached so the next read can reconsider the whole record.
     if (hasUnread && (resume || !cutsRecord))
       this.rememberModel(file, {
         offset,
@@ -584,8 +589,7 @@ export class CodexRolloutUsageCollector implements UsageCollector {
     let cutLine = cutsRecord;
     let discardLine = false;
     let suffix: Uint8Array = new Uint8Array(0);
-    // The last byte is the newline of the last record. Dropping it from a cut record as well
-    // leaves that record unreadable, so its counters are no baseline.
+    // Recovery starts immediately after a complete record, including a cut one.
     let end = offset - 1;
     // The identity check already read and charged this range on this pass.
     // Exclude the last byte just like the normal backward read.
@@ -638,23 +642,9 @@ export class CodexRolloutUsageCollector implements UsageCollector {
         }
         if (model === undefined && start >= evidenceStart) {
           // A discarded line is longer than the bound, so it never gets here.
-          if (cutLine) {
-            // Only the head of this record tells its type. It may be short: do not judge it by
-            // the record after it.
-            const head = await this.files.readFileRangeNoFollow(
-              file,
-              start + i + 1,
-              RECORD_HEAD_BYTES,
-            );
-            readBytes += head.bytes.length;
-            model = MODEL_RECORD_RE.test(line)
-              ? null
-              : unreadableChange(
-                  new TextDecoder().decode(head.bytes).split('\n', 1)[0],
-                );
-          } else {
-            model = record ? modelChange(record) : unreadableChange(line);
-          }
+          // A cut record can withdraw a model but cannot establish one.
+          model =
+            cutLine || !record ? unreadableChange(line) : modelChange(record);
         }
         discardLine = false;
         cutLine = false;

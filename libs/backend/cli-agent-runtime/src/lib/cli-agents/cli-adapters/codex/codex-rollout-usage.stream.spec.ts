@@ -890,6 +890,41 @@ describe('CodexRolloutUsageCollector', () => {
     },
   );
 
+  it.each([false, true])(
+    'uses a cut count as the baseline in the same pass (restarted: %s)',
+    async (restarted) => {
+      const replay = fixture([meta, turnContext('gpt-5'), count(10, 2)]);
+      const { next } = await replay.collector.collect(file, null, 4096);
+      replay.append([count(20, 4), count(30, 6)]);
+      const inside = { ...next, byteOffset: next.byteOffset + 10 };
+      const collector = restarted
+        ? new CodexRolloutUsageCollector(replay.files)
+        : replay.collector;
+      replay.files.readFileRangeNoFollow.mockClear();
+      const result = await collector.collect(file, inside, 4096);
+      expect(result.events).toMatchObject([billed('gpt-5')]);
+      expect(result.more).toBe(false);
+      expect(result.next.byteOffset).toBe((await replay.files.lstat()).size);
+      expect(result.consumedBytes).toBe(await bytesRead(replay));
+    },
+  );
+
+  it('does not inherit writes from before a reset in a cut count', async () => {
+    const replay = fixture([meta, turnContext('gpt-5'), count(100, 2, 0, 20)]);
+    const { next } = await replay.collector.collect(file, null, 4096);
+    replay.append([count(20, 4), count(30, 6, 0, 5)]);
+    const inside = { ...next, byteOffset: next.byteOffset + 10 };
+    const result = await replay.collector.collect(file, inside, 4096);
+    expect(result.events.map((event) => event.models[0])).toMatchObject([
+      {
+        modelId: 'gpt-5',
+        inputTokens: 5,
+        outputTokens: 2,
+        cacheCreationTokens: 5,
+      },
+    ]);
+  });
+
   it('bills no record that the cursor cuts, and uses it as the next baseline', async () => {
     const before = [meta, turnContext('gpt-5'), count(10, 2)];
     for (const fresh of [false, true]) {
