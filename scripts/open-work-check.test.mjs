@@ -1132,6 +1132,75 @@ test(
 );
 
 test(
+  'collect: a stray local origin/<base> branch beside the remote ref hides no unpushed commit',
+  { timeout: 60_000 },
+  async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'open-work-'));
+    try {
+      const repo = join(dir, 'repo');
+      gitIn(dir, ['init', '-q', '-b', 'main', repo]);
+      writeFileSync(join(repo, 'a.txt'), 'a\n');
+      gitIn(repo, ['add', '.']);
+      gitIn(repo, ['commit', '-qm', 'init']);
+      gitIn(repo, ['update-ref', 'refs/remotes/origin/main', 'HEAD']);
+      writeFileSync(join(repo, 'b.txt'), 'export const unpushedWork = 1;\n');
+      gitIn(repo, ['add', 'b.txt']);
+      gitIn(repo, ['commit', '-qm', 'unpushed']);
+      // The stray branch is at HEAD, the real remote ref one commit behind.
+      gitIn(repo, ['update-ref', 'refs/heads/origin/main', 'HEAD']);
+      const opts = { staleDays: 2, base: 'main', showPaths: false };
+      const onMain = (await collectIsolated(opts, repo)).items.find(
+        (i) => i.label === '(main checkout)',
+      );
+      assert.equal(onMain.ahead, 1, onMain.reason);
+      assert.notEqual(onMain.state, 'nothing-open');
+      // No worktree holds main: the local base branch item is compared with the remote ref.
+      gitIn(repo, ['switch', '-q', '-c', 'feature/x']);
+      const baseItem = (await collectIsolated(opts, repo)).items.find(
+        (i) => i.kind === 'branch' && i.branch === 'main',
+      );
+      assert.ok(baseItem, 'no item for the local base branch');
+      assert.equal(baseItem.ahead, 1, baseItem.reason);
+      assert.notEqual(baseItem.state, 'nothing-open');
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  },
+);
+
+test(
+  'collect: a tag named <base> never stands in for the base branch',
+  { timeout: 60_000 },
+  async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'open-work-'));
+    try {
+      const repo = join(dir, 'repo');
+      gitIn(dir, ['init', '-q', '-b', 'main', repo]);
+      writeFileSync(join(repo, 'a.txt'), 'a\n');
+      gitIn(repo, ['add', '.']);
+      gitIn(repo, ['commit', '-qm', 'init']);
+      gitIn(repo, ['update-ref', 'refs/remotes/origin/main', 'HEAD']);
+      gitIn(repo, ['switch', '-q', '-c', 'feature/y']);
+      writeFileSync(join(repo, 'c.ts'), 'export const featureWorkHere = 1;\n');
+      gitIn(repo, ['add', 'c.ts']);
+      gitIn(repo, ['commit', '-qm', 'feature']);
+      // A tag "main" at the feature tip: with the short name, main..feature/y counts 0.
+      gitIn(repo, ['tag', 'main', 'HEAD']);
+      gitIn(repo, ['switch', '-q', 'main']);
+      const opts = { staleDays: 2, base: 'main', showPaths: false };
+      const feature = (await collectIsolated(opts, repo)).items.find(
+        (i) => i.branch === 'feature/y',
+      );
+      assert.ok(feature, 'no item for feature/y');
+      assert.equal(feature.ahead, 1, feature.reason);
+      assert.notEqual(feature.state, 'nothing-open');
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  },
+);
+
+test(
   'collect finds the main checkout of a separate git dir and skips a bare entry',
   { timeout: 60_000 },
   async () => {

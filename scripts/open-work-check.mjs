@@ -1075,9 +1075,11 @@ async function findWorktrees(cwd) {
 export async function collect(opts, cwd = process.cwd()) {
   const started = Date.now();
   const { root, mainCheckout, worktrees } = await findWorktrees(cwd);
+  // Full ref names: a tag or an ambiguous short name must never stand in for the base branch.
+  const localBase = `refs/heads/${opts.base}`;
   const baseOk = await run(
     'git',
-    ['rev-parse', '--verify', '--quiet', `${opts.base}^{commit}`],
+    ['rev-parse', '--verify', '--quiet', `${localBase}^{commit}`],
     root,
   );
   if (!baseOk.ok) throw new Error(`base branch "${opts.base}" not found`);
@@ -1148,7 +1150,7 @@ export async function collect(opts, cwd = process.cwd()) {
     // commits on local main stay open. Without origin/<base> that cannot be checked: unknown.
     const onBase = isRoot || w.branch === opts.base;
     const itemBase =
-      onBase && upstream.ok ? `refs/remotes/origin/${opts.base}` : opts.base;
+      onBase && upstream.ok ? `refs/remotes/origin/${opts.base}` : localBase;
     const base = {
       ...(await inspectRef(root, itemBase, ref, pr, opts.base)),
       upstreamMissing: onBase && !upstream.ok ? `origin/${opts.base}` : null,
@@ -1234,7 +1236,7 @@ export async function collect(opts, cwd = process.cwd()) {
     const isBase = b === opts.base;
     const pr = isBase ? null : prForBranch(prs, b);
     const itemBase =
-      isBase && upstream.ok ? `refs/remotes/origin/${opts.base}` : opts.base;
+      isBase && upstream.ok ? `refs/remotes/origin/${opts.base}` : localBase;
     const base = {
       ...(await inspectRef(root, itemBase, `refs/heads/${b}`, pr, opts.base)),
       upstreamMissing: isBase && !upstream.ok ? `origin/${opts.base}` : null,
@@ -1281,7 +1283,7 @@ export async function collect(opts, cwd = process.cwd()) {
   );
   for (const i of items)
     Object.assign(i, replacementFor(i, items, prs, opts.base));
-  const tasksOnBase = await readTasks(root, opts.base);
+  const tasksOnBase = await readTasks(root, localBase);
   const taskStatus = new Map((tasksOnBase ?? []).map((t) => [t.id, t.status]));
   let commentsSkipped = 0;
   let commentsFailed = 0;
