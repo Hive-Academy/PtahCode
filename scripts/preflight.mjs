@@ -318,6 +318,23 @@ export const GUARDS = [
     commands: [['npm', 'run', 'validate-skill']],
   },
   {
+    // A changed plugin or skill text with an old content-manifest.json: the
+    // manifest check runs in its own workflow, which is easy to miss locally.
+    name: 'content-manifest',
+    ciCommands: [
+      'npm run manifest:self-test',
+      'npm run manifest:check',
+      'node --test scripts/validate-skill-mirrors.test.mjs',
+      'npm run validate-skill-mirrors',
+    ],
+    commands: [
+      ['npm', 'run', 'manifest:self-test'],
+      ['npm', 'run', 'manifest:check'],
+      ['node', '--test', 'scripts/validate-skill-mirrors.test.mjs'],
+      ['npm', 'run', 'validate-skill-mirrors'],
+    ],
+  },
+  {
     // A spec that reads outside its project without a rule would let CI
     // replay a stale pass from the Nx cache.
     name: 'outside-reads',

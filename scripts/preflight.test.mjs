@@ -77,6 +77,7 @@ function runLines(workflow, job) {
 for (const [workflow, job] of [
   ['ci.yml', 'checks'],
   ['task-carrier-check.yml', 'check-task-carriers'],
+  ['content-manifest.yml', 'check'],
 ]) {
   test(`each run line of ${workflow} is in preflight or CI_ONLY`, () => {
     const covered = new Set(GUARDS.flatMap((guard) => guard.ciCommands));
@@ -95,11 +96,25 @@ test('each ciCommands line is still in a workflow', () => {
   const lines = new Set([
     ...runLines('ci.yml', 'checks'),
     ...runLines('task-carrier-check.yml', 'check-task-carriers'),
+    ...runLines('content-manifest.yml', 'check'),
   ]);
   const stale = GUARDS.flatMap((guard) => guard.ciCommands).filter(
     (line) => !lines.has(line),
   );
   assert.deepEqual(stale, []);
+});
+
+test('the content-manifest guard runs the manifest check and its self-test', () => {
+  const guard = GUARDS.find((entry) => entry.name === 'content-manifest');
+  assert.ok(guard);
+  const lines = guard.commands.map((command) => command.join(' '));
+  assert.ok(lines.includes('npm run manifest:check'));
+  assert.ok(lines.includes('npm run manifest:self-test'));
+  assert.ok(
+    lines.indexOf('npm run manifest:self-test') <
+      lines.indexOf('npm run manifest:check'),
+    'the self-test runs first, as in CI',
+  );
 });
 
 test('the whole-tree specs exist, one time each', () => {
