@@ -10,14 +10,15 @@
 //   npm run verify -- -p shared -- --skip-nx-cache   extra args go to nx
 //   npm run verify -- --status             show the slot holders, the queue
 //                                          and the free memory
-//   node scripts/verify.mjs --exec --task <name> -- <command> [args...]
+//   node scripts/verify.mjs --exec [--light] --task <name> -- <command> [args...]
 //                                          run any command under the lock
 //   node scripts/verify.mjs --check-token  exit 0 when this process tree
 //                                          already holds the lock
 //
 // Every run takes a slot of the machine-wide lock in scripts/verify-lock.mjs
-// first. There are PTAH_VERIFY_SLOTS slots (default 2). A second concurrent
-// run starts only while PTAH_VERIFY_MIN_FREE_GB of memory is free (default 5).
+// first. Heavy slots default to 3 (also the cap); --exec --light opts eligible
+// focused commands into a separate 2-slot FIFO. The memory floor defaults to
+// 12 GiB, with reservations for holders younger than 30 seconds in both pools.
 // A waiter whose lower slot limit lets later ones pass it for
 // PTAH_VERIFY_MAX_WAIT_SEC (default 600) makes the lock drain until it starts.
 // Lint/typecheck run with 2 Nx tasks by default (PTAH_VERIFY_LINT_PARALLEL);
@@ -28,7 +29,6 @@ import { spawn } from 'node:child_process';
 import { existsSync, statSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import path from 'node:path';
-import { parseArgs } from 'node:util';
 
 import {
   TOKEN_ENV,
@@ -46,7 +46,12 @@ import {
 } from './verify-lock.mjs';
 import { diskStatus, lowDiskWarning } from './verify-disk.mjs';
 import jestCache from './jest-cache.cjs';
-import { planPhases } from './verify-args.mjs';
+import {
+  isDirectFile,
+  parseVerifyArgs,
+  planPhases,
+  useLightPool,
+} from './verify-args.mjs';
 import { isLinkedWorktree, nxChildEnv } from './verify-nx-env.mjs';
 import { observeExit, stopWithFallback } from './lib/kill-tree.mjs';
 
@@ -54,28 +59,6 @@ const require = createRequire(import.meta.url);
 const repoRoot = path.resolve(import.meta.dirname, '..');
 const log = (message) =>
   console.log(`[verify ${new Date().toISOString()}] ${message}`);
-
-function parse(argv) {
-  const separator = argv.indexOf('--');
-  const own = separator === -1 ? argv : argv.slice(0, separator);
-  const passthrough = separator === -1 ? [] : argv.slice(separator + 1);
-  const { values } = parseArgs({
-    args: own,
-    options: {
-      projects: { type: 'string', short: 'p', multiple: true },
-      targets: { type: 'string', short: 't', multiple: true },
-      base: { type: 'string', default: 'main' },
-      head: { type: 'string' },
-      related: { type: 'boolean', default: false },
-      task: { type: 'string' },
-      exec: { type: 'boolean', default: false },
-      status: { type: 'boolean', default: false },
-      'check-token': { type: 'boolean', default: false },
-      help: { type: 'boolean', short: 'h', default: false },
-    },
-  });
-  return { values, passthrough };
-}
 
 function nxCommands(values, passthrough) {
   const nxBin = path.resolve(
@@ -141,14 +124,23 @@ function printStatus() {
     for (const line of diskStatus({ repoRoot })) console.log(line);
   console.log(`lock dir: ${lockPaths().dir}`);
   console.log(
-    `slots: ${slotCount()}, free memory: ${formatGb(freeMemory())} (a second run needs ${formatGb(minFreeBytes())})`,
+    `free memory: ${formatGb(freeMemory())}, minimum: ${formatGb(minFreeBytes())}; young holders reserve 4 GiB heavy / 2 GiB light for 30s`,
   );
-  const holders = readHolders();
+  printPoolStatus(false);
+  printPoolStatus(true);
+}
+
+function printPoolStatus(light) {
+  const pool = light ? 'light' : 'heavy';
+  console.log(
+    `pool: ${pool}, slots: ${light ? 2 : slotCount()}, dir: ${lockPaths({ light }).dir}`,
+  );
+  const holders = readHolders(light);
   if (!holders) console.log('holders: the lock directory cannot be read');
   else if (!holders.length) console.log('holders: none');
   for (const { slot, holder } of holders ?? [])
     console.log(`slot ${slot}: ${describe(holder)}`);
-  const queue = readQueue();
+  const queue = readQueue(Date.now(), light);
   if (!queue.length) console.log('queue: empty');
   const now = Date.now();
   queue.forEach((ticket, i) => {
@@ -180,13 +172,13 @@ function printStatus() {
 }
 
 async function main() {
-  const { values, passthrough } = parse(process.argv.slice(2));
+  const { values, passthrough } = parseVerifyArgs(process.argv.slice(2));
   if (values.help) {
     console.log(
       'usage: npm run verify -- [-p a,b] [-t lint,test,typecheck] [--base main] [--head ref] [-- nx args]\n' +
         '       npm run verify -- --related -p a,b [--base main] [-- jest args]\n' +
         '       node scripts/verify.mjs --status\n' +
-        '       node scripts/verify.mjs --exec --task <name> -- <command> [args...]',
+        '       node scripts/verify.mjs --exec [--light] --task <name> -- <command> [args...]',
     );
     return 0;
   }
@@ -200,6 +192,11 @@ async function main() {
       ? 0
       : 1;
   }
+
+  const light = useLightPool(values, passthrough, isDirectFile);
+  if (values.light && !light)
+    log('--light command is outside the focused allowlist; using heavy pool');
+  const pool = light ? 'light' : 'heavy';
 
   let run;
   if (values.exec) {
@@ -258,12 +255,19 @@ async function main() {
   }
 
   const waitStart = Date.now();
-  const lock = await acquire({ task, worktree, onWait: log });
+  const lock = await acquire({
+    task,
+    worktree,
+    light,
+    onWait: (message) => log(`${pool} pool: ${message}`),
+  });
   if (lock.reentrant) {
-    log(`lock already held by parent ${describe(lock.entry)}`);
+    log(`${pool} pool lock already held by parent ${describe(lock.entry)}`);
   } else {
     const waited = Math.round((Date.now() - waitStart) / 1000);
-    log(`lock slot ${lock.slot} acquired after ${waited}s: ${task}`);
+    log(
+      `${pool} pool lock slot ${lock.slot} acquired after ${waited}s: ${task}`,
+    );
   }
   if (daemonDisabled) log('linked worktree: running Nx with NX_DAEMON=false');
   if (!lock.reentrant && !process.env.CI)
@@ -283,7 +287,7 @@ async function main() {
       });
       observeExit(child);
       if (!lock.reentrant && child.pid)
-        recordChild(lock.entry, child.pid, lock.slot);
+        recordChild(lock.entry, child.pid, lock.slot, light);
       child.on('error', (error) => {
         log(`could not start ${phase.command}: ${error.message}`);
         resolve(1);
