@@ -4807,6 +4807,66 @@ describe('ChatViewComponent — compact card gate (forced only)', () => {
       });
     });
 
+    describe('Escape in a bot tab', () => {
+      const bot = {
+        botId: 'bot-1',
+        botName: 'Reviewer',
+        workspaceRoot: '/ws',
+        conversationId: 'conversation-1',
+      };
+      function botView() {
+        const h = makeHarness({
+          activeTabViewMode: 'full',
+          renderCompactTemplate: true,
+          renderRemoteSheet: true,
+          isElectron: true,
+          isRemoteClient: true,
+        });
+        h.tabsSig.update((tabs) =>
+          tabs.map((tab, index) => (index === 0 ? { ...tab, bot } : tab)),
+        );
+        h.findTabByIdAcrossWorkspacesMock.mockImplementation((id: string) => {
+          const tab = h.tabsSig().find((candidate) => candidate.id === id);
+          return tab ? { tab } : null;
+        });
+        (
+          h.component as unknown as { _hostWidth: WritableSignal<number> }
+        )._hostWidth.set(390);
+        h.fixture.detectChanges();
+        const root: HTMLElement = h.fixture.nativeElement;
+        return {
+          h,
+          dock: h.fixture.debugElement.injector.get(DisplayDockState),
+          pressEscape: () => {
+            const escape = new KeyboardEvent('keydown', {
+              key: 'Escape',
+              bubbles: true,
+              cancelable: true,
+            });
+            root.dispatchEvent(escape);
+            h.fixture.detectChanges();
+            return escape;
+          },
+        };
+      }
+
+      it('closes the display sheet of a paired browser', () => {
+        const { h, dock, pressEscape } = botView();
+        dock.openSurface('tab-abc', 'id:chart');
+        h.fixture.detectChanges();
+
+        expect(pressEscape().defaultPrevented).toBe(true);
+        expect(dock.tab('tab-abc').open).toBe(false);
+      });
+
+      it('leaves Escape alone when no sheet is shown', () => {
+        const { dock, pressEscape } = botView();
+
+        expect(pressEscape().defaultPrevented).toBe(false);
+        expect(dock.tab('tab-abc').open).toBe(false);
+      });
+    });
+
     it('shows no sheet over the compact card', () => {
       expect(
         openDisplay({
