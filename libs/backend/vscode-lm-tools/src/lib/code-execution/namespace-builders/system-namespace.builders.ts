@@ -655,13 +655,15 @@ RULES:
 - search(query, options?) - Search the caller's workspace by default, like the MCP tool
                             ptah_memory_search. Returns { hits, bm25Only, scope }.
     options (all optional):
-      maxResults:    number  - hits to return (default 10, max 50)
+      maxResults:    number  - hits to return (default 10, clamped to 1..50)
       workspaceRoot: string  - absolute path of one other workspace; wins over global
       global:        boolean - true searches ALL workspaces. Use it only when the user asks
                                for it.
     With no workspace open you get no hits, reason 'no_workspace' and a message.
-- list(options?) - List memories of the open workspace. Returns { memories, total }.
-    options: { tier?, limit? (default 50), offset? (default 0) }
+- list(options?) - List memories of the caller's workspace. Returns { memories, total }.
+    options: { tier?, limit? (default 50), offset? (default 0), global? }
+    global: true lists ALL workspaces. Use it only when the user asks for it.
+    With no workspace open you get no memories, reason 'no_workspace' and a message.
 - purgeBySubjectPattern(pattern, mode) - DELETE the memories of the open workspace whose
     subject matches. mode: 'substring' or 'like' (raw SQL LIKE pattern). Returns { deleted }.
 

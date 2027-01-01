@@ -9,7 +9,8 @@
  * `agent-namespace.builder.ts` and `git-namespace.builder.ts`.
  *
  * ptah.memory.search searches the caller's workspace unless the options bag asks
- * for another scope, like the MCP tool ptah_memory_search.
+ * for another scope, like the MCP tool ptah_memory_search. ptah.memory.list
+ * follows the same rule.
  * Zod validation is applied at the MCP boundary for MemorySearchOptions.
  */
 
@@ -41,7 +42,7 @@ export interface MemoryNamespaceDependencies {
  *   so the option changes nothing; `workspace: false` does not widen the search.
  * - `workspaceRoot: '/abs/path'` — scope search to an explicit absolute path.
  * - `global: true` — search all workspaces. The only way to do so.
- * - `maxResults` — maximum hits to return (default: 10, capped to 50 by service).
+ * - `maxResults` — maximum hits to return (default: 10, clamped to 1..50).
  *
  * `workspaceRoot` wins over both `workspace` and `global`.
  */
@@ -51,6 +52,8 @@ export interface MemorySearchOptions {
   global?: boolean;
   maxResults?: number;
 }
+
+const MAX_SEARCH_RESULTS = 50;
 
 /**
  * Zod schema for validating the `MemorySearchOptions` object at the MCP boundary.
@@ -63,12 +66,13 @@ export interface MemorySearchOptions {
  * `rpc-handlers/src/lib/handlers/memory-rpc.schema.ts`:
  * - `workspaceRoot` uses `min(1)` to reject empty strings.
  * - `maxResults` is capped at 50 (same as the RPC handler's `topK` limit).
+ *   `clampMaxResults` runs first, so a size out of range does not fail the bag.
  */
 export const MemorySearchOptionsSchema = z.object({
   workspace: z.boolean().optional(),
   workspaceRoot: z.string().min(1).optional(),
   global: z.boolean().optional(),
-  maxResults: z.number().int().positive().max(50).optional(),
+  maxResults: z.number().int().positive().max(MAX_SEARCH_RESULTS).optional(),
 });
 
 /**
@@ -87,23 +91,62 @@ export type MemorySearchResult =
     }
   | { hits: []; bm25Only: true; scope: 'global' | 'workspace'; error: string };
 
+/**
+ * Options bag for ptah.memory.list. Lists the caller's workspace unless
+ * `global: true` asks for the memories of all workspaces.
+ */
+export interface MemoryListOptions {
+  tier?: string;
+  limit?: number;
+  offset?: number;
+  global?: boolean;
+}
+
+export type MemoryListResult =
+  | {
+      memories: readonly MemoryRecord[];
+      total: number;
+      /** Present only when the caller's workspace was to be listed but none was open. */
+      reason?: 'no_workspace';
+      /** Explains `reason` and how to list all workspaces on purpose. */
+      message?: string;
+    }
+  | { memories: []; total: 0; error: string };
+
 export interface MemoryNamespace {
   search(
     query: string,
     optionsOrMaxResults?: unknown,
   ): Promise<MemorySearchResult>;
-  list(options?: {
-    tier?: string;
-    limit?: number;
-    offset?: number;
-  }): Promise<
-    | { memories: readonly MemoryRecord[]; total: number }
-    | { memories: []; total: 0; error: string }
-  >;
+  list(options?: MemoryListOptions): Promise<MemoryListResult>;
   purgeBySubjectPattern(
     pattern: string,
     mode: 'substring' | 'like',
   ): Promise<{ deleted: number } | { deleted: 0; error: string }>;
+}
+
+/**
+ * Bring a `maxResults` number into 1..50 and drop one that is not a number, so
+ * that a wrong size never discards a valid scope in the same options bag. All
+ * other fields stay untouched for the strict schema.
+ */
+function clampMaxResults(options: unknown): unknown {
+  if (
+    typeof options !== 'object' ||
+    options === null ||
+    !('maxResults' in options)
+  ) {
+    return options;
+  }
+  const { maxResults, ...rest } = options;
+  if (typeof maxResults !== 'number' || Number.isNaN(maxResults)) return rest;
+  return {
+    ...rest,
+    maxResults: Math.min(
+      MAX_SEARCH_RESULTS,
+      Math.max(1, Math.floor(maxResults)),
+    ),
+  };
 }
 
 /**
@@ -119,7 +162,7 @@ export interface MemoryNamespace {
  *
  * The second argument accepts `unknown` because the MCP boundary receives
  * untrusted JSON. Object inputs are validated via `MemorySearchOptionsSchema`
- * using `safeParse`; an invalid value is treated as no opts (the caller's
+ * using `safeParse`, after `clampMaxResults`; an invalid value is treated as no opts (the caller's
  * workspace), so it never widens the search and no TypeError escapes.
  *
  * Returns `{ workspaceRoot, scope, noWorkspace, validatedOpts }`.
@@ -135,7 +178,9 @@ function resolveSearchScope(
   noWorkspace: boolean;
   validatedOpts: MemorySearchOptions | undefined;
 } {
-  const parsed = MemorySearchOptionsSchema.safeParse(optionsOrMaxResults);
+  const parsed = MemorySearchOptionsSchema.safeParse(
+    clampMaxResults(optionsOrMaxResults),
+  );
   const validatedOpts = parsed.success ? parsed.data : undefined;
 
   if (validatedOpts?.workspaceRoot !== undefined) {
@@ -167,6 +212,9 @@ function resolveSearchScope(
 
 const NO_WORKSPACE_MESSAGE =
   'No workspace is open, so no memories were searched. To search the memories of all workspaces on purpose, pass global: true.';
+
+const NO_WORKSPACE_LIST_MESSAGE =
+  'No workspace is open, so no memories were listed. To list the memories of all workspaces on purpose, pass global: true.';
 
 export function buildMemoryNamespace(
   deps: MemoryNamespaceDependencies,
@@ -242,11 +290,7 @@ export function buildMemoryNamespace(
       }
     },
 
-    list: async (options?: {
-      tier?: string;
-      limit?: number;
-      offset?: number;
-    }) => {
+    list: async (options?: MemoryListOptions): Promise<MemoryListResult> => {
       const lister = getMemoryStore();
       if (!lister) {
         return {
@@ -255,9 +299,21 @@ export function buildMemoryNamespace(
           error: 'Memory store not available',
         };
       }
+      // The store reads a blank root as "every workspace", so only an explicit
+      // `global: true` may reach it without a root.
+      const allWorkspaces = options?.global === true;
+      const root = getWorkspaceRoot();
+      if (!allWorkspaces && !root) {
+        return {
+          memories: [],
+          total: 0,
+          reason: 'no_workspace',
+          message: NO_WORKSPACE_LIST_MESSAGE,
+        };
+      }
       try {
         return lister.listAll(
-          getWorkspaceRoot(),
+          allWorkspaces ? undefined : root,
           options?.tier,
           options?.limit ?? 50,
           options?.offset ?? 0,
