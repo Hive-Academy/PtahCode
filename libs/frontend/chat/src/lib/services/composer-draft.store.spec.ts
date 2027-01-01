@@ -2,6 +2,7 @@ import { v5 as uuidv5 } from 'uuid';
 import { TestBed } from '@angular/core/testing';
 import { VSCodeService } from '@ptah-extension/core';
 import { TabManagerService } from '@ptah-extension/chat-state';
+import { PromptDeliveryStore } from './prompt-delivery.store';
 import {
   ComposerDraftStore,
   type ComposerDraft,
@@ -11,6 +12,7 @@ import {
   REMOTE_DEVICE_TOKEN_STORAGE_KEY,
   REMOTE_DRAFT_DEBOUNCE_MS,
   REMOTE_DRAFT_MAX_CHARS,
+  REMOTE_DRAFTS_MAX,
   REMOTE_DRAFTS_KEY_PREFIX,
   REMOTE_PAIRING_ID_STORAGE_KEY,
 } from './remote-draft-storage';
@@ -36,7 +38,7 @@ describe('ComposerDraftStore', () => {
   /** The messages that the chat of each tab shows. */
   let chatMessages: Record<
     string,
-    { role: string; rawContent?: string; timestamp: number }[]
+    { id?: string; role: string; rawContent?: string; timestamp: number }[]
   >;
 
   function create(isRemoteClient: boolean): ComposerDraftStore {
@@ -561,6 +563,43 @@ describe('ComposerDraftStore', () => {
         expect(stored('a')).toBeUndefined();
       });
 
+      it('brings the text back when its bubble was never accepted by the host', () => {
+        const first = create(true);
+        first.save('a', draft('pending'));
+        first.beginSend('a', ['pending']);
+        // The sender shows the bubble before it calls the host.
+        TestBed.inject(PromptDeliveryStore).markSending('m1');
+        chatMessages['a'] = [
+          {
+            id: 'm1',
+            role: 'user',
+            rawContent: 'pending',
+            timestamp: Date.now(),
+          },
+        ];
+        expect(create(true).restoreFor('a')?.text).toBe('pending');
+        expect(stored('a')).toBe('pending');
+      });
+
+      it('drops the text when the host accepted its bubble before the page died', () => {
+        const first = create(true);
+        first.save('a', draft('taken'));
+        first.beginSend('a', ['taken']);
+        const delivery = TestBed.inject(PromptDeliveryStore);
+        delivery.markSending('m1');
+        delivery.markAccepted('m1');
+        chatMessages['a'] = [
+          {
+            id: 'm1',
+            role: 'user',
+            rawContent: 'taken',
+            timestamp: Date.now(),
+          },
+        ];
+        expect(create(true).restoreFor('a')).toBeUndefined();
+        expect(stored('a')).toBeUndefined();
+      });
+
       it('drops the text when another message of the user followed the taken one', () => {
         put('a', 'taken text', Date.now(), true);
         chatMessages['a'] = [
@@ -671,6 +710,22 @@ describe('ComposerDraftStore', () => {
         window.dispatchEvent(new Event('pagehide'));
         expect(store.notKept().has('a')).toBe(false);
         expect(stored('a')).toBe('short');
+      });
+
+      it('is reported for the new text at the draft limit; stored drafts stay', () => {
+        for (let i = 0; i < REMOTE_DRAFTS_MAX; i++) put(`old-${i}`, 'kept');
+        const store = create(true);
+        store.save('new', draft('text'));
+        jest.advanceTimersByTime(REMOTE_DRAFT_DEBOUNCE_MS);
+        expect(store.notKept()).toEqual(new Set(['new']));
+        for (let i = 0; i < REMOTE_DRAFTS_MAX; i++)
+          expect(stored(`old-${i}`)).toBe('kept');
+        // The warning stays while the text goes out: a dead page loses it.
+        store.beginSend('new', ['text']);
+        expect(store.notKept().has('new')).toBe(true);
+        store.settleSend('new', draft('text'), store.revisionOf('new'));
+        store.endSend('new', ['text']);
+        expect(store.notKept().size).toBe(0);
       });
 
       it('is reported when the browser storage is full', () => {
@@ -790,6 +845,37 @@ describe('ComposerDraftStore', () => {
       create(true);
       closeTab('a');
       expect(stored('a')).toBeUndefined();
+    });
+
+    describe('the close check after a reload', () => {
+      it('sees stored text that no composer opened, and changes nothing', () => {
+        put('a', 'unsent');
+        const store = create(true);
+        expect(store.draftForClose('a')).toEqual(draft('unsent'));
+        expect(store.draftForClose('b')).toBeUndefined();
+        expect(store.get('a')).toBeUndefined();
+        expect(stored('a')).toBe('unsent');
+      });
+
+      it('sees the stored text of another page when the composer here is empty', () => {
+        const store = create(true);
+        store.registerLiveComposer(showing(draft('')));
+        put('a', 'typed on another page');
+        expect(store.draftForClose('a')?.text).toBe('typed on another page');
+      });
+
+      it('sees no text that the host took', () => {
+        put('a', 'taken', Date.now(), true);
+        chatMessages['a'] = [
+          { role: 'user', rawContent: 'taken', timestamp: Date.now() },
+        ];
+        expect(create(true).draftForClose('a')).toBeUndefined();
+      });
+
+      it('sees no stored text on desktop', () => {
+        put('a', 'foreign');
+        expect(create(false).draftForClose('a')).toBeUndefined();
+      });
     });
 
     it('restores stored text after a reload without a new write', () => {

@@ -2,8 +2,10 @@ import { DestroyRef, Injectable, inject, signal } from '@angular/core';
 import { TabManagerService } from '@ptah-extension/chat-state';
 import { VSCodeService } from '@ptah-extension/core';
 import type { ChatFile } from './file-picker.service';
+import { PromptDeliveryStore } from './prompt-delivery.store';
 import {
   REMOTE_DRAFT_DEBOUNCE_MS,
+  type ReadDraft,
   RemoteDraftStorage,
 } from './remote-draft-storage';
 
@@ -72,6 +74,10 @@ export class ComposerDraftStore {
   private readonly remoteDrafts = inject(VSCodeService).isRemoteClient
     ? new RemoteDraftStorage()
     : null;
+  /** Remote client only, like the stored drafts that it is asked about. */
+  private readonly delivery = this.remoteDrafts
+    ? inject(PromptDeliveryStore)
+    : null;
   private readonly pendingPersists = new Map<
     string,
     ReturnType<typeof setTimeout>
@@ -87,7 +93,7 @@ export class ComposerDraftStore {
   private readonly notKeptTabs = signal<ReadonlySet<string>>(new Set());
   /**
    * Tabs whose unsent text the remote client could not save for a reload.
-   * This includes blocked storage and a pairing that changed or ended.
+   * This includes blocked or full storage and a pairing that changed or ended.
    */
   readonly notKept = this.notKeptTabs.asReadonly();
 
@@ -124,12 +130,9 @@ export class ComposerDraftStore {
     if (draft) return draft;
     const stored = this.remoteDrafts?.readDraft(tabId);
     if (stored === undefined) return undefined;
-    // The page died during a send. When the chat already shows the text as its
-    // message sent since, the host took it; else it comes back, and is never sent.
-    if (
-      stored.sending &&
-      this.wasSentSince(tabId, stored.text, stored.updatedAt)
-    ) {
+    // The page died during a send. Text that the host did not take comes back,
+    // and is never sent.
+    if (this.wasTaken(tabId, stored)) {
       this.remoteDrafts?.remove(tabId);
       return undefined;
     }
@@ -155,7 +158,9 @@ export class ComposerDraftStore {
 
   /**
    * The draft a close check must see for `tabId`: the mounted composer's
-   * current value when one shows the tab, else the stored draft.
+   * current value when one shows the tab, else the draft in memory. When that
+   * is empty, text stored in the browser counts: no composer may have opened
+   * the chat since a reload, and a close deletes that text too.
    *
    * A pure read on purpose. The save effect runs on change detection, so a
    * close handled in the same frame as the last keystroke would otherwise see
@@ -169,7 +174,12 @@ export class ComposerDraftStore {
       const live = composer.read(tabId);
       if (live !== null) draft = live;
     }
-    return draft;
+    if (draft && (draft.text || draft.files.length || draft.images.length))
+      return draft;
+    const stored = this.remoteDrafts?.peekDraft(tabId);
+    return stored && !this.wasTaken(tabId, stored)
+      ? { text: stored.text, files: [], images: [] }
+      : draft;
   }
 
   save(tabId: string, draft: ComposerDraft): void {
@@ -306,8 +316,12 @@ export class ComposerDraftStore {
       sending,
       onlyIfUnchanged,
     });
-    // Text that is leaving is not a loss; a refused send stores it again.
-    this.setNotKept(tabId, !kept && !sending);
+    // Text that is leaving gets no new warning (a refused send stores it again),
+    // but one that shows stays: a page that dies now loses the text.
+    this.setNotKept(
+      tabId,
+      !kept && (!sending || this.notKeptTabs().has(tabId)),
+    );
   }
 
   private setNotKept(tabId: string, notKept: boolean): void {
@@ -321,11 +335,14 @@ export class ComposerDraftStore {
   }
 
   /**
-   * The chat shows `text` as a message of the user, sent since the text was
-   * stored. If the host clock runs behind, prefer showing the draft again
-   * over discarding a refused repeat of a recent message such as "continue".
+   * `stored` was being sent, and the chat shows it as a message of the user that
+   * the host took since. The sender adds its bubble before it calls the host, so
+   * a bubble that was never accepted proves nothing. If the host clock runs
+   * behind, prefer showing the draft again over discarding a refused repeat of
+   * a recent message such as "continue".
    */
-  private wasSentSince(tabId: string, text: string, storedAt: number): boolean {
+  private wasTaken(tabId: string, stored: ReadDraft): boolean {
+    if (!stored.sending) return false;
     const messages =
       this.tabManager.findTabByIdAcrossWorkspaces(tabId)?.tab.messages ?? [];
     // Any user message since the text was stored: another message can have
@@ -333,8 +350,9 @@ export class ComposerDraftStore {
     return messages.some(
       (message) =>
         message.role === 'user' &&
-        message.rawContent?.trim() === text.trim() &&
-        message.timestamp >= storedAt,
+        message.rawContent?.trim() === stored.text.trim() &&
+        message.timestamp >= stored.updatedAt &&
+        this.delivery?.isDelivered(message.id) === true,
     );
   }
 

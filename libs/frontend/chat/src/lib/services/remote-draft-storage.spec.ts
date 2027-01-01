@@ -293,25 +293,29 @@ describe('RemoteDraftStorage', () => {
     ]);
   });
 
-  it('keeps the newest drafts only and never evicts the one just written', () => {
+  it('refuses a new draft at the limit and keeps every stored one', () => {
     const page = openPage(storage);
-    // The highest index is the oldest draft.
-    for (let i = 0; i < REMOTE_DRAFTS_MAX; i++) {
+    for (let i = 0; i < REMOTE_DRAFTS_MAX - 1; i++)
       storage.put(`tab-${i}`, entry('text', NOW - i));
-    }
-    // Entries of another pairing do not count and are not evicted.
+    // Entries of another pairing do not count.
     storage.setItem(`${PREFIX}id-0.a`, JSON.stringify(entry('x', 1)));
-    storage.removeItem(`${OWN}tab-0`);
-    page.write('fits', 'text');
-    expect(storage.tabIds()).toHaveLength(REMOTE_DRAFTS_MAX);
-    expect(storage.tabIds()).toContain(`tab-${REMOTE_DRAFTS_MAX - 1}`);
+    expect(page.write('fits', 'text')).toBe(true);
+    const before = storage.tabIds();
+    expect(before).toHaveLength(REMOTE_DRAFTS_MAX);
 
-    page.write('new', 'text');
-    expect(storage.getItem(`${PREFIX}id-0.a`)).not.toBeNull();
-    expect(storage.tabIds()).toHaveLength(REMOTE_DRAFTS_MAX);
-    expect(storage.tabIds()).toContain('new');
-    expect(storage.tabIds()).not.toContain(`tab-${REMOTE_DRAFTS_MAX - 1}`);
-    expect(storage.tabIds()).toContain(`tab-${REMOTE_DRAFTS_MAX - 2}`);
+    expect(page.write('new', 'text')).toBe(false);
+    expect(storage.tabIds()).toEqual(before);
+    // A stored draft can still change, also its mark, and frees its place.
+    expect(page.write('fits', 'edited', { sending: true })).toBe(true);
+    page.remove('fits');
+    expect(page.write('new', 'text')).toBe(true);
+  });
+
+  it('an expired draft does not take the place of a new one', () => {
+    for (let i = 0; i < REMOTE_DRAFTS_MAX; i++)
+      storage.put(`tab-${i}`, entry('text', i === 0 ? 1 : NOW));
+    expect(openPage(storage).write('new', 'text')).toBe(true);
+    expect(storage.tabIds()).not.toContain('tab-0');
   });
 
   it.each([
@@ -365,43 +369,40 @@ describe('RemoteDraftStorage', () => {
     expect(storage.tabIds()).toEqual([]);
   });
 
-  it('removes the oldest other drafts when all of them pass the total budget', () => {
+  it('refuses text that passes the total budget and keeps the other drafts', () => {
     const chunk = REMOTE_DRAFT_MAX_CHARS;
-    const count = Math.ceil(REMOTE_DRAFTS_TOTAL_CHARS / chunk);
+    const count = REMOTE_DRAFTS_TOTAL_CHARS / chunk;
     const page = openPage(storage);
     for (let i = 0; i < count; i++)
       storage.put(`old-${i}`, entry('x'.repeat(chunk), NOW - 1000 + i));
-    expect(page.write('new', 'y'.repeat(chunk))).toBe(true);
-    const ids = storage.tabIds();
-    expect(ids).toContain('new');
-    // The oldest goes first, and the newest of the others stays.
-    expect(ids).not.toContain('old-0');
-    expect(ids).toContain(`old-${count - 1}`);
-    const total = ids
-      .map((id) => page.read(id)?.length ?? 0)
-      .reduce((sum, size) => sum + size, 0);
-    expect(total).toBeLessThanOrEqual(REMOTE_DRAFTS_TOTAL_CHARS);
+    const before = storage.tabIds();
+    expect(page.write('new', 'y')).toBe(false);
+    expect(storage.tabIds()).toEqual(before);
   });
 
-  it('removes the oldest other drafts, one by one, while the storage is full', () => {
+  it('keeps a stored draft that does not grow when two pages passed the budget', () => {
+    const chunk = REMOTE_DRAFT_MAX_CHARS;
+    for (let i = 0; i <= REMOTE_DRAFTS_TOTAL_CHARS / chunk; i++)
+      storage.put(`old-${i}`, entry('x'.repeat(chunk)));
+    const page = openPage(storage);
+    const text = page.read('old-0') ?? '';
+    expect(page.write('old-0', text, { sending: true })).toBe(true);
+    expect(page.write('old-0', text.slice(1))).toBe(true);
+  });
+
+  it('keeps the other drafts when the browser storage is full', () => {
     storage.put('a', entry('older'));
     storage.put('b', entry('oldest', NOW - 2));
-    storage.put('c', entry('middle', NOW - 1));
     const page = openPage(storage);
-    const real = storage.setItem.bind(storage);
-    // The browser has room for two more entries only.
-    jest.spyOn(storage, 'setItem').mockImplementation((key, value) => {
-      if (storage.tabIds().length >= 3 && !storage.values.has(key))
-        throw new DOMException('full', 'QuotaExceededError');
-      real(key, value);
+    jest.spyOn(storage, 'setItem').mockImplementation(() => {
+      throw new DOMException('full', 'QuotaExceededError');
     });
-    expect(page.write('d', 'newest')).toBe(true);
-    expect(storage.tabIds()).not.toContain('b');
-    expect(storage.tabIds()).toEqual(expect.arrayContaining(['a', 'c', 'd']));
+    expect(page.write('d', 'newest')).toBe(false);
+    expect(storage.tabIds()).toEqual(['a', 'b']);
   });
 
-  it('keeps other drafts when a write is blocked at the draft limit', () => {
-    for (let i = 0; i < REMOTE_DRAFTS_MAX; i++)
+  it('keeps other drafts when a write is blocked', () => {
+    for (let i = 0; i < REMOTE_DRAFTS_MAX - 1; i++)
       storage.put(`tab-${i}`, entry('text', NOW - i));
     const before = storage.tabIds();
     const write = jest.spyOn(storage, 'setItem').mockImplementation(() => {
@@ -413,7 +414,7 @@ describe('RemoteDraftStorage', () => {
     expect(storage.tabIds()).toEqual(before);
   });
 
-  it('says so and keeps no older version when nothing helps against a full storage', () => {
+  it('says so and keeps no older version when the storage is full', () => {
     storage.put('a', entry('older'));
     storage.put('b', entry('other'));
     const page = openPage(storage);
@@ -422,7 +423,7 @@ describe('RemoteDraftStorage', () => {
       throw new DOMException('full', 'QuotaExceededError');
     });
     expect(page.write('a', 'newer')).toBe(false);
-    expect(storage.tabIds()).toEqual([]);
+    expect(storage.tabIds()).toEqual(['b']);
   });
 
   it('keeps the newer text of another page when its own write fails', () => {
@@ -461,21 +462,6 @@ describe('RemoteDraftStorage', () => {
     });
     storage.put('b', entry('x'));
     expect(page.write('a', 'text')).toBe(false);
-  });
-
-  it('removes draft of "being sent" text last, when it makes room', () => {
-    const page = openPage(storage);
-    // The highest index is the oldest draft; the oldest one is marked.
-    for (let i = 0; i < REMOTE_DRAFTS_MAX; i++)
-      storage.put(
-        `tab-${i}`,
-        i === REMOTE_DRAFTS_MAX - 1
-          ? { ...entry('going out', NOW - i), sending: true }
-          : entry('text', NOW - i),
-      );
-    expect(page.write('new', 'text')).toBe(true);
-    expect(storage.tabIds()).toContain(`tab-${REMOTE_DRAFTS_MAX - 1}`);
-    expect(storage.tabIds()).not.toContain(`tab-${REMOTE_DRAFTS_MAX - 2}`);
   });
 
   it('counts the text of the new draft, not its JSON, against the budget', () => {

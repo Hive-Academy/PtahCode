@@ -28,7 +28,7 @@ export const REMOTE_DRAFT_CLOCK_SKEW_MS = 24 * 60 * 60 * 1000;
 export const REMOTE_DRAFT_TTL_MS = 7 * 24 * 60 * 60 * 1000;
 /** One draft: a pasted log or file must survive a reload. */
 export const REMOTE_DRAFT_MAX_CHARS = 200_000;
-/** All drafts together; the oldest go first when a write would pass it. */
+/** All drafts together. A write that would pass it is refused, never another draft removed. */
 export const REMOTE_DRAFTS_TOTAL_CHARS = 1_000_000;
 export const REMOTE_DRAFTS_MAX = 50;
 export const REMOTE_DRAFT_DEBOUNCE_MS = 300;
@@ -92,11 +92,17 @@ export class RemoteDraftStorage {
   }
 
   readDraft(tabId: string): ReadDraft | undefined {
+    const draft = this.peekDraft(tabId);
+    if (draft) this.ownText.set(tabId, draft.text);
+    return draft;
+  }
+
+  /** Reads without making the text this page's own, so it cannot remove it later. */
+  peekDraft(tabId: string): ReadDraft | undefined {
     const entry = this.whilePaired((storage, ownPrefix) =>
       readEntry(storage, ownPrefix + tabId),
     );
     if (!entry) return undefined;
-    this.ownText.set(tabId, entry.text);
     return {
       text: entry.text,
       sending: entry.sending === true,
@@ -106,7 +112,9 @@ export class RemoteDraftStorage {
 
   /**
    * Returns false when nonblank text cannot be saved, including when storage
-   * is blocked or this page no longer owns the pairing. Only a send in
+   * is blocked or full, all places are taken, or this page no longer owns the
+   * pairing. Drafts of other chats never make room: their loss would go
+   * unseen, while the composer of this text can report it. Only a send in
    * flight keeps an older copy of this page's text on failure, so a refused
    * send and a dead page still leave a draft to restore.
    */
@@ -141,13 +149,10 @@ export class RemoteDraftStorage {
         };
         let written = false;
         try {
-          written = setWithRoom(
-            storage,
-            ownPrefix,
-            key,
-            JSON.stringify(draft),
-            text.length,
-          );
+          if (hasRoom(storage, ownPrefix, key, text.length)) {
+            storage.setItem(key, JSON.stringify(draft));
+            written = true;
+          }
         } catch {
           // degradation-audit: optional-capability — browser storage failed.
           // The draft stays in memory and the composer can report the failure.
@@ -246,71 +251,32 @@ function readEntry(
 }
 
 /**
- * Writes `value` (a draft of `size` characters of text) under `key`. The oldest
- * other drafts go while there are more than `REMOTE_DRAFTS_MAX`, while the text
- * of all drafts passes the total budget, and while the browser says the storage
- * is full. A draft marked "being sent" goes last: its text is not stored
- * anywhere else. Returns false when nothing more can go and the write still fails.
+ * Whether a draft of `size` characters of text fits under `key` within
+ * `REMOTE_DRAFTS_MAX` and the total budget. A stored draft that does not grow
+ * always fits: two pages writing at once can pass the limits. Expired drafts do
+ * not count (`readEntry` removes them).
  */
-function setWithRoom(
+function hasRoom(
   storage: DraftStorage,
   ownPrefix: string,
   key: string,
-  value: string,
   size: number,
 ): boolean {
-  const others: {
-    key: string;
-    updatedAt: number;
-    size: number;
-    sending: boolean;
-  }[] = [];
+  const current = readEntry(storage, key);
+  if (current && size <= current.text.length) return true;
+  let count = 1;
+  let total = size;
   for (const other of draftKeys(storage, ownPrefix)) {
     if (other === key) continue;
     const entry = readEntry(storage, other);
-    if (entry)
-      others.push({
-        key: other,
-        updatedAt: entry.updatedAt,
-        size: entry.text.length,
-        sending: entry.sending === true,
-      });
+    if (!entry) continue;
+    count++;
+    total += entry.text.length;
   }
-  // The next to go last, so `pop` takes it: plain drafts go before marked
-  // ones, the oldest first.
-  others.sort(
-    (a, b) =>
-      Number(b.sending) - Number(a.sending) || b.updatedAt - a.updatedAt,
+  return (
+    (current !== undefined || count <= REMOTE_DRAFTS_MAX) &&
+    total <= REMOTE_DRAFTS_TOTAL_CHARS
   );
-  let total = others.reduce((sum, entry) => sum + entry.size, 0) + size;
-  // Try the write before enforcing our own limits. A blocked write cannot
-  // be fixed by deleting drafts, even if we are at the draft count limit.
-  for (;;) {
-    try {
-      storage.setItem(key, value);
-      break;
-    } catch (error) {
-      if (
-        !(error instanceof DOMException) ||
-        error.name !== 'QuotaExceededError'
-      )
-        throw error;
-    }
-    const oldest = others.pop();
-    if (!oldest) return false;
-    storage.removeItem(oldest.key);
-    total -= oldest.size;
-  }
-  while (
-    others.length > REMOTE_DRAFTS_MAX - 1 ||
-    (total > REMOTE_DRAFTS_TOTAL_CHARS && others.length > 0)
-  ) {
-    const oldest = others.pop();
-    if (!oldest) break;
-    storage.removeItem(oldest.key);
-    total -= oldest.size;
-  }
-  return true;
 }
 
 function parseJson(raw: string): unknown {
