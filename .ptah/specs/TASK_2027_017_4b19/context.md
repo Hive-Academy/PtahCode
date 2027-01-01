@@ -1,0 +1,25 @@
+# Show the error text when a worktree add fails in the real-git spec
+
+## Problem
+The test "writes the exclude line once and keeps agent worktrees out of status and add"
+failed once on a Windows CI runner with `first.success` false. The assertion printed only
+"expected true, received false". The returned `error` text was not in the log, so the
+cause could not be read.
+
+## Change
+Every `addWorktree` result in `git-info.service.worktrees.real-git.spec.ts` now goes
+through `expectAdded`, which compares `success` together with `error`. A failed add now
+prints the error text. No product code changes.
+
+## Candidate causes found in the product code (not confirmed, needs the error text)
+1. `readProcessStartTime` runs `powershell.exe` with a 5 s timeout on Windows. It returns
+   `undefined` on timeout, and `withWorktreeMutationLease` then throws
+   "Cannot establish worktree lease owner identity". The result is not cached, so each add
+   starts PowerShell again.
+2. The lease ticket file is created, renamed and unlinked (`fs.rename`, `fs.unlink` in
+   `worktree-mutation.ts`). A Windows scanner that holds a fresh file can make these fail
+   with EPERM or EBUSY. The `finally` unlink can also turn a finished add into a failure.
+
+Ruled out by reading: the git timeout (30 minutes), the lease wait loop (no deadline, so it
+would hit the 120 s test timeout, and the whole spec file took 22 s), a stale lease (fresh
+temporary repository), the path length (about 100 characters).
