@@ -6,6 +6,7 @@ import type { DependencyContainer } from 'tsyringe';
 import { TOKENS, type Logger } from '@ptah-extension/vscode-core';
 import { PLATFORM_TOKENS } from '@ptah-extension/platform-core';
 import { SDK_TOKENS, registerSdkServices } from '@ptah-extension/agent-sdk';
+import { MEMORY_CONTRACT_TOKENS } from '@ptah-extension/memory-contracts';
 import {
   AUTH_PROVIDERS_TOKENS,
   ProviderAccountService,
@@ -31,7 +32,10 @@ import {
 } from './register';
 import { ClaudeCliAdapter } from '../cli-agents/cli-adapters/claude-cli.adapter';
 import { resolveLaneAccountResume } from '../cli-agents/lane-resume-gate';
-import { CLAUDE_LANE_ACCOUNT_PERSISTENCE, CLI_AGENT_RUNTIME_TOKENS } from './tokens';
+import {
+  CLAUDE_LANE_ACCOUNT_PERSISTENCE,
+  CLI_AGENT_RUNTIME_TOKENS,
+} from './tokens';
 import { AgentRoleResolver } from '../roles';
 import { AgentProcessManager } from '../cli-agents/agent-process-manager.service';
 import { AgentSpawnEnvironment } from '../cli-agents/agent-spawn-environment.service';
@@ -56,7 +60,13 @@ function buildSmokeContainer(): DependencyContainer {
 
   c.register(TOKENS.LOGGER, { useValue: logger });
   c.register(PLATFORM_TOKENS.HOST_ATTENTION_NOTIFICATIONS, {
-    useValue: { present: jest.fn(), resolve: jest.fn(), isEligible: jest.fn(() => false), open: jest.fn(), dispose: jest.fn() },
+    useValue: {
+      present: jest.fn(),
+      resolve: jest.fn(),
+      isEligible: jest.fn(() => false),
+      open: jest.fn(),
+      dispose: jest.fn(),
+    },
   });
   c.register(TOKENS.CONFIG_MANAGER, {
     useValue: {
@@ -170,6 +180,10 @@ function buildSmokeContainer(): DependencyContainer {
     useValue: { effort: { get: jest.fn(() => '') } },
   });
 
+  // The memory reader and lister come from the host; the lane and subagent
+  // paths resolve the prompt injector that needs them.
+  c.register(MEMORY_CONTRACT_TOKENS.MEMORY_READER, { useValue: {} });
+  c.register(MEMORY_CONTRACT_TOKENS.MEMORY_LISTER, { useValue: {} });
   registerAuthProvidersServices(c, logger);
   registerSdkServices(c, logger);
   c.register(SDK_TOKENS.SDK_SESSION_LIFECYCLE_MANAGER, { useValue: {} });
@@ -256,7 +270,9 @@ describe('registerCliAgentRuntimeServices — AgentProcessManager DI smoke', () 
   });
 
   it('resolves the plan-limit lane lookup and owner discovery as singletons (TASK_2026_596)', () => {
-    const lookup = container.resolve(CLI_AGENT_RUNTIME_TOKENS.LANE_LIMIT_LOOKUP);
+    const lookup = container.resolve(
+      CLI_AGENT_RUNTIME_TOKENS.LANE_LIMIT_LOOKUP,
+    );
     const discovery = container.resolve(
       CLI_AGENT_RUNTIME_TOKENS.PLAN_LIMIT_OWNER_DISCOVERY,
     );
@@ -273,18 +289,29 @@ describe('registerCliAgentRuntimeServices — AgentProcessManager DI smoke', () 
 
   describe('ClaudeCliAdapter account persistence (TASK_2026_712 D25 F3)', () => {
     const binding: ProviderAccountBinding = {
-      version: 1, provider: 'claude', profileId: 'account123', runId: 'run12345',
-      routeRevision: 0, authEpoch: 0, routeFingerprint: 'a'.repeat(64),
+      version: 1,
+      provider: 'claude',
+      profileId: 'account123',
+      runId: 'run12345',
+      routeRevision: 0,
+      authEpoch: 0,
+      routeFingerprint: 'a'.repeat(64),
       identity: { kind: 'known', ownerKey: 'b'.repeat(64) },
     };
-    const continueInput = { cli: 'claude' as const, cliSessionId: 'sdk-session-1' };
+    const continueInput = {
+      cli: 'claude' as const,
+      cliSessionId: 'sdk-session-1',
+    };
 
     function useAccountService(
       lookupBySdkSession: ProviderAccountService['lookupBySdkSession'],
     ): jest.Mock {
       const lookup = jest.fn(lookupBySdkSession);
       // Test double: the read-only bindings only call `lookupBySdkSession`.
-      const service = { lookupBySdkSession: lookup } as Pick<ProviderAccountService, 'lookupBySdkSession'>;
+      const service = { lookupBySdkSession: lookup } as Pick<
+        ProviderAccountService,
+        'lookupBySdkSession'
+      >;
       container.register(ProviderAccountService, {
         useValue: service as ProviderAccountService,
       });
@@ -292,14 +319,21 @@ describe('registerCliAgentRuntimeServices — AgentProcessManager DI smoke', () 
     }
 
     it('gives the adapter the read-only bindings when no host registers full persistence', async () => {
-      expect(container.isRegistered(CLAUDE_LANE_ACCOUNT_PERSISTENCE, true)).toBe(false);
+      expect(
+        container.isRegistered(CLAUDE_LANE_ACCOUNT_PERSISTENCE, true),
+      ).toBe(false);
       const lookup = useAccountService(async () => ({ status: 'absent' }));
 
       const port = container.resolve(ClaudeCliAdapter).accountBindings;
 
       expect(port).toBeDefined();
-      const reference = { accountBinding: binding, accountBindingId: binding.runId };
-      await expect(port?.persistReference(reference, 'sdk-session-1')).rejects.toMatchObject({
+      const reference = {
+        accountBinding: binding,
+        accountBindingId: binding.runId,
+      };
+      await expect(
+        port?.persistReference(reference, 'sdk-session-1'),
+      ).rejects.toMatchObject({
         name: 'LaneAccountResumeError',
         code: 'unavailable-storage',
       });
@@ -310,45 +344,67 @@ describe('registerCliAgentRuntimeServices — AgentProcessManager DI smoke', () 
     });
 
     it('treats an explicit null full-persistence binding as absent and falls back to read-only', () => {
-      container.register(CLAUDE_LANE_ACCOUNT_PERSISTENCE, { useFactory: () => null });
+      container.register(CLAUDE_LANE_ACCOUNT_PERSISTENCE, {
+        useFactory: () => null,
+      });
 
       expect(container.resolve(ClaudeCliAdapter).accountBindings).toBeDefined();
     });
 
     it('(a) resumes an ambient continue of a never-bound session with no refusal', async () => {
       const lookup = useAccountService(async () => ({ status: 'absent' }));
-      const accountBindings = container.resolve(ClaudeCliAdapter).accountBindings;
+      const accountBindings =
+        container.resolve(ClaudeCliAdapter).accountBindings;
 
       await expect(
         resolveLaneAccountResume({ ...continueInput, accountBindings }),
       ).resolves.toBeUndefined();
-      expect(lookup).toHaveBeenCalledWith({ provider: 'claude', sdkSessionId: 'sdk-session-1' });
+      expect(lookup).toHaveBeenCalledWith({
+        provider: 'claude',
+        sdkSessionId: 'sdk-session-1',
+      });
     });
 
     it('(b) refuses a bound named session with unavailable-storage without certified persistence', async () => {
-      const lookup = useAccountService(async () => ({ status: 'bound', binding }));
-      const accountBindings = container.resolve(ClaudeCliAdapter).accountBindings;
+      const lookup = useAccountService(async () => ({
+        status: 'bound',
+        binding,
+      }));
+      const accountBindings =
+        container.resolve(ClaudeCliAdapter).accountBindings;
 
       await expect(
         resolveLaneAccountResume({ ...continueInput, accountBindings }),
-      ).rejects.toMatchObject({ name: 'LaneAccountResumeError', code: 'unavailable-storage' });
+      ).rejects.toMatchObject({
+        name: 'LaneAccountResumeError',
+        code: 'unavailable-storage',
+      });
       expect(lookup).toHaveBeenCalledTimes(1);
     });
 
     it('(c) refuses unavailable-storage when the account service is missing or fails, without leaking', async () => {
       const missing = createClaudeLaneReadOnlyBindings(() => null);
       await expect(
-        resolveLaneAccountResume({ ...continueInput, accountBindings: missing }),
+        resolveLaneAccountResume({
+          ...continueInput,
+          accountBindings: missing,
+        }),
       ).rejects.toMatchObject({ code: 'unavailable-storage' });
 
       useAccountService(async () => {
         throw new Error('SQLITE_CANTOPEN D:/secret/accounts.db');
       });
       const failing = container.resolve(ClaudeCliAdapter).accountBindings;
-      await expect(failing?.lookupBySdkSession({ provider: 'claude', sdkSessionId: 's' }))
-        .resolves.toEqual({ status: 'unavailable-storage' });
-      const refusal = resolveLaneAccountResume({ ...continueInput, accountBindings: failing });
-      await expect(refusal).rejects.toMatchObject({ code: 'unavailable-storage' });
+      await expect(
+        failing?.lookupBySdkSession({ provider: 'claude', sdkSessionId: 's' }),
+      ).resolves.toEqual({ status: 'unavailable-storage' });
+      const refusal = resolveLaneAccountResume({
+        ...continueInput,
+        accountBindings: failing,
+      });
+      await expect(refusal).rejects.toMatchObject({
+        code: 'unavailable-storage',
+      });
       await expect(refusal).rejects.not.toThrow(/secret|SQLITE/);
     });
 
@@ -360,7 +416,9 @@ describe('registerCliAgentRuntimeServices — AgentProcessManager DI smoke', () 
         releaseReservation: jest.fn(),
         retainUnresolvedReservation: jest.fn(),
       };
-      container.register(AUTH_PROVIDERS_TOKENS.SDK_PROVIDER_ACCOUNT_ADMISSION, { useValue: admission });
+      container.register(AUTH_PROVIDERS_TOKENS.SDK_PROVIDER_ACCOUNT_ADMISSION, {
+        useValue: admission,
+      });
       const accountAdmission = {
         provider: 'claude',
         selection: { kind: 'named', profileId: 'profile' },
@@ -368,7 +426,9 @@ describe('registerCliAgentRuntimeServices — AgentProcessManager DI smoke', () 
 
       await expect(
         container.resolve(ClaudeCliAdapter).runSdk({
-          task: 'do work', workingDirectory: '/workspace', accountAdmission,
+          task: 'do work',
+          workingDirectory: '/workspace',
+          accountAdmission,
         }),
       ).rejects.toMatchObject({ code: 'unavailable-storage' });
       expect(admitClaudeRoute).not.toHaveBeenCalled();
@@ -378,12 +438,18 @@ describe('registerCliAgentRuntimeServices — AgentProcessManager DI smoke', () 
     it('passes the host-registered persistence port to the adapter', () => {
       const persistence = {
         available: false,
-        lookupBySdkSession: jest.fn(async () => ({ status: 'absent' as const })),
+        lookupBySdkSession: jest.fn(async () => ({
+          status: 'absent' as const,
+        })),
         validateResume: jest.fn(),
       };
-      container.register(CLAUDE_LANE_ACCOUNT_PERSISTENCE, { useValue: persistence });
+      container.register(CLAUDE_LANE_ACCOUNT_PERSISTENCE, {
+        useValue: persistence,
+      });
 
-      expect(container.resolve(ClaudeCliAdapter).accountBindings).toBe(persistence);
+      expect(container.resolve(ClaudeCliAdapter).accountBindings).toBe(
+        persistence,
+      );
     });
   });
 
