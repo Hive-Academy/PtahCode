@@ -54,6 +54,23 @@ interface OverlayState {
   backdrop?: boolean;
   /** Skip the Escape check (state is not an overlay, e.g. the Settings list). */
   noEscape?: boolean;
+  /** A state that did not open fails the capture instead of being skipped. */
+  required?: boolean;
+}
+
+/**
+ * On a phone the composer triggers sit in the options tray. Opens it when the
+ * options button is shown; does nothing at a width that has no tray.
+ */
+async function openComposerTray(page: Page): Promise<void> {
+  const toggle = page
+    .locator('[data-testid="composer-options-toggle"]:visible')
+    .first();
+  if ((await toggle.count()) === 0) return;
+  if ((await toggle.getAttribute('aria-expanded')) !== 'true') {
+    await toggle.click();
+  }
+  await expect(toggle).toHaveAttribute('aria-expanded', 'true');
 }
 
 async function settled(page: Page): Promise<void> {
@@ -247,6 +264,7 @@ async function runStates(
   prepare: () => Promise<void>,
 ): Promise<void> {
   const only = process.env['PTAH_B9_ONLY'];
+  const failed: string[] = [];
   for (const st of states) {
     if (only && !only.split(',').includes(st.name)) continue;
     const tag = `${st.name} ${size.label} ${theme}`;
@@ -337,7 +355,14 @@ async function runStates(
         .screenshot({ ...png, path: shotName(st.name, size, theme, '-FAILED') })
         .catch(() => undefined);
       await page.keyboard.press('Escape').catch(() => undefined);
+      if (st.required)
+        failed.push(`${tag}: ${(error as Error).message.split('\n')[0]}`);
     }
+  }
+  if (failed.length > 0) {
+    throw new Error(
+      `Required overlay states did not open:\n${failed.join('\n')}`,
+    );
   }
 }
 
@@ -469,9 +494,11 @@ test('chat overlays: drawer, notification center, dropdowns, popovers', async ({
     },
     {
       name: 'dropdown-model',
+      required: true,
       panel: '.dropdown-panel',
       backdrop: true,
       open: async () => {
+        await openComposerTray(page);
         await composerBtn('composer-model-pill').click();
         await expect(
           page.locator('.dropdown-panel, .popover-panel').last(),
@@ -480,9 +507,11 @@ test('chat overlays: drawer, notification center, dropdowns, popovers', async ({
     },
     {
       name: 'dropdown-effort',
+      required: true,
       panel: '.dropdown-panel',
       backdrop: true,
       open: async () => {
+        await openComposerTray(page);
         await composerBtn('composer-effort-pill').click();
         await expect(
           page.locator('.dropdown-panel, .popover-panel').last(),
@@ -491,9 +520,11 @@ test('chat overlays: drawer, notification center, dropdowns, popovers', async ({
     },
     {
       name: 'dropdown-approval',
+      required: true,
       panel: '.dropdown-panel',
       backdrop: true,
       open: async () => {
+        await openComposerTray(page);
         await composerBtn('composer-approval-chip').click();
         await expect(
           page.locator('.dropdown-panel, .popover-panel').last(),
@@ -502,9 +533,11 @@ test('chat overlays: drawer, notification center, dropdowns, popovers', async ({
     },
     {
       name: 'popover-attach',
+      required: true,
       panel: '.popover-panel',
       backdrop: true,
       open: async () => {
+        await openComposerTray(page);
         await composerBtn('chat-attach-btn').click();
         await expect(
           page.locator('.dropdown-panel, .popover-panel').last(),
@@ -513,12 +546,13 @@ test('chat overlays: drawer, notification center, dropdowns, popovers', async ({
     },
     {
       name: 'popover-mcp',
+      required: true,
       panel: '.popover-panel',
       backdrop: true,
       open: async () => {
+        await openComposerTray(page);
         await page
-          .getByRole('button', { name: /MCP/ })
-          .filter({ visible: true })
+          .locator('ptah-mcp-status-chip button:visible')
           .first()
           .click();
         await expect(
