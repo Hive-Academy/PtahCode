@@ -234,6 +234,27 @@ describe('Bots page', () => {
     ).toBe(false);
     expect(root.textContent).toContain('Create and edit bots on the host');
   });
+  it.each([
+    ['shows', 'every method is available', [], true],
+    ['hides', 'bots:runs is host-only', ['bots:runs'], false],
+    ['hides', 'bots:transcript is host-only', ['bots:transcript'], false],
+  ] as const)(
+    '%s the past runs of a bot when %s',
+    async (_verb, _case, hostOnly: readonly string[], shown) => {
+      TestBed.overrideProvider(VSCodeService, {
+        useValue: {
+          isAvailableRemotely: (method: string) => !hostOnly.includes(method),
+        },
+      });
+      await setup();
+      root.querySelector<HTMLButtonElement>('.bot-row')?.click();
+      await fixture.whenStable();
+      fixture.detectChanges();
+
+      expect(root.querySelector('ptah-bot-editor')).not.toBeNull();
+      expect(root.querySelector('ptah-bot-run-history') !== null).toBe(shown);
+    },
+  );
   it('shows archived rows only after checking the archive filter', async () => {
     list.mockResolvedValue(
       new RpcResult(

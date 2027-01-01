@@ -153,6 +153,23 @@ describe('BotTabHistoryService', () => {
     expect(switchSession).toHaveBeenCalledTimes(2);
   });
 
+  it('retries on the next activation when the load fails after the user left the tab', async () => {
+    jest.spyOn(console, 'warn').mockImplementation(() => undefined);
+    let fail: (error: Error) => void = () => undefined;
+    switchSession.mockImplementationOnce(
+      () => new Promise((_resolve, reject) => (fail = reject)),
+    );
+    open();
+    activate(other);
+    fail(new Error('no events'));
+    for (let i = 0; i < 5; i++) await Promise.resolve();
+    TestBed.tick();
+    expect(switchSession).toHaveBeenCalledTimes(1);
+
+    activate(TAB);
+    expect(switchSession).toHaveBeenCalledTimes(2);
+  });
+
   it('ignores a late failure of a load that started before the tab closed', async () => {
     const warn = jest.spyOn(console, 'warn').mockImplementation();
     let failOld: (error: Error) => void = () => undefined;

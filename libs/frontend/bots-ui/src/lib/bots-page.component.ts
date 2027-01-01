@@ -347,6 +347,7 @@ export class BotsPageComponent {
       (this.store.draft() ? '' : (this.store.error()?.message ?? '')),
   );
   protected readonly historyScope = computed(() => {
+    if (!this.store.canReadRuns()) return null;
     const bot = this.store.selected();
     const workspaceRoot = bot && this.botWorkspaceRoot(bot);
     return bot && workspaceRoot ? { botId: bot.id, workspaceRoot } : null;

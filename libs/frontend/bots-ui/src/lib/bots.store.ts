@@ -137,6 +137,12 @@ export class BotsStore {
   public readonly canUpdate = computed(() =>
     this.vscode.isAvailableRemotely('bots:update'),
   );
+  /** The run list and its transcripts are host-only too. */
+  public readonly canReadRuns = computed(
+    () =>
+      this.vscode.isAvailableRemotely('bots:runs') &&
+      this.vscode.isAvailableRemotely('bots:transcript'),
+  );
   /** Whether this client can save the current draft: update for a saved bot, create for a new one. */
   public readonly canSave = computed(() =>
     this._selected() ? this.canUpdate() : this.canCreate(),

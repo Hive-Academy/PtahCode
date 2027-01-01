@@ -112,7 +112,13 @@ export class BotTabHistoryService {
       // the next activation of the tab tries again. The failure of a tab that
       // closed after this load started must not reach a new tab with the same ids.
       if (this.requested.get(key) === request) {
-        this.failed.set(tabId, key);
+        // The effect saw the user leave before this failure, so it cannot clear
+        // the marker; without it the next activation loads again.
+        if (this.tabManager.activeTabId() === tabId) {
+          this.failed.set(tabId, key);
+        } else {
+          this.requested.delete(key);
+        }
         console.warn('[BotTabHistory] history load failed', {
           errorName: error instanceof Error ? error.name : typeof error,
         });
