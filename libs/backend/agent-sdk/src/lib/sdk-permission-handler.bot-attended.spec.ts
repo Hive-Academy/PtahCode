@@ -25,6 +25,7 @@ import type { CallerCapProvider } from './permission/caller-cap.provider';
 import { classifyToolAtLevel } from './permission/classify-tool-at-level';
 import { createBotRunPolicyGate } from './permission/bot-run-policy-gate';
 import { BOT_HOST_DENIED_TOOLS } from './permission/bot-host-denied-tools';
+import { createGatewayApprovalGate } from './permission/gateway-approval-gate';
 import {
   AUTO_EDIT_TOOLS,
   DANGEROUS_TOOLS,
@@ -328,6 +329,68 @@ describe('SdkPermissionHandler — attended bot run prompts', () => {
     const id = h.permissionRequests()[0].payload['id'] as string;
     h.handler.handleResponse(id, { id, decision: 'allow' }, 'host');
     await expect(pending).resolves.toMatchObject({ behavior: 'allow' });
+  });
+
+  it('honors a caller ask and host denial after the gateway cached an allow', async () => {
+    const tool = 'mcp__ptah__calendar__add_event';
+    let level: PermissionLevel = 'yolo';
+    const callerCapProvider: CallerCapProvider = {
+      current: () => ({ level, deny: [] }),
+    };
+    const h = track(
+      makeHarness({
+        policy: () =>
+          makePolicy({
+            delegated: true,
+            mode: 'auto',
+            initialLevel: 'yolo',
+            allow: [tool],
+            callerCap: {
+              callerSessionId: ORDINARY_TAB,
+              level: 'yolo',
+              deny: [],
+              attended: true,
+            },
+          }),
+        callerCapProvider,
+      }),
+    );
+    const prompt = h.callbackFor(BOT_TAB, {
+      isBotSession: true,
+      levelResolver: () => 'yolo',
+    });
+    const isGatewayTool = jest.fn((name: string) => name === tool);
+    const gateway = createGatewayApprovalGate(prompt, { isGatewayTool });
+    const gate = createBotRunPolicyGate({
+      provider: h.provider,
+      callerCapProvider,
+      getIds: () => ({ routingId: BOT_TAB }),
+      isAttended: h.isAttended,
+      next: gateway.canUseTool,
+      prompt,
+    });
+    const result = await gateway.hookMatcher.hooks[0](
+      {
+        hook_event_name: 'PreToolUse',
+        session_id: BOT_TAB,
+        tool_name: tool,
+        tool_input: {},
+        tool_use_id: 'tu',
+      } as unknown as HookInput,
+      'tu',
+      { signal: new AbortController().signal },
+    );
+    expect(isGatewayTool).toHaveBeenCalledWith(tool);
+    expect(result).toEqual({});
+    expect(h.permissionRequests()).toHaveLength(0);
+
+    level = 'ask';
+    const pending = invoke(gate.canUseTool, tool, {}, 'tu');
+    await waitFor(() => h.permissionRequests().length === 1);
+    const id = h.permissionRequests()[0].payload['id'] as string;
+    expect(h.handler.isHostOnlyPrompt(id)).toBe(true);
+    h.handler.handleResponse(id, { id, decision: 'deny' }, 'host');
+    await expect(pending).resolves.toMatchObject({ behavior: 'deny' });
   });
 
   it('prompts an attended run after the gate decided "ask" and applies a host answer', async () => {
