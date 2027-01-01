@@ -540,8 +540,6 @@ export const TASK_PR_SKIP_REASONS = [
   'no-branch',
   'invalid-frontmatter',
   'ineligible-status',
-  'open-phases',
-  'phases-unreadable',
 ] as const;
 export type TaskPrSkipReason = (typeof TASK_PR_SKIP_REASONS)[number];
 
