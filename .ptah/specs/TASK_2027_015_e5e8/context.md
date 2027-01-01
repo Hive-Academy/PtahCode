@@ -30,3 +30,11 @@ live context exists. They go to a second task.
   this later.
 - The Codex API history identity adds only the `env-key` transport marker. A spec shows that a failing
   read neither puts a key or transport detail in the error nor in a log.
+
+## Known limit
+
+Each chat context owns its own Codex process, so two chats cannot end each other. Inside one chat the
+write queue holds one largest frame plus 4 MiB, and a refused write ends that chat's process. A very
+large turn still in the pipe plus a very large queued follow-up sent at the same moment could exceed
+it. A follow-up is planned: a turn that does not fit in the queue at that moment waits or is refused
+with a typed error, and the process stays alive.
