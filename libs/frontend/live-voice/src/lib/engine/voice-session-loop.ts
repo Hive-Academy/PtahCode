@@ -692,9 +692,11 @@ export class VoiceSessionLoop {
       ) {
         this.cutStreamBlocks(
           (entry) =>
-            entry.group.key === key &&
-            entry.group.epoch === epoch &&
-            entry.group.attempt === attempt,
+            (entry.group.key === key &&
+              entry.group.epoch === epoch &&
+              entry.group.attempt === attempt) ||
+            // A skipped Retry sentence cuts the block it speaks again.
+            entry.retryAttempt === attempt,
         );
       }
       if (isReplyKey(key)) {

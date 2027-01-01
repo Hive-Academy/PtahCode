@@ -38,6 +38,10 @@ until it is clear. Code: execution-node.component.ts (streaming source) and
 streaming-markdown-renderer.ts.
 
 Known and accepted:
+- Known, accepted (repeat rather than lose): a failed sentence anywhere in an unclosed block
+  makes the turn end read the visible text, so heard sentences of that block repeat; a Retry
+  that fails on one sentence while another plays counts as played (the failure keeps its Retry
+  action); a second Retry that fails after the first was partly heard reads the visible text.
 - An unclosed one-sentence closing block after a valid opening block is not read and not
   captioned (as before this branch). When the budget monitor pauses speech inside an unclosed
   block, its cleaned text can differ from what played, and the visible text is read too. A

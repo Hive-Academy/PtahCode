@@ -5975,6 +5975,38 @@ describe('VoiceSessionLoop', () => {
           h.loop.retrySpeech();
           await flush();
           await flush();
+          h.loop.interruptSpeech();
+          await flush();
+          h.loop.onTurnBoundary(TEXT, token, true, {
+            blocks: [],
+            heardAny: true,
+          });
+          await flush();
+          await flush();
+          expect(
+            synthesizedTexts(h).filter(
+              (text) =>
+                text.includes(WRITTEN) || text.includes('All checks passed'),
+            ),
+          ).toEqual([]);
+        });
+
+        it('honours Stop during a Retry: the block is not spoken on', async () => {
+          const h = createHarness('hands-free');
+          await h.loop.start();
+          const token = armUserTurn(h);
+          h.rpc.call.mockImplementationOnce(failing);
+          h.loop.speakStreamChunk(
+            'm1:0',
+            'The deployment succeeded.',
+            false,
+            token,
+          );
+          await flush();
+          await flush();
+          h.loop.retrySpeech();
+          await flush();
+          await flush();
           h.loop.silenceSpeech();
           await flush();
           h.loop.onTurnBoundary(TEXT, token, true, {
