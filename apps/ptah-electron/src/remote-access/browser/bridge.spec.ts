@@ -3522,13 +3522,144 @@ describe('wake probe (A1)', () => {
           // Authentication was already sent. Only the host can settle it.
           expect(owner.socket.readyState).toBe(1);
         } else {
-          expect(owner.socket.readyState).toBe(3);
-          owner.socket.dispatchEvent(new Event('open'));
-          expect(owner.socket.sent).toHaveLength(0);
-          expect(owner.retryButton()?.textContent).toBe('Retry');
+          // The visible page keeps its slow attempt.
+          expect(owner.socket.readyState).toBe(0);
+          expect(owner.retryButton()).toBeNull();
         }
       },
     );
+
+    describe('a visible page whose connection is slow while a hidden page signs in', () => {
+      function slowVisibleAndLiveHidden() {
+        window.localStorage.setItem(TOKEN_KEY, TOKEN);
+        const hostAuth = hostAuthFactory();
+        const slow = loadTab();
+        const other = loadTab('hidden');
+        jest.advanceTimersByTime(31_000);
+        expect(FakeSocket.instances).toHaveLength(2);
+        const otherSocket = lastSocket();
+        answerPings(otherSocket);
+        hostAuth(otherSocket);
+        return { slow, other, otherSocket, hostAuth };
+      }
+
+      it('connects late, stops the hidden page, and neither page loops', () => {
+        const { slow, other, otherSocket, hostAuth } =
+          slowVisibleAndLiveHidden();
+        jest.advanceTimersByTime(5_000);
+        expect(slow.socket.readyState).toBe(0);
+        expect(slow.overlayTitle()).not.toBe('Opened on another tab or device');
+
+        answerPings(slow.socket);
+        slow.socket.open();
+        hostAuth(slow.socket);
+        expect(slow.overlayOpen()).toBe(false);
+        expect(otherSocket.readyState).toBe(3);
+        expect(other.overlayTitle()).toBe('Opened on another tab or device');
+
+        other.dispatchWakeBurst();
+        other.doc.dispatchEvent(new Event('freeze'));
+        other.doc.dispatchEvent(new Event('resume'));
+        jest.advanceTimersByTime(11 * 60_000);
+        expect(FakeSocket.instances).toHaveLength(2);
+        expect(slow.socket.readyState).toBe(1);
+      });
+
+      it('retries when the browser gives up on its socket', async () => {
+        const { slow, otherSocket, hostAuth } = slowVisibleAndLiveHidden();
+        slow.fetch.mockImplementation(() =>
+          sessionReply(200, { status: 'valid' }),
+        );
+        jest.advanceTimersByTime(90_000);
+        slow.socket.serverClose(1006);
+        await flush();
+        jest.advanceTimersByTime(1_000);
+        expect(FakeSocket.instances).toHaveLength(3);
+        hostAuth(lastSocket());
+        expect(slow.overlayOpen()).toBe(false);
+        expect(otherSocket.readyState).toBe(3);
+      });
+
+      it('offers Retry at the outage limit when its socket hangs for ever', () => {
+        const { slow, otherSocket } = slowVisibleAndLiveHidden();
+        jest.advanceTimersByTime(10 * 60_000);
+        expect(slow.socket.readyState).toBe(3);
+        expect(slow.overlayTitle()).toBe('Cannot reach Ptah on the desktop');
+        expect(slow.retryButton()?.textContent).toBe('Retry');
+        expect(otherSocket.readyState).toBe(1);
+        slow.retryButton()?.click();
+        expect(FakeSocket.instances).toHaveLength(3);
+      });
+
+      it('yields when it becomes hidden after the other page signed in', () => {
+        const { slow, other, otherSocket } = slowVisibleAndLiveHidden();
+        jest.advanceTimersByTime(10);
+        setVisibilityState('visible', other.doc);
+        other.dispatchWakeBurst();
+        hide(slow);
+        expect(slow.socket.readyState).toBe(3);
+        slow.socket.dispatchEvent(new Event('open'));
+        expect(slow.socket.sent).toHaveLength(0);
+        jest.advanceTimersByTime(60_000);
+        expect(FakeSocket.instances).toHaveLength(2);
+        expect(otherSocket.readyState).toBe(1);
+        expect(slow.overlayTitle()).toBe('Reconnecting');
+      });
+
+      it('yields when it becomes hidden while the announcement is on its way', () => {
+        const { slow } = slowVisibleAndLiveHidden();
+        hide(slow);
+        expect(slow.socket.readyState).toBe(0);
+        jest.advanceTimersByTime(1);
+        expect(slow.socket.readyState).toBe(3);
+        expect(slow.overlayTitle()).toBe('Reconnecting');
+
+        // Visible again: a new attempt at once, not after the 30 s wait.
+        setVisibilityState('visible', slow.doc);
+        slow.doc.dispatchEvent(new Event('visibilitychange'));
+        expect(FakeSocket.instances).toHaveLength(3);
+      });
+
+      it('keeps its attempt when it becomes visible while the announcement is on its way', () => {
+        const { slow } = slowVisibleAndLiveHidden();
+        hide(slow);
+        setVisibilityState('visible', slow.doc);
+        slow.doc.dispatchEvent(new Event('visibilitychange'));
+        jest.advanceTimersByTime(10);
+        expect(slow.socket.readyState).toBe(0);
+        expect(FakeSocket.instances).toHaveLength(2);
+      });
+
+      it('keeps its attempt when it becomes hidden and no other page signed in', () => {
+        window.localStorage.setItem(TOKEN_KEY, TOKEN);
+        const tab = loadTab();
+        jest.advanceTimersByTime(5_000);
+        hide(tab);
+        expect(tab.socket.readyState).toBe(0);
+        authOkPing(tab.socket);
+        expect(tab.overlayOpen()).toBe(false);
+      });
+    });
+
+    it('a page that could not verify its peer reconnects on return after that peer closed', () => {
+      window.localStorage.setItem(TOKEN_KEY, TOKEN);
+      const owner = loadTab();
+      authOk(owner.socket);
+      const waiting = loadTab('hidden');
+      jest.advanceTimersByTime(61_000);
+      expect(waiting.overlayTitle()).toBe('Cannot verify the other tab');
+      owner.win.dispatchEvent(new Event('pagehide'));
+      owner.doc.dispatchEvent(new Event('freeze'));
+
+      waiting.win.dispatchEvent(new Event('online'));
+      jest.advanceTimersByTime(60_000);
+      expect(FakeSocket.instances).toHaveLength(1);
+      setVisibilityState('visible', waiting.doc);
+      waiting.dispatchWakeBurst();
+      expect(FakeSocket.instances).toHaveLength(2);
+      authOk(lastSocket());
+      expect(waiting.overlayOpen()).toBe(false);
+    });
 
     it.each<[string, boolean]>([
       ['OPEN', true],
@@ -3574,7 +3705,7 @@ describe('wake probe (A1)', () => {
     );
 
     it.each(['hidden', 'visible'])(
-      'a silent %s legacy owner keeps its link until the waiting user explicitly retries',
+      'a silent %s legacy owner keeps its link until the user returns to the waiting page',
       (visibility) => {
         window.localStorage.setItem(TOKEN_KEY, TOKEN);
         const owner = loadTab();
@@ -3598,8 +3729,6 @@ describe('wake probe (A1)', () => {
 
         setVisibilityState('visible', waiting.doc);
         waiting.dispatchWakeBurst();
-        expect(FakeSocket.instances).toHaveLength(1);
-        waiting.retryButton()?.click();
         expect(FakeSocket.instances).toHaveLength(2);
         authOk(lastSocket());
         expect(waiting.overlayOpen()).toBe(false);

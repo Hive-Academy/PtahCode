@@ -14,7 +14,7 @@ permissions) is a new remote read, blocked until the owner of the agent-sdk admi
 | Phase | PR | State | Batches |
 | --- | --- | --- | --- |
 | G16-PR1 display panel in the page on a paired browser (task TASK_2026_2724_d581) | #2248 | merged | sheet, dock `userOpened`, no banner, specs, real-browser measure |
-| G12-T1 hidden tab does not take over the live tab | - | in progress | visibility guard in bridge.js, specs, own small commit |
+| G12-T1 hidden tab does not take over the live tab | #2278 | in review | visibility guard in bridge.js, specs, own small commit |
 | L5 a question or permission request waits unseen under the sheet | - | planned | "needs you" line in the sheet header, specs |
 | G12-6a pending questions at boot and reload | - | planned | chat-lifecycle boot, share the reconnect code, specs |
 | G12 app-shell worker and manifest (D32) | - | planned | sw.js, manifest, offline page, icons, manifest-src, pwa.js, specs |

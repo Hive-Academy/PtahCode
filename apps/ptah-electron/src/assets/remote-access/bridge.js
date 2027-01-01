@@ -540,6 +540,8 @@
   let goId = null;
   /** When connect() created the current socket. */
   let linkStartedAt = 0;
+  /** When another page last signed in after that. */
+  let peerAuthedAt = -Infinity;
   let lastInboundAt = 0;
   let reloadTimer = null;
   /** Time of the last reload request and the timer that checks it (see reloadPage). */
@@ -1407,28 +1409,30 @@
     ) {
       if (event.data.unverified === true) stop('peer-unverified');
       else yieldToPeer();
-    } else if (
-      kind === 'authed' &&
-      !stopped &&
-      socket &&
-      socket.readyState === 0 &&
-      event.data.sentAt >= linkStartedAt &&
-      (hidden || event.data.sentAt - linkStartedAt >= PEER_LINK_BOUND_MS)
-    ) {
-      // A newer peer signed in while this connection was delayed. Detach
-      // before closing so late open/message/close events cannot authenticate or retry it.
-      // Once open, auth is in flight and the host may already have accepted it.
-      const pending = socket;
-      socket = null;
-      clearProbeState();
-      try {
-        pending.close();
-      } catch {
-        // The socket may already be closing.
-      }
-      if (hidden) yieldToPeer();
-      else stop('opened-elsewhere');
+    } else if (kind === 'authed' && event.data.sentAt >= linkStartedAt) {
+      peerAuthedAt = event.data.sentAt;
+      if (hidden) yieldPendingSocket();
     }
+  }
+
+  /**
+   * Another page signed in while this hidden page still connects: its late sign-in would
+   * close that page. A visible page keeps its attempt and takes over. Detach before closing
+   * so late open, message and close events cannot authenticate or retry. Once the socket is
+   * open, auth is in flight and the host may already have accepted it.
+   */
+  function yieldPendingSocket() {
+    if (stopped || !socket || socket.readyState !== 0) return;
+    if (peerAuthedAt < linkStartedAt) return;
+    const pending = socket;
+    socket = null;
+    clearProbeState();
+    try {
+      pending.close();
+    } catch {
+      // The socket may already be closing.
+    }
+    yieldToPeer();
   }
 
   function onPeerAsk(otherId, askedAt, hidden) {
@@ -1858,6 +1862,7 @@
     if (document.visibilityState === 'hidden') {
       markAway();
       if (started && event && event.type === 'resume') resumeHidden();
+      yieldPendingSocket();
       return;
     }
     if (!started) return;
@@ -1867,6 +1872,11 @@
       if (Date.now() - reloadRequestedAt >= RELOAD_ASSIST_DELAY_MS) {
         showReloadNeeded();
       }
+      return;
+    }
+    if (stopped && currentState && currentState.id === 'peer-unverified') {
+      // Only a hidden page waits for a peer it cannot verify. A visible page connects.
+      retryNow();
       return;
     }
     // A focus event counts as a wake only after the page was away; other events always count.
