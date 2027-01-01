@@ -23,6 +23,8 @@ export const QUARANTINE_MESSAGES = {
   loadFailed: 'Could not load the quarantined memories. Try again.',
   restoreFailed:
     'Could not restore the memories. Try again, or open the workspace they belong to.',
+  restoreAndLoadFailed:
+    'Could not restore the memories, and the list could not be read again. Try again, or open the workspace they belong to.',
 } as const;
 
 export function quarantineRestoredMessage(
@@ -78,13 +80,20 @@ export class MemoryQuarantineStateService {
   private rereadAfterLoad = false;
   /** True while a restore reads the list again, after its calls have answered. */
   private restoreReading = false;
-  /** Settles when the newest in-place read has ended (for a restore that was replaced). */
-  private newestRead: Promise<void> | null = null;
   /**
    * Bumped by every read that owns the list (a new context, or an in-place
    * re-read). An answer that carries an older number is dropped.
    */
   private listSeq = 0;
+  /**
+   * The number of the last owning read that has ended. The list is settled
+   * when it equals `listSeq`: no read that owns the list is still running.
+   */
+  private settledSeq = 0;
+  /** True when the read that ended last as the owner of the list failed. */
+  private settledFailed = false;
+  /** Callers that wait for the list to settle (a restore whose own read was replaced). */
+  private settledWaiters: Array<() => void> = [];
   /** Rows the host sent so far (before de-duplication): the offset of the next page. */
   private fetched = 0;
   /** Bumped when the request context changes; a restore of an old context stays silent. */
@@ -137,9 +146,11 @@ export class MemoryQuarantineStateService {
     if (request === null) {
       this._status.set('error');
       this._error.set(QUARANTINE_MESSAGES.noWorkspace);
+      this.markSettled(seq, true);
       return 'failed';
     }
     this._status.set('loading');
+    let failed = false;
     try {
       const page = await this.rpc.listQuarantined(request);
       if (seq !== this.listSeq) return 'stale';
@@ -162,7 +173,10 @@ export class MemoryQuarantineStateService {
       console.warn('[memory-quarantine] list failed', err);
       this._status.set('error');
       this._error.set(QUARANTINE_MESSAGES.loadFailed);
+      failed = true;
       return 'failed';
+    } finally {
+      this.markSettled(seq, failed);
     }
   }
 
@@ -184,8 +198,6 @@ export class MemoryQuarantineStateService {
       return (await this.runLoad()) === 'ok' ? 'ok' : 'stale';
     }
     const seq = ++this.listSeq;
-    let endRead: () => void = () => undefined;
-    this.newestRead = new Promise<void>((resolve) => (endRead = resolve));
     this._loadingMore.set(false);
     this._rereading.set(true);
     const target = Math.max(
@@ -193,6 +205,7 @@ export class MemoryQuarantineStateService {
       QUARANTINE_PAGE_SIZE,
       minRows,
     );
+    let failed = false;
     try {
       const read = await this.readRange(target, seq);
       if (read === null) return 'stale';
@@ -214,20 +227,32 @@ export class MemoryQuarantineStateService {
       // response's error is dropped.
       if (seq !== this.listSeq) return 'stale';
       console.warn('[memory-quarantine] re-read failed', err);
+      failed = true;
       return 'failed';
     } finally {
       if (seq === this.listSeq) this._rereading.set(false);
-      endRead();
+      this.markSettled(seq, failed);
     }
   }
 
-  /** Waits until no newer in-place read is running (a newer read may replace the awaited one). */
-  private async settleNewestRead(): Promise<void> {
-    let waited: Promise<void> | null = null;
-    while (this.newestRead !== null && this.newestRead !== waited) {
-      waited = this.newestRead;
-      await waited;
-    }
+  /**
+   * An owning read ended. Only the newest one settles the list: an older read
+   * was replaced and is not awaited, so a replaced read that never answers
+   * cannot hold a waiter.
+   */
+  private markSettled(seq: number, failed: boolean): void {
+    if (seq !== this.listSeq) return;
+    this.settledSeq = seq;
+    this.settledFailed = failed;
+    const waiters = this.settledWaiters;
+    this.settledWaiters = [];
+    for (const resolve of waiters) resolve();
+  }
+
+  /** Resolves when no read that owns the list is running (a load, or an in-place re-read). */
+  private whenListSettled(): Promise<void> {
+    if (this.settledSeq === this.listSeq) return Promise.resolve();
+    return new Promise<void>((resolve) => this.settledWaiters.push(resolve));
   }
 
   /**
@@ -257,7 +282,21 @@ export class MemoryQuarantineStateService {
     // that were just deleted, so this read goes ahead and takes over the list.
     if (this._restoring() && !this.restoreReading) return;
     const outcome = await this.refreshInPlace();
-    if (outcome === 'failed') this._error.set(QUARANTINE_MESSAGES.loadFailed);
+    if (outcome === 'failed') this.showLoadFailure();
+  }
+
+  /**
+   * Show that a read of the list failed. A restore result that is already on
+   * screen keeps its text and gains the read failure, whichever of the two
+   * is written first.
+   */
+  private showLoadFailure(): void {
+    const current = this._error();
+    if (current === QUARANTINE_MESSAGES.restoreFailed) {
+      this._error.set(QUARANTINE_MESSAGES.restoreAndLoadFailed);
+    } else if (current !== QUARANTINE_MESSAGES.restoreAndLoadFailed) {
+      this._error.set(QUARANTINE_MESSAGES.loadFailed);
+    }
   }
 
   /** Append the next page. */
@@ -423,21 +462,29 @@ export class MemoryQuarantineStateService {
         // after the read would leave a gap of a few microtasks in which a
         // purge's reread() is skipped although no read follows.
         this.restoreReading = true;
-        const outcome = await this.refreshInPlace();
-        // A purge read replaced this one: the restore ends after that read, so
-        // that the panel recovers focus from the list that stays.
-        if (outcome === 'stale') await this.settleNewestRead();
+        await this.refreshInPlace();
+        // A newer read (a purge's, or a load) may have replaced this one: the
+        // restore ends after the read that owns the list, so that the panel
+        // recovers focus from the list that stays. A load of another context
+        // also settles the list, and then the epoch check below keeps the
+        // restore silent.
+        await this.whenListSettled();
         if (epoch === this.contextEpoch) {
           const unchanged = rows.length - restored - failed;
+          // The read that owns the list failed (the restore's own, or the one
+          // that replaced it): the list on screen may be out of date.
+          const listFailed = this.settledFailed;
           if (failed > 0 && restored === 0 && unchanged === 0) {
-            this._error.set(QUARANTINE_MESSAGES.restoreFailed);
+            this._error.set(
+              listFailed
+                ? QUARANTINE_MESSAGES.restoreAndLoadFailed
+                : QUARANTINE_MESSAGES.restoreFailed,
+            );
           } else {
             this._notice.set(
               quarantineRestoredMessage(restored, rows.length, failed),
             );
-            if (outcome === 'failed') {
-              this._error.set(QUARANTINE_MESSAGES.loadFailed);
-            }
+            if (listFailed) this.showLoadFailure();
           }
         }
       }

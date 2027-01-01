@@ -837,6 +837,134 @@ describe('MemoryQuarantineStateService', () => {
     expect(service.notice()).toBe(quarantineRestoredMessage(1, 1, 0));
   });
 
+  /** Races a promise with a short timer: 'hung' when it does not settle. */
+  async function settledOrHung(p: Promise<unknown>): Promise<string> {
+    return Promise.race([
+      p.then(() => 'settled'),
+      new Promise<string>((resolve) => setTimeout(() => resolve('hung'), 30)),
+    ]);
+  }
+
+  async function startRestoreWithPendingRead(): Promise<{
+    restoring: Promise<boolean>;
+    answerRestoreRead: (v: unknown) => void;
+    rejectRestoreRead: (e: unknown) => void;
+  }> {
+    let answerRestoreRead: (v: unknown) => void = () => undefined;
+    let rejectRestoreRead: (e: unknown) => void = () => undefined;
+    listQuarantined.mockImplementationOnce(
+      () =>
+        new Promise((resolve, reject) => {
+          answerRestoreRead = resolve;
+          rejectRestoreRead = reject;
+        }),
+    );
+    const restoring = service.restoreOne('a');
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    return { restoring, answerRestoreRead, rejectRestoreRead };
+  }
+
+  it('ends the restore after the newest of three overlapping reads, although the middle one never answers', async () => {
+    listQuarantined.mockResolvedValueOnce({
+      items: [row('a', '/ws'), row('b', '/ws')],
+      total: 2,
+    });
+    restoreQuarantined.mockResolvedValueOnce({ restored: 1 });
+    await service.load();
+    const first = await startRestoreWithPendingRead();
+    // The second read (a purge) never answers.
+    listQuarantined.mockImplementationOnce(() => new Promise(() => undefined));
+    void service.reread();
+    first.answerRestoreRead({ items: [row('b', '/ws')], total: 1 });
+    expect(await settledOrHung(first.restoring)).toBe('hung');
+    // The restore waits now. A third read replaces the second one and ends.
+    let answerThird: (v: unknown) => void = () => undefined;
+    listQuarantined.mockImplementationOnce(
+      () => new Promise((resolve) => (answerThird = resolve)),
+    );
+    void service.reread();
+    answerThird({ items: [row('c', '/ws')], total: 1 });
+    expect(await settledOrHung(first.restoring)).toBe('settled');
+    expect(service.restoring()).toBe(false);
+    expect(service.items().map((i) => i.id)).toEqual(['c']);
+  });
+
+  it('does not hold a restore when a load of a new context takes over the list', async () => {
+    listQuarantined.mockResolvedValueOnce({
+      items: [row('a', '/ws'), row('b', '/ws')],
+      total: 2,
+    });
+    restoreQuarantined.mockResolvedValueOnce({ restored: 1 });
+    await service.load();
+    const first = await startRestoreWithPendingRead();
+    // A purge read replaces the restore's read and never answers.
+    listQuarantined.mockImplementationOnce(() => new Promise(() => undefined));
+    void service.reread();
+    first.answerRestoreRead({ items: [row('b', '/ws')], total: 1 });
+    expect(await settledOrHung(first.restoring)).toBe('hung');
+    // The scope changes: a load owns the list now and ends the wait.
+    workspace.set({ path: '/other' });
+    listQuarantined.mockResolvedValueOnce({
+      items: [row('z', '/other')],
+      total: 1,
+    });
+    await service.load();
+    expect(await settledOrHung(first.restoring)).toBe('settled');
+    expect(service.restoring()).toBe(false);
+    // The restore belongs to the old context: it shows nothing.
+    expect(service.notice()).toBeNull();
+    expect(service.items().map((i) => i.id)).toEqual(['z']);
+  });
+
+  it('shows both failures when every restore call failed and the read that replaced the restore read failed', async () => {
+    listQuarantined.mockResolvedValueOnce({
+      items: [row('a', '/ws')],
+      total: 1,
+    });
+    restoreQuarantined.mockRejectedValueOnce(new Error('down'));
+    await service.load();
+    const first = await startRestoreWithPendingRead();
+    let failPurgeRead: (e: unknown) => void = () => undefined;
+    listQuarantined.mockImplementationOnce(
+      () =>
+        new Promise((_resolve, reject) => {
+          failPurgeRead = reject;
+        }),
+    );
+    const purging = service.reread();
+    first.answerRestoreRead({ items: [row('a', '/ws')], total: 1 });
+    failPurgeRead(new Error('down'));
+    await purging;
+    await first.restoring;
+    expect(service.error()).toBe(QUARANTINE_MESSAGES.restoreAndLoadFailed);
+  });
+
+  it('shows both failures when every restore call failed and the own read of the restore failed', async () => {
+    listQuarantined.mockResolvedValueOnce({
+      items: [row('a', '/ws')],
+      total: 1,
+    });
+    restoreQuarantined.mockRejectedValueOnce(new Error('down'));
+    await service.load();
+    const first = await startRestoreWithPendingRead();
+    first.rejectRestoreRead(new Error('down'));
+    await first.restoring;
+    expect(service.error()).toBe(QUARANTINE_MESSAGES.restoreAndLoadFailed);
+  });
+
+  it('shows only the restore failure when every call failed and the read works', async () => {
+    listQuarantined.mockResolvedValueOnce({
+      items: [row('a', '/ws')],
+      total: 1,
+    });
+    restoreQuarantined.mockRejectedValueOnce(new Error('down'));
+    await service.load();
+    const first = await startRestoreWithPendingRead();
+    first.answerRestoreRead({ items: [row('a', '/ws')], total: 1 });
+    await first.restoring;
+    expect(service.error()).toBe(QUARANTINE_MESSAGES.restoreFailed);
+  });
+
   it.each([0, 1, 2, 3, 4, 5, 6])(
     'reads for a purge that ends %i microtasks after the restore read answered',
     async (ticks) => {
