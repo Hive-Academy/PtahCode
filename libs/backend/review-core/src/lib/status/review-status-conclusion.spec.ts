@@ -203,16 +203,29 @@ describe('reviewStatusConclusion', () => {
     it('keeps the old text without coverage', () => {
       expect(reviewStatusConclusion('partial', ['Major']).state).toBe('error');
     });
-    it('keeps the first 140 characters useful: level and partial come first', () => {
+    it('keeps the level, the partial mark and what was posted inside 140 characters', () => {
       const text = reviewStatusConclusion('partial', ['Major'], {
         ...coverage,
+        verifierSalvaged: true,
+        withheldFindings: 12,
+        unverifiedSeverities: ['Critical', 'Major', 'Minor', 'Nitpick'],
+      }).description;
+      const cut = text.slice(0, 140);
+      expect(
+        cut.startsWith('Major finding; review partial: 3 of 4 lenses ran'),
+      ).toBe(true);
+      expect(cut).toContain('their findings are posted');
+    });
+    it('keeps the unpublished mark inside 140 characters for an interrupted review', () => {
+      const text = reviewStatusConclusion('partial', ['Critical'], {
+        completedLenses: 3,
+        totalLenses: 4,
+        published: false,
         withheldFindings: 12,
         unverifiedSeverities: ['Critical', 'Major', 'Minor', 'Nitpick'],
         interruption: { reason: 'heartbeat-failed', stage: 'verification' },
       }).description;
-      expect(text.slice(0, 40)).toBe(
-        'Major finding; review stopped at verific',
-      );
+      expect(text.slice(0, 140)).toContain('public result unavailable');
     });
   });
   describe('verification gaps in a partial status', () => {
@@ -226,7 +239,20 @@ describe('reviewStatusConclusion', () => {
           unverifiedSeverities: ['Minor', 'Critical', 'Minor'],
         }).description,
       ).toBe(
-        'Review partial: 4 of 4 lenses ran; 2 withheld; unverified: Critical, Minor; their findings are posted',
+        'Review partial: 4 of 4 lenses ran; their findings are posted; 2 withheld; unverified: Critical, Minor',
+      );
+    });
+    it('leaves out the cut-short remark when a gap is named', () => {
+      expect(
+        reviewStatusConclusion('partial', [], {
+          completedLenses: 4,
+          totalLenses: 4,
+          published: true,
+          verifierSalvaged: true,
+          withheldFindings: 1,
+        }).description,
+      ).toBe(
+        'Review partial: 4 of 4 lenses ran; their findings are posted; 1 withheld',
       );
     });
     it('says nothing about gaps when there are none or the count is zero', () => {
@@ -250,7 +276,7 @@ describe('reviewStatusConclusion', () => {
           withheldFindings: 1,
         }).description,
       ).toBe(
-        'Review partial: no lens finished; partial output of 1 lens was reviewed; 1 withheld; public result unavailable',
+        'Review partial: no lens finished; partial output of 1 lens was reviewed; public result unavailable; 1 withheld',
       );
     });
   });

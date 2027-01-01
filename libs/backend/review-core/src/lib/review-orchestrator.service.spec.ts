@@ -1876,7 +1876,7 @@ describe('ReviewOrchestratorService', () => {
     expect(reviewStatusConclusion('partial', ['Major'], coverage)).toEqual({
       state: 'failure',
       description: expect.stringMatching(
-        /^Major finding; review partial: 1 of 1 lenses ran; 1 withheld; unverified: Critical/,
+        /^Major finding; review partial: 1 of 1 lenses ran; their findings are posted; 1 withheld; unverified: Critical/,
       ),
     });
   });

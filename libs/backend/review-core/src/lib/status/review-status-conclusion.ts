@@ -27,7 +27,7 @@ export interface ReviewStatusCoverage {
   readonly interruption?: ReviewStatusInterruption;
   /** Findings that no verifier could judge, so publication held them back. Named in a partial status. */
   readonly withheldFindings?: number;
-  /** Severities of findings that the verifier lane budget never reached. Named in a partial status. */
+  /** Severities of findings that the verifier lane budget never reached (all of them, whether or not publication posts them). Named in a partial status. */
   readonly unverifiedSeverities?: readonly ReviewSeverity[];
 }
 
@@ -102,18 +102,19 @@ function partialDescription(coverage: ReviewStatusCoverage): string {
     Math.max(0, Math.floor(coverage.salvagedLenses ?? 0)),
   );
   if (completed === 0 && salvaged > 0)
-    return `${stopped ?? 'Review partial'}: no lens finished; partial output of ${salvaged} ${salvaged === 1 ? 'lens' : 'lenses'} was reviewed${verificationGaps(coverage)}${coverage.published ? '; accepted findings are posted' : '; public result unavailable'}`;
+    return `${stopped ?? 'Review partial'}: no lens finished; partial output of ${salvaged} ${salvaged === 1 ? 'lens' : 'lenses'} was reviewed${coverage.published ? '; accepted findings are posted' : '; public result unavailable'}${verificationGaps(coverage)}`;
   if (completed === 0)
     return stopped
       ? `${stopped}: no lens ran`
       : 'Review incomplete: no lens ran';
-  const verifier = coverage.verifierSalvaged
-    ? '; verification was cut short'
-    : '';
-  const ran = `${stopped ?? 'Review partial'}: ${completed} of ${total} lenses ran${verifier}${verificationGaps(coverage)}`;
-  return coverage.published
-    ? `${ran}; their findings are posted`
-    : `${ran}; public result unavailable`;
+  // A named gap already says what the verifier left out, and the text has 140 characters on GitHub.
+  const verifier =
+    coverage.verifierSalvaged && !verificationGaps(coverage)
+      ? '; verification was cut short'
+      : '';
+  const ran = `${stopped ?? 'Review partial'}: ${completed} of ${total} lenses ran${verifier}`;
+  // The gaps come last: GitHub cuts a status text at 140 characters, and what was posted matters more.
+  return `${ran}${coverage.published ? '; their findings are posted' : '; public result unavailable'}${verificationGaps(coverage)}`;
 }
 
 const SEVERITY_ORDER: readonly ReviewSeverity[] = [

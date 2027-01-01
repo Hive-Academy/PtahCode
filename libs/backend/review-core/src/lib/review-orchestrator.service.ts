@@ -111,7 +111,7 @@ const VerificationSchema = z.array(
   }),
 );
 /**
- * What the verifier did not judge: findings it could not check (publication withholds them) and findings
+ * What the verifier did not judge: findings it could not judge (publication posts none of them; its walkthrough counts them as dismissed) and findings
  * its lane budget never reached (publication posts them as unverified). Only non-empty gaps are returned.
  */
 function verificationGapCoverage(
