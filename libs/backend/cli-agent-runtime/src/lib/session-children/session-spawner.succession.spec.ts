@@ -761,7 +761,7 @@ describe('SessionSpawnerService succession', () => {
     const child = await h.startChild();
     h.markRan(child.childSessionId);
     const origin = { kind: 'peer' as const, from: 'parent' };
-    h.adapter.claimHeldPeerMessages.mockReturnValue([
+    h.adapter.claimHeldPeerMessages.mockReturnValueOnce([
       { content: 'one', origin },
       { content: 'two', origin },
     ]);
@@ -787,12 +787,12 @@ describe('SessionSpawnerService succession', () => {
       origin,
     });
     expect(h.host.startChildSession).toHaveBeenCalledTimes(2);
-    expect(h.host.startChildSession.mock.invocationCallOrder[1]).toBeLessThan(
-      h.adapter.claimHeldPeerMessages.mock.invocationCallOrder[0],
-    );
     expect(
       h.adapter.claimHeldPeerMessages.mock.invocationCallOrder[0],
-    ).toBeLessThan(h.adapter.sendMessageToSession.mock.invocationCallOrder[0]);
+    ).toBeLessThan(h.host.startChildSession.mock.invocationCallOrder[1]);
+    expect(h.host.startChildSession.mock.invocationCallOrder[1]).toBeLessThan(
+      h.adapter.sendMessageToSession.mock.invocationCallOrder[0],
+    );
     expect(h.adapter.interruptSession).not.toHaveBeenCalledWith(
       result.successor.childSessionId,
       expect.anything(),
@@ -804,7 +804,7 @@ describe('SessionSpawnerService succession', () => {
     const child = await h.startChild();
     h.markRan(child.childSessionId);
     const origin = { kind: 'peer' as const, from: 'parent' };
-    h.adapter.claimHeldPeerMessages.mockReturnValue([
+    h.adapter.claimHeldPeerMessages.mockReturnValueOnce([
       { content: 'one', origin },
       { content: 'two\n  lost   message', origin, files: ['a.txt'] },
       { content: 'three', origin },
@@ -843,7 +843,7 @@ describe('SessionSpawnerService succession', () => {
     const origin = { kind: 'peer' as const, from: 'parent' };
     const files = ['/tmp/a.txt', '/tmp/b.txt'];
     const images = [{ data: 'AAAA', mediaType: 'image/png' }];
-    h.adapter.claimHeldPeerMessages.mockReturnValue([
+    h.adapter.claimHeldPeerMessages.mockReturnValueOnce([
       { content: 'with attachments', origin, files, images },
     ]);
     const result = await h.spawner.succeed({
@@ -955,7 +955,6 @@ describe('SessionSpawnerService succession', () => {
     expect(h.registry.liveCount()).toBe(1);
     expect(h.provisioner.rollback).not.toHaveBeenCalled();
     expect(h.agents.settleLaneAdoption).toHaveBeenCalledWith([], 'reverted');
-    expect(h.adapter.claimHeldPeerMessages).not.toHaveBeenCalled();
   });
 
   it('keeps the predecessor when clear_finished runs during a succession that then fails (review M2)', async () => {
@@ -1102,6 +1101,188 @@ describe('SessionSpawnerService succession', () => {
       expect.any(Array),
       PARENT,
     );
+  });
+});
+
+describe('SessionSpawnerService held messages during a handoff', () => {
+  const origin = { kind: 'peer' as const, from: 'parent' };
+  type StartOutcome = Awaited<
+    ReturnType<ReturnType<typeof makeHarness>['host']['startChildSession']>
+  >;
+
+  /** A child with a real held queue, and a handoff that waits in its start. */
+  const handingOff = async (contents: readonly string[]) => {
+    const h = makeHarness();
+    const child = await h.startChild();
+    const id = child.childSessionId;
+    h.markRan(id);
+    const queue = contents.map((content) => ({ content, origin }));
+    h.adapter.claimHeldPeerMessages.mockImplementation((target: string) =>
+      target === id ? queue.splice(0) : [],
+    );
+    let finish!: (outcome: StartOutcome) => void;
+    let successorId = '';
+    h.host.startChildSession.mockImplementationOnce(
+      (input: { tabId: string }) => {
+        successorId = input.tabId;
+        return new Promise<StartOutcome>((resolve) => {
+          finish = (outcome) => {
+            if (outcome.started) h.active.add(input.tabId);
+            resolve(outcome);
+          };
+        });
+      },
+    );
+    const pending = requestHandoff(h, id);
+    await flush();
+    expect(successorId).not.toBe('');
+    const sent = () =>
+      h.adapter.sendMessageToSession.mock.calls.map((call) => [
+        call[0],
+        call[1],
+      ]);
+    return {
+      h,
+      id,
+      queue,
+      pending,
+      successorId,
+      sent,
+      succeed: () => finish({ started: true, uiAnnounced: true }),
+      fail: () =>
+        finish({ started: false, error: 'unavailable' } as never),
+    };
+  };
+
+  it('moves a held message when the turn of the predecessor ends during the successor start', async () => {
+    const t = await handingOff(['one', 'two']);
+    // The turn ends: the predecessor takes what is still in its queue.
+    const ranOnPredecessor = t.queue.splice(0);
+    t.queue.push({ content: 'late', origin });
+    t.succeed();
+    expect((await t.pending).ok).toBe(true);
+
+    expect(ranOnPredecessor).toEqual([]);
+    expect(t.sent()).toEqual([
+      [t.successorId, 'one'],
+      [t.successorId, 'two'],
+      [t.successorId, 'late'],
+    ]);
+    expect(t.h.adapter.sendMessageToSession.mock.calls[0][2]).toMatchObject({
+      origin,
+    });
+    t.h.spawner.dispose();
+  });
+
+  it('refuses a send while the handoff runs and delivers it to the started successor', async () => {
+    const t = await handingOff([]);
+    const send = (childSessionId: string) =>
+      t.h.spawner.send({
+        callerSessionId: PARENT,
+        childSessionId,
+        message: 'hello',
+        mode: 'queue',
+      });
+    const refused = {
+      delivered: false,
+      reason: 'session-ended',
+      detail: `child ${t.id} is handing off to ${t.successorId}; send again when the successor has started`,
+    };
+    await expect(send(t.id)).resolves.toEqual(refused);
+    await expect(send(t.successorId)).resolves.toEqual(refused);
+    expect(t.h.adapter.sendMessageToSession).not.toHaveBeenCalled();
+
+    t.succeed();
+    expect((await t.pending).ok).toBe(true);
+    await expect(send(t.id)).resolves.toMatchObject({ delivered: true });
+    expect(t.sent()).toEqual([[t.successorId, 'hello']]);
+    t.h.spawner.dispose();
+  });
+
+  it('returns claimed messages to the predecessor when the successor start fails', async () => {
+    const t = await handingOff(['one', 'two', 'three']);
+    t.h.adapter.sendMessageToSession.mockImplementation(
+      async (_id: string, content: string) => {
+        if (content === 'two') throw new Error('queue full');
+      },
+    );
+    // All three are claimed, so a turn end cannot run them meanwhile.
+    expect(t.queue).toEqual([]);
+    t.fail();
+    expect((await t.pending).ok).toBe(false);
+    await flush();
+
+    const calls = t.sent();
+    expect(calls.filter(([target]) => target === t.id)).toEqual([
+      [t.id, 'one'],
+      [t.id, 'two'],
+      [t.id, 'three'],
+    ]);
+    const text = `A message to child session ${t.id} was not delivered: the handoff to ${t.successorId} failed. Send it again if it is still needed.`;
+    expect(calls.filter(([, content]) => content === text)).toEqual([
+      [PARENT, text],
+    ]);
+    t.h.spawner.dispose();
+  });
+
+  it('reports only the claimed message whose replay to the successor fails', async () => {
+    const t = await handingOff(['one', 'two']);
+    t.queue.splice(0);
+    t.h.adapter.sendMessageToSession.mockImplementation(
+      async (_id: string, content: string) => {
+        if (content === 'one') throw new Error('send failed');
+      },
+    );
+    t.succeed();
+    expect((await t.pending).ok).toBe(true);
+    expect(t.sent()).toEqual([
+      [t.successorId, 'one'],
+      [t.successorId, 'two'],
+    ]);
+    expect(
+      t.h.registry.get(t.successorId)?.undeliveredHeldMessages,
+    ).toEqual([{ index: 1, preview: 'one' }]);
+    t.h.spawner.dispose();
+  });
+
+  it('reports claimed messages to the parent when a parent stop ends the handoff', async () => {
+    const h = makeHarness();
+    const child = await h.startChild();
+    const id = child.childSessionId;
+    h.markRan(id);
+    h.adapter.claimHeldPeerMessages.mockReturnValueOnce([
+      { content: 'one', origin },
+    ]);
+    let releaseRetain!: (value: { registered: boolean }) => void;
+    h.registrar.retainRoot.mockImplementationOnce(
+      () =>
+        new Promise<{ registered: boolean }>((resolve) => {
+          releaseRetain = resolve;
+        }),
+    );
+    const pending = requestHandoff(h, id);
+    await flush();
+    const successorId = h.registry.get(id)?.succeededBy;
+    await h.spawner.stop({
+      callerSessionId: PARENT,
+      childSessionId: id,
+      followHandoff: true,
+    });
+    releaseRetain({ registered: true });
+    expect((await pending).ok).toBe(false);
+    await flush();
+    const calls = h.adapter.sendMessageToSession.mock.calls;
+    expect(calls.filter((call) => call[1] === 'one')).toEqual([]);
+    expect(
+      calls.filter(
+        (call) =>
+          call[0] === PARENT &&
+          String(call[1]).includes(
+            `was not delivered: the handoff to ${successorId} failed`,
+          ),
+      ),
+    ).toHaveLength(1);
+    h.spawner.dispose();
   });
 });
 

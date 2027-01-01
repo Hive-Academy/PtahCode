@@ -87,6 +87,7 @@ import {
 import {
   formatProviderHang,
   type AgentProcessInfo,
+  type HeldPeerMessagesDropped,
   type PermissionLevel,
   type SessionEndCause,
   type SessionTurnPhase,
@@ -186,6 +187,7 @@ export function makeHarness(
   };
   const active = new Set<string>([PARENT]);
   const nativeIds = new Set<string>();
+  const heldDropListeners = new Set<(event: HeldPeerMessagesDropped) => void>();
   const adapter = {
     queuedInputCount: jest.fn((_sessionId: string) => 0),
     isSessionActive: jest.fn((id: string) => active.has(id)),
@@ -198,6 +200,12 @@ export function makeHarness(
     ),
     sendMessageToSession: jest.fn().mockResolvedValue(undefined),
     claimHeldPeerMessages: jest.fn().mockReturnValue([]),
+    onHeldPeerMessagesDropped: jest.fn(
+      (listener: (event: HeldPeerMessagesDropped) => void) => {
+        heldDropListeners.add(listener);
+        return () => heldDropListeners.delete(listener);
+      },
+    ),
     interruptCurrentTurn: jest.fn().mockResolvedValue(true),
     // A parent-stop interrupt ends the session, as the Codex adapter now does.
     interruptSession: jest.fn(async (id: string, _cause?: string) => {
@@ -521,6 +529,7 @@ export function makeHarness(
     permissionListeners,
     active,
     nativeIds,
+    heldDropListeners,
     adapter,
     host,
     provisioner,
@@ -5891,6 +5900,61 @@ describe('SessionSpawnerService.send', () => {
           { origin: { kind: 'peer', from: 'ptah-host', name: 'Ptah host' } },
         ],
       ]);
+    });
+
+    describe('dropped with the session record', () => {
+      const drop = (
+        h: ReturnType<typeof makeHarness>,
+        sessionIds: string[],
+      ): void => {
+        for (const listener of h.heldDropListeners)
+          listener({
+            sessionIds,
+            messages: [
+              {
+                content: `fix\n  the lint ${'x'.repeat(100)}`,
+                origin: { kind: 'peer', from: 'parent' },
+              },
+            ],
+          });
+      };
+
+      it.each(['tab id', 'SDK id'])(
+        'gives the parent one notice with a preview, matched by %s',
+        async (kind) => {
+          const { h, id } = await setup('generating');
+          const sdkId = '77777777-2222-4333-8444-555555555555';
+          h.idResolved.notifyAll({
+            tabId: id,
+            realSessionId: sdkId,
+            timestamp: 1,
+          });
+          drop(h, kind === 'tab id' ? [id, sdkId] : [sdkId]);
+          await flush();
+          await flush();
+          const preview = `fix the lint ${'x'.repeat(67)}...`;
+          expect(h.adapter.sendMessageToSession.mock.calls).toEqual([
+            [
+              PARENT,
+              `A message to child session ${id} was held but not delivered: the session ended before it ran (${preview}). Send it again if it is still needed.`,
+              {
+                origin: { kind: 'peer', from: 'ptah-host', name: 'Ptah host' },
+              },
+            ],
+          ]);
+        },
+      );
+
+      it('ignores an unknown session and stops listening at dispose', async () => {
+        const { h } = await setup('generating');
+        expect(h.heldDropListeners.size).toBe(1);
+        drop(h, [OTHER]);
+        await flush();
+        await flush();
+        expect(h.adapter.sendMessageToSession).not.toHaveBeenCalled();
+        h.spawner.dispose();
+        expect(h.heldDropListeners.size).toBe(0);
+      });
     });
 
     it('hands two held messages to the adapter in the order sent', async () => {

@@ -33,7 +33,7 @@ function previewOf(
 }
 
 /** A joined batch is queued with the text of its first notice; name them all. */
-function previewOfHeld(message: HeldPeerMessage): string {
+export function previewOfHeld(message: HeldPeerMessage): string {
   const notices = message.renderAtDelivery
     ? noticesOfBatchHook(message.renderAtDelivery)
     : undefined;
@@ -52,20 +52,38 @@ function previewOfHeld(message: HeldPeerMessage): string {
 }
 
 /**
- * Claim only after the successor prompt is accepted, then replay in FIFO order.
- * A failed replay does not stop later messages; every failure is returned.
+ * Replay the messages claimed earlier, then those held since, in FIFO order.
+ * Call it only after the successor prompt is accepted.
  */
 export async function transferHeldPeerMessages(
   adapter: IAgentAdapter,
   predecessorId: SessionId,
   successorId: SessionId,
   log: (message: string) => void,
+  claimed: readonly HeldPeerMessage[] = [],
 ): Promise<readonly UndeliveredHeldMessage[]> {
-  const held = adapter.claimHeldPeerMessages(predecessorId);
+  return replayHeldPeerMessages(
+    adapter,
+    [...claimed, ...adapter.claimHeldPeerMessages(predecessorId)],
+    successorId,
+    log,
+  );
+}
+
+/**
+ * Send claimed messages to a session in order. A failed replay does not stop
+ * later messages; every failure is returned.
+ */
+export async function replayHeldPeerMessages(
+  adapter: IAgentAdapter,
+  held: readonly HeldPeerMessage[],
+  targetId: SessionId,
+  log: (message: string) => void,
+): Promise<readonly UndeliveredHeldMessage[]> {
   const undelivered: UndeliveredHeldMessage[] = [];
   for (const [index, message] of held.entries()) {
     try {
-      await adapter.sendMessageToSession(successorId, message.content, {
+      await adapter.sendMessageToSession(targetId, message.content, {
         origin: message.origin,
         files: message.files ? [...message.files] : undefined,
         images: message.images,
@@ -75,7 +93,7 @@ export async function transferHeldPeerMessages(
     } catch (error: unknown) {
       undelivered.push({ index: index + 1, preview: previewOfHeld(message) });
       log(
-        `held peer message ${index + 1}/${held.length} from ${predecessorId} to ${successorId} not delivered: ${error instanceof Error ? error.message : String(error)}`,
+        `held peer message ${index + 1}/${held.length} to ${targetId} not delivered: ${error instanceof Error ? error.message : String(error)}`,
       );
     }
   }

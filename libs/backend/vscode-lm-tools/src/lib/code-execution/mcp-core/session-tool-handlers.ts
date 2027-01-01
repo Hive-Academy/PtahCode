@@ -296,7 +296,7 @@ function formatChild(child: SessionChildSnapshot): string {
   }
   if (child.undeliveredHeldMessages?.length) {
     lines.push(
-      `  not delivered: ${child.undeliveredHeldMessages.length} held message(s) lost in the handoff: ` +
+      `  not delivered: handed off to ${child.childSessionId}, but ${child.undeliveredHeldMessages.length} held message(s) could not be sent to it: ` +
         child.undeliveredHeldMessages
           .map((m) => `#${m.index} "${m.preview}"`)
           .join('; ') +
