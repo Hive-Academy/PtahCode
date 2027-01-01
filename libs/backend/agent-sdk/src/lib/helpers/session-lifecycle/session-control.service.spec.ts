@@ -1987,7 +1987,7 @@ describe('SessionControl.setSessionPermissionLevel and a limited child', () => {
 
   it.each([
     ['a failed raise puts the old limit back', 'ask', 'yolo', 'ask'],
-    ['a failed lower keeps the previous level', 'yolo', 'plan', 'yolo'],
+    ['a failed lower keeps the stricter level', 'yolo', 'plan', 'plan'],
   ] as const)('%s', async (_name, before, target, after) => {
     const { control, rec, setPermissionMode } = build(true);
     rec.permissionLevel = before;

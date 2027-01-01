@@ -124,9 +124,8 @@ function withRecord(remote: boolean) {
 }
 
 describe('permission level of a session', () => {
-  it.each([false, true])(
-    'changes only after the SDK acknowledged it (remote: %s)',
-    async (remote) => {
+  it('applies a raise of a local session at once and a remote one after the answer', async () => {
+    for (const remote of [false, true]) {
       const h = withRecord(remote);
       let acknowledge = (): void => undefined;
       h.query.setPermissionMode.mockImplementationOnce(
@@ -138,31 +137,99 @@ describe('permission level of a session', () => {
       const change = h.control.setSessionPermissionLevel(TAB, 'yolo');
       for (let i = 0; i < 10; i++) await Promise.resolve();
       expect(h.query.setPermissionMode).toHaveBeenCalled();
-      expect(h.rec.permissionLevel).toBe('ask');
+      expect(h.rec.permissionLevel).toBe(remote ? 'ask' : 'yolo');
       acknowledge();
       await change;
       expect(h.rec.permissionLevel).toBe('yolo');
       expect(h.binding.changeLevel).toHaveBeenCalledTimes(remote ? 1 : 0);
+    }
+  });
+
+  it.each([false, true])(
+    'applies a lower level at once while the SDK has not answered (remote: %s)',
+    async (remote) => {
+      const h = withRecord(remote);
+      h.rec.permissionLevel = 'yolo';
+      let acknowledge = (): void => undefined;
+      h.query.setPermissionMode.mockImplementationOnce(
+        () =>
+          new Promise<undefined>((resolve) => {
+            acknowledge = () => resolve(undefined);
+          }),
+      );
+      const change = h.control.setSessionPermissionLevel(TAB, 'ask');
+      expect(h.rec.permissionLevel).toBe('ask');
+      for (let i = 0; i < 10; i++) await Promise.resolve();
+      expect(h.query.setPermissionMode).toHaveBeenCalled();
+      expect(h.rec.permissionLevel).toBe('ask');
+      acknowledge();
+      await change;
+      expect(h.rec.permissionLevel).toBe('ask');
     },
   );
 
   it.each([
-    [false, 'yolo'],
-    [false, 'plan'],
-    [true, 'yolo'],
-    [true, 'plan'],
+    [false, 'yolo', 'plan', 'plan'],
+    [false, 'yolo', 'ask', 'ask'],
+    [false, 'ask', 'yolo', 'ask'],
+    [false, 'auto-edit', 'yolo', 'auto-edit'],
+    [true, 'yolo', 'plan', 'plan'],
+    [true, 'yolo', 'ask', 'ask'],
+    [true, 'ask', 'yolo', 'ask'],
+    [true, 'auto-edit', 'yolo', 'auto-edit'],
   ] as const)(
-    'stays the previous one after a rejected setter (remote: %s, %s)',
-    async (remote, target) => {
+    'keeps the stricter level after a rejected setter (remote: %s, %s to %s)',
+    async (remote, from, target, stricter) => {
       const h = withRecord(remote);
-      h.rec.permissionLevel = 'auto-edit';
+      h.rec.permissionLevel = from;
       h.query.setPermissionMode.mockRejectedValueOnce(new Error('rejected'));
       await expect(
         h.control.setSessionPermissionLevel(TAB, target),
       ).rejects.toThrow('rejected');
-      expect(h.rec.permissionLevel).toBe('auto-edit');
+      expect(h.rec.permissionLevel).toBe(stricter);
     },
   );
+
+  it.each([false, true])(
+    'keeps the level of the newer change when an older raise is rejected (remote: %s)',
+    async (remote) => {
+      const h = withRecord(remote);
+      h.rec.permissionLevel = 'auto-edit';
+      let fail = (_error: Error): void => undefined;
+      h.query.setPermissionMode.mockImplementationOnce(
+        () => new Promise<undefined>((_resolve, reject) => (fail = reject)),
+      );
+      const raise = h.control.setSessionPermissionLevel(TAB, 'yolo');
+      const rejected = expect(raise).rejects.toThrow('rejected');
+      for (let i = 0; i < 10; i++) await Promise.resolve();
+      const newer = h.control.setSessionPermissionLevel(TAB, 'plan');
+      expect(h.rec.permissionLevel).toBe('plan');
+      fail(new Error('rejected'));
+      await rejected;
+      await newer;
+      expect(h.rec.permissionLevel).toBe('plan');
+    },
+  );
+
+  it('keeps a lower level that waits behind a raise of a remote session', async () => {
+    const h = withRecord(true);
+    let acknowledge = (): void => undefined;
+    h.query.setPermissionMode.mockImplementationOnce(
+      () =>
+        new Promise<undefined>((resolve) => {
+          acknowledge = () => resolve(undefined);
+        }),
+    );
+    const raise = h.control.setSessionPermissionLevel(TAB, 'yolo');
+    for (let i = 0; i < 10; i++) await Promise.resolve();
+    const lower = h.control.setSessionPermissionLevel(TAB, 'plan');
+    expect(h.rec.permissionLevel).toBe('plan');
+    acknowledge();
+    await raise;
+    expect(h.rec.permissionLevel).toBe('plan');
+    await lower;
+    expect(h.rec.permissionLevel).toBe('plan');
+  });
 });
 
 describe('the plan approval of a session', () => {
@@ -233,10 +300,16 @@ describe('permission level of a remote session without an answer in time', () =>
     },
   );
 
-  it('goes back to the earlier level after a late refusal', async () => {
+  it('keeps the stricter level after a late refusal', async () => {
     const h = await late('yolo', 'ask');
     await h.answer(new Error('rejected'));
-    expect(h.rec.permissionLevel).toBe('yolo');
+    expect(h.rec.permissionLevel).toBe('ask');
+  });
+
+  it('goes back to the earlier level after a late refusal of a raise', async () => {
+    const h = await late('ask', 'yolo');
+    await h.answer(new Error('rejected'));
+    expect(h.rec.permissionLevel).toBe('ask');
   });
 
   it('keeps the stricter level when the next change is refused', async () => {

@@ -94,6 +94,9 @@ type SessionPermissionHandler = ISdkPermissionHandler & {
 };
 
 export class SessionControl {
+  /** The newest level change of each remote session, to tell an older one. */
+  private readonly levelChanges = new WeakMap<object, number>();
+
   constructor(
     private readonly logger: Logger,
     private readonly registry: SessionRegistry,
@@ -928,35 +931,46 @@ export class SessionControl {
     const { query, remoteQuery } = session;
     const applied = LEVEL_FROM_SDK_MODE[level] ?? 'ask';
     // The per-session level the canUseTool callback reads (normalized to the
-    // frontend naming), so a live toggle re-gates THIS session only. It changes
-    // only after the SDK acknowledged the mode: a rejection keeps the previous
-    // level, and Ptah and the CLI never disagree.
+    // frontend naming), so a live toggle re-gates THIS session only. A lower
+    // level applies at once; a level that is not confirmed never stays wider.
+    const previous = session.permissionLevel;
     try {
       if (remoteQuery) {
-        // The answer can be late. Until it comes, the stricter level applies.
-        let previous = session.permissionLevel;
+        // The answer can be late, and a change can wait for an earlier one.
+        // Until the mode is acknowledged, the stricter level applies.
+        const own = (this.levelChanges.get(session) ?? 0) + 1;
+        this.levelChanges.set(session, own);
+        session.permissionLevel = narrowerChildLevel(previous, applied);
         await remoteQuery.changeLevel(
           applied,
           async () => {
-            previous = session.permissionLevel;
-            session.permissionLevel = narrowerChildLevel(previous, applied);
+            session.permissionLevel = narrowerChildLevel(
+              session.permissionLevel,
+              applied,
+            );
             await query.setPermissionMode(sdkMode);
           },
           (outcome) => {
-            session.permissionLevel =
-              outcome === 'acknowledged' ? applied : previous;
-            if (outcome === 'acknowledged')
-              this.permissionHandler.remoteLevelChanged?.(session.tabId);
+            if (outcome !== 'acknowledged') return;
+            // A newer change keeps its own level.
+            if (this.levelChanges.get(session) === own)
+              session.permissionLevel = applied;
+            this.permissionHandler.remoteLevelChanged?.(session.tabId);
           },
         );
       } else {
-        await query.setPermissionMode(sdkMode);
         session.permissionLevel = applied;
+        await query.setPermissionMode(sdkMode);
       }
       this.logger.info(
         `[SessionLifecycle] Permission level set for ${sessionId}`,
       );
     } catch (error) {
+      // A failed raise must not leave the wider level on the record. A failed
+      // lower keeps the stricter one, and a newer change keeps its own.
+      if (!remoteQuery && session.permissionLevel === applied)
+        session.permissionLevel =
+          narrowerChildLevel(previous, applied) ?? 'ask';
       this.logger.error(
         `[SessionLifecycle] Failed to set permission for ${sessionId}`,
         error instanceof Error ? error : new Error(String(error)),
