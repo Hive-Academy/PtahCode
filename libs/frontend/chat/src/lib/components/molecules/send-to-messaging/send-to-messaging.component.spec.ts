@@ -268,6 +268,11 @@ describe('SendToMessagingComponent', () => {
       const btn = byTestId(h.el, 'tile-send-to-messaging-btn');
       expect(btn?.getAttribute('aria-disabled')).toBe('true');
       expect(btn?.textContent).toContain('bot chats stay in Ptah');
+      // Only the label is dimmed: the reason has to stay readable.
+      expect(btn?.classList.contains('opacity-60')).toBe(false);
+      expect(btn?.querySelector('.opacity-60')?.textContent).toBe(
+        'Hand off session to…',
+      );
     });
 
     it('explains an unresolved tab rather than vanishing', async () => {
