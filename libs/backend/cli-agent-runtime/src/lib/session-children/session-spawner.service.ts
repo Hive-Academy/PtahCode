@@ -195,7 +195,10 @@ import {
   watchdogReplayPrompt,
   WATCHDOG_RECOVERY_SENDER,
 } from './handoff-watchdog-recovery';
-import { deliveryTarget } from './session-handoff-lineage';
+import {
+  deliveryTarget,
+  latestDeliveryTarget,
+} from './session-handoff-lineage';
 import type { SessionHandoffAckStore } from './session-handoff-ack.store';
 import { SessionChildCloseController } from './session-child-close';
 import { childOutcomeOf } from './session-child-outcome';
@@ -5862,18 +5865,24 @@ export class SessionSpawnerService implements ISessionSpawner {
     // A parent that handed off after it sent the message is no longer the child's parent id,
     // but its handoff lineage still leads to the current parent.
     void (async () => {
-      const onError = (error: Error) =>
-        this.log(`held message lineage lookup failed: ${error.message}`);
-      const parentNow = await deliveryTarget(
-        handoffs,
-        owner.parentSessionId,
-        onError,
+      let records: Awaited<ReturnType<SessionHandoffAckStore['records']>> = [];
+      try {
+        records = await handoffs.records();
+      } catch (error: unknown) {
+        this.log(`held message lineage lookup failed: ${errorMessage(error)}`);
+      }
+      const parentNow = latestDeliveryTarget(records, owner.parentSessionId);
+      const successors = unmatched.filter(
+        (message) =>
+          latestDeliveryTarget(records, senderOf(message) as string) ===
+          parentNow,
       );
-      const successors: HeldPeerMessage[] = [];
-      for (const message of unmatched) {
-        const sender = senderOf(message) as string;
-        if ((await deliveryTarget(handoffs, sender, onError)) === parentNow)
-          successors.push(message);
+      // The host is shutting down: a notice now would go to a parent that is not told of every loss.
+      if (this.disposed) {
+        this.log(
+          `${child.childSessionId} lost ${messages.length} held message(s) at shutdown, because ${reason}`,
+        );
+        return;
       }
       this.finishLostHeld(
         child,

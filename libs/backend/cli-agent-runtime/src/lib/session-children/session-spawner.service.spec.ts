@@ -6065,7 +6065,7 @@ describe('SessionSpawnerService.send', () => {
           useValue: {
             records: async () => [
               {
-                state: 'kept',
+                state: 'recorded',
                 predecessorTabId: oldParent,
                 successorTabId: PARENT,
               },
@@ -6097,7 +6097,7 @@ describe('SessionSpawnerService.send', () => {
           useValue: {
             records: async () => [
               {
-                state: 'kept',
+                state: 'recorded',
                 predecessorTabId: 'unrelated-tab',
                 successorTabId: 'unrelated-successor',
               },
