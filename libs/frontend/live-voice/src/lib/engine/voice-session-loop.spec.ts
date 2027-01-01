@@ -6079,6 +6079,25 @@ describe('VoiceSessionLoop', () => {
         expect(synthesizedTexts(h)).toContain(WRITTEN);
       });
 
+      it('reads the visible text of a later block when the muted block of an earlier message closed after the unmute', async () => {
+        const h = createHarness('hands-free');
+        await h.loop.start();
+        const token = armUserTurn(h);
+        h.loop.toggleOutputMute();
+        h.loop.speakStreamChunk('m1:0', 'The first one.', false, token);
+        h.loop.toggleOutputMute();
+        h.loop.speakStreamChunk('m1:0', '', true, token);
+        h.loop.onTurnBoundary(
+          `${WRITTEN}\n\n<!-- spoken: The build passed. Two tests need a look`,
+          token,
+          true,
+          { blocks: [], heardAny: false },
+        );
+        await flush();
+        await flush();
+        expect(synthesizedTexts(h)).toContain(WRITTEN);
+      });
+
       it('reads the block itself when a reply holds only a block that never closed', async () => {
         const h = createHarness('hands-free');
         await h.loop.start();

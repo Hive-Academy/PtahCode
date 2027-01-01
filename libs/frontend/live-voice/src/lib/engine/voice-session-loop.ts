@@ -1565,7 +1565,11 @@ export class VoiceSessionLoop {
     )
       return 'dropped';
     let entry = this.streamBlocks.get(blockKey);
-    if (entry && (entry.cut || entry.closed)) return 'dropped';
+    if (entry && (entry.cut || entry.closed)) {
+      // A cut block still ends: an open entry of it must not stand for a later block.
+      if (closesBlock) entry.closed = true;
+      return 'dropped';
+    }
     if (!text) {
       if (closesBlock && entry) entry.closed = true;
       return 'dropped';
