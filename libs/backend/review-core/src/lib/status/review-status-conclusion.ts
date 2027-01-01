@@ -108,13 +108,12 @@ function partialDescription(coverage: ReviewStatusCoverage): string {
       ? `${stopped}: no lens ran`
       : 'Review incomplete: no lens ran';
   // A named gap already says what the verifier left out, and the text has 140 characters on GitHub.
+  const gaps = verificationGaps(coverage);
   const verifier =
-    coverage.verifierSalvaged && !verificationGaps(coverage)
-      ? '; verification was cut short'
-      : '';
+    coverage.verifierSalvaged && !gaps ? '; verification was cut short' : '';
   const ran = `${stopped ?? 'Review partial'}: ${completed} of ${total} lenses ran${verifier}`;
   // The gaps come last: GitHub cuts a status text at 140 characters, and what was posted matters more.
-  return `${ran}${coverage.published ? '; their findings are posted' : '; public result unavailable'}${verificationGaps(coverage)}`;
+  return `${ran}${coverage.published ? '; their findings are posted' : '; public result unavailable'}${gaps}`;
 }
 
 const SEVERITY_ORDER: readonly ReviewSeverity[] = [
