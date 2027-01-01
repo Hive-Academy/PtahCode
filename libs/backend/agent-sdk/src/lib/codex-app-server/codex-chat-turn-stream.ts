@@ -776,11 +776,15 @@ export async function* streamCodexChatTurn(
           cause: failure,
           webviewReported: true,
         });
-    // The notice and failed turn state are already in the stream. Let the
-    // broadcaster finish before the RPC takes its settled reply path.
-    if (!admitted && !interrupted && session.consumer === 'chat')
-      deps.admission?.ended();
-    else if (!admitted) deps.admission?.rejected(reported);
+    if (!admitted) {
+      // The queue treats a settled publisher as delivery, even when the
+      // broadcaster swallowed a reported refusal before the first write.
+      const refusedFollowUp = tooLarge && deps.admission?.queuedFollowUp;
+      if (interrupted || refusedFollowUp || session.consumer !== 'chat')
+        deps.admission?.rejected(reported);
+      // Direct chat RPCs wait for the broadcaster to detach after the notice.
+      else deps.admission?.ended();
+    }
     throw reported;
   } finally {
     clearTimeout(backgroundTimer);

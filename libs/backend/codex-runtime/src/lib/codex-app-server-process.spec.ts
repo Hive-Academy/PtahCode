@@ -33,6 +33,7 @@ import type {
 import type { CodexExecutionProfile } from './codex-runtime.types';
 import {
   CODEX_INBOUND_FRAME_BYTES,
+  CODEX_OUTBOUND_FRAME_BYTES,
   CodexAppServerProcess,
   CodexHomeMismatchError,
   CodexProcessFailureError,
@@ -1404,7 +1405,11 @@ describe('CodexAppServerProcess', () => {
     await start();
     const frame = {
       method: 'item/agentMessage/delta',
-      params: { ...ids, itemId: 'item', delta: 'x'.repeat(2 * 1024 * 1024) },
+      params: {
+        ...ids,
+        itemId: 'item',
+        delta: 'x'.repeat(CODEX_OUTBOUND_FRAME_BYTES + 1),
+      },
     };
     child.send(frame);
     expect(onNotification).toHaveBeenCalledWith(frame);

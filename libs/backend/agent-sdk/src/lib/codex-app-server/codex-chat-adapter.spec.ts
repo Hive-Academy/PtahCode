@@ -423,6 +423,62 @@ describe('CodexChatAdapter', () => {
     await h.adapter.dispose();
   });
 
+  it('fails a queued follow-up when both steer and automatic start refuse its size', async () => {
+    const h = setup();
+    h.context.events.mockImplementationOnce(() =>
+      (async function* () {
+        yield {
+          ...identity,
+          turnId: 'turn',
+          sequence: 1,
+          type: 'textDelta' as const,
+          itemId: 'item',
+          delta: 'working',
+        };
+        yield terminal;
+      })(),
+    );
+    const states: string[] = [];
+    h.adapter.onQueuedFollowUpState((change) => states.push(change.state));
+    const notices: string[] = [];
+    jest.mocked(h.ports.publish).mockImplementation(async (_id, stream) => {
+      try {
+        for await (const event of stream) {
+          if (event.eventType === 'text_delta') notices.push(event.delta);
+        }
+      } catch (error) {
+        if (!isCodexChatAdapterError(error) || !error.webviewReported)
+          throw error;
+      }
+    });
+    const stream = await h.adapter.startChatSession({ tabId });
+    const iterator = stream[Symbol.asyncIterator]();
+    await iterator.next();
+    const clientMessageId = 'too-large';
+    await h.adapter.sendMessageToSession(id, 'next', {
+      clientMessageId,
+      queueIntent: 'next-turn',
+    });
+    const refusal = new CodexTurnTooLargeError('images', 24 * 1024 * 1024);
+    h.context.steer.mockRejectedValueOnce(refusal);
+    expect(await h.adapter.steerQueuedFollowUp(id, clientMessageId)).toEqual({
+      ok: false,
+      code: 'TURN_CHANGED',
+    });
+    expect(h.adapter.listQueuedFollowUps(id)).toEqual([
+      expect.objectContaining({ clientMessageId }),
+    ]);
+    h.context.startTurn.mockRejectedValueOnce(refusal);
+    await iterator.return?.();
+    await new Promise<void>((resolve) => setImmediate(resolve));
+    expect(h.context.startTurn).toHaveBeenCalledTimes(2);
+    expect(notices).toEqual([refusal.message]);
+    expect(states).toContain('failed');
+    expect(states).not.toContain('delivered');
+    expect(h.adapter.isSessionActive(id)).toBe(true);
+    await h.adapter.dispose();
+  });
+
   it('removes a steered item when the successful receipt has a different turn ID', async () => {
     const h = setup();
     const release = deferred<void>();
