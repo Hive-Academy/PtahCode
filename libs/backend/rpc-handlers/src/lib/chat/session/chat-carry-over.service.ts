@@ -228,7 +228,10 @@ export class ChatCarryOverService implements CarryOverResolutionTags {
       'isBusy' | 'watchTurns' | 'detach' | 'release'
     >,
     @inject(SDK_TOKENS.SDK_SESSION_METADATA_STORE)
-    private readonly metadataStore: Pick<SessionMetadataStore, 'get'>,
+    private readonly metadataStore: Pick<
+      SessionMetadataStore,
+      'get' | 'getForWorkspace'
+    >,
     @inject(SDK_TOKENS.SESSION_HISTORY_ROUTER)
     private readonly historyRouter: Pick<
       SessionHistoryRouter,
@@ -380,6 +383,7 @@ export class ChatCarryOverService implements CarryOverResolutionTags {
         {
           git: this.gitInfo,
           organization: this.organization,
+          sessions: this.metadataStore,
           onFailure: (fact, error) => this.warnStep(fact, sessionId, error),
         },
         sessionId,

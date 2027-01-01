@@ -2544,6 +2544,8 @@ export class SessionMetadataStore {
       await this.persistMetadata({
         ...current,
         codexMessageCount: previous + 2,
+        // A completed turn is activity, as a resumed Claude chat records it.
+        lastActiveAt: Date.now(),
       });
     });
     if (workspaceId) this.emitChange('updated', sessionId, workspaceId);

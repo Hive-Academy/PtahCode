@@ -152,6 +152,8 @@ interface HarnessOptions {
   /** Stored metadata of the old session. */
   metadata?: Record<string, unknown> | null;
   active?: string;
+  /** Stored chats of the folder. */
+  chats?: readonly { sessionId: string; lastActiveAt: number }[];
   /** `prepare` result; `undefined` means no runtime profile is bound. */
   execution?: Execution;
   prepareError?: Error;
@@ -190,11 +192,13 @@ function makeHarness(opts: HarnessOptions = {}) {
         ? { providerId: 'anthropic', workspaceId: FOLDER }
         : opts.metadata,
     );
+  const getForWorkspace = jest.fn().mockResolvedValue(opts.chats ?? []);
   const metadataStore = new Proxy(
     {},
     {
       get: (_target, key: string | symbol) => {
         if (key === 'get') return metadataGet;
+        if (key === 'getForWorkspace') return getForWorkspace;
         if (typeof key !== 'string' || key === 'then') return undefined;
         return () => {
           metadataWrites.push(key);
@@ -321,6 +325,25 @@ function deferred<T>() {
 }
 
 describe('ChatCarryOverService', () => {
+  it('tells the new chat that a newer chat worked in the folder', async () => {
+    const lastActiveAt = Date.UTC(2027, 0, 1, 19, 59);
+    const h = makeHarness({
+      active: 'openrouter',
+      metadata: { providerId: 'anthropic', workspaceId: FOLDER, lastActiveAt },
+      chats: [{ sessionId: 'front-desk', lastActiveAt: lastActiveAt + 60_000 }],
+    });
+    await expect(h.service.carryOver(carryParams())).resolves.toMatchObject({
+      success: true,
+    });
+    const { prompt } = h.startSession.mock.calls[0][0] as { prompt: string };
+    expect(prompt).toContain(
+      '- Newer activity: 1 other chat in this folder worked after that, the last at 2027-01-01 20:00 UTC.',
+    );
+    // Only a count leaves the host, and nothing is written to the old chat.
+    expect(prompt).not.toContain('front-desk');
+    expect(h.metadataWrites).toEqual([]);
+  });
+
   it('hands the Delegate first switch of the tab to the new chat', async () => {
     const h = makeHarness({ active: 'openrouter' });
     await expect(

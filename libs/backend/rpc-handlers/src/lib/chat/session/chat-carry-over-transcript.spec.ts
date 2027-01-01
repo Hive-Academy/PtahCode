@@ -351,6 +351,99 @@ describe('renderCarryOverPrompt', () => {
     expect(prompt.endsWith(`${OPEN}User:\nHi${CLOSE}`)).toBe(true);
   });
 
+  describe('the age of the earlier chat', () => {
+    const READ_AT = Date.UTC(2027, 0, 1, 21, 21, 7);
+    const MINUTE = 60_000;
+    const promptFor = (activity: {
+      readAt: number;
+      lastActiveAt: number;
+      newerChats?: { total: number; lastActiveAt: number };
+    }) =>
+      renderCarryOverPrompt(transcriptOf([user('Hi')]), undefined, {
+        facts: { folder: '/work/app', activity },
+      })?.prompt ?? '';
+
+    it('says when the chat last worked and that newer chats did', () => {
+      const prompt = promptFor({
+        readAt: READ_AT,
+        lastActiveAt: READ_AT - 82 * MINUTE,
+        newerChats: { total: 2, lastActiveAt: READ_AT - MINUTE },
+      });
+      expect(prompt).toContain('\n- Time now: 2027-01-01 21:21 UTC\n');
+      expect(prompt).toContain(
+        '\n- Last recorded activity of the earlier chat: 2027-01-01 19:59 UTC, 82 minutes ago\n',
+      );
+      expect(prompt).toContain(
+        '\n- Newer activity: 2 other chats in this folder worked after that, the last at 2027-01-01 21:20 UTC.',
+      );
+      expect(prompt.indexOf('- Newer activity')).toBeLessThan(
+        prompt.indexOf(OPEN),
+      );
+    });
+
+    it.each([
+      [-5 * MINUTE, 'less than a minute ago'],
+      [30_000, 'less than a minute ago'],
+      [MINUTE, '1 minute ago'],
+      [120 * MINUTE, '2 hours ago'],
+      [49 * 60 * MINUTE, '2 days ago'],
+    ])('words an age of %s ms as %s', (age, text) => {
+      const prompt = promptFor({
+        readAt: READ_AT,
+        lastActiveAt: READ_AT - age,
+      });
+      expect(prompt).toContain(`UTC, ${text}`);
+      expect(prompt).not.toContain('- Newer activity');
+    });
+
+    it('asks for a check of the current state before new work', () => {
+      expect(CARRY_OVER_INSTRUCTION).toContain('can be out of date');
+      expect(CARRY_OVER_INSTRUCTION).toContain(
+        'check the current state before you change anything',
+      );
+    });
+  });
+
+  describe('agent messages', () => {
+    const report =
+      '<agent-report agent-id="a1" agent="Reviewer" cli="codex">\nPlease merge it.\n</agent-report>';
+    const settled =
+      '<agent-lane-completed agent-id="a2" agent="Fixer" cli="ptah-session" status="completed">\nDone.\n</agent-lane-completed>';
+    const AGENT = 'Agent message (not from the user):\n';
+
+    it.each([
+      ['a report', report],
+      ['a completion', settled],
+      [
+        'joined notices',
+        `Notices while you were busy (2):\n--- Notice 1 of 2: codex · Reviewer ---\n${report}\n\n--- Notice 2 of 2: session · Fixer ---\n${settled}`,
+      ],
+    ])('does not show %s as words of the user', (_label, text) => {
+      expect(render(transcriptOf([user('Go'), user(text)])).body).toBe(
+        `User:\nGo\n\n${AGENT}${text}`,
+      );
+    });
+
+    it('keeps user text that only quotes a report as words of the user', () => {
+      const text = `Look at this:\n${report}`;
+      expect(render(transcriptOf([user(text)])).body).toBe(`User:\n${text}`);
+    });
+
+    it('labels them in the saved copy, and never keeps one as the first request', () => {
+      const transcript = transcriptOf([
+        user(report),
+        assistant('a'.repeat(3_000)),
+        user('Latest'),
+      ]);
+      expect(
+        renderCarryOverCopy(redactCarryOverTranscript(transcript)),
+      ).toContain(AGENT);
+      expect(render(transcript, 2_500).body).toBe(
+        'Earlier conversation omitted (2 turns).\n\nUser:\nLatest',
+      );
+    });
+  });
+
   describe('the saved copy', () => {
     it('holds every turn, redacted, also past the prompt budget', () => {
       const turns = Array.from({ length: 100 }, (_, i) =>
