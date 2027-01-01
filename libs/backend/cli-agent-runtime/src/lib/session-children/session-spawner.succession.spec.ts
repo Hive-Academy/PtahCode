@@ -1390,6 +1390,40 @@ describe('SessionSpawnerService held messages during a handoff', () => {
     t.h.spawner.dispose();
   });
 
+  it('arms the successor timers while a replayed message still waits for its turn', async () => {
+    const t = await handingOff(['one']);
+    let admit!: () => void;
+    t.h.adapter.sendMessageToSession.mockImplementationOnce(
+      (...args: unknown[]) =>
+        new Promise<void>((resolve) => {
+          admit = resolve;
+          (args[2] as { onQueued?: () => void }).onQueued?.();
+        }),
+    );
+    const runtimes = (
+      t.h.spawner as unknown as {
+        runtimes: Map<
+          string,
+          {
+            runtimeTimer?: unknown;
+            warnTimer?: unknown;
+            firstTurnTimer?: unknown;
+          }
+        >;
+      }
+    ).runtimes;
+    t.succeed();
+    await flush();
+    expect(t.sent()).toEqual([[t.successorId, 'one']]);
+    const runtime = runtimes.get(t.successorId);
+    expect(runtime?.runtimeTimer).toBeDefined();
+    expect(runtime?.warnTimer).toBeDefined();
+    expect(runtime?.firstTurnTimer).toBeDefined();
+    admit();
+    expect((await t.pending).ok).toBe(true);
+    t.h.spawner.dispose();
+  });
+
   it('returns claimed messages to the predecessor when the successor start fails', async () => {
     const t = await handingOff(['one', 'two', 'three']);
     t.h.adapter.sendMessageToSession.mockImplementation(

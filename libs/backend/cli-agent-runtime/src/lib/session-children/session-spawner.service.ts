@@ -204,6 +204,7 @@ import { SessionChildCloseController } from './session-child-close';
 import { childOutcomeOf } from './session-child-outcome';
 import {
   lostHeldMessagesNotice,
+  previewOf,
   replayHeldPeerMessages,
   transferHeldPeerMessages,
 } from './session-held-message-transfer';
@@ -2637,10 +2638,15 @@ export class SessionSpawnerService implements ISessionSpawner {
             reject(error);
             return;
           }
-          const text = `A message to child session ${child.childSessionId} was held but not delivered: ${errorMessage(error)}. Send it again if it is still needed.`;
-          this.log(text);
+          const lost = `to child session ${child.childSessionId} was held but not delivered: ${errorMessage(error)}. Send it again if it is still needed.`;
+          this.log(`A message ${lost}`);
           // On shutdown every held message rejects at once; the parent is not told about each.
-          if (!this.disposed) await this.sendParentNotice(child, text);
+          if (!this.disposed)
+            await this.sendParentNotice(
+              child,
+              // The preview tells the parent which of its messages was lost.
+              `The message "${previewOf(message)}" ${lost}`,
+            );
         }
       };
       void send();
@@ -6301,6 +6307,10 @@ export class SessionSpawnerService implements ISessionSpawner {
       });
       if (!outcome.started) throw new Error(outcome.error);
       this.levelFollower.reconcile(successorId, 'new');
+      // The successor runs from here. The transfer below waits for the turns of
+      // the replayed messages, so the timers must not wait for it.
+      this.armRuntimeCap(nextRuntime, successorId);
+      this.armFirstTurnWatchdog(nextRuntime, successorId);
       const claimedEarly = claimed;
       // From here the successor owns them; a later failure must not resend them.
       // The transfer never throws: it returns what it could not deliver.
@@ -6321,8 +6331,6 @@ export class SessionSpawnerService implements ISessionSpawner {
         });
       }
       this.agents.settleLaneAdoption(adopted, 'kept');
-      this.armRuntimeCap(nextRuntime, successorId);
-      this.armFirstTurnWatchdog(nextRuntime, successorId);
       this.releaseBudget(child.childSessionId);
       void this.settle(
         child.childSessionId,

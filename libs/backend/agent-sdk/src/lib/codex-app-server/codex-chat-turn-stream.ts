@@ -778,8 +778,9 @@ export async function* streamCodexChatTurn(
     if (!admitted) {
       // The queue treats a settled publisher as delivery, even when the
       // broadcaster swallowed a reported refusal before the first write.
-      const refusedFollowUp = tooLarge && deps.admission?.queuedFollowUp;
-      if (interrupted || refusedFollowUp || session.consumer !== 'chat')
+      const refusedQueued =
+        tooLarge && (deps.admission?.queuedFollowUp || inboundPeer);
+      if (interrupted || refusedQueued || session.consumer !== 'chat')
         deps.admission?.rejected(reported);
       // Direct chat RPCs wait for the broadcaster to detach after the notice.
       else deps.admission?.ended();

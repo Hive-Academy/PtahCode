@@ -30,6 +30,16 @@ live context exists. They go to a second task.
   this later.
 - The Codex API history identity adds only the `env-key` transport marker. A spec shows that a failing
   read neither puts a key or transport detail in the error nor in a log.
+- A handoff starts the timers of the successor as soon as the successor runs. It no longer waits for
+  the turns of the replayed messages.
+- A peer message whose turn is refused as too large is reported to its sender as lost, like a queued
+  follow-up. The notice of a lost held message quotes a short preview, so the parent knows which one
+  to send again; the log does not hold the preview.
+- A child completion that reports a file found only outside the task folder is never quiet until the
+  parent has seen it. An absolute deliverable is the declared place, not a fallback, so it gets no
+  such warning (the published `taskFolder` text limits the rule to relative paths).
+- The sender check of reloaded lane cards stays with TASK_2027_020_012d: the transcript holds no
+  origin, so the check needs a stored one.
 
 ## Known limit
 

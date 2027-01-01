@@ -31,6 +31,7 @@ function makeInput(
     hasNotice: false,
     pendingInput: false,
     rollbackFailed: false,
+    foundOutsideTaskFolder: false,
     cause: undefined,
     turnRecap: undefined,
     facts: BASE_FACTS,
@@ -104,6 +105,29 @@ describe('decideCompletionWake', () => {
       );
       expect(result.wake).toBe(true);
     });
+
+    it.each([
+      ['wakes when the parent has not seen it', undefined, true],
+      ['stays quiet when the parent has seen it', BASE_FACTS, false],
+    ])(
+      'found outside the task folder after a recent report: %s',
+      (_label, lastSeenFacts, wake) => {
+        const result = decideCompletionWake(
+          makeInput({
+            verdict: 'unverified',
+            foundOutsideTaskFolder: true,
+            ledger: {
+              lastToldText: 'Done',
+              lastToldAtMs: 9_000,
+              lastSeenFacts,
+              openReports: [{ text: 'Done', atMs: 9_000, turn: 1 }],
+              toldTexts: ['Done'],
+            },
+          }),
+        );
+        expect(result.wake).toBe(wake);
+      },
+    );
 
     it('wakes with pendingInput even when a recent report exists', () => {
       const result = decideCompletionWake(

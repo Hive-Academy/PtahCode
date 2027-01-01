@@ -2273,6 +2273,30 @@ describe('CodexChatAdapter', () => {
     await h.adapter.dispose();
   });
 
+  it('rejects a too-large peer message that the broadcaster already reported', async () => {
+    const h = setup();
+    const first = await h.adapter.startChatSession({ tabId });
+    for await (const event of first) void event;
+    const refusal = new CodexTurnTooLargeError('images', 24 * 1024 * 1024);
+    h.context.startTurn.mockRejectedValueOnce(refusal);
+    jest.mocked(h.ports.publish).mockImplementation(async (_id, stream) => {
+      try {
+        for await (const event of stream) void event;
+      } catch {
+        // The host broadcaster already published the notice.
+      }
+    });
+
+    // The peer got no turn, so its sender must not read this as delivered.
+    await expect(
+      h.adapter.sendMessageToSession(id, 'peer text', {
+        origin: { kind: 'peer', from: 'ptah-agent:lane-a', name: 'Codex lane' },
+      }),
+    ).rejects.toThrow();
+    expect(h.adapter.isSessionActive(id)).toBe(true);
+    await h.adapter.dispose();
+  });
+
   it('logs a publisher rejection after admission without rejecting the send', async () => {
     const h = setup();
     const first = await h.adapter.startChatSession({ tabId });

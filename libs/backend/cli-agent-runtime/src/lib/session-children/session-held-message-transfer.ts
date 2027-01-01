@@ -17,10 +17,10 @@ export interface UndeliveredHeldMessage {
 const PREVIEW_MAX_CHARS = 80;
 const NOTICE_MAX_PREVIEWS = 10;
 
-function previewOf(
+export function previewOf(
   content: string,
-  fileCount: number,
-  imageCount: number,
+  fileCount = 0,
+  imageCount = 0,
 ): string {
   const collapsed = content.replace(/\s+/g, ' ').trim();
   const text =
@@ -41,7 +41,7 @@ function previewOfHeld(message: HeldPeerMessage): string {
   if (notices && notices.length > 1) {
     const parts = notices.map(
       ({ label, text }) =>
-        `${label}: ${previewOf(parseLaneEnvelope(text)?.body ?? text, 0, 0)}`,
+        `${label}: ${previewOf(parseLaneEnvelope(text)?.body ?? text)}`,
     );
     return `${notices.length} notices: ${parts.join('; ')}`;
   }
