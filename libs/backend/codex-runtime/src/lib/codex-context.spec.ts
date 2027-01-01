@@ -2076,25 +2076,35 @@ describe('CodexContext thread frame boundary', () => {
     },
   );
 
-  it('sends one inline image of the composer limit and refuses a turn above the frame limit', async () => {
+  it('sends the images that the composer allows and refuses a turn above the frame limit', async () => {
     const { context, request } = apiFixture();
     await context.open(undefined);
     const image = {
       type: 'image' as const,
       mediaType: 'image/png',
-      // 5 MB decoded is about 6.7 MB of base64.
+      // 5 MB decoded is about 7 MB of base64; the composer allows 20 MiB.
       data: 'A'.repeat(Math.ceil((5 * 1024 * 1024 * 4) / 3)),
     };
-    // Three such images do not fit in one 16 MiB frame. The turn is refused
-    // before any write, so the shared process is not torn down.
+    // Four such images do not fit in one frame. The turn is refused before
+    // any write, so the shared process is not torn down.
     await expect(
       context.startTurn({
-        text: 'three',
-        attachments: [image, image, image],
+        text: 'four',
+        attachments: [image, image, image, image],
       }),
-    ).rejects.toThrow('too large to send in one turn');
+    ).rejects.toMatchObject({
+      name: 'CodexTurnTooLargeError',
+      reason: 'images',
+      message: expect.stringContaining('Remove an image'),
+    });
+    await expect(
+      context.startTurn({ text: 'x'.repeat(25 * 1024 * 1024) }),
+    ).rejects.toMatchObject({ name: 'CodexTurnTooLargeError', reason: 'text' });
     expect(request.mock.calls.map(([name]) => name)).toEqual(['thread/start']);
-    await context.startTurn({ text: 'one', attachments: [image] });
+    await context.startTurn({
+      text: 'three',
+      attachments: [image, image, image],
+    });
     expect(request.mock.calls.map(([name]) => name)).toEqual([
       'thread/start',
       'turn/start',

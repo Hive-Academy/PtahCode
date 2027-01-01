@@ -272,6 +272,27 @@ describe('createElectronCodexHistoryPort', () => {
     expect(dispose).toHaveBeenCalledTimes(1);
   });
 
+  it('keeps a key or transport detail of a codex-api read out of the error and the log', async () => {
+    const runtime = fullRuntime();
+    const logger = { error: jest.fn() };
+    const { port } = harness(runtime, { logger });
+    runtime.readHistory.mockRejectedValueOnce(
+      new Error('env-key PTAH_CODEX_API_KEY=sk-test-1234 rejected'),
+    );
+    const failure: unknown = await port
+      .readHistory(
+        session({ codexExecution: { ...execution, providerId: 'codex-api' } }),
+      )
+      .catch((error: unknown) => error);
+    expect(failure).toMatchObject({
+      code: 'runtimeFailed',
+      message: 'Codex history could not be read.',
+    });
+    expect(JSON.stringify([failure, logger.error.mock.calls])).not.toMatch(
+      /env-key|PTAH_CODEX_API_KEY|sk-test/,
+    );
+  });
+
   it('keeps the readHistory error mapping', async () => {
     const runtime = fullRuntime();
     const { port } = harness(runtime);

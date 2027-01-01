@@ -7,7 +7,10 @@ import type {
   CodexTurnInput,
   CodexTurnReceipt,
 } from '@ptah-extension/codex-runtime';
-import { CodexUnsupportedMethodError } from '@ptah-extension/codex-runtime';
+import {
+  CodexTurnTooLargeError,
+  CodexUnsupportedMethodError,
+} from '@ptah-extension/codex-runtime';
 import type {
   FlatStreamEventUnion,
   IAgentAdapter,
@@ -706,9 +709,13 @@ export async function* streamCodexChatTurn(
       error.source === 'installed'
         ? deps.markUnsupported(session.context, error.method)
         : false;
-    const notice =
-      error instanceof CodexUnsupportedMethodError &&
-      error.method === 'turn/start'
+    // Refused before any write: the session is fine, so show the reason.
+    const tooLarge =
+      !admitted && error instanceof CodexTurnTooLargeError ? error : undefined;
+    const notice = tooLarge
+      ? tooLarge.message
+      : error instanceof CodexUnsupportedMethodError &&
+          error.method === 'turn/start'
         ? `${error.message}${bundledNextSession ? ' The next session will use bundled Codex.' : ''}`
         : CODEX_FAILURE_NOTICE;
     const interrupted =
@@ -753,7 +760,7 @@ export async function* streamCodexChatTurn(
             );
           });
       }
-      if (!session.closing) await deps.close(session);
+      if (!session.closing && !tooLarge) await deps.close(session);
     } else if (session.stopRequested && !terminal && !session.closing) {
       await deps.close(session);
     }

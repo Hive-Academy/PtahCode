@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { CHAT_TURN_ATTACHMENT_LIMITS } from '@ptah-extension/shared';
 import { accessSync, constants, realpathSync, statSync } from 'node:fs';
 import { setTimeout as delay } from 'node:timers/promises';
 import { CodexStderrTail, redactCodexDiagnostics } from './codex-stderr-tail';
@@ -39,10 +40,12 @@ import {
 /** Cheap starting size of the inbound frame buffer. */
 const INITIAL_FRAME_BUFFER_BYTES = 1024 * 1024;
 /**
- * One outbound frame. A turn carries its images inline as base64, and the
- * composer allows 5 MB per image, so the limit matches the inbound one.
+ * One outbound frame. A turn carries its images inline as base64. The chat
+ * composer bounds the base64 text of one turn (`CHAT_TURN_ATTACHMENT_LIMITS`),
+ * so a frame holds that much plus 4 MiB for the prompt and the turn fields.
  */
-export const CODEX_OUTBOUND_FRAME_BYTES = 16 * 1024 * 1024;
+export const CODEX_OUTBOUND_FRAME_BYTES =
+  CHAT_TURN_ATTACHMENT_LIMITS.maxImageDataLength + 4 * 1024 * 1024;
 const OUTBOUND_FRAME_BYTES = CODEX_OUTBOUND_FRAME_BYTES;
 const INBOUND_FRAME_BYTES = 16 * 1024 * 1024;
 /**

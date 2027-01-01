@@ -1,6 +1,7 @@
 import type { SpawnedProcessHandle } from '@ptah-extension/platform-core';
 import { z } from 'zod';
 import { CodexContextStateError } from './codex-context-state-error';
+import { CodexTurnTooLargeError } from './codex-turn-too-large-error';
 import {
   CodexApiOpenError,
   CodexAppServerProcess,
@@ -1463,12 +1464,10 @@ class RuntimeContext implements CodexContext {
     ];
     // A frame over the wire limit is refused at write time, and that tears
     // the shared process down. Refuse the turn here instead.
-    if (
-      items.some((item) => item.type === 'image') &&
-      Buffer.byteLength(JSON.stringify(items)) > CODEX_MAX_TURN_INPUT_BYTES
-    )
-      throw new Error(
-        'The attached images are too large to send in one turn. Remove an image and try again.',
+    if (Buffer.byteLength(JSON.stringify(items)) > CODEX_MAX_TURN_INPUT_BYTES)
+      throw new CodexTurnTooLargeError(
+        items.some((item) => item.type === 'image') ? 'images' : 'text',
+        CODEX_MAX_TURN_INPUT_BYTES,
       );
     return items;
   }

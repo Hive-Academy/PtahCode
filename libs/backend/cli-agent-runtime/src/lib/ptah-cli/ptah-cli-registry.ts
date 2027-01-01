@@ -420,6 +420,23 @@ export class PtahCliRegistry {
   }
 
   /**
+   * `true` when every model of the agent's provider reads images (the same
+   * rule as a lane's `turnInput.images`). Any other provider, and an unknown
+   * agent, report `false`: no live catalog says which models read images.
+   */
+  async acceptsImageInput(id: string): Promise<boolean> {
+    await this.configPersistence.ensureMigrated();
+    const agentConfig = this.configPersistence
+      .loadConfigs()
+      .find((config) => config.id === id);
+    return (
+      agentConfig !== undefined &&
+      resolveLaneProvider(agentConfig.providerId)?.imageInputOnEveryModel ===
+        true
+    );
+  }
+
+  /**
    * Create a new Ptah CLI configuration
    */
   async createAgent(

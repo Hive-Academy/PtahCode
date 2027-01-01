@@ -7,6 +7,7 @@ import {
   CodexContextStateError,
   CodexRequestRejectedError,
   CodexResumeProfileChangedError,
+  CodexTurnTooLargeError,
   type ApprovalSink,
   type CodexContext,
   type CodexExecutionProfile,
@@ -2144,6 +2145,34 @@ describe('CodexChatAdapter', () => {
       h.adapter.sendMessageToSession(id, 'follow-up'),
     ).resolves.toBeUndefined();
     expect(notices).toEqual(['Codex reported a runtime error.']);
+    await h.adapter.dispose();
+  });
+
+  it('shows why a too-large turn is refused and keeps the session open', async () => {
+    const h = setup();
+    const first = await h.adapter.startChatSession({ tabId });
+    for await (const event of first) void event;
+    h.context.startTurn.mockRejectedValueOnce(
+      new CodexTurnTooLargeError('images', 24 * 1024 * 1024),
+    );
+    const notices: string[] = [];
+    jest.mocked(h.ports.publish).mockImplementation(async (_id, stream) => {
+      try {
+        for await (const event of stream) {
+          if (event.eventType === 'text_delta') notices.push(event.delta);
+        }
+      } catch {
+        // The host broadcaster already published the notice.
+      }
+    });
+
+    await expect(
+      h.adapter.sendMessageToSession(id, 'follow-up'),
+    ).resolves.toBeUndefined();
+    expect(notices).toEqual([
+      expect.stringContaining('attached images are too large'),
+    ]);
+    expect(h.adapter.isSessionActive(id)).toBe(true);
     await h.adapter.dispose();
   });
 
