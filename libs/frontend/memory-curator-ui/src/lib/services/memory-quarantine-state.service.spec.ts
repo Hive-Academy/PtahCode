@@ -980,7 +980,7 @@ describe('MemoryQuarantineStateService', () => {
     expect(service.error()).toBe(QUARANTINE_MESSAGES.restoreAndLoadFailed);
   });
 
-  it('keeps the restore failure on screen when the next page fails to load', async () => {
+  it('keeps only the restore failure after a failed next page is retried', async () => {
     const size = QUARANTINE_PAGE_SIZE;
     listQuarantined.mockResolvedValueOnce({ items: rows(0, size), total: 300 });
     restoreQuarantined.mockRejectedValueOnce(new Error('down'));
@@ -991,6 +991,13 @@ describe('MemoryQuarantineStateService', () => {
     listQuarantined.mockRejectedValueOnce(new Error('down'));
     await service.loadMore();
     expect(service.error()).toBe(QUARANTINE_MESSAGES.restoreAndLoadFailed);
+    listQuarantined.mockResolvedValueOnce({
+      items: rows(size, size),
+      total: 300,
+    });
+    await service.loadMore();
+    expect(service.items()).toHaveLength(2 * size);
+    expect(service.error()).toBe(QUARANTINE_MESSAGES.restoreFailed);
   });
 
   it('goes back to the restore failure alone when a later read works', async () => {
@@ -1010,6 +1017,39 @@ describe('MemoryQuarantineStateService', () => {
     });
     await service.reread();
     expect(service.error()).toBe(QUARANTINE_MESSAGES.restoreFailed);
+  });
+
+  it('drops a completed range when the workspace changes before publication', async () => {
+    listQuarantined.mockResolvedValue({ items: [row('a', '/ws')], total: 1 });
+    await service.load();
+    const reading = service.refreshInPlace();
+    // Let readRange finish, then replace the list before its caller resumes.
+    await Promise.resolve();
+    workspace.set({ path: '/other' });
+    listQuarantined.mockRejectedValueOnce(new Error('down'));
+    await service.load();
+    expect(await reading).toBe('stale');
+    expect(service.items()).toEqual([]);
+    expect(service.error()).toBe(QUARANTINE_MESSAGES.loadFailed);
+  });
+
+  it('keeps a failed refresh visible after an append until the list is read again', async () => {
+    const size = QUARANTINE_PAGE_SIZE;
+    const total = size + 1;
+    listQuarantined.mockResolvedValueOnce({ items: rows(0, size), total });
+    await service.load();
+    listQuarantined.mockRejectedValueOnce(new Error('down'));
+    await service.reread();
+    expect(service.error()).toBe(QUARANTINE_MESSAGES.loadFailed);
+
+    listQuarantined.mockResolvedValueOnce({ items: rows(size, 1), total });
+    await service.loadMore();
+    expect(service.items()).toHaveLength(total);
+    expect(service.error()).toBe(QUARANTINE_MESSAGES.loadFailed);
+
+    listQuarantined.mockResolvedValueOnce({ items: rows(0, total), total });
+    await service.reread();
+    expect(service.error()).toBeNull();
   });
 
   it('keeps the combined failure when only a next page loads', async () => {

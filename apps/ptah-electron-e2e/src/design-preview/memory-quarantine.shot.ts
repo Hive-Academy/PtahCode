@@ -2,7 +2,8 @@
  * Quarantined memories on the Memory Health tab (TASK_2026_2645_4836, PR 3a).
  *
  * Captures the review list in both themes at 1920x1080 and 390x844, with and
- * without rows. It restores two ticked rows and asserts the restore call (one
+ * without rows, and the banner for a failed restore with a failed re-read at
+ * 390x844. It restores two ticked rows and asserts the restore call (one
  * workspace, the ticked ids), that those rows leave the list, and that Tab and
  * Space tick a row. The list mock is stateful, so a re-read after the restore
  * returns the remaining rows. All data is invented; the harness launches with
@@ -20,6 +21,7 @@ import { join, resolve } from 'node:path';
 import type { Page } from '@playwright/test';
 import { setTheme } from '../support/axe';
 import { test, expect } from '../support/fixtures';
+import { UI_RPC_ERROR_KEY } from '../support/ui-driver';
 import {
   MEMORY_NOW,
   MEMORY_WORKSPACE,
@@ -277,6 +279,51 @@ test('captures the quarantine list on the Memory Health tab', async ({
     .click();
   await expect(panel).toContainText('Nothing is quarantined');
   await shot('health-quarantine-empty-1920x1080-dark');
+
+  // A restore that fails while the list cannot be read again: one banner that
+  // names both failures, at phone width.
+  await resize(390, 844);
+  for (const theme of ['dark', 'light'] as const) {
+    const prefix = `fail-${theme}`;
+    const rows = quarantined(6, prefix);
+    const failure = JSON.stringify({ [UI_RPC_ERROR_KEY]: 'down' });
+    await ui.mockRpc({
+      'memory:restoreQuarantined': `() => {
+        globalThis.__qDown = '${theme}';
+        return ${failure};
+      }`,
+      'memory:listQuarantined': `(params) => {
+        if (globalThis.__qDown === '${theme}') return ${failure};
+        const rows = ${JSON.stringify(rows)};
+        const offset = params.offset ?? 0;
+        return {
+          items: rows.slice(offset, offset + (params.limit ?? 50)),
+          total: rows.length,
+        };
+      }`,
+    });
+    // Health is still open with an empty list. Reload before waiting for rows.
+    await setTheme(page, theme);
+    await reload(prefix, 6);
+    await page
+      .locator('[data-testid="memory-quarantine-row"] input[type="checkbox"]')
+      .first()
+      .check();
+    await page
+      .locator('[data-testid="memory-quarantine-restore-selected"]')
+      .click();
+    const banner = page.locator('[data-testid="memory-quarantine-error"]');
+    await expect(banner).toContainText('the list could not be read again');
+    await banner.scrollIntoViewIfNeeded();
+    await shot(`health-quarantine-both-errors-390x844-${theme}`);
+    const overflow = await page.evaluate(
+      () =>
+        document.documentElement.scrollWidth -
+        document.documentElement.clientWidth,
+    );
+    measures[`bothErrorsOverflow-${theme}`] = overflow;
+    expect(overflow).toBeLessThanOrEqual(0);
+  }
 
   writeFileSync(
     join(OUT, 'run.json'),

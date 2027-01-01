@@ -208,7 +208,7 @@ export class MemoryQuarantineStateService {
     let failed = false;
     try {
       const read = await this.readRange(target, seq);
-      if (read === null) return 'stale';
+      if (read === null || seq !== this.listSeq) return 'stale';
       this._items.set(read.items);
       this._total.set(read.total);
       this.fetched = read.fetched;
@@ -336,7 +336,8 @@ export class MemoryQuarantineStateService {
       this._total.set(page.total);
       this.fetched += page.items.length;
       this._exhausted.set(page.items.length < request.limit);
-      this.clearLoadError(false);
+      // A page retry cannot refresh earlier rows after a failed full read.
+      if (!this.settledFailed) this.clearLoadError();
     } catch (err: unknown) {
       // degradation-audit: reported - shown to the user through _error.
       if (seq !== this.listSeq) return;
@@ -499,19 +500,12 @@ export class MemoryQuarantineStateService {
     return restored > 0;
   }
 
-  /**
-   * A read that works clears the load failure. A restore failure stays, and
-   * the combined text goes back to the restore failure alone, but only after
-   * a full re-read: an appended page does not make a stale list fresh.
-   */
-  private clearLoadError(fullRead = true): void {
+  /** Clear the load failure while keeping any restore failure visible. */
+  private clearLoadError(): void {
     const current = this._error();
     if (current === QUARANTINE_MESSAGES.loadFailed) {
       this._error.set(null);
-    } else if (
-      fullRead &&
-      current === QUARANTINE_MESSAGES.restoreAndLoadFailed
-    ) {
+    } else if (current === QUARANTINE_MESSAGES.restoreAndLoadFailed) {
       this._error.set(QUARANTINE_MESSAGES.restoreFailed);
     }
   }
