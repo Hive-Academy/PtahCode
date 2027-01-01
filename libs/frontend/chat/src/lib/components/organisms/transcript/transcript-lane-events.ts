@@ -133,7 +133,12 @@ export function groupLaneEvents(
     if (envelope) {
       const row = addEvent(
         envelope,
-        laneEventItem(envelope, message, 0),
+        laneEventItem(
+          envelope,
+          message,
+          0,
+          message.inboundPeer?.label.trim() === laneEnvelopePeerLabel(envelope),
+        ),
         message.inboundPeer?.label.trim() ?? '',
       );
       if (row) slots.set(message.id, { kind: 'row', row });
@@ -154,7 +159,12 @@ export function groupLaneEvents(
       // The message label names only the first sender, so each part gives its own.
       const row = addEvent(
         part,
-        laneEventItem(part, message, index),
+        laneEventItem(
+          part,
+          message,
+          index,
+          batch.labels[index] === laneEnvelopePeerLabel(part),
+        ),
         laneEnvelopePeerLabel(part),
       );
       if (row) rows.push(row);
@@ -175,6 +185,7 @@ function laneEventItem(
   envelope: LaneEnvelope,
   message: ExecutionChatMessage,
   partIndex: number,
+  senderFits: boolean,
 ): LaneEventItem {
   return {
     key: partIndex === 0 ? message.id : `${message.id}-notice-${partIndex + 1}`,
@@ -182,6 +193,7 @@ function laneEventItem(
     status: envelope.status,
     verdict: envelope.verdict,
     stopReason: envelope.stopReason,
+    senderFits,
     ...(envelope.cliSessionId ? { cliSessionId: envelope.cliSessionId } : {}),
     ...(envelope.completedAt !== undefined ? { completedAt: envelope.completedAt } : {}),
     ...(envelope.deliverableChecks ? { deliverableChecks: envelope.deliverableChecks } : {}),
@@ -234,7 +246,9 @@ function writtenPaths(event: LaneEventItem): ReadonlySet<string> {
  * every declared path the card lacked (missing, empty or stale) as written.
  *
  * Only the host's facts in the envelope tag decide this (agent id, CLI session id, completion
- * time, the per-path check), never the body text or the arrival order: a late or replayed
+ * time, the per-path check), and only from a message whose sender label is the one the
+ * envelope names (a peer that merely carries a lane's envelope in its text is no proof),
+ * never the body text or the arrival order: a late or replayed
  * notice compares by its completion time. A notice without those facts (older history) is
  * never superseded and supersedes nothing. Every doubt keeps the card red: an unequal path
  * spelling, a missing check, equal times. Stops and budget stops are never marked.
@@ -246,7 +260,7 @@ export function staleLaneRows(
   const finishes: { keys: string[]; at: number; written: ReadonlySet<string> }[] = [];
   for (const row of rows) {
     for (const event of row.events) {
-      if (event.kind !== 'completed' || event.completedAt === undefined) continue;
+      if (event.kind !== 'completed' || event.completedAt === undefined || !event.senderFits) continue;
       // The tag itself must say the run completed with a known good verdict.
       if (event.status !== 'completed' || (event.verdict !== 'delivered' && event.verdict !== 'unverified')) continue;
       if (!laneCompletionOutcome(event).finishedWell) continue;
@@ -257,7 +271,7 @@ export function staleLaneRows(
   for (const row of rows) {
     const outcome = laneRowOutcome(row);
     const card = outcome.completed;
-    if (!outcome.needsAttention || !card || card.completedAt === undefined) continue;
+    if (!outcome.needsAttention || !card || card.completedAt === undefined || !card.senderFits) continue;
     const incomplete = outcome.noDeliverable && !outcome.failed && !outcome.timedOut;
     const lacking = (card.deliverableChecks ?? []).filter((fact) => fact.state !== 'written').map(fileIdentity);
     // An incomplete card with no lacking path cannot be proven replaced. A card of any kind that

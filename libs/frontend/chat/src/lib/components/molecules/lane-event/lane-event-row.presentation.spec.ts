@@ -61,6 +61,16 @@ describe('parseLaneCompletion', () => {
     });
   });
 
+  it('reads a file found outside the task folder as not written, with its note in the state', () => {
+    const result = parseLaneCompletion(
+      envelope(['Deliverables:', '- /w/a.md — 9 bytes (found outside the task folder, check by hand)']),
+    );
+    expect(result.deliverables).toEqual([
+      { path: '/w/a.md', state: '9 bytes (found outside the task folder, check by hand)', written: false },
+    ]);
+    expect(result.extra).toEqual([]);
+  });
+
   it('shows none declared without orchestrator advice for an unverified envelope', () => {
     const result = parseLaneCompletion(
       envelope([

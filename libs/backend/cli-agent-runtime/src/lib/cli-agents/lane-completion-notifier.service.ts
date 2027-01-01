@@ -57,7 +57,11 @@ import {
   type ClaimedReports,
   type HeldReport,
 } from './agent-report-coalescer';
-import { buildLaneCompletionEnvelope } from './lane-completion-envelope';
+import {
+  buildLaneCompletionEnvelope,
+  deliverableChecksAttribute,
+  OUTSIDE_TASK_FOLDER_NOTE,
+} from './lane-completion-envelope';
 import {
   clearPendingCompletionRead,
   reconcilePendingCompletionRead,
@@ -198,6 +202,9 @@ export async function checkLaneDeliverable(
     path: chosen.path,
     exists: true,
     bytes: chosen.size,
+    // Found only through the working-directory fallback: another lane in the same directory
+    // could have written it, so it is not proof of this lane's work.
+    ...(chosen.path !== candidates[0] ? { foundOutsideTaskFolder: true } : {}),
     ...(Number.isFinite(startedMs)
       ? { writtenAfterSpawn: chosen.mtime >= startedMs }
       : {}),
@@ -238,7 +245,8 @@ function deliverableState(check: LaneDeliverableCheck): string {
   if ((check.bytes ?? 0) === 0) return 'EMPTY';
   const stale =
     check.writtenAfterSpawn === false ? ' (NOT written by this run)' : '';
-  return `${check.bytes} bytes${stale}`;
+  const outside = check.foundOutsideTaskFolder ? OUTSIDE_TASK_FOLDER_NOTE : '';
+  return `${check.bytes} bytes${stale}${outside}`;
 }
 
 /**
@@ -264,7 +272,10 @@ export function sessionChildVerdictOf(
       (check.bytes ?? 0) > 0 &&
       check.writtenAfterSpawn !== false,
   );
-  return allWritten ? 'delivered' : 'no-deliverable';
+  if (!allWritten) return 'no-deliverable';
+  return deliverables.some((check) => check.foundOutsideTaskFolder)
+    ? 'unverified'
+    : 'delivered';
 }
 
 function sessionChildNextAction(verdict: LaneCompletionVerdict): string {
@@ -334,6 +345,21 @@ export function buildSessionChildCompletionEnvelope(
       ? Math.max(completedMs - startedMs, 0)
       : 0;
 
+  const checksAttribute = deliverableChecksAttribute(
+    subject.deliverables,
+    subject.deliverables.map((entry) => [
+      ...deliverableCandidates(
+        {
+          deliverables: subject.deliverables,
+          taskFolder: subject.taskFolder,
+          workingDirectory: subject.worktreePath,
+          id: subject.childSessionId,
+        },
+        entry,
+      ),
+    ]),
+    deliverables,
+  );
   const attrs = [
     `agent-id="${escapeAttribute(subject.childSessionId)}"`,
     `agent="${escapeAttribute(subject.label)}"`,
@@ -341,6 +367,10 @@ export function buildSessionChildCompletionEnvelope(
     `status="${escapeAttribute(settle.status)}"`,
     `verdict="${escapeAttribute(verdict)}"`,
     `turn="${settle.turn}"`,
+    // Host facts: a later turn of this child supersedes an earlier failed one by time. A replayed
+    // or held signal keeps the time its turn settled at.
+    `completed-at="${escapeAttribute(settle.completedAt)}"`,
+    ...(checksAttribute ? [checksAttribute] : []),
   ].join(' ');
 
   const lines: string[] = [
@@ -1738,7 +1768,11 @@ export class LaneCompletionNotifier {
       );
     if (rateLimited && !allFresh) return 'failed';
     if (deliverables.length === 0) return 'unverified';
-    return allFresh ? 'delivered' : 'no-deliverable';
+    if (!allFresh) return 'no-deliverable';
+    // A file that only the working-directory fallback found is not tied to this lane.
+    return deliverables.some((check) => check.foundOutsideTaskFolder)
+      ? 'unverified'
+      : 'delivered';
   }
 
   private completionEnvelope(

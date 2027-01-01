@@ -772,15 +772,48 @@ describe('LaneCompletionNotifier.signal', () => {
         }),
       );
 
-      expect(result.signal?.verdict).toBe('delivered');
+      // Found, but only through the working-directory fallback: a lane that shares the directory
+      // could have written it, so it is no clean "delivered". The reader must check it.
+      expect(result.signal?.verdict).toBe('unverified');
       expect(result.signal?.deliverables).toEqual([
         expect.objectContaining({
           path: p('/ws/.ptah/tmp/x-report.md'),
           exists: true,
           bytes: 9,
+          foundOutsideTaskFolder: true,
         }),
       ]);
       expect(h.envelope()).not.toContain('MISSING');
+      expect(h.envelope()).toContain('found outside the task folder, check by hand');
+      const tag = (h.envelope() ?? '').split('\n', 1)[0];
+      expect(tag).toContain('verdict="unverified"');
+      expect(tag).toContain('&quot;outside&quot;');
+    });
+
+    it('keeps a file found under the task folder a clean delivered', async () => {
+      const h = createHarness({
+        files: { '/ws/.ptah/specs/TASK_1/.ptah/tmp/x-report.md': 9 },
+      });
+      const result = await h.notifier.signal(
+        createInfo({
+          taskFolder: '.ptah/specs/TASK_1',
+          deliverables: ['.ptah/tmp/x-report.md'],
+        }),
+      );
+      expect(result.signal?.verdict).toBe('delivered');
+      expect(result.signal?.deliverables[0]).not.toHaveProperty('foundOutsideTaskFolder');
+      expect(h.envelope()).not.toContain('check by hand');
+    });
+
+    it('does not let a found-outside file hide a missing one', async () => {
+      const h = createHarness({ files: { '/ws/.ptah/tmp/a.md': 9 } });
+      const result = await h.notifier.signal(
+        createInfo({
+          taskFolder: '.ptah/specs/TASK_1',
+          deliverables: ['.ptah/tmp/a.md', '.ptah/tmp/b.md'],
+        }),
+      );
+      expect(result.signal?.verdict).toBe('no-deliverable');
     });
 
     it('prefers a fresh working-directory file over an empty task-folder file', async () => {
@@ -798,7 +831,7 @@ describe('LaneCompletionNotifier.signal', () => {
         }),
       );
 
-      expect(result.signal?.verdict).toBe('delivered');
+      expect(result.signal?.verdict).toBe('unverified');
       expect(result.signal?.deliverables).toEqual([
         expect.objectContaining({
           path: p('/ws/.ptah/tmp/x-report.md'),
@@ -827,7 +860,7 @@ describe('LaneCompletionNotifier.signal', () => {
         }),
       );
 
-      expect(result.signal?.verdict).toBe('delivered');
+      expect(result.signal?.verdict).toBe('unverified');
       expect(result.signal?.deliverables[0]).toMatchObject({
         path: p('/ws/.ptah/tmp/x-report.md'),
         writtenAfterSpawn: true,
@@ -877,7 +910,7 @@ describe('LaneCompletionNotifier.signal', () => {
         files: { '/ws/.ptah/tmp/x-report.md': 9 },
       });
       const found = await ahead.notifier.signal(info());
-      expect(found.signal?.verdict).toBe('delivered');
+      expect(found.signal?.verdict).toBe('unverified');
       expect(found.signal?.deliverables[0]).toMatchObject({
         path: p('/ws/.ptah/tmp/x-report.md'),
         bytes: 9,
@@ -2632,7 +2665,7 @@ describe('LaneCompletionNotifier.signalSessionChild', () => {
       expect(envelope.verdict).toBe('no-deliverable');
       expect(envelope.text).toBe(
         [
-          `<agent-lane-completed agent-id="${CHILD}" agent="auth-fix" cli="ptah-session" status="completed" verdict="no-deliverable" turn="2">`,
+          `<agent-lane-completed agent-id="${CHILD}" agent="auth-fix" cli="ptah-session" status="completed" verdict="no-deliverable" turn="2" completed-at="${SETTLED}">`,
           'Child session auth-fix settled: completed after 5m 30s (settled turn 2).',
           'Task: Fix the auth refresh.',
           'Branch: feat/auth-fix',
@@ -2651,6 +2684,23 @@ describe('LaneCompletionNotifier.signalSessionChild', () => {
           '</agent-lane-completed>',
         ].join('\n'),
       );
+    });
+
+    it('writes the settle time and the per-path checks into the tag, so a later turn can supersede this one', () => {
+      const envelope = buildSessionChildCompletionEnvelope(
+        subject({ taskFolder: '/wt/auth-fix/tf', deliverables: ['/wt/auth-fix/tf/a.md'] }),
+        settle({ turn: 1, status: 'completed' }),
+        [{ path: '/wt/auth-fix/tf/a.md', exists: true, bytes: 12, writtenAfterSpawn: true }],
+      );
+      const parsed = parseLaneEnvelope(envelope.text);
+      expect(parsed).toMatchObject({
+        agentId: CHILD,
+        cli: 'ptah-session',
+        completedAt: Date.parse(SETTLED),
+        deliverableChecks: [
+          { declared: '/wt/auth-fix/tf/a.md', state: 'written', candidates: ['/wt/auth-fix/tf/a.md'] },
+        ],
+      });
     });
 
     it('escapes attribute values', () => {

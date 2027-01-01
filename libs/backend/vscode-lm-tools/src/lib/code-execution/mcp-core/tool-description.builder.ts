@@ -896,7 +896,8 @@ export function buildAgentSpawnTool({
         taskFolder: {
           type: 'string',
           description:
-            'Shared task-spec folder; relative deliverables resolve here.',
+            'Shared task-spec folder. A relative deliverable is checked here, then in the lane working directory. ' +
+            'A file found only there is reported as found outside the task folder (verdict unverified): check it by hand.',
         },
         deliverables: {
           type: 'array',

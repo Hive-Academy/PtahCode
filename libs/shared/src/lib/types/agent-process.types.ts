@@ -1082,6 +1082,12 @@ export interface LaneDeliverableCheck {
    * modification time could not be read.
    */
   readonly writtenAfterSpawn?: boolean;
+  /**
+   * True when a task folder was given and the file was found only under the lane's working
+   * directory. Lanes that share a working directory can write each other's files, so nothing ties
+   * such a file to this lane: the verdict is never a clean `delivered` and the reader must check it.
+   */
+  readonly foundOutsideTaskFolder?: boolean;
 }
 
 /**

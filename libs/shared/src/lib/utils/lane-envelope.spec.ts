@@ -247,6 +247,31 @@ describe('parseLaneEnvelope', () => {
   });
 });
 
+describe('parseJoinedLaneBatch labels and outside state', () => {
+  it('returns the sender label of each part header', () => {
+    const part = (id: string) =>
+      `<agent-lane-completed agent-id="${id}" agent="${id}" cli="codex" status="completed" verdict="delivered">\nx\n</agent-lane-completed>`;
+    const text = [
+      joinedNoticeHeader(2),
+      '',
+      joinedNoticePartHeader(1, 2, 'codex · a'),
+      part('a'),
+      '',
+      joinedNoticePartHeader(2, 2, 'codex · b'),
+      part('b'),
+    ].join('\n');
+    expect(parseJoinedLaneBatch(text)?.labels).toEqual(['codex · a', 'codex · b']);
+  });
+
+  it('reads the outside state of a deliverable check', () => {
+    const text =
+      '<agent-lane-completed agent-id="a" agent="w" cli="codex" status="completed" verdict="unverified" deliverable-checks="[[&quot;x.md&quot;,&quot;outside&quot;,[&quot;/t/x.md&quot;,&quot;/w/x.md&quot;]]]">\nb\n</agent-lane-completed>';
+    expect(parseLaneEnvelope(text)?.deliverableChecks).toEqual([
+      { declared: 'x.md', state: 'outside', candidates: ['/t/x.md', '/w/x.md'] },
+    ]);
+  });
+});
+
 describe('laneEnvelopePeerLabel', () => {
   it('replays a budget-monitor handoff with its live origin name', () => {
     const envelope = parseLaneEnvelope(
@@ -375,7 +400,7 @@ describe('parseJoinedLaneNotices', () => {
       parseJoinedLaneBatch(
         `${batch}\n\n${JOINED_CARRIED_SECTION_HEADER}\n${notes}`,
       ),
-    ).toEqual({ envelopes: parseJoinedLaneNotices(batch), carried: notes });
+    ).toMatchObject({ envelopes: parseJoinedLaneNotices(batch), carried: notes });
     expect(parseJoinedLaneBatch(batch)).not.toHaveProperty('carried');
   });
 

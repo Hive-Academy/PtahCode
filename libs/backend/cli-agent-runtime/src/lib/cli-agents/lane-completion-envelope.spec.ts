@@ -108,6 +108,20 @@ describe('lane completion envelope host facts', () => {
     expect(tagOf(text).slice(1)).not.toContain('<');
   });
 
+  it('marks a file found only outside the task folder in the line and in the fact', () => {
+    const text = buildLaneCompletionEnvelope({
+      ...base,
+      verdict: 'unverified',
+      declaredDeliverables: ['x.md'],
+      deliverableCandidates: [['/t/x.md', '/w/x.md']],
+      deliverables: [{ path: '/w/x.md', exists: true, bytes: 9, writtenAfterSpawn: true, foundOutsideTaskFolder: true }],
+    });
+    expect(text).toContain('- /w/x.md — 9 bytes (found outside the task folder, check by hand)');
+    expect(parseLaneEnvelope(text)?.deliverableChecks).toEqual([
+      { declared: 'x.md', state: 'outside', candidates: ['/t/x.md', '/w/x.md'] },
+    ]);
+  });
+
   it('omits the per-path checks when the declared list or its places are absent or do not match', () => {
     const one = [{ path: '/ws/a.md', exists: true, bytes: 1, writtenAfterSpawn: true }];
     const cases: [readonly string[] | undefined, readonly (readonly string[])[] | undefined][] = [

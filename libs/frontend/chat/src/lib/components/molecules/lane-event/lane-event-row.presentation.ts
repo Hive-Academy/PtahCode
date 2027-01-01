@@ -85,11 +85,11 @@ export function parseLaneCompletion(body: string): LaneCompletionDetails {
     }
     if (line === 'Deliverables:') { deliverables = []; inDeliverables = true; continue; }
     if (inDeliverables && line.startsWith('- ')) {
-      const file = /^- (.+) — (MISSING|EMPTY|\d+ bytes(?: \(NOT written by this run\))?)$/.exec(line);
+      const file = /^- (.+) — (MISSING|EMPTY|\d+ bytes(?: \(NOT written by this run\))?(?: \(found outside the task folder, check by hand\))?)$/.exec(line);
       if (file) {
         (deliverables as LaneDeliverableDetail[]).push({
           path: file[1], state: file[2],
-          written: !/^(?:MISSING|EMPTY)$|\(NOT written by this run\)/.test(file[2]),
+          written: !/^(?:MISSING|EMPTY)$|\(NOT written by this run\)|\(found outside the task folder/.test(file[2]),
         });
         continue;
       }

@@ -41,8 +41,11 @@ export function joinedNoticePartHeader(
 
 export type LaneEnvelopeKind = 'report' | 'completed';
 
-/** What the host's disk check found for one declared deliverable. */
-export type LaneDeliverableState = 'written' | 'missing' | 'empty' | 'stale';
+/**
+ * What the host's disk check found for one declared deliverable. `outside` is a file found only
+ * in the working directory while a task folder was given: nothing ties it to this lane.
+ */
+export type LaneDeliverableState = 'written' | 'missing' | 'empty' | 'stale' | 'outside';
 
 /** One declared deliverable, as the host wrote it at spawn, and what the check found. */
 export interface LaneDeliverableCheckFact {
@@ -52,7 +55,7 @@ export interface LaneDeliverableCheckFact {
   readonly candidates: readonly string[];
 }
 
-const DELIVERABLE_STATES: readonly string[] = ['written', 'missing', 'empty', 'stale'];
+const DELIVERABLE_STATES: readonly string[] = ['written', 'missing', 'empty', 'stale', 'outside'];
 
 /** The `deliverable-checks` attribute: a JSON array of `[declared, state, candidates]`; `undefined` when absent or malformed. */
 function parseDeliverableChecks(value: string | undefined): readonly LaneDeliverableCheckFact[] | undefined {
@@ -244,12 +247,12 @@ export const JOINED_CARRIED_SECTION_HEADER =
 const JOINED_NOTICE_HEADER_PATTERN =
   /^\s*Notices while you were busy \((\d+)\):[ \t]*(?:\r?\n|$)/;
 const JOINED_FIRST_PART_PATTERN =
-  /^\s*--- Notice 1 of (\d+): [^\r\n]+ ---[ \t]*\r?\n/;
+  /^\s*--- Notice 1 of (\d+): ([^\r\n]+?) ---[ \t]*\r?\n/;
 // A report body is verbatim, so a delimiter line alone proves nothing. It
 // frames the batch only between two complete envelopes: directly after a
 // closing tag and directly before the next opening tag.
 const JOINED_PART_BOUNDARY_PATTERN =
-  /<\/(?:agent-report|agent-lane-completed)>[ \t]*\r?\n[ \t]*\r?\n(--- Notice (\d+) of (\d+): [^\r\n]+ ---[ \t]*\r?\n)(?=<(?:agent-report|agent-lane-completed)\s)/g;
+  /<\/(?:agent-report|agent-lane-completed)>[ \t]*\r?\n[ \t]*\r?\n(--- Notice (\d+) of (\d+): ([^\r\n]+?) ---[ \t]*\r?\n)(?=<(?:agent-report|agent-lane-completed)\s)/g;
 const JOINED_CARRIED_BOUNDARY_PATTERN =
   /<\/(?:agent-report|agent-lane-completed)>[ \t]*\r?\n[ \t]*\r?\n(?=--- Not new, written after the report ---[ \t]*(?:\r?\n|$))/g;
 const JOINED_PART_HEADER_LINE_PATTERN = /^--- Notice \d+ of \d+: /m;
@@ -258,6 +261,8 @@ const JOINED_CARRIED_HEADER_LINE_PATTERN =
 
 export interface JoinedLaneNoticeBatch {
   readonly envelopes: readonly LaneEnvelope[];
+  /** The sender label of each part's header, in the order of `envelopes`. */
+  readonly labels: readonly string[];
   /** The text below the carried-note header, verbatim and trimmed. */
   readonly carried?: string;
 }
@@ -309,6 +314,7 @@ export function parseJoinedLaneBatch(
     return null;
 
   const envelopes: LaneEnvelope[] = [];
+  const labels: string[] = [];
   let start = first[0].length;
   for (let i = 0; i < count; i++) {
     const next = boundaries[i];
@@ -320,9 +326,10 @@ export function parseJoinedLaneBatch(
     const envelope = parseLaneEnvelope(rest.slice(start, end));
     if (!envelope) return null;
     envelopes.push(envelope);
+    labels.push(i === 0 ? first[2] : boundaries[i - 1][4]);
     start = nextStart;
   }
-  return { envelopes, ...(carriedText ? { carried: carriedText } : {}) };
+  return { envelopes, labels, ...(carriedText ? { carried: carriedText } : {}) };
 }
 
 /** The envelopes of a joined batch, without its carried-note text. */

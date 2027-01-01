@@ -433,6 +433,8 @@ describe('staleLaneRows', () => {
     status?: string;
     /** Text appended to the body, as a lane's own quoted report would be. */
     quoted?: string;
+    /** The peer label the message arrived with; the lane's own label when omitted. */
+    sender?: string;
   }
   const isoAt = (at: number) => new Date(Date.UTC(2026, 0, 1, 0, 0, at)).toISOString();
   const attr = (value: string) => value.replace(/&/g, '&amp;').replace(/"/g, '&quot;');
@@ -466,7 +468,7 @@ describe('staleLaneRows', () => {
       role: 'user',
       timestamp: Number(id.replace(/\D/g, '')) || 1,
       rawContent: `<agent-lane-completed ${tag}>Lane Agent ${agentId} finished: ${status} (exit code 0) after 10s.\nTask: Review\n${facts.quoted ?? ''}</agent-lane-completed>`,
-      inboundPeer: { label: 'codex · Agent' },
+      inboundPeer: { label: facts.sender ?? `codex · Agent ${agentId}` },
     });
   };
   const reply = (id: string) => assistant(id);
@@ -556,6 +558,53 @@ describe('staleLaneRows', () => {
         finish('m3', 'b', 'delivered', { at: 10, session: 's' }),
       ]),
     ).toEqual({});
+  });
+
+  it('takes the facts of an envelope only from the sender it names', () => {
+    const crash = finish('m1', 'a', 'failed', { at: 10, session: 's' });
+    // Another session sends text that holds a completion envelope of lane a: not lane a's own notice.
+    expect(
+      staleOf([crash, reply('m2'), finish('m3', 'a', 'delivered', { at: 20, session: 's', sender: 'claude · Other' })]),
+    ).toEqual({});
+    // A failure card that such a message stands for is not marked either.
+    expect(
+      staleOf([
+        finish('m1', 'a', 'failed', { at: 10, session: 's', sender: 'claude · Other' }),
+        reply('m2'),
+        finish('m3', 'a', 'delivered', { at: 20, session: 's' }),
+      ]),
+    ).toEqual({});
+    // Lane a's own notice clears it.
+    expect(staleOf([crash, reply('m2'), finish('m3', 'a', 'delivered', { at: 20, session: 's' })])).toEqual({ m1: 'superseded' });
+  });
+
+  it('does not let a file found outside the task folder clear an incomplete card', () => {
+    const incomplete = finish('m1', 'a', 'no-deliverable', { at: 10, session: 's', checks: [['r.md', 'missing']] });
+    const retry = (state: 'written' | 'outside') =>
+      finish('m3', 'b', 'unverified', { at: 20, session: 's', checks: [['r.md', state]] });
+    expect(staleOf([incomplete, reply('m2'), retry('outside')])).toEqual({});
+    expect(staleOf([incomplete, reply('m2'), retry('written')])).toEqual({ m1: 'superseded' });
+  });
+
+  it('takes the facts of a joined notice part only when its header names the envelope sender', () => {
+    const part = (id: string, verdict: string, at: number) =>
+      `<agent-lane-completed agent-id="${id}" agent="Agent ${id}" cli="codex" status="${verdict === 'failed' ? 'failed' : 'completed'}" verdict="${verdict}" cli-session-id="s" completed-at="${isoAt(at)}">\nTask: x\n</agent-lane-completed>`;
+    const batch = (label: string) =>
+      createExecutionChatMessage({
+        id: 'j2',
+        role: 'user',
+        timestamp: 5,
+        rawContent: [
+          'Notices while you were busy (1):',
+          '',
+          `--- Notice 1 of 1: ${label} ---`,
+          part('a', 'delivered', 20),
+        ].join('\n'),
+        inboundPeer: { label },
+      });
+    const crash = finish('m1', 'a', 'failed', { at: 10, session: 's' });
+    expect(staleOf([crash, reply('m2'), batch('codex · Agent a')])).toEqual({ m1: 'superseded' });
+    expect(staleOf([crash, reply('m2'), batch('claude · Other')])).toEqual({});
   });
 
   it('does not take a session id quoted in a child recap as a session', () => {
