@@ -25,6 +25,7 @@ import {
   formatAge,
   headerPath,
   liveWorktrees,
+  output,
   parseArgs,
   parseFrontmatter,
   parseStatus,
@@ -56,6 +57,38 @@ const base = {
   tasks: [],
 };
 
+// Integration repos: the user's git config must not change the result, so it is ignored.
+const OLD = '2026-01-01T00:00:00Z';
+const ISOLATED = {
+  GIT_CONFIG_GLOBAL: process.platform === 'win32' ? 'NUL' : '/dev/null',
+  GIT_CONFIG_NOSYSTEM: '1',
+};
+const SANDBOX_ENV = {
+  ...process.env,
+  ...ISOLATED,
+  GIT_AUTHOR_DATE: OLD,
+  GIT_COMMITTER_DATE: OLD,
+  GIT_AUTHOR_NAME: 't',
+  GIT_AUTHOR_EMAIL: 't@example.invalid',
+  GIT_COMMITTER_NAME: 't',
+  GIT_COMMITTER_EMAIL: 't@example.invalid',
+};
+const gitIn = (cwd, args) =>
+  execFileSync('git', args, { cwd, env: SANDBOX_ENV, stdio: 'pipe' });
+
+/** Runs collect() with the user's git config ignored. */
+async function collectIsolated(opts, cwd) {
+  const saved = { ...process.env };
+  Object.assign(process.env, ISOLATED);
+  try {
+    return await collect(opts, cwd);
+  } finally {
+    for (const k of Object.keys(ISOLATED))
+      if (k in saved) process.env[k] = saved[k];
+      else delete process.env[k];
+  }
+}
+
 test('parseArgs reads the options and refuses unknown ones', () => {
   assert.deepEqual(parseArgs([]), {
     staleDays: 2,
@@ -73,15 +106,31 @@ test('parseArgs reads the options and refuses unknown ones', () => {
   assert.throws(() => parseArgs(['--write']), /unknown argument/);
 });
 
-test('parseWorktrees reads branch, detached and prunable entries', () => {
+test('parseWorktrees reads -z records: branch, detached, prunable and bare', () => {
   const text =
-    'worktree /r\nHEAD aaa\nbranch refs/heads/main\n\nworktree /r/w1\nHEAD bbb\ndetached\n\nworktree /r/w2\nHEAD ccc\nbranch refs/heads/fix/x\nprunable gitdir file points to non-existent location\n';
+    'worktree /r\0HEAD aaa\0branch refs/heads/main\0\0' +
+    'worktree /r/w1\0HEAD bbb\0detached\0\0' +
+    'worktree /r/w2\0HEAD ccc\0branch refs/heads/fix/x\0prunable gitdir file points\nto non-existent location\0\0' +
+    'worktree /r/b.git\0bare\0\0';
   const w = parseWorktrees(text);
-  assert.equal(w.length, 3);
+  assert.equal(w.length, 4);
   assert.deepEqual(
-    [w[0].branch, w[1].detached, w[2].branch, w[2].prunable],
-    ['main', true, 'fix/x', true],
+    [w[0].branch, w[1].detached, w[2].branch, w[2].prunable, w[3].bare],
+    ['main', true, 'fix/x', true, true],
   );
+  assert.equal(w[0].bare, false);
+});
+
+test('parseWorktrees keeps a path with a newline and odd characters', () => {
+  const w = parseWorktrees(
+    'worktree /r/wt-a\nworktree /evil\0HEAD aaa\0branch refs/heads/fix/a\0\0' +
+      'worktree /r/wt "b"\tc\0HEAD bbb\0detached\0\0',
+  );
+  assert.equal(w.length, 2);
+  assert.equal(w[0].path, '/r/wt-a\nworktree /evil');
+  assert.equal(w[0].branch, 'fix/a');
+  assert.equal(w[1].path, '/r/wt "b"\tc');
+  assert.equal(w[1].detached, true);
 });
 
 test('parseStatus splits tracked and untracked files and skips rename sources', () => {
@@ -244,6 +293,24 @@ test('classify: unknown facts never read as fine', () => {
     classify({ ...open, lastChangeMs: 0 }, NOW, 2).reason,
     /unknown time/,
   );
+});
+
+test('classify: a main checkout without origin/<base> is unknown, dirty or clean', () => {
+  const clean = classify({ ...base, upstreamMissing: 'origin/main' }, NOW, 2);
+  assert.equal(clean.state, 'unknown');
+  assert.match(clean.reason, /origin\/main not found/);
+  const dirty = classify(
+    {
+      ...base,
+      upstreamMissing: 'origin/main',
+      dirty: 2,
+      dirtyStillDifferent: 2,
+    },
+    NOW,
+    2,
+  );
+  assert.equal(dirty.state, 'unknown');
+  assert.match(dirty.reason, /2 uncommitted files/);
 });
 
 test('addedLineShare counts long added code lines found on the base', () => {
@@ -450,6 +517,24 @@ test('doneElsewhere uses live branches and closing comments; done tasks only add
     /names #42 as the replacement/,
   );
   assert.deepEqual(doneElsewhere({ ...item, state: 'owned' }, done, 'x'), {});
+});
+
+test('doneElsewhere: a merged replacement PR never hides uncommitted files', () => {
+  const item = {
+    state: 'no-owner',
+    reason: 'r',
+    ahead: 1,
+    dirty: 2,
+    tasks: [],
+  };
+  const r = doneElsewhere(item, new Map(), null, 42);
+  assert.equal(r.state, undefined);
+  assert.match(r.reason, /#42/);
+  assert.match(r.reason, /2 uncommitted files/);
+  assert.equal(
+    doneElsewhere({ ...item, dirty: 0 }, new Map(), null, 42).state,
+    'likely-replaced',
+  );
 });
 
 test('replacementInComment reads the replacing PR number', () => {
@@ -669,14 +754,14 @@ test('render and toJson print no absolute path unless asked', () => {
   assert.doesNotMatch(text, /\/home\//);
   assert.doesNotMatch(toJson(report, opts), /\/home\//);
   assert.match(toJson(report, { ...opts, showPaths: true }), /\/home\/someone/);
-  const pub = render(report, { ...opts, public: true });
+  const pub = output(report, { ...opts, public: true });
   assert.match(
     pub,
     /Open work without an owner: 1 worktrees or branches, 1 tasks/,
   );
   assert.doesNotMatch(pub, /fix\/a|TASK_1|claude-worktrees/);
   assert.match(pub, /Owner check: unknown/);
-  const unknownTasks = render(
+  const unknownTasks = output(
     { ...report, staleTasks: 'unknown', stashes: 'unknown' },
     { ...opts, public: true },
   );
@@ -685,34 +770,101 @@ test('render and toJson print no absolute path unless asked', () => {
   assert.match(unknownTasks, /Stash list: unknown/);
 });
 
+test('output: --public wins over --json, --show-paths and --all; no name leaks', () => {
+  const secrets = [
+    '/home/someone/repo/.claude-worktrees/secret-wt',
+    'secret-wt',
+    'feat/secret-branch',
+    'TASK_2026_999',
+    'Secret task title',
+    'fix/other-secret',
+    'secret reason text',
+  ];
+  const report = {
+    checkedAt: '2027-01-01T00:00:00.000Z',
+    ms: 5,
+    prs: 'cut',
+    stashes: 2,
+    shallow: true,
+    commentsSkipped: 1,
+    commentsFailed: 1,
+    live: null,
+    staleTasks: [
+      {
+        id: 'TASK_2026_999',
+        updated: '2026-01-01',
+        title: 'Secret task title',
+      },
+    ],
+    items: [
+      {
+        kind: 'worktree',
+        path: '/home/someone/repo/.claude-worktrees/secret-wt',
+        label: 'secret-wt',
+        branch: 'feat/secret-branch',
+        ref: 'feat/secret-branch',
+        state: 'no-owner',
+        reason: 'secret reason text; fix/other-secret is recent',
+        tasks: ['TASK_2026_999'],
+        files: ['secret-wt/file.ts'],
+      },
+      {
+        kind: 'worktree',
+        path: '/home/someone/repo/.claude-worktrees/secret-wt',
+        label: 'secret-wt',
+        branch: 'fix/other-secret',
+        state: 'recent',
+        reason: 'secret reason text',
+        tasks: ['TASK_2026_999'],
+      },
+    ],
+  };
+  const base = { staleDays: 2, public: true };
+  const combos = [
+    {},
+    { json: true },
+    { showPaths: true },
+    { json: true, showPaths: true },
+    { all: true },
+    { json: true, showPaths: true, all: true },
+  ];
+  for (const c of combos) {
+    const text = output(report, { ...base, ...c });
+    for (const name of secrets)
+      assert.ok(
+        !text.includes(name),
+        `${JSON.stringify(c)} leaks ${name}:\n${text}`,
+      );
+    if (c.json) {
+      const j = JSON.parse(text);
+      assert.deepEqual(j.counts, { 'no-owner': 1, recent: 1 });
+      assert.equal(j.tasks, 1);
+      assert.equal(j.prs, 'cut');
+      assert.equal(j.checkedAt, report.checkedAt);
+      assert.equal(j.items, undefined);
+      assert.ok(Array.isArray(j.notes) && j.notes.length > 0);
+    } else assert.match(text, /Open work without an owner: 1 worktrees/);
+  }
+  // Without --public the names are the point of the output.
+  assert.match(output(report, { staleDays: 2 }), /feat\/secret-branch/);
+  assert.match(
+    output(report, { staleDays: 2, json: true }),
+    /feat\/secret-branch/,
+  );
+  assert.doesNotMatch(output(report, { staleDays: 2, json: true }), /\/home\//);
+});
+
 test(
   'collect finds an old unowned worktree and ignores a merged one',
   { timeout: 60_000 },
   async () => {
     const dir = mkdtempSync(join(tmpdir(), 'open-work-'));
     try {
-      const old = '2026-01-01T00:00:00Z';
-      // The user's git config must not change the result: ignore it, then set hostile
-      // diff options in the repository itself.
-      const isolated = {
-        GIT_CONFIG_GLOBAL: process.platform === 'win32' ? 'NUL' : '/dev/null',
-        GIT_CONFIG_NOSYSTEM: '1',
-      };
-      const env = {
-        ...process.env,
-        ...isolated,
-        GIT_AUTHOR_DATE: old,
-        GIT_COMMITTER_DATE: old,
-        GIT_AUTHOR_NAME: 't',
-        GIT_AUTHOR_EMAIL: 't@example.invalid',
-        GIT_COMMITTER_NAME: 't',
-        GIT_COMMITTER_EMAIL: 't@example.invalid',
-      };
-      const git = (args, cwd = join(dir, 'repo')) =>
-        execFileSync('git', args, { cwd, env, stdio: 'pipe' });
-      execFileSync('git', ['init', '-q', '-b', 'main', join(dir, 'repo')], {
-        env,
-      });
+      const old = OLD;
+      // The user's git config is ignored (collectIsolated); hostile diff options are set in
+      // the repository itself below.
+      const git = (args, cwd = join(dir, 'repo')) => gitIn(cwd, args);
+      gitIn(dir, ['init', '-q', '-b', 'main', join(dir, 'repo')]);
       const repo = join(dir, 'repo');
       writeFileSync(join(repo, 'a.txt'), 'a\n');
       // Like .claude-worktrees/ in the real repository, the nested worktrees are ignored.
@@ -844,26 +996,17 @@ test(
         readFileSync(f).toString('base64'),
         statSync(f).mtimeMs,
       ]);
-      const saved = { ...process.env };
-      Object.assign(process.env, isolated);
       await assert.rejects(
-        collect(
+        collectIsolated(
           { staleDays: 2, base: 'no-such-branch', showPaths: false },
           join(dir, 'repo'),
         ),
         /base branch "no-such-branch" not found/,
       );
-      let report;
-      try {
-        report = await collect(
-          { staleDays: 2, base: 'main', showPaths: false },
-          join(dir, 'repo'),
-        );
-      } finally {
-        for (const k of Object.keys(isolated))
-          if (k in saved) process.env[k] = saved[k];
-          else delete process.env[k];
-      }
+      const report = await collectIsolated(
+        { staleDays: 2, base: 'main', showPaths: false },
+        join(dir, 'repo'),
+      );
       assert.deepEqual(
         indexes.map((f) => [
           readFileSync(f).toString('base64'),
@@ -915,8 +1058,126 @@ test(
         (i) => i.label === '(main checkout)',
       );
       assert.equal(mainCheckout.dirty, 1);
-      assert.equal(mainCheckout.state, 'recent');
+      // No origin/main here: unpushed commits on the main checkout cannot be checked.
+      assert.equal(mainCheckout.state, 'unknown');
+      assert.match(mainCheckout.reason, /origin\/main not found/);
+      assert.match(mainCheckout.reason, /1 uncommitted files/);
       assert.ok(report.ms < 30_000);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  },
+);
+
+test(
+  'collect: without origin/<base> the main checkout is unknown, never nothing-open',
+  { timeout: 60_000 },
+  async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'open-work-'));
+    try {
+      const repo = join(dir, 'repo');
+      gitIn(dir, ['init', '-q', '-b', 'main', repo]);
+      writeFileSync(join(repo, 'a.txt'), 'a\n');
+      gitIn(repo, ['add', '.']);
+      gitIn(repo, ['commit', '-qm', 'init']);
+      const opts = { staleDays: 2, base: 'main', showPaths: false };
+      const mainOf = (r) => r.items.find((i) => i.label === '(main checkout)');
+      const missing = mainOf(await collectIsolated(opts, repo));
+      assert.equal(missing.state, 'unknown', missing.reason);
+      assert.match(missing.reason, /origin\/main not found/);
+      gitIn(repo, ['update-ref', 'refs/remotes/origin/main', 'HEAD']);
+      assert.equal(
+        mainOf(await collectIsolated(opts, repo)).state,
+        'nothing-open',
+      );
+      writeFileSync(join(repo, 'b.txt'), 'export const unpushedWork = 1;\n');
+      gitIn(repo, ['add', 'b.txt']);
+      gitIn(repo, ['commit', '-qm', 'unpushed']);
+      const ahead = mainOf(await collectIsolated(opts, repo));
+      assert.equal(ahead.ahead, 1);
+      assert.notEqual(ahead.state, 'nothing-open');
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  },
+);
+
+test(
+  'collect finds the main checkout of a separate git dir and skips a bare entry',
+  { timeout: 60_000 },
+  async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'open-work-'));
+    try {
+      const main = join(dir, 'main');
+      gitIn(dir, [
+        'init',
+        '-q',
+        '-b',
+        'main',
+        '--separate-git-dir',
+        join(dir, 'gd'),
+        main,
+      ]);
+      writeFileSync(join(main, '.gitignore'), 'wt-*\n');
+      gitIn(main, ['add', '.']);
+      gitIn(main, ['commit', '-qm', 'init']);
+      gitIn(main, ['update-ref', 'refs/remotes/origin/main', 'HEAD']);
+      // A linked worktree whose path holds a newline (posix only): -z keeps it whole.
+      const posix = process.platform !== 'win32';
+      const linked = join(main, posix ? 'wt-a\nworktree /x' : 'wt-a');
+      gitIn(main, ['worktree', 'add', '-q', '-b', 'fix/a', linked]);
+      writeFileSync(join(linked, 'a.ts'), 'export const linkedWorkHere = 1;\n');
+      gitIn(linked, ['add', '.']);
+      gitIn(linked, ['commit', '-qm', 'a']);
+      writeFileSync(join(main, 'notes.txt'), 'main checkout work\n');
+      const opts = { staleDays: 2, base: 'main', showPaths: true };
+      const report = await collectIsolated(opts, main);
+      const byPath = Object.fromEntries(report.items.map((i) => [i.path, i]));
+      assert.ok(
+        byPath[main],
+        `no item for the main checkout: ${Object.keys(byPath)}`,
+      );
+      assert.equal(byPath[main].dirty, 1);
+      assert.notEqual(byPath[main].state, 'unknown', byPath[main].reason);
+      assert.equal(byPath[join(dir, 'gd')], undefined);
+      assert.ok(
+        byPath[linked],
+        `no item for the linked worktree: ${Object.keys(byPath)}`,
+      );
+      assert.equal(byPath[linked].branch, 'fix/a');
+      assert.equal(byPath[linked].ahead, 1);
+      const labels = await collectIsolated({ ...opts, showPaths: false }, main);
+      assert.ok(labels.items.some((i) => i.label === '(main checkout)'));
+      // From a linked worktree git names only the git dir: that entry reads unknown, and no
+      // other worktree is taken for the main checkout.
+      const fromLinked = await collectIsolated(opts, linked);
+      const gdItem = fromLinked.items.find((i) => i.path === join(dir, 'gd'));
+      assert.equal(gdItem?.state, 'unknown');
+      const linkedLabels = await collectIsolated(
+        { ...opts, showPaths: false },
+        linked,
+      );
+      assert.ok(!linkedLabels.items.some((i) => i.label === '(main checkout)'));
+
+      // A bare repository with linked worktrees: the bare entry is no work tree.
+      const bare = join(dir, 'b.git');
+      gitIn(dir, ['clone', '-q', '--bare', join(dir, 'gd'), bare]);
+      const bw = join(dir, 'bw');
+      gitIn(bare, ['worktree', 'add', '-q', '-b', 'fix/b', bw, 'main']);
+      writeFileSync(join(bw, 'b.ts'), 'export const bareWorkHere = 1;\n');
+      gitIn(bw, ['add', '.']);
+      gitIn(bw, ['commit', '-qm', 'b']);
+      const fromBare = await collectIsolated(opts, bw);
+      const bareItems = Object.fromEntries(
+        fromBare.items.map((i) => [i.path, i]),
+      );
+      assert.equal(bareItems[bare], undefined);
+      assert.ok(
+        bareItems[bw],
+        `no item for the bare worktree: ${Object.keys(bareItems)}`,
+      );
+      assert.equal(bareItems[bw].ahead, 1);
+      assert.notEqual(bareItems[bw].state, 'unknown', bareItems[bw].reason);
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }

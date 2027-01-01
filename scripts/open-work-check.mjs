@@ -7,7 +7,8 @@
 //   --json        machine output (paths only with --show-paths)
 //   --show-paths  print absolute worktree paths (private: do not paste them in public text)
 //   --all         also list items that look owned, recent or merged
-//   --public      counts only: no branch, task or folder names (safe to paste in public text)
+//   --public      counts only: no branch, task or folder names (safe to paste in public text);
+//                 wins over --json, --show-paths and --all
 import { execFile, spawn } from 'node:child_process';
 import {
   lstatSync,
@@ -94,26 +95,33 @@ export function parseArgs(argv) {
   return opts;
 }
 
-/** Parses `git worktree list --porcelain`. */
+/**
+ * Parses `git worktree list --porcelain -z`: each attribute ends with NUL and each record with
+ * one more NUL, so a path with a newline stays whole. The first record is the main worktree.
+ */
 export function parseWorktrees(text) {
   const out = [];
   let cur = null;
-  for (const line of text.split('\n')) {
-    if (line.startsWith('worktree ')) {
+  for (const field of text.split('\0')) {
+    if (field === '') cur = null;
+    else if (field.startsWith('worktree ')) {
       cur = {
-        path: line.slice(9),
+        path: field.slice(9),
         head: null,
         branch: null,
         detached: false,
+        bare: false,
         prunable: false,
       };
       out.push(cur);
     } else if (!cur) continue;
-    else if (line.startsWith('HEAD ')) cur.head = line.slice(5);
-    else if (line.startsWith('branch '))
-      cur.branch = line.slice(7).replace(/^refs\/heads\//, '');
-    else if (line === 'detached') cur.detached = true;
-    else if (line.startsWith('prunable')) cur.prunable = true;
+    else if (field.startsWith('HEAD ')) cur.head = field.slice(5);
+    else if (field.startsWith('branch '))
+      cur.branch = field.slice(7).replace(/^refs\/heads\//, '');
+    else if (field === 'detached') cur.detached = true;
+    else if (field === 'bare') cur.bare = true;
+    else if (field === 'prunable' || field.startsWith('prunable '))
+      cur.prunable = true;
   }
   return out;
 }
@@ -229,6 +237,11 @@ export function classify(item, now, staleDays) {
       state: 'unknown',
       reason:
         'git status failed, so uncommitted files are unknown; check it by hand',
+    };
+  if (item.upstreamMissing)
+    return {
+      state: 'unknown',
+      reason: `${item.upstreamMissing} not found, so unpushed commits on the ${item.baseName ?? 'main'} checkout cannot be checked${item.dirty > 0 ? `; ${item.dirty} uncommitted files` : ''}; check it by hand`,
     };
   if (item.prunable && item.ahead > 0)
     return {
@@ -518,11 +531,14 @@ export function refineByLines(item, base) {
  */
 export function doneElsewhere(item, taskStatus, containedIn, replacedByPr) {
   if (item.state !== 'no-owner') return {};
-  if (replacedByPr)
+  const replaced = `its closed PR names #${replacedByPr} as the replacement, and #${replacedByPr} merged`;
+  // Uncommitted files are in no PR, so a merged replacement cannot prove them done.
+  if (replacedByPr && item.dirty > 0)
     return {
-      state: 'likely-replaced',
-      reason: `its closed PR names #${replacedByPr} as the replacement, and #${replacedByPr} merged; ${item.reason}`,
+      reason: `${item.reason}; ${replaced}, but ${item.dirty} uncommitted files are not in it`,
     };
+  if (replacedByPr)
+    return { state: 'likely-replaced', reason: `${replaced}; ${item.reason}` };
   if (containedIn && item.dirty === 0 && item.ahead > 0)
     return {
       state: 'likely-replaced',
@@ -608,13 +624,18 @@ export function notes(report) {
   return out;
 }
 
+const stateCounts = (report) => {
+  const counts = {};
+  for (const i of report.items) counts[i.state] = (counts[i.state] ?? 0) + 1;
+  return counts;
+};
+
 const taskCount = (report) =>
   report.staleTasks === 'unknown' ? 'unknown' : report.staleTasks.length;
 
 /** Counts only, for public text: no branch, task or folder names. */
 export function renderPublic(report) {
-  const counts = {};
-  for (const i of report.items) counts[i.state] = (counts[i.state] ?? 0) + 1;
+  const counts = stateCounts(report);
   return [
     `Open work without an owner: ${counts['no-owner'] ?? 0} worktrees or branches, ${taskCount(report)} tasks; ${counts.unknown ?? 0} unknown.`,
     `Counts: ${
@@ -628,7 +649,6 @@ export function renderPublic(report) {
 }
 
 export function render(report, opts) {
-  if (opts.public) return renderPublic(report);
   const lines = [];
   const flagged = report.items.filter((i) => i.state === 'no-owner');
   const likely = report.items.filter((i) => i.state === 'likely-merged');
@@ -672,8 +692,7 @@ export function render(report, opts) {
       lines.push(`- ${t.id}: updated ${t.updated ?? 'unknown'}; ${t.title}`);
     lines.push('');
   }
-  const counts = {};
-  for (const i of report.items) counts[i.state] = (counts[i.state] ?? 0) + 1;
+  const counts = stateCounts(report);
   lines.push(
     `Counts: ${
       Object.entries(counts)
@@ -999,54 +1018,99 @@ async function inspectRef(root, base, ref, pr, baseName) {
   return item;
 }
 
+const chomp = (s) => s.replace(/\r?\n$/, '');
+
+/**
+ * Lists the worktrees and finds the main checkout. git lists the main worktree first, but for a
+ * separate git dir it prints the git dir, and for a bare repository the bare folder: neither is
+ * a work tree. Then the main checkout is the current top level when the current worktree is the
+ * main one (its git dir is the common dir); otherwise it is unknown (null) and a listed path that
+ * is no work tree reads "unknown". `root` is where git runs and what labels are relative to.
+ */
+async function findWorktrees(cwd) {
+  const [gitDir, commonDir, top, wt] = await Promise.all([
+    run('git', ['rev-parse', '--path-format=absolute', '--git-dir'], cwd),
+    run(
+      'git',
+      ['rev-parse', '--path-format=absolute', '--git-common-dir'],
+      cwd,
+    ),
+    run('git', ['rev-parse', '--show-toplevel'], cwd),
+    run('git', ['worktree', 'list', '--porcelain', '-z'], cwd),
+  ]);
+  if (!gitDir.ok || !commonDir.ok)
+    throw new Error('not inside a git repository');
+  if (!wt.ok) throw new Error('git could not list worktrees');
+  // resolve(): git prints C:/x on Windows, node gives C:\x; compare one form only.
+  const all = parseWorktrees(wt.out).map((w) => ({
+    ...w,
+    path: resolve(w.path),
+  }));
+  const toplevel = top.ok ? resolve(chomp(top.out)) : null;
+  const first = all[0];
+  let mainCheckout = null;
+  if (first && !first.bare) {
+    const firstTop = await run(
+      'git',
+      ['rev-parse', '--show-toplevel'],
+      first.path,
+    );
+    if (firstTop.ok && resolve(chomp(firstTop.out)) === first.path)
+      mainCheckout = first.path;
+    else if (
+      toplevel &&
+      resolve(chomp(gitDir.out)) === resolve(chomp(commonDir.out))
+    ) {
+      mainCheckout = toplevel;
+      first.path = toplevel;
+    }
+  }
+  return {
+    root: mainCheckout ?? toplevel ?? resolve(chomp(commonDir.out)),
+    mainCheckout,
+    worktrees: all.filter((w) => !w.bare),
+  };
+}
+
 export async function collect(opts, cwd = process.cwd()) {
   const started = Date.now();
-  const common = await run(
-    'git',
-    ['rev-parse', '--path-format=absolute', '--git-common-dir'],
-    cwd,
-  );
-  if (!common.ok) throw new Error('not inside a git repository');
-  const root = resolve(common.out.trim(), '..');
+  const { root, mainCheckout, worktrees } = await findWorktrees(cwd);
   const baseOk = await run(
     'git',
     ['rev-parse', '--verify', '--quiet', `${opts.base}^{commit}`],
     root,
   );
   if (!baseOk.ok) throw new Error(`base branch "${opts.base}" not found`);
-  const [wtOut, branchOut, ghOut, stashOut, shallowOut, upstream] =
-    await Promise.all([
-      run('git', ['worktree', 'list', '--porcelain'], root),
-      run(
-        'git',
-        ['for-each-ref', '--format=%(refname:short)', 'refs/heads'],
-        root,
-      ),
-      run(
-        'gh',
-        [
-          'pr',
-          'list',
-          '--state',
-          'all',
-          '--limit',
-          String(PR_LIMIT),
-          '--json',
-          'number,headRefName,headRefOid,state,mergedAt,baseRefName,isCrossRepository',
-        ],
-        root,
-        GH_TIMEOUT_MS,
-      ),
-      run('git', ['stash', 'list', '--format=%gd'], root),
-      run('git', ['rev-parse', '--is-shallow-repository'], root),
-      run(
-        'git',
-        ['rev-parse', '--verify', '--quiet', `origin/${opts.base}^{commit}`],
-        root,
-      ),
-    ]);
-  if (!wtOut.ok || !branchOut.ok)
-    throw new Error('git could not list worktrees or branches');
+  const [branchOut, ghOut, stashOut, shallowOut, upstream] = await Promise.all([
+    run(
+      'git',
+      ['for-each-ref', '--format=%(refname:short)', 'refs/heads'],
+      root,
+    ),
+    run(
+      'gh',
+      [
+        'pr',
+        'list',
+        '--state',
+        'all',
+        '--limit',
+        String(PR_LIMIT),
+        '--json',
+        'number,headRefName,headRefOid,state,mergedAt,baseRefName,isCrossRepository',
+      ],
+      root,
+      GH_TIMEOUT_MS,
+    ),
+    run('git', ['stash', 'list', '--format=%gd'], root),
+    run('git', ['rev-parse', '--is-shallow-repository'], root),
+    run(
+      'git',
+      ['rev-parse', '--verify', '--quiet', `origin/${opts.base}^{commit}`],
+      root,
+    ),
+  ]);
+  if (!branchOut.ok) throw new Error('git could not list branches');
   let prs = 'unknown';
   if (ghOut.ok) {
     try {
@@ -1057,19 +1121,15 @@ export async function collect(opts, cwd = process.cwd()) {
   }
   // The main checkout is checked too: uncommitted files there, or local commits that are not
   // on origin, are open work as well.
-  // resolve(): git prints C:/x on Windows, node gives C:\x; compare one form only.
-  const worktrees = parseWorktrees(wtOut.out).map((w) => ({
-    ...w,
-    path: resolve(w.path),
-  }));
   const live = liveWorktrees(
     [root, ...worktrees.filter((w) => !w.prunable).map((w) => w.path)],
     processCwds(),
   );
   const label = (p) => {
     if (opts.showPaths) return p;
-    if (p === root) return '(main checkout)';
+    if (p === mainCheckout) return '(main checkout)';
     const rel = relative(root, p);
+    if (rel === '') return '(current worktree)';
     return rel.startsWith('..') || resolve(root, rel) !== p
       ? '(outside the repository)'
       : rel;
@@ -1077,11 +1137,16 @@ export async function collect(opts, cwd = process.cwd()) {
 
   const wtItems = await pool(worktrees, async (w) => {
     const ref = w.head ?? 'HEAD';
-    const isRoot = w.path === root;
+    const isRoot = w.path === mainCheckout;
     const pr = w.branch && !isRoot ? prForBranch(prs, w.branch) : null;
-    // The main checkout is compared with origin, so unpushed commits on local main stay open.
-    const itemBase = isRoot && upstream.ok ? `origin/${opts.base}` : opts.base;
-    const base = await inspectRef(root, itemBase, ref, pr, opts.base);
+    // The main checkout and a checkout of the base branch are compared with origin, so unpushed
+    // commits on local main stay open. Without origin/<base> that cannot be checked: unknown.
+    const onBase = isRoot || w.branch === opts.base;
+    const itemBase = onBase && upstream.ok ? `origin/${opts.base}` : opts.base;
+    const base = {
+      ...(await inspectRef(root, itemBase, ref, pr, opts.base)),
+      upstreamMissing: onBase && !upstream.ok ? `origin/${opts.base}` : null,
+    };
     if (w.prunable)
       return {
         kind: 'worktree',
@@ -1352,6 +1417,28 @@ async function readTasks(root, base) {
   return out;
 }
 
+/** Counts and limits only, as JSON: no branch, task, folder or path. */
+export function toPublicJson(report) {
+  return JSON.stringify(
+    {
+      checkedAt: report.checkedAt,
+      counts: stateCounts(report),
+      tasks: taskCount(report),
+      prs: report.prs,
+      notes: notes(report),
+    },
+    null,
+    2,
+  );
+}
+
+/** The one place that picks the output form; --public wins over every other option. */
+export function output(report, opts) {
+  if (opts.public)
+    return opts.json ? toPublicJson(report) : renderPublic(report);
+  return opts.json ? toJson(report, opts) : render(report, opts);
+}
+
 export function toJson(report, opts) {
   const strip = ({ path, ...rest }) =>
     opts.showPaths ? { path, ...rest } : rest;
@@ -1369,7 +1456,7 @@ async function main() {
     process.exit(2);
   }
   const report = await collect(opts);
-  console.log(opts.json ? toJson(report, opts) : render(report, opts));
+  console.log(output(report, opts));
 }
 
 if (
