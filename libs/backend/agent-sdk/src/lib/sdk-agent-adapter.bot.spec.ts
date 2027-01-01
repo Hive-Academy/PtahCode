@@ -532,6 +532,19 @@ describe('SdkAgentAdapter — bot sessions & runtime enforcement', () => {
       await expect(h.resume()).rejects.toMatchObject(refused);
     });
 
+    it('checks a live chat for the workspace that it runs in', async () => {
+      const h = harness({ workspace: 'openai-codex', worktree: 'anthropic' });
+      live(h);
+      await expect(
+        h.adapter.resumeSession(REAL_SESSION_ID, {
+          projectPath: WORKTREE,
+          workspaceId: WORKTREE,
+          model: 'claude-sonnet-4',
+          tabId: TAB_ID,
+        }),
+      ).rejects.toMatchObject({ code: 'BOT_RUNTIME_UNSUPPORTED' });
+    });
+
     it('is not refused for the provider of the worktree folder', async () => {
       const providers = { workspace: 'anthropic', worktree: 'openai-codex' };
 

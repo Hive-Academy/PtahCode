@@ -27,12 +27,14 @@ an error, but on the connection of the global default.
   a shared helper, and the options builder uses it for the provider and the credential scope.
 - A resume and a slash relaunch get only the folder from their caller. The adapter now adds the
   stored workspace of the session.
+- The check of bot chats (`admitBotSession`) reads the provider for the same workspace as the
+  query: the workspace of the caller, then the stored one, then the folder. A live chat is
+  checked for the workspace of its own record.
 - The working directory of the process does not change.
 
 ## Limits
 
 - A session without a stored workspace still uses its folder.
-- The check of bot sessions (`admitBotSession`) still reads the folder. It is not changed here.
 
 ## Follow-ups
 
@@ -42,7 +44,8 @@ an error, but on the connection of the global default.
   before the launch and the launch itself. It waits for pull request #2285, which changes the
   same file.
 - On a resume, the admission uses the stored provider of the session, and the options builder
-  uses the current provider of the workspace. After a provider switch they can differ. This is
-  the same for chats in the workspace folder.
+  uses the current provider of the workspace. The RPC resume refuses a mismatch
+  (`resolveProviderProfileForWorkspace`, by reading only). Other callers were not checked. This
+  is the same for chats in the workspace folder.
 - The output style is still chosen for the folder (`sdk-query-options-builder.ts`), while the slash
   router uses the workspace.

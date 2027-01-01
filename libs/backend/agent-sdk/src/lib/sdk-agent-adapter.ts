@@ -2105,9 +2105,10 @@ export class SdkAgentAdapter implements IAgentAdapter {
         hasExplicitBotId: config?.botId !== undefined,
         runtime: config?.runtime,
         providerProfile: config?.providerProfile,
+        // The live query already runs in the workspace of its own record.
         workspaceId:
-          blankToUndefined(config?.workspaceId) ??
-          existingSession.config?.workspaceId,
+          (existingSession.config && authWorkspaceOf(existingSession.config)) ??
+          config?.workspaceId,
         projectPath: config?.projectPath,
         routingId: config?.tabId ?? (sessionId as string),
         sessionId: sessionId as string,
