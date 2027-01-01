@@ -29,10 +29,14 @@ almost two coordinators for the same pull requests.
   before a change or an order to other agents.
 - A message that is exactly one agent envelope (or one joined batch) gets the label
   `Agent message (not from the user):`. Any other message with an agent tag (joined, cut or
-  quoted) gets a neutral label: only text outside the tags can be from the user. The label
-  is decided before redaction. A line in message text that equals a label is quoted.
+  quoted) gets a label for mixed text. Ptah cannot tell the words of the user from the agent
+  text, because a report body can hold a closing tag. So the prompt says that the whole
+  message carries no approval of the user. The label is decided before redaction. A line in
+  message text that looks like a label is quoted, also with another case, hidden characters
+  or a Unicode line end.
 - The end of a Codex turn and of a provider-session turn sets `lastActiveAt`, also when the
-  turn failed or was interrupted.
+  turn failed or was interrupted. A request that was refused before admission and a manual
+  compaction of a provider session do not count.
 
 ## Decisions
 
@@ -62,3 +66,7 @@ almost two coordinators for the same pull requests.
   This needs `codex-chat-adapter.ts`, which both branches change. The sidebar branch
   already covers a tab that was closed: its session ends, so a new tab can resume it.
 - Move the unfinished child chats of the old chat to the new one on a provider switch.
+- `SDK_ENVELOPE_PATTERN` in `lane-envelope.ts` is slow on hostile text: about 6 s for 180 KB,
+  measured on a copy of the pattern. A provider switch now runs it on old messages.
+- The list of envelope tags exists in `lane-envelope.ts` and in `chat-carry-over-transcript.ts`.
+  A new kind of envelope must be added in both, or its text gets the label `User:`.

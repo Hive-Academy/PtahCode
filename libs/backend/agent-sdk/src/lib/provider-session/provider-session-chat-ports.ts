@@ -161,8 +161,9 @@ export interface ProviderSessionChatIdentityPort {
     questionCards?: ChatQuestionCards,
   ): Promise<void>;
   /**
-   * Record the end of a turn, whatever its result, as the last activity of the
-   * chat. `save` runs only when a process attaches. Best effort.
+   * Record the end of an admitted turn, whatever its result, as the last
+   * activity of the chat. A refused request and a manual compaction do not
+   * count. `save` runs only when a process attaches. Best effort.
    */
   recordActivity?(sessionId: SessionId): Promise<void>;
 }
