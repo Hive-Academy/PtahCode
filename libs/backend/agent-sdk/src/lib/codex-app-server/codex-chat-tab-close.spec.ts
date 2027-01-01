@@ -83,7 +83,7 @@ function setup() {
     undefined,
     { notifyAll },
   );
-  return { adapter, context, notifyAll };
+  return { adapter, context, notifyAll, ports };
 }
 
 async function idleSession() {
@@ -252,6 +252,70 @@ describe('Codex chat tab close', () => {
   it('ends a busy session when the interrupt is refused', async () => {
     const h = await busySession();
     h.context.interrupt.mockResolvedValue(false);
+
+    await h.adapter.interruptSession(id, 'tab-close');
+
+    expect(h.adapter.isSessionActive(id)).toBe(false);
+    expect(h.notifyAll.mock.calls).toEqual([[ended]]);
+  });
+
+  it('keeps a session that resumed before the closed open failed', async () => {
+    const h = setup();
+    const closed = jest.fn();
+    Object.assign(h.ports, { sessions: { opened: jest.fn(), closed } });
+    let drop!: (error: Error) => void;
+    h.context.startTurn.mockReturnValueOnce(
+      new Promise((_resolve, reject) => {
+        drop = reject;
+      }),
+    );
+    let release!: () => void;
+    h.context.close.mockReturnValueOnce(
+      new Promise<undefined>((resolve) => {
+        release = () => resolve(undefined);
+      }),
+    );
+    const outcome = h.adapter
+      .startChatSession({
+        tabId,
+        prompt: 'go',
+        checkBeforeDispatch: () => undefined,
+      })
+      .then(
+        () => 'opened',
+        () => 'refused',
+      );
+    while (!h.context.startTurn.mock.calls.length)
+      await new Promise((resolve) => setImmediate(resolve));
+    const closing = h.adapter.interruptSession(tabId, 'tab-close');
+    while (!h.notifyAll.mock.calls.length)
+      await new Promise((resolve) => setImmediate(resolve));
+    await h.adapter.resumeSession(id, {
+      tabId: SessionId.from('33333333-3333-4333-8333-333333333333'),
+    });
+
+    drop(new Error('closed'));
+    release();
+    await closing;
+    await expect(outcome).resolves.toBe('refused');
+
+    expect(h.adapter.isSessionActive(id)).toBe(true);
+    expect(closed).toHaveBeenCalledTimes(1);
+    expect(h.notifyAll.mock.calls).toEqual([[ended]]);
+    await h.adapter.closeSession(id);
+  });
+
+  it('ends a session whose turn finishes on its own during the interrupt', async () => {
+    const h = await busySession();
+    h.context.interrupt.mockImplementation(async () => {
+      Object.assign(
+        (
+          h.adapter as unknown as { sessions: Map<string, { busy: boolean }> }
+        ).sessions.get(id) ?? {},
+        { busy: false },
+      );
+      return false;
+    });
 
     await h.adapter.interruptSession(id, 'tab-close');
 

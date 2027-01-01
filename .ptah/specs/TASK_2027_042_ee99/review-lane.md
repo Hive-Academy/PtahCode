@@ -106,3 +106,79 @@ registered `SessionEndCallbackRegistry` to be called.
 - Not run: type check, lint, other suites, a real Electron app.
 
 REVISE
+
+# Re-review of 8e3d5f3379
+
+Scope: `git diff 5930d9db9b..8e3d5f3379`. Blocking: 0. Serious: 0. Moderate: 1. Minor: 1.
+
+## Earlier findings
+
+- Finding 1 (late end event): closed. `close()` removes the session from the map
+  before it returns, and the event follows in the same tick, before any resume can
+  publish. The registry isolates a listener that throws, so the close is still
+  awaited. The new spec covers it.
+- Finding 2 (close lost during turn admission): closed. The published session is
+  used for both the session id and the tab id. My probe confirms one end event
+  and a refused open.
+- Finding 3 (tests): mostly closed. The refused interrupt and the registry wiring
+  have tests. See finding 5 for the rest.
+
+## 4. Moderate: the failed open can remove a resumed session from the map
+
+`libs/backend/agent-sdk/src/lib/codex-app-server/codex-chat-adapter.ts`, `catch` of
+`open()`: `this.sessions.delete(session.id)` and the `closed(stagedId)` block after it.
+
+The delete does not check that the map still holds the session of this open. A tab
+close during admission now makes the open fail after its session has already left
+the map. If the same thread was resumed in between, the delete removes the new
+session. The next check then finds no session and also sends the `closed` hook for
+the id, which drops the new session's profile, tab and identity binding.
+
+Scenario: a first start waits for `startTurn`. The user closes the tab and opens the
+session from the sidebar in a new tab. The first open is keyed only by the old tab
+id, so the resume is not refused as busy. If it publishes before the first open
+fails, the new session keeps its context and driver lease, but the adapter reports
+it as not active. Stop and close no longer reach it.
+
+Confirmed with a temporary spec, now removed, for a close by session id and by tab
+id. Before the first open failed: session active, 1 `closed` hook. After: session
+not active, 2 `closed` hooks. One end event in total.
+
+Likelihood: low. Closing the context normally rejects `startTurn` quickly, and the
+resume must publish first. The unguarded delete is older, and a close by session id
+could already reach it. This change adds the close by tab id. A resumed open is
+safe, because its session id is also an opening key and a second resume is refused.
+
+Fix: clean up only what this open still owns:
+
+    const owned = !session || this.sessions.get(session.id) === session;
+    if (session) {
+      session.releasePageQuestions = undefined;
+      if (owned) this.sessions.delete(session.id);
+    }
+    if (owned && stagedId && !this.sessions.has(stagedId)) { ... closed hook ... }
+
+When `owned` is false, `close()` has already sent the hook, so this also removes the
+duplicate hook. Add a spec: hold `startTurn` and `context.close`, close the tab,
+resume the id from another tab, let the first open fail, and expect the new session
+to be active with one `closed` hook.
+
+## 5. Minor: one new branch still has no test
+
+`codex-chat-session-controls.ts`, `interruptSession`: the turn that ends on its own
+during the interrupt (`!accepted && !session.busy`). Fix: make `interrupt` finish the
+turn and then return false, and expect one end event.
+
+## Double cleanup
+
+`close()` and the failed open both clean up the same session. In the Electron host
+these repeats are harmless: `CodexContext.close`, the scope disposal, the driver
+lease release and the credential release each act once. The repeated `closed` hook
+is not harmless when the session was resumed; finding 4 covers it.
+
+## Checks run
+
+- `codex-chat-tab-close.spec.ts` and `register.codex-runtime.spec.ts`: passed.
+- Not run: type check, lint, other suites, a real Electron app.
+
+REVISE

@@ -124,3 +124,9 @@ from the family that wrote the code, so this is weaker evidence.
 - Accepted: closing one of two views during a Codex turn ends the session. Claude
   does the same, and the next message resumes the session.
 - Accepted: the stored parent after a reverted handoff, see the open points.
+
+## Re-review of 8e3d5f3379
+
+- Fixed: a first open that fails after its tab closed no longer removes a session
+  that resumed the same thread (finding 4). The new spec fails without the guard.
+- Added a test for a turn that ends on its own during the interrupt (finding 5).

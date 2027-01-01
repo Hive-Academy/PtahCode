@@ -850,11 +850,14 @@ export class CodexChatAdapter implements NativeChatAdapter {
         : firstTurn();
     } catch (error) {
       const failure = admissionRejected ? error : this.failure(error, 'open');
+      // A closed tab can have ended this session already, and the same thread
+      // can have resumed since. That session and its state are not ours.
+      const owned = !session || this.sessions.get(session.id) === session;
       if (session) {
         session.releasePageQuestions = undefined;
-        this.sessions.delete(session.id);
+        if (owned) this.sessions.delete(session.id);
       }
-      if (stagedId && !this.sessions.has(stagedId)) {
+      if (owned && stagedId && !this.sessions.has(stagedId)) {
         try {
           this.ports.sessions?.closed(stagedId);
         } catch (cleanupError) {
