@@ -150,18 +150,38 @@ describe('the exchange redactor', () => {
     const sample =
       '<b>ok</b> /* note */ /** docs */ /\\d+/g a /b /health /graphql ' +
       'GET /v1/users POST /auth/login /api /api?x=1 /API/users ' +
-      "app.get('/users/:id') [x](/docs/guide)";
+      "app.get('/users/:id') location /v1/users { } location = /auth/login { }";
     expect(redact.body(sample).text).toBe(sample);
     expect(redact.body('/file.txt /api/../../home/other/key').text).toBe(
       '[path] [path]',
     );
   });
 
+  it('keeps compact nginx routes but masks paths inside the block', () => {
+    const { text } = redact.body(
+      'location /v1/users{ root /etc/company/private.conf; } see /custom/private{',
+    );
+    expect(text).toBe('location /v1/users{ root [path]; } see [path]');
+  });
+
+  it('masks ambiguous absolute Markdown destinations, including images', () => {
+    const { text } = redact.body(
+      '[x](/etc/company/private.conf) [y](/custom/tenant) ![img](/media/a.png) ' +
+        '[z](/private) [guide](/docs/guide) [read](docs/guide) ' +
+        '[site](https://example.test/docs/guide) [users](/api/users)',
+    );
+    expect(text).toBe(
+      '[x]([path]) [y]([path]) ![img]([path]) [z]([path]) [guide]([path]) ' +
+        '[read](docs/guide) [site](https://example.test/docs/guide) [users](/api/users)',
+    );
+    expect(redact.body(text).text).toBe(text);
+  });
+
   it('redacts paths after ordinary verbs in prose', () => {
     const { text } = redact.body(
-      'delete /var/log/customer-a/service.log and get /etc/passwd',
+      'delete /var/log/customer-a/service.log and get /etc/passwd at location /custom/tenant',
     );
-    expect(text).toBe('delete [path] and get [path]');
+    expect(text).toBe('delete [path] and get [path] at location [path]');
   });
 
   it('redacts explicit file URLs even when they look like routes', () => {

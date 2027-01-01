@@ -96,8 +96,10 @@ Applied by the exporter, again by the importer (a file is untrusted input):
    rule.
 5. Body text replaces known roots with `[path]` and masks file URLs, drives, shares and
    absolute paths from other machines. Bare POSIX paths can also be routes. The heuristic
-   keeps single words, API routes, HTTP examples and Markdown links unless they name a
-   home path or contain traversal. Other multi-segment paths and filenames are masked.
+   keeps API routes, explicit HTTP examples and nginx location blocks unless they name
+   a home path or contain traversal. Single words survive outside Markdown links.
+   Ambiguous absolute link and image destinations such as `/docs/guide` are masked,
+   even when the writer intended a site route. Relative links and web URLs survive.
    Spaces delimit path tokens, so a filename with spaces may be only partly masked.
 
 ### Size cap and versioning

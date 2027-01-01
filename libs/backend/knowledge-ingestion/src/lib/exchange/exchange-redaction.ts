@@ -41,9 +41,9 @@ const POSIX_PATH = new RegExp(
   'g',
 );
 
-function followsRouteSyntax(before: string): boolean {
+function hasRouteSyntax(before: string, after: string): boolean {
   return (
-    before.endsWith('](') ||
+    (/\blocation\s+(?:(?:=|\^~)\s+)?$/.test(before) && /^\s*\{/.test(after)) ||
     /\b(?:GET|POST|PUT|PATCH|DELETE|HEAD|OPTIONS)\s+$/.test(before) ||
     /\.(?:get|post|put|patch|delete|head|options)\(\s*['"`]$/.test(before)
   );
@@ -57,10 +57,16 @@ function redactPosixPath(path: string, offset: number, text: string): string {
   ) {
     return PATH_MARKER;
   }
-  // A single bare word also occurs in division expressions and routes.
-  if (/^\/[^/.]+$/.test(path) || /^\/api(?:[/?#]|$)/i.test(path)) return path;
+  if (/^\/api(?:[/?#]|$)/i.test(path)) return path;
   const before = text.slice(Math.max(0, offset - 40), offset);
-  return followsRouteSyntax(before) ? path : PATH_MARKER;
+  // An absolute Markdown destination can point to a local file, even without
+  // an extension. Outside links a single word may be a route or division.
+  if (/\]\(\s*<?$/.test(before)) return PATH_MARKER;
+  if (/^\/[^/.]+$/.test(path)) return path;
+  // An nginx opening brace can touch the route. Keep it in the match so
+  // ordinary paths containing braces are still masked as a whole.
+  const end = offset + path.length - (path.endsWith('{') ? 1 : 0);
+  return hasRouteSyntax(before, text.slice(end, end + 40)) ? path : PATH_MARKER;
 }
 
 /** A root that names a real place. A bare `/` or `C:` would match everything. */
