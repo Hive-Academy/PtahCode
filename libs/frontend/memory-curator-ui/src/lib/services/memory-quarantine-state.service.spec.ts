@@ -806,6 +806,37 @@ describe('MemoryQuarantineStateService', () => {
     expect(service.error()).toBeNull();
   });
 
+  it('ends the restore after the purge read that replaced its read', async () => {
+    listQuarantined.mockResolvedValueOnce({
+      items: [row('a', '/ws'), row('b', '/ws')],
+      total: 2,
+    });
+    restoreQuarantined.mockResolvedValueOnce({ restored: 1 });
+    await service.load();
+    let answerRestoreRead: (v: unknown) => void = () => undefined;
+    listQuarantined.mockImplementationOnce(
+      () => new Promise((resolve) => (answerRestoreRead = resolve)),
+    );
+    const restoring = service.restoreOne('a');
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    let answerPurgeRead: (v: unknown) => void = () => undefined;
+    listQuarantined.mockImplementationOnce(
+      () => new Promise((resolve) => (answerPurgeRead = resolve)),
+    );
+    const purging = service.reread();
+    // The older read answers first. The restore must not end yet, or the panel
+    // recovers focus from a list that the purge read is about to change.
+    answerRestoreRead({ items: [row('b', '/ws')], total: 1 });
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    expect(service.restoring()).toBe(true);
+    answerPurgeRead({ items: [row('c', '/ws')], total: 1 });
+    await purging;
+    await restoring;
+    expect(service.restoring()).toBe(false);
+    expect(service.items().map((i) => i.id)).toEqual(['c']);
+    expect(service.notice()).toBe(quarantineRestoredMessage(1, 1, 0));
+  });
+
   it.each([0, 1, 2, 3, 4, 5, 6])(
     'reads for a purge that ends %i microtasks after the restore read answered',
     async (ticks) => {

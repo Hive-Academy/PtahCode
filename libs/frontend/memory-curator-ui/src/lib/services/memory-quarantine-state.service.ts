@@ -78,6 +78,8 @@ export class MemoryQuarantineStateService {
   private rereadAfterLoad = false;
   /** True while a restore reads the list again, after its calls have answered. */
   private restoreReading = false;
+  /** Settles when the newest in-place read has ended (for a restore that was replaced). */
+  private newestRead: Promise<void> | null = null;
   /**
    * Bumped by every read that owns the list (a new context, or an in-place
    * re-read). An answer that carries an older number is dropped.
@@ -182,6 +184,8 @@ export class MemoryQuarantineStateService {
       return (await this.runLoad()) === 'ok' ? 'ok' : 'stale';
     }
     const seq = ++this.listSeq;
+    let endRead: () => void = () => undefined;
+    this.newestRead = new Promise<void>((resolve) => (endRead = resolve));
     this._loadingMore.set(false);
     this._rereading.set(true);
     const target = Math.max(
@@ -213,6 +217,16 @@ export class MemoryQuarantineStateService {
       return 'failed';
     } finally {
       if (seq === this.listSeq) this._rereading.set(false);
+      endRead();
+    }
+  }
+
+  /** Waits until no newer in-place read is running (a newer read may replace the awaited one). */
+  private async settleNewestRead(): Promise<void> {
+    let waited: Promise<void> | null = null;
+    while (this.newestRead !== null && this.newestRead !== waited) {
+      waited = this.newestRead;
+      await waited;
     }
   }
 
@@ -410,6 +424,9 @@ export class MemoryQuarantineStateService {
         // purge's reread() is skipped although no read follows.
         this.restoreReading = true;
         const outcome = await this.refreshInPlace();
+        // A purge read replaced this one: the restore ends after that read, so
+        // that the panel recovers focus from the list that stays.
+        if (outcome === 'stale') await this.settleNewestRead();
         if (epoch === this.contextEpoch) {
           const unchanged = rows.length - restored - failed;
           if (failed > 0 && restored === 0 && unchanged === 0) {
