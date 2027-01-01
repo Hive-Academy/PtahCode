@@ -7,6 +7,7 @@ import {
   isAgentDispatchTool,
   isTaskToolInput,
   isUnresolvedAcpWrapper,
+  maskAcpWrapperArguments,
   maskUnresolvedAcpWrapper,
   redactAcpDesktopInput,
 } from '@ptah-extension/shared';
@@ -18,8 +19,6 @@ import { isRecord } from './acp-session-helpers';
 
 const MAX_TOOL_OUTPUT_CHARS = 64 * 1024;
 const TRUNCATION_MARKER = '\n… [output truncated]';
-
-/** Shown for a wrapper call that ended unnamed: its result may repeat typed text. */
 
 /** Item ids for chunks that carry no message id of their own. */
 const AGENT_MESSAGE_ITEM = 'agent-message';
@@ -459,10 +458,15 @@ export function createAcpSessionUpdateMapper(
     // cannot be recalled. Their values stay hidden (keys, tool name and the
     // other fields stay visible) until a frame names the tool; the remembered
     // input stays as it came. With no grant nothing is masked here.
+    // Once a card was masked it stays masked, also when the grant ends
+    // before a frame names the tool: the first frame was hidden on the
+    // assumption that a later frame may name a desktop tool.
     const maskedArguments =
       isDesktopSecret || isToolNamed
         ? undefined
-        : maskUnresolvedAcpWrapper(candidateInput);
+        : remembered?.isUnresolvedWrapper
+          ? maskAcpWrapperArguments(candidateInput)
+          : maskUnresolvedAcpWrapper(candidateInput);
     const isUnresolvedWrapper = maskedArguments !== undefined;
     const rawPresentation = presentTool({
       name,

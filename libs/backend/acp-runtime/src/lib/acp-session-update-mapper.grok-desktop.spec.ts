@@ -346,6 +346,18 @@ describe('wrapper arguments that arrive before the tool name', () => {
     ]);
   });
 
+  it('keeps a card masked when the grant ends before the tool is named', () => {
+    const { start, update } = session();
+    start({ tool_input: { text: TYPED } });
+    grant.active = false;
+    const events = [
+      ...update({ rawInput: { tool_input: { text: TYPED }, step: 2 } }),
+      ...update({ status: 'completed' }),
+    ];
+    expect(events).not.toEqual([]);
+    expect(JSON.stringify(events)).not.toContain(TYPED);
+  });
+
   describe('with no grant active', () => {
     beforeEach(() => {
       grant.active = false;
