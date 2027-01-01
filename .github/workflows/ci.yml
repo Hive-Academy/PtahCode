@@ -12,7 +12,6 @@ on:
       - '**/*.md'
       - 'docs/**'
       - '.vscode/**'
-      - '.claude/**'
       - 'LICENSE.md'
       - '.do/**'
   # A run on main saves the Nx task cache under refs/heads/main. PR runs can
@@ -25,7 +24,6 @@ on:
       - '**/*.md'
       - 'docs/**'
       - '.vscode/**'
-      - '.claude/**'
       - 'LICENSE.md'
       - '.do/**'
 
