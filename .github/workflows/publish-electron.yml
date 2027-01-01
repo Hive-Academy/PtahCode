@@ -17,7 +17,9 @@
 #   1. Push to release/electron (release-only branch, fed by a single PR from
 #      main) OR trigger manually with a bump type. A push that is the merge of
 #      a pull request made by the Sync Release Branch workflow publishes
-#      nothing (see the `gate` job); start Publish Electron by hand after it.
+#      nothing (see the `gate` job); start Publish Electron by hand after it,
+#      on the branch release/electron (a run from another branch publishes
+#      that branch's code).
 #   2. Auto-bumps the version (computed in prepare, patched locally in build jobs)
 #   3. Checks if the version tag already exists (prevents duplicate releases)
 #   4. Builds for all 3 platforms in parallel
@@ -132,8 +134,8 @@ jobs:
   #     release/electron: the run ends here without publishing and says so;
   #   * exactly one other merged pull request: publishing goes on;
   #   * a failed lookup, no pull request or several, even after five tries 5 s apart (about 20 s):
-  #     the job fails. Nothing is published. Start Publish Electron by hand if
-  #     the push is a release. Never publish on doubt.
+  #     the job fails. Nothing is published. Start Publish Electron by hand on
+  #     the branch release/electron if the push is a release. Never publish on doubt.
   # A manual start and the weekly schedule skip the lookup, as before. A commit
   # that starts with `chore(release):` (the version bump) is skipped as before.
   # Any other event fails the job. Note: GitHub counts an open pull request as
@@ -173,11 +175,11 @@ jobs:
         run: |
           set -euo pipefail
           stop() {
-            echo "::error::$1 Nothing was published. Start Publish Electron by hand if this push is a release."
+            echo "::error::$1 Nothing was published. Start Publish Electron by hand on the branch release/electron if this push is a release."
             {
               echo "### :x: Publish Electron stopped before any build"
               echo
-              echo "$1 Nothing was published. Start Publish Electron by hand if this push is a release."
+              echo "$1 Nothing was published. Start Publish Electron by hand on the branch release/electron if this push is a release."
             } >> "$GITHUB_STEP_SUMMARY"
             exit 1
           }
@@ -223,7 +225,7 @@ jobs:
             {
               echo "### :information_source: No publish run for a sync merge"
               echo
-              echo "$SHA is the merge of pull request #$NUMBER, made by the Sync Release Branch workflow. Nothing was published. Start Publish Electron by hand when a release is wanted."
+              echo "$SHA is the merge of pull request #$NUMBER, made by the Sync Release Branch workflow. Nothing was published. Start Publish Electron by hand on the branch release/electron when a release is wanted."
             } >> "$GITHUB_STEP_SUMMARY"
           elif [ "$IS_SYNC" -eq 1 ]; then
             echo "proceed=true" >> "$GITHUB_OUTPUT"

@@ -370,7 +370,7 @@ esac
     expect(result.status).not.toBe(0);
     expect(result.calls).toBe(5);
     expect(result.out).toContain(
-      'Nothing was published. Start Publish Electron by hand if this push is a release.',
+      'Nothing was published. Start Publish Electron by hand on the branch release/electron if this push is a release.',
     );
     expect(result.output).not.toContain('proceed');
   });
@@ -565,7 +565,7 @@ BODY=""
 while [ $# -gt 0 ]; do
   case "$1" in
     --base|--head|--title) echo "$1=$2" >> "${calls}"; shift 2 ;;
-    --body-file) BODY="$2"; echo "body-names-gate=$(grep -c 'gate. job of Publish Electron' "$BODY")" >> "${calls}"; shift 2 ;;
+    --body-file) BODY="$2"; echo "body-names-gate=$(grep -c 'gate. job of Publish Electron' "$BODY")" >> "${calls}"; echo "body-names-ref=$(grep -cF -e '--ref release/electron' "$BODY")" >> "${calls}"; shift 2 ;;
     *) echo "unexpected arg: $1" >&2; exit 2 ;;
   esac
 done
@@ -619,6 +619,7 @@ echo "https://github.com/Hive-Academy/PtahCode/pull/4242"
       '--head=sync/release-electron-9-1',
       '--title=chore(release): resync release/electron with main @ 0123456789',
       'body-names-gate=1',
+      'body-names-ref=1',
     ]);
     expect(result.outputs).toContain('number=4242');
     expect(result.summary).toContain(
