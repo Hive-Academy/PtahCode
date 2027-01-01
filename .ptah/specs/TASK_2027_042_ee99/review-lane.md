@@ -182,3 +182,39 @@ is not harmless when the session was resumed; finding 4 covers it.
 - Not run: type check, lint, other suites, a real Electron app.
 
 REVISE
+
+# Re-review of 3be71d7ebf
+
+Scope: `git diff 8e3d5f3379..3be71d7ebf`. No new findings. Findings 4 and 5 are closed.
+
+## `owned` on each path into the catch of `open()`
+
+- Fails before publish: `session` is unset, so `owned` is true. There is no map
+  entry to delete. The `closed` hook runs if this open staged the id and no live
+  session holds it, as before.
+- Fails after publish, no close: the map still holds this session, so `owned` is
+  true. The entry is deleted and the hook runs once, as before.
+- Tab closed first, no resume: the map has no entry, so `owned` is false. `close()`
+  already deleted the entry and sent the hook. The old duplicate hook is gone.
+- Resumed in between: the map holds a different session object, so `owned` is
+  false. The new session and its staged state stay.
+
+No cleanup is lost. Apart from this catch, `close()` is the only code that deletes
+from the session map, and it sends the hook in the same step. The page question,
+credential, sink, context, scope, lease and child limit releases do not depend on
+`owned` and still run on every path.
+
+## Tests
+
+- Finding 4: the spec repeats my failing sequence for a close by tab id. It checks
+  that the resumed session stays active, with one hook and one end event.
+- Finding 5: the spec covers the branch. It sets `busy` directly instead of ending a
+  real turn, which is enough for this branch.
+
+## Checks run
+
+- `codex-chat-tab-close.spec.ts`, `codex-chat-adapter.spec.ts` and
+  `codex-chat-adapter.queued-input.spec.ts`: 3 suites, 226 tests passed.
+- Not run: type check, lint, other suites, a real Electron app.
+
+APPROVED

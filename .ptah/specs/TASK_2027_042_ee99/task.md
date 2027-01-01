@@ -1,12 +1,14 @@
 ---
 id: TASK_2027_042_ee99
-status: in_progress
+status: in_review
 type: BUGFIX
 title: Stop ended parent and child sessions from returning in the sidebar
 depends_on: []
-created: "2027-01-01T20:48:42.870Z"
-updated: "2027-01-01T20:48:42.870Z"
-description: "After a handoff or a clear, the old parent session and its children stay in the sidebar, and an idle Codex session stays live after its tab is closed."
+created: '2027-01-01T20:48:42.870Z'
+updated: '2027-01-01T22:09:04.271Z'
+description: >-
+  After a handoff or a clear, the old parent session and its children stay in
+  the sidebar, and an idle Codex session stays live after its tab is closed.
 estimate: M
 labels:
   - sessions
