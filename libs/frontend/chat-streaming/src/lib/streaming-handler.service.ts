@@ -310,7 +310,7 @@ export class StreamingHandlerService {
         // the event falls through to `routeBackgroundEvent`.
         primaryTab = bound.find((t) => activeTabs.some((a) => a.id === t.id));
       }
-      // A `compaction_start` never starts a session: the session already runs
+      // A `compaction_start` is never the first event of a session: it already runs
       // and owns a tab. One that finds no tab (closed, or in another workspace)
       // must not take the open fresh tab, or that tab would show the banner and
       // bind a session that is not its own.

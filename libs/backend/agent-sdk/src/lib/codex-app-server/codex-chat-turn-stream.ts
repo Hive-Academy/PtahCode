@@ -56,6 +56,8 @@ export interface CodexChatSession {
   readonly id: SessionId;
   readonly token: string;
   readonly consumer?: 'chat' | 'gateway';
+  /** Chat tab that opened the session, when it has one. */
+  readonly tabId?: string;
   context: CodexContext;
   readonly profile: CodexExecutionProfile;
   readonly usageOwner: CodexSessionUsageOwner;
