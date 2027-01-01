@@ -1714,38 +1714,113 @@ describe('AgentMessageRouter turn input and raw body', () => {
       expect(dispatcher.recordAgentNote).not.toHaveBeenCalled();
     });
 
-    it('keeps an earlier direct send refusable when a later one is refused as busy', async () => {
+    it.each(['before', 'after'] as const)(
+      'keeps A recoverable when B and C reject busy and A is held %s their catches',
+      async (timing) => {
+        const router = new AgentMessageRouter(createLogger(), createDetection());
+        const tracked = idleRecord();
+        tracked.info = { ...tracked.info, cliSessionId: 's1' };
+        let acceptFirst: () => void = () => undefined;
+        const dispatcher = echoDispatcher();
+        dispatcher.continueConversation
+          .mockImplementationOnce(
+            () => new Promise<void>((resolve) => (acceptFirst = resolve)),
+          )
+          .mockImplementationOnce(() => Promise.reject(new Error('busy')))
+          .mockImplementationOnce(() => Promise.reject(new Error('busy')));
+        const first = router.route(
+          AGENT_ID,
+          tracked,
+          'one',
+          dispatcher,
+          'queue',
+          'env-1',
+          false,
+          { rawBody: 'one', echo: 'one' },
+        );
+        const second = router.route(
+          AGENT_ID,
+          tracked,
+          'two',
+          dispatcher,
+          'queue',
+          'env-2',
+        );
+        const third = router.route(
+          AGENT_ID,
+          tracked,
+          'three',
+          dispatcher,
+          'queue',
+          'env-3',
+        );
+        if (timing === 'before')
+          expect(router.holdRefusedTurn(AGENT_ID, tracked, 'env-1')).toBe(true);
+        expect((await second).mode).toBe('unsupported');
+        expect((await third).mode).toBe('unsupported');
+        if (timing === 'after')
+          expect(router.holdRefusedTurn(AGENT_ID, tracked, 'env-1')).toBe(true);
+        acceptFirst();
+        expect(await first).toMatchObject({
+          mode: 'queue-next-turn',
+          messageId: 'env-1',
+        });
+        for (const id of ['env-1', 'env-2', 'env-3'])
+          expect(router.holdRefusedTurn(AGENT_ID, tracked, id)).toBe(false);
+        expect(tracked.pendingMessages).toEqual([
+          expect.objectContaining({
+            messageId: 'env-1',
+            text: 'one',
+            rawBody: 'one',
+            echo: 'one',
+          }),
+        ]);
+        expect(dispatcher.recordAgentNote).not.toHaveBeenCalled();
+        await router.flushPending(AGENT_ID, tracked, dispatcher);
+        expect(tracked.pendingMessages).toEqual([]);
+        expect(dispatcher.recordAgentNote).toHaveBeenCalledTimes(1);
+      },
+    );
+
+    it.each(['stop', 'expiry'] as const)(
+      'does not restore pending direct deliveries after %s',
+      async (cleanup) => {
+        const router = new AgentMessageRouter(createLogger(), createDetection());
+        const tracked = idleRecord();
+        tracked.info = { ...tracked.info, cliSessionId: 's1' };
+        let accept: () => void = () => undefined;
+        const dispatcher = echoDispatcher(
+          () => new Promise<void>((resolve) => (accept = resolve)),
+        );
+        const delivery = router.route(
+          AGENT_ID,
+          tracked,
+          'one',
+          dispatcher,
+          'queue',
+          'env-1',
+        );
+        if (cleanup === 'stop') router.discardPending(AGENT_ID, tracked);
+        else router.forgetAgent(AGENT_ID);
+        expect(router.holdRefusedTurn(AGENT_ID, tracked, 'env-1')).toBe(false);
+        accept();
+        await delivery;
+        expect(router.holdRefusedTurn(AGENT_ID, tracked, 'env-1')).toBe(false);
+        expect(tracked.pendingMessages).toEqual([]);
+      },
+    );
+
+    it('retains only the latest accepted direct delivery after settlement', async () => {
       const router = new AgentMessageRouter(createLogger(), createDetection());
       const tracked = idleRecord();
       tracked.info = { ...tracked.info, cliSessionId: 's1' };
-      let acceptFirst: () => void = () => undefined;
       const dispatcher = echoDispatcher();
-      dispatcher.continueConversation
-        .mockImplementationOnce(
-          () => new Promise<void>((resolve) => (acceptFirst = resolve)),
-        )
-        .mockImplementationOnce(() => Promise.reject(new Error('busy')));
-      const first = router.route(
-        AGENT_ID,
-        tracked,
-        'one',
-        dispatcher,
-        'queue',
-        'env-1',
-      );
-      const second = await router.route(
-        AGENT_ID,
-        tracked,
-        'two',
-        dispatcher,
-        'queue',
-        'env-2',
-      );
-      expect(second.mode).toBe('unsupported');
-      // The grant refuses the first turn after its start.
-      expect(router.holdRefusedTurn(AGENT_ID, tracked, 'env-1')).toBe(true);
-      acceptFirst();
-      await first;
+      for (const id of ['env-1', 'env-2', 'env-3'])
+        await router.route(AGENT_ID, tracked, id, dispatcher, 'queue', id);
+      expect(router.holdRefusedTurn(AGENT_ID, tracked, 'env-1')).toBe(false);
+      expect(router.holdRefusedTurn(AGENT_ID, tracked, 'env-2')).toBe(false);
+      expect(router.holdRefusedTurn(AGENT_ID, tracked, 'env-3')).toBe(true);
+      expect(router.holdRefusedTurn(AGENT_ID, tracked, 'env-3')).toBe(false);
     });
 
     it('echoes the body of a delivered new turn as a user segment', async () => {
