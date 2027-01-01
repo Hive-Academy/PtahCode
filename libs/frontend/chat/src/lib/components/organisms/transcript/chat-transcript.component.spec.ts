@@ -80,6 +80,45 @@ describe('ChatTranscriptComponent — lane event slots', () => {
     ).toBeNull();
   });
 
+  it('renders a failed lane card as superseded once the same lane finished later', () => {
+    const h = makeHarness(signal(true));
+    const notice = (id: string, verdict: string, at: number) =>
+      createExecutionChatMessage({
+        id,
+        role: 'user',
+        timestamp: Number(id.slice(1)),
+        inboundPeer: { label: 'codex · Glm' },
+        rawContent: `<agent-lane-completed agent-id="lane-1" agent="Glm" cli="codex" status="${verdict === 'failed' ? 'failed' : 'completed'}" verdict="${verdict}" completed-at="2026-01-01T00:00:${String(at).padStart(2, '0')}.000Z">Body</agent-lane-completed>`,
+      });
+    const chipOf = (index: number) =>
+      (h.fixture.nativeElement as HTMLElement).querySelectorAll('[data-testid="lane-event-chip"]')[index];
+    h.messagesSig.set([
+      notice('m1', 'failed', 10),
+      createExecutionChatMessage({ id: 'm2', role: 'assistant', timestamp: 2 }),
+      notice('m3', 'delivered', 20),
+    ]);
+    h.fixture.detectChanges();
+    expect(chipOf(0).textContent).toContain('Superseded');
+    expect(chipOf(0).classList.contains('text-state-err')).toBe(false);
+    expect(chipOf(1).textContent).toContain('Completed');
+    // Without the host facts the failure stays red.
+    const legacyFailure = createExecutionChatMessage({
+      id: 'm1',
+      role: 'user',
+      timestamp: 1,
+      inboundPeer: { label: 'codex · Glm' },
+      rawContent: '<agent-lane-completed agent-id="lane-1" agent="Glm" cli="codex" status="failed" verdict="failed">Body</agent-lane-completed>',
+    });
+    h.messagesSig.set([
+      legacyFailure,
+      createExecutionChatMessage({ id: 'm2', role: 'assistant', timestamp: 2 }),
+      notice('m3', 'delivered', 20),
+    ]);
+    h.fixture.detectChanges();
+    expect(chipOf(0).textContent).toContain('Failed');
+    expect(chipOf(0).classList.contains('text-state-err')).toBe(true);
+  });
+
   it('renders a joined notice batch as lane rows with its carried note, and a broken batch as a message', () => {
     const h = makeHarness(signal(true));
     const batch = [

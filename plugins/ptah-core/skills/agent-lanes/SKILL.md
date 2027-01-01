@@ -162,7 +162,7 @@ Act on its `verdict`, never on the exit code alone:
 | `delivered`      | Completed (or stopped by Ptah) and every declared deliverable exists and is non-empty | Read the files and verify the content (§6)                                                                                  |
 | `no-deliverable` | Ended WITHOUT writing every declared deliverable                                      | Treat the task as not done. Read the output, then resume per §5 naming the missing paths. Never report the lane as complete |
 | `failed`         | Terminal status `failed` or `timeout`, or a `stopped` lane you stopped                | Recover per §5                                                                                                              |
-| `unverified`     | Completed (or stopped by Ptah), but nothing was declared, so nothing was checked      | Read the output and verify it. Declare `deliverables` next time                                                             |
+| `unverified`     | Completed (or stopped by Ptah), but nothing was declared, so nothing was checked; or a deliverable was found only outside the task folder (the deliverable line says "found outside the task folder, check by hand") | Read the output and verify it. Check a file found outside the task folder by hand: a lane sharing the working directory could have written it. Declare `deliverables` next time |
 
 A lane Ptah stopped carries `stopReason` and the envelope says so, with the lane's tool-call count
 and any queued messages the stop dropped. Ptah no longer stops or pauses a lane for repeated tool
