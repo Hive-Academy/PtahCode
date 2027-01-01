@@ -951,8 +951,10 @@ export class ProviderSessionChatAdapter implements NativeChatAdapter {
   interruptCurrentTurn(id: SessionId): Promise<boolean> {
     return this.controls.interruptCurrentTurn(id);
   }
-  interruptSession(id: SessionId, cause?: SessionEndCause): Promise<void> {
-    return this.controls.interruptSession(id, cause);
+  interruptSession(
+    ...[id, cause, options]: Parameters<IAgentAdapter['interruptSession']>
+  ): Promise<void> {
+    return this.controls.interruptSession(id, cause, options);
   }
   executeSlashCommand(
     ...args: Parameters<IAgentAdapter['executeSlashCommand']>

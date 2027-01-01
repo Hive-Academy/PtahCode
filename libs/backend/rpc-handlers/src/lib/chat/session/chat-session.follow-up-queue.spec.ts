@@ -931,53 +931,43 @@ describe('ChatSessionService — backend-owned follow-up queue', () => {
   });
 
   describe('chat:tab-closed (#1577)', () => {
-    it.each([
-      ['Claude or Codex', undefined],
-      ['Pi', 'pi'],
-      ['Antigravity', true],
-    ] as const)(
-      'keeps a streaming %s session that another view still shows, and ends it on the last close',
-      async (_name, provider) => {
-        const h = makeHarness({ busy: true, ...(provider && { provider }) });
-        h.followUpQueue.noteTabSession(SESSION_ID, TAB_ID);
-        h.followUpQueue.noteTabSession(SESSION_ID, OTHER_TAB);
-        const close = (tabId: string, stillDisplayed: boolean) =>
-          h.service.abortSession({
-            sessionId: SESSION_ID,
-            source: 'tab-close',
-            tabId,
-            stillDisplayed,
-          });
-
-        await expect(close(TAB_ID, true)).resolves.toEqual({ success: true });
-
-        expect(h.interruptSession).not.toHaveBeenCalled();
-        expect(h.withdrawAll).not.toHaveBeenCalled();
-        expect(h.followUpQueue.isTabBoundToSession(SESSION_ID, TAB_ID)).toBe(
-          false,
-        );
-        expect(h.followUpQueue.isTabBoundToSession(SESSION_ID, OTHER_TAB)).toBe(
-          true,
-        );
-
-        await close(OTHER_TAB, false);
-        expect(h.interruptSession).toHaveBeenCalledWith(
-          SESSION_ID,
-          'tab-close',
-        );
-      },
-    );
-
-    it('keeps the Pi interrupt on a tab reset', async () => {
+    it('keeps the Pi streaming close path', async () => {
       const h = makeHarness({ busy: true, provider: 'pi' });
       await h.service.abortSession({
         sessionId: SESSION_ID,
-        source: 'tab-reset',
+        source: 'tab-close',
         tabId: TAB_ID,
         stillDisplayed: true,
       });
       expect(h.interruptSession).toHaveBeenCalledTimes(1);
     });
+
+    it.each([
+      ['Claude or Codex', undefined],
+      ['Pi', 'pi'],
+    ] as const)(
+      'tells the %s adapter whether another view still shows the closed session',
+      async (_name, provider) => {
+        const h = makeHarness({ busy: true, ...(provider && { provider }) });
+        const close = (stillDisplayed?: boolean) =>
+          h.service.abortSession({
+            sessionId: SESSION_ID,
+            source: 'tab-close',
+            tabId: TAB_ID,
+            ...(stillDisplayed === undefined ? {} : { stillDisplayed }),
+          });
+
+        await close(true);
+        await close(false);
+        await close();
+
+        expect(h.interruptSession.mock.calls).toEqual([
+          [SESSION_ID, 'tab-close', { stillDisplayed: true }],
+          [SESSION_ID, 'tab-close'],
+          [SESSION_ID, 'tab-close'],
+        ]);
+      },
+    );
 
     it('forgets pending reader resync on a tab reset or rebind', () => {
       const h = makeHarness({ busy: true, provider: true });
@@ -1200,7 +1190,10 @@ describe('ChatSessionService — backend-owned follow-up queue', () => {
       expect(clear).not.toHaveBeenCalled();
       expect(h.withdrawAll).toHaveBeenCalledWith(SESSION_ID);
       expect(h.interruptSession).toHaveBeenCalledTimes(1);
-      expect(h.interruptSession).toHaveBeenCalledWith(SESSION_ID, cause);
+      expect(h.interruptSession.mock.calls[0].slice(0, 2)).toEqual([
+        SESSION_ID,
+        cause,
+      ]);
     },
   );
 });

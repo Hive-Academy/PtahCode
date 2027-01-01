@@ -185,11 +185,15 @@ export class CodexChatSessionControls {
     return accepted;
   }
   async interruptSession(
-    id: SessionId,
-    cause?: SessionEndCause,
+    ...[id, requested, options]: Parameters<IAgentAdapter['interruptSession']>
   ): Promise<void> {
-    // Closing the tab ends the session on every runtime: nobody is left to
-    // drive it, and a session that stays live opens its tab again on a reload.
+    // Closing the last view ends the session: nobody is left to drive it, and a
+    // session that stays live opens its tab again on a reload. While another
+    // view shows it, a closed tab is a plain interrupt.
+    const cause =
+      requested === 'tab-close' && options?.stillDisplayed
+        ? undefined
+        : requested;
     const hardStop =
       cause === 'parent-stop' || cause === 'user-stop' || cause === 'tab-close';
     const opening = this.deps.opening.get(id);

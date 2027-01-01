@@ -2279,6 +2279,63 @@ describe('ProviderSessionChatAdapter', () => {
       await events;
     });
 
+    it('announces the end once when the process exits during the interrupt', async () => {
+      const { h, id, live, events } = await busy();
+      let answer!: (accepted: boolean) => void;
+      live.interrupt.mockImplementationOnce(
+        () =>
+          new Promise<boolean>((resolve) => {
+            answer = resolve;
+          }),
+      );
+
+      const closing = h.adapter.interruptSession(id, 'tab-close');
+      live.exit();
+      await events;
+      expect(h.ports.release).toHaveBeenCalledWith(id, 'broken');
+      answer(false);
+      await closing;
+
+      expect(h.adapter.isSessionActive(id)).toBe(false);
+      expect(h.sessionEnds.notifyAll.mock.calls).toEqual([[ended(id)]]);
+    });
+
+    it.each(['pi', 'antigravity'] as const)(
+      'keeps a %s session that another view still shows, and ends it on the last close',
+      async (profile) => {
+        const h = setup();
+        (h.ports.prepare as jest.Mock).mockResolvedValue({
+          seed: { ...seed, profile },
+        });
+        const stream = await h.adapter.startChatSession({
+          tabId: 'tab',
+          prompt: 'long',
+        });
+        const events = collect(stream).catch(() => undefined);
+        const live = h.lives[0];
+        await promptedTurn(live);
+        const id = h.resolved.mock.calls[0][1] as SessionId;
+
+        await h.adapter.interruptSession(id, 'tab-close', {
+          stillDisplayed: true,
+        });
+        await events;
+
+        expect(live.interrupt).toHaveBeenCalledWith('turn-1');
+        expect(h.adapter.canSendFollowUp(id)).toBe(true);
+        expect(h.ports.release).not.toHaveBeenCalled();
+        expect(h.sessionEnds.notifyAll).not.toHaveBeenCalled();
+
+        await h.adapter.interruptSession(id, 'tab-close');
+        expect(h.adapter.isSessionActive(id)).toBe(false);
+        expect(h.ports.release).toHaveBeenCalledTimes(1);
+        expect(h.ports.release).toHaveBeenCalledWith(id, 'tab-closed');
+        expect(h.sessionEnds.notifyAll).toHaveBeenCalledTimes(
+          profile === 'pi' ? 0 : 1,
+        );
+      },
+    );
+
     it('leaves the announcement to the Pi host', async () => {
       const h = setup();
       (h.ports.prepare as jest.Mock).mockResolvedValue({

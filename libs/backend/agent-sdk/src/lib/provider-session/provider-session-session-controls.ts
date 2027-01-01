@@ -226,8 +226,7 @@ export class ProviderSessionSessionControls {
   }
 
   async interruptSession(
-    id: SessionId,
-    cause?: SessionEndCause,
+    ...[id, requested, options]: Parameters<IAgentAdapter['interruptSession']>
   ): Promise<void> {
     const opening = this.deps.opening.get(id);
     if (opening && !opening.session) {
@@ -237,9 +236,14 @@ export class ProviderSessionSessionControls {
     }
     const session = opening?.session ?? this.deps.sessions.get(id);
     if (!session) {
-      if (cause === 'tab-close') await this.releaseUnowned(id);
+      if (requested === 'tab-close') await this.releaseUnowned(id);
       return;
     }
+    // While another view shows the session, a closed tab is a plain interrupt.
+    const cause =
+      requested === 'tab-close' && options?.stillDisplayed
+        ? undefined
+        : requested;
     if (session.busy && !session.stopRequested) {
       session.stopRequested = true;
       this.deps.onStop?.(session);

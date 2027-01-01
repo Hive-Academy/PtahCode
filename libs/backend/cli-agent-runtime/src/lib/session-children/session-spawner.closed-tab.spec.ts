@@ -56,6 +56,21 @@ describe('listUiDescriptors after the tab of a child was closed', () => {
     expect(listed(h)).toEqual([]);
   });
 
+  it('does not offer a stopped child whose first turn still has background work', async () => {
+    const { h, id } = await idleChild();
+    h.active.add(id);
+    h.turnEnded(SDK_ID, {
+      backgroundTasks: [
+        { id: 'task', type: 'shell', status: 'running', description: 'build' },
+      ],
+    });
+    expect(h.registry.get(id)?.turnsSettled).toBe(0);
+    // A stopped Codex session is gone without a session-end event.
+    h.active.delete(id);
+
+    expect(listed(h)).toEqual([]);
+  });
+
   it('keeps offering a paused child and a child that has not run yet', async () => {
     const { h, id } = await idleChild();
     h.active.delete(id);

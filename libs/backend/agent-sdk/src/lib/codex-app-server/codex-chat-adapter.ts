@@ -1945,9 +1945,11 @@ export class CodexChatAdapter implements NativeChatAdapter {
   interruptCurrentTurn(id: SessionId): Promise<boolean> {
     return this.controls.interruptCurrentTurn(id);
   }
-  interruptSession(id: SessionId, cause?: SessionEndCause): Promise<void> {
+  interruptSession(
+    ...[id, cause, options]: Parameters<IAgentAdapter['interruptSession']>
+  ): Promise<void> {
     this.cancelQueuedAnswers(id);
-    return this.controls.interruptSession(id, cause);
+    return this.controls.interruptSession(id, cause, options);
   }
   executeSlashCommand(
     ...args: Parameters<IAgentAdapter['executeSlashCommand']>

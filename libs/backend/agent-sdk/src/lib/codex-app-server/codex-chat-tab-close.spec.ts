@@ -76,14 +76,15 @@ function setup() {
     publish: jest.fn(),
   } as unknown as CodexChatAdapterPorts;
   const notifyAll = jest.fn();
+  const turns = { emitTurnEnded: jest.fn(), emitTurnFailed: jest.fn() };
   const adapter = new CodexChatAdapter(
     ports,
     new SessionTurnStateRegistry(),
     undefined,
-    undefined,
+    turns,
     { notifyAll },
   );
-  return { adapter, context, notifyAll, ports };
+  return { adapter, context, notifyAll, ports, turns };
 }
 
 async function idleSession() {
@@ -459,5 +460,77 @@ describe('Codex chat tab close', () => {
     await first;
 
     expect(h.notifyAll.mock.calls).toEqual([[ended]]);
+  });
+
+  describe('while another view still shows the session', () => {
+    const shared = { stillDisplayed: true };
+
+    it('keeps an idle session, and ends it once on the last close', async () => {
+      const h = await idleSession();
+
+      await h.adapter.interruptSession(id, 'tab-close', shared);
+
+      expect(h.adapter.canSendFollowUp(id)).toBe(true);
+      expect(h.context.close).not.toHaveBeenCalled();
+      expect(h.notifyAll).not.toHaveBeenCalled();
+
+      await h.adapter.interruptSession(id, 'tab-close', {
+        stillDisplayed: false,
+      });
+      expect(h.adapter.isSessionActive(id)).toBe(false);
+      expect(h.notifyAll.mock.calls).toEqual([[ended]]);
+    });
+
+    it('interrupts a busy session and keeps it, and ends it once on the last close', async () => {
+      const h = await busySession();
+
+      await h.adapter.interruptSession(id, 'tab-close', shared);
+
+      expect(h.context.interrupt).toHaveBeenCalledWith('turn');
+      expect(h.adapter.isSessionActive(id)).toBe(true);
+      expect(h.context.close).not.toHaveBeenCalled();
+      expect(h.notifyAll).not.toHaveBeenCalled();
+
+      await h.adapter.interruptSession(id, 'tab-close');
+      expect(h.adapter.isSessionActive(id)).toBe(false);
+      expect(h.notifyAll.mock.calls).toEqual([[ended]]);
+    });
+  });
+
+  it('reports the first turn as ended when a user stop closes the session', async () => {
+    const h = setup();
+    let stop!: () => void;
+    const stopped = new Promise<void>((resolve) => {
+      stop = resolve;
+    });
+    h.context.events.mockImplementation(async function* () {
+      yield {
+        ...identity,
+        turnId: 'turn',
+        sequence: 1,
+        type: 'textDelta',
+        itemId: 'item',
+        delta: 'hello',
+      };
+      await stopped;
+    });
+    h.context.close.mockImplementation(async () => {
+      stop();
+      return undefined;
+    });
+    const events = (await h.adapter.startChatSession({ tabId }))[
+      Symbol.asyncIterator
+    ]();
+    await events.next();
+    const drained = (async () => {
+      while (!(await events.next()).done);
+    })().catch(() => undefined);
+
+    await h.adapter.interruptSession(id, 'user-stop');
+    await drained;
+
+    // The child registry counts this turn, so the closed tab is not offered.
+    expect(h.turns.emitTurnEnded).toHaveBeenCalledTimes(1);
+    expect(h.notifyAll).not.toHaveBeenCalled();
   });
 });

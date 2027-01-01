@@ -3367,9 +3367,11 @@ export class SessionSpawnerService implements ISessionSpawner {
    */
   private canStillShowTab(child: SessionChildRecord): boolean {
     if (this.activeIdOf(child)) return true;
-    if (this.runtimes.get(child.childSessionId)?.endCause === 'tab-close')
-      return false;
-    return child.turnsSettled === 0 || child.paused === true;
+    const runtime = this.runtimes.get(child.childSessionId);
+    if (runtime?.endCause === 'tab-close') return false;
+    if (child.paused === true) return true;
+    // A turn that ended with work still running is observed, not yet settled.
+    return child.turnsSettled === 0 && !runtime?.observedTurnResult;
   }
 
   takeHeldCompletions(

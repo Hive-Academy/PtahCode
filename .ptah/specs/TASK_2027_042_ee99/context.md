@@ -34,8 +34,8 @@ time, and a Codex child that the user first stopped and then closed.
 close dialog says "Closing it ends the session", and the renderer comment says that
 the backend must stop so that it does not burn tokens. Claude interrupts the turn
 and ends the session. Codex interrupted the turn but kept the idle session live.
-Now Codex also ends the session after the interrupt. If another view still shows the
-session, idle or busy, only the closed view is released and the session stays live.
+Now Codex also ends the session after the interrupt. This holds only for the last
+view: while another view shows the session, a tab close does what it did before.
 
 ## Decisions
 
@@ -108,6 +108,9 @@ Not run: nx, build, e2e, a real Electron app with a real database.
 - A Codex child that the user stops with the Stop button still sends no session-end
   event. Its tab does not reopen now, but it stays in the child list of the parent
   until the parent closes it or the app restarts.
+- As on `main`, closing one shared view during a turn interrupts the turn for the
+  other views too (Codex, Pi), or ends the session (Claude). A real fix must move the
+  stream and its liveness key to a view that remains.
 - Removing a workspace (`workspace-close`) or `/clear` still leaves an idle Codex
   session live.
 
@@ -121,8 +124,8 @@ from the family that wrote the code, so this is weaker evidence.
 - Fixed: a tab that closes while a resumed session waits for its first turn now
   ends that session. Before, the stop was lost.
 - Added tests: both cases, the refused interrupt and the registration.
-- First accepted, now fixed (bot finding 3): closing one of two views during a turn
-  ended the session.
+- First accepted, now fixed for Codex (bot finding 3): closing one of two views
+  during a turn ended the session.
 - Accepted: the stored parent after a reverted handoff, see the open points.
 
 ## Re-review of 8e3d5f3379
@@ -141,15 +144,33 @@ All four were valid. Each has a test that failed before the fix.
    It now releases it with the reason `tab-closed`. The Pi host announces that
    release itself; for Antigravity nothing did, so the adapter now announces it.
    `chat:tab-closed` still releases only one view and never ends a session.
-3. `abortSession` now releases only the closed view when `stillDisplayed` is true, on
-   every runtime. This also changes Claude and Pi, which ended or interrupted the
-   turn before. Reason: the rule in `ClosedTabSessionEnderService` names no runtime,
-   and with fix 2 a Pi session would end for its other views. `tab-reset` is unchanged.
+3. Closing one of several views keeps the behaviour of `main` on each runtime. Only
+   the close of the last view uses the new hard close. `abortSession` passes
+   `stillDisplayed` to the adapters in `InterruptSessionOptions`.
+
+   | Runtime | Shared close | Last close |
+   | --- | --- | --- |
+   | Claude | ends the session, one end event (as on `main`) | same |
+   | Codex | interrupts the turn, keeps the session, no event | ends, one event |
+   | Antigravity | releases the view, the turn goes on, no event | ends, one event |
+   | Pi | interrupts the turn, keeps the session, no event | ends, one event |
+
+   A first version (450a50e45d) let the turn go on for every runtime. That was wrong:
+   the stream stays keyed to the closed tab, so the other views got no rest and no end.
 4. Codex: one end event for the session held when the request began, also when a
    failed terminal closes it first; none if the thread resumed or is resuming.
 
-Checks: Jest `codex-chat-*`, `provider-session/*`, `di/register*` (20 suites, 833
-passed, 1 skipped); `rpc-handlers` `chat/session` (59 of 61 suites; the two
-cross-process driver-lock specs fail on a ts-node option error, also without the
-`rpc-handlers` source change); the two session-children specs pass; `tsc` lib and spec
-of both projects and ESLint have no errors.
+5. Review: a Codex child that was stopped while its first turn still had background
+   work or lanes was offered again. `canStillShowTab` now also reads
+   `observedTurnResult`. A plain stop already counts as a settled turn.
+
+Not valid: a provider turn that fails during the interrupt does not lose the end event.
+`broken()` keeps the session in the map, and the first-open cleanup can only run before
+the turn has an id, when the interrupt does not wait. A test covers the process exit.
+
+Checks: Jest `agent-sdk` `codex-app-server`, `provider-session`, `di/register*` (36
+suites, 1311 passed, 1 skipped); `cli-agent-runtime` `session-children` (30 suites, 3118
+passed); `rpc-handlers` `chat/session` and `chat/follow-up` (1663 passed; two
+cross-process driver-lock specs fail on a ts-node option error, also without the change
+of that project). The tab-close specs of `main` pass; one assertion now ignores the new
+third argument. `tsc` lib and spec of the four projects and ESLint have no errors.
