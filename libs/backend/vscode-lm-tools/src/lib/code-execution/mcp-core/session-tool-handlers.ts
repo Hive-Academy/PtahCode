@@ -296,7 +296,7 @@ function formatChild(child: SessionChildSnapshot): string {
   }
   if (child.undeliveredHeldMessages?.length) {
     lines.push(
-      `  not delivered: ${child.undeliveredHeldMessages.length} held message(s) lost in the handoff: ` +
+      `  not delivered: continued from ${child.succeeds ?? 'its predecessor'}, but ${child.undeliveredHeldMessages.length} held message(s) could not be sent to this session: ` +
         child.undeliveredHeldMessages
           .map((m) => `#${m.index} "${m.preview}"`)
           .join('; ') +
@@ -423,8 +423,6 @@ const SEND_EFFECTS: Readonly<
   'started-turn': 'the child was idle; the message started a turn',
   'held-until-turn-end':
     'the child is mid-turn; the message is held and starts its next turn',
-  'interrupted-and-started':
-    'the turn in flight was interrupted and the message started a new turn',
 };
 
 export function sessionSendReply(
