@@ -40,9 +40,11 @@ import type {
   HookJSONOutput,
   Options,
   PermissionResult,
+  PostToolUseHookInput,
 } from '../types/sdk-types/claude-sdk.types';
 import { createCronApprovalGate } from './cron-approval-gate';
 import { createGatewayApprovalGate } from './gateway-approval-gate';
+import { createPlanFileBook, type PlanFileBook } from './plan-file';
 import {
   BUNDLED_CLAUDE_VERSION,
   MAX_UNBOUND_PROMPTS,
@@ -818,6 +820,7 @@ describe('remote edits', () => {
   async function edits() {
     const h = setup();
     const { build } = builderFor(h.handler);
+    const plans = createPlanFileBook().of(SESSION);
     const binding = {
       hooks: {
         PreToolUse: [
@@ -825,7 +828,7 @@ describe('remote edits', () => {
             matcher: 'Edit|Write|NotebookEdit',
             hooks: [
               (input: HookInput) =>
-                decideRemoteEdit(h.state.level as Mode, input),
+                decideRemoteEdit(h.state.level as Mode, input, plans),
             ],
           },
         ],
@@ -990,29 +993,48 @@ describe('remote edits', () => {
     function planHook(
       file_path: string,
       transcript_path?: string,
-      written?: Set<string>,
+      book: PlanFileBook = createPlanFileBook(),
     ) {
       return decideRemoteEdit(
         'plan',
-        {
-          hook_event_name: 'PreToolUse',
-          tool_name: 'Write',
-          tool_input: { file_path },
-          ...(transcript_path === undefined ? {} : { transcript_path }),
-        } as HookInput,
-        written,
+        planCall(file_path, transcript_path),
+        book.of(SESSION),
       );
+    }
+
+    const planCall = (file_path: string, transcript_path?: string) =>
+      ({
+        hook_event_name: 'PreToolUse',
+        session_id: SESSION,
+        tool_name: 'Write',
+        tool_use_id: 'plan-1',
+        tool_input: { file_path },
+        ...(transcript_path === undefined ? {} : { transcript_path }),
+      }) as HookInput;
+
+    /** The CLI wrote the admitted file as a new one. */
+    async function created(book: PlanFileBook, file_path: string) {
+      writeFileSync(file_path, 'plan');
+      await book.settle({
+        ...planCall(file_path),
+        hook_event_name: 'PostToolUse',
+        tool_response: { type: 'create', filePath: file_path },
+      } as PostToolUseHookInput);
     }
 
     /** What the hook and the callback each decide before a plan is approved. */
     async function inPlan(tool: string, file_path: string) {
       const h = setup();
       h.state.level = 'plan';
-      const hook = await decideRemoteEdit('plan', {
-        hook_event_name: 'PreToolUse',
-        tool_name: tool,
-        tool_input: { file_path },
-      } as HookInput);
+      const hook = await decideRemoteEdit(
+        'plan',
+        {
+          hook_event_name: 'PreToolUse',
+          tool_name: tool,
+          tool_input: { file_path },
+        } as HookInput,
+        createPlanFileBook().of(SESSION),
+      );
       const result = await h.run(tool, { file_path });
       expect(h.cards).toEqual([]);
       return { hook, behavior: result?.behavior };
@@ -1041,13 +1063,13 @@ describe('remote edits', () => {
         symlinkSync(configDir, link);
         process.env['CLAUDE_CONFIG_DIR'] = link;
         rmSync(plans, { recursive: true });
-        const written = new Set<string>();
+        const book = createPlanFileBook();
         const file = join(link, 'plans', 'calm-fox.md');
-        await expect(planHook(file, undefined, written)).resolves.toEqual({});
+        await expect(planHook(file, undefined, book)).resolves.toEqual({});
         // The CLI created the directory and the file.
         mkdirSync(plans);
-        writeFileSync(join(plans, 'calm-fox.md'), 'plan');
-        await expect(planHook(file, undefined, written)).resolves.toEqual({});
+        await created(book, file);
+        await expect(planHook(file, undefined, book)).resolves.toEqual({});
         await expect(planHook(file)).resolves.toEqual(ASKS);
       } finally {
         rmSync(home, { recursive: true, force: true });
@@ -1076,50 +1098,31 @@ describe('remote edits', () => {
     });
 
     it('leaves a new plan file to the CLI, then again for the same work item', async () => {
-      const written = new Set<string>();
+      const book = createPlanFileBook();
       const file = join(plans, 'calm-fox.md');
-      await expect(planHook(file, undefined, written)).resolves.toEqual({});
-      expect(written).toEqual(new Set([file]));
-      // The CLI wrote the file, so it exists from now on.
-      writeFileSync(file, 'plan');
-      await expect(planHook(file, undefined, written)).resolves.toEqual({});
+      await expect(planHook(file, undefined, book)).resolves.toEqual({});
+      await created(book, file);
+      await expect(planHook(file, undefined, book)).resolves.toEqual({});
       // Another work item has no record of it.
-      await expect(planHook(file, undefined, new Set())).resolves.toEqual(ASKS);
+      await expect(
+        planHook(file, undefined, createPlanFileBook()),
+      ).resolves.toEqual(ASKS);
       await expect(planHook(file)).resolves.toEqual(ASKS);
     });
 
     it('keeps one record per spelling of the plans directory', async () => {
       const linked = join(configDir, 'linked');
       symlinkSync(plans, linked);
-      const written = new Set<string>();
+      const book = createPlanFileBook();
       const file = join(plans, 'calm-fox.md');
       await expect(
-        planHook(join(linked, 'calm-fox.md'), undefined, written),
+        planHook(join(linked, 'calm-fox.md'), undefined, book),
       ).resolves.toEqual({});
-      expect(written).toEqual(new Set([file]));
-      writeFileSync(file, 'plan');
-      await expect(planHook(file, undefined, written)).resolves.toEqual({});
+      await created(book, file);
+      await expect(planHook(file, undefined, book)).resolves.toEqual({});
       await expect(
-        planHook(join(linked, 'calm-fox.md'), undefined, written),
+        planHook(join(linked, 'calm-fox.md'), undefined, book),
       ).resolves.toEqual({});
-    });
-
-    it('refuses the existing plan file of another session', async () => {
-      const foreign = join(plans, 'other-session.md');
-      writeFileSync(foreign, 'their plan');
-      const written = new Set<string>();
-      await expect(planHook(foreign, undefined, written)).resolves.toEqual(
-        ASKS,
-      );
-      expect(written.size).toBe(0);
-    });
-
-    it('records nothing for a refused edit', async () => {
-      const written = new Set<string>();
-      await expect(
-        planHook(join(configDir, 'project', 'x.md'), undefined, written),
-      ).resolves.toEqual(ASKS);
-      expect(written.size).toBe(0);
     });
 
     describe('with another config dir than the host', () => {

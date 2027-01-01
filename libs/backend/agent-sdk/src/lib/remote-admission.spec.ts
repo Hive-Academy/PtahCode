@@ -1,9 +1,21 @@
 import 'reflect-metadata';
+import {
+  mkdirSync,
+  mkdtempSync,
+  realpathSync,
+  renameSync,
+  rmSync,
+  symlinkSync,
+  writeFileSync,
+} from 'fs';
+import { tmpdir } from 'os';
+import { join } from 'path';
 import type { AISessionConfig } from '@ptah-extension/shared';
 import type {
   ProcessHost,
   ProcessRow,
 } from './helpers/session-lifecycle/process-ownership';
+import { decideRemoteEdit } from './permission/prompt-settlement';
 import {
   createEditFence,
   createRemoteAdmission,
@@ -354,18 +366,15 @@ describe('permission changes', () => {
       async (
         _mode: Mode,
         _input: unknown,
-        written?: { add(path: string): unknown },
-      ): Promise<HookJSONOutput> => {
-        written?.add('/plans/calm-fox.md');
-        return {};
-      },
+        _plans: unknown,
+      ): Promise<HookJSONOutput> => ({}),
     );
     const h = await running(setup({ decideEdit }));
     for (const tool_use_id of ['a', 'b'])
       await h.hook('PreToolUse', { tool_name: 'Write', tool_use_id });
     const [first, second] = decideEdit.mock.calls.map((call) => call[2]);
     expect(first).toBe(second);
-    expect(first).toEqual(new Set(['/plans/calm-fox.md']));
+    expect(first).toBeDefined();
     // A later work item of the same CLI session sees the same record.
     const next = h.engine.prepare(
       {
@@ -385,6 +394,166 @@ describe('permission changes', () => {
       session_id: 'another-session',
     });
     expect(decideEdit.mock.calls[3][2]).not.toBe(first);
+  });
+
+  describe('the plan file of a CLI session', () => {
+    let configDir: string;
+    let plans: string;
+    let file: string;
+    let calls = 0;
+    beforeEach(() => {
+      configDir = realpathSync(mkdtempSync(join(tmpdir(), 'ptah-claims-')));
+      plans = join(configDir, 'plans');
+      mkdirSync(plans);
+      file = join(plans, 'calm-fox.md');
+    });
+    afterEach(() => rmSync(configDir, { recursive: true, force: true }));
+
+    async function inPlan() {
+      const h = await running(setup({ decideEdit: decideRemoteEdit }));
+      await h.handle.change('plan', id('plan'));
+      /** One edit of a session, in the steps of the CLI. */
+      const edit = (session_id: string, over: object = {}) => {
+        const call = {
+          session_id,
+          transcript_path: join(configDir, 'projects', '-app', 's.jsonl'),
+          tool_name: 'Write',
+          tool_input: { file_path: file },
+          tool_use_id: `plan-${++calls}`,
+          ...over,
+        };
+        return {
+          ask: async () => {
+            const output = await h.hook('PreToolUse', call);
+            if (Object.keys(output).length === 0) return 'cli';
+            expect(output).toMatchObject({
+              hookSpecificOutput: { permissionDecision: 'ask' },
+            });
+            return 'asks';
+          },
+          done: (type: 'create' | 'update', response: object = {}) =>
+            h.hook('PostToolUse', {
+              ...call,
+              tool_response: { type, filePath: file, ...response },
+            }),
+          failed: () =>
+            h.hook('PostToolUseFailure', { ...call, error: 'failed' }),
+        };
+      };
+      /** A whole first write, which ends with the plan file on the disk. */
+      const create = async (session: string) => {
+        const write = edit(session);
+        expect(await write.ask()).toBe('cli');
+        writeFileSync(file, `plan of ${session}`);
+        await write.done('create');
+      };
+      return { h, edit, create };
+    }
+
+    it('asks when the file appeared after an edit that did not run', async () => {
+      const { edit } = await inPlan();
+      expect(await edit('A').ask()).toBe('cli');
+      writeFileSync(file, 'plan of B');
+      expect(await edit('A').ask()).toBe('asks');
+      expect(await edit('C').ask()).toBe('asks');
+    });
+
+    it('asks when the first write failed', async () => {
+      const { edit, create } = await inPlan();
+      const first = edit('A');
+      expect(await first.ask()).toBe('cli');
+      await first.failed();
+      // The failed write holds the name no longer.
+      await create('B');
+      expect(await edit('A').ask()).toBe('asks');
+      expect(await edit('B').ask()).toBe('cli');
+    });
+
+    it.each<[string, 'create' | 'update', object]>([
+      ['replaced an existing file', 'update', {}],
+      ['was only staged', 'create', { staged: true }],
+    ])('asks after a write that %s', async (_name, type, response) => {
+      const { edit } = await inPlan();
+      const write = edit('A');
+      expect(await write.ask()).toBe('cli');
+      writeFileSync(file, 'plan of B');
+      await write.done(type, response);
+      expect(await edit('A').ask()).toBe('asks');
+    });
+
+    it('takes no result of another call or session as proof', async () => {
+      const { edit } = await inPlan();
+      expect(await edit('A', { tool_use_id: 'x' }).ask()).toBe('cli');
+      writeFileSync(file, 'plan');
+      await edit('A').done('create');
+      await edit('B', { tool_use_id: 'x' }).done('create');
+      expect(await edit('A').ask()).toBe('asks');
+      expect(await edit('B').ask()).toBe('asks');
+    });
+
+    it('lets one of two sessions create the same new file', async () => {
+      const { edit } = await inPlan();
+      const first = edit('A');
+      const [a, b] = await Promise.all([first.ask(), edit('B').ask()]);
+      expect([a, b].sort()).toEqual(['asks', 'cli']);
+    });
+
+    it('holds a new name for one session, in any letter case', async () => {
+      const { edit } = await inPlan();
+      expect(await edit('A').ask()).toBe('cli');
+      const file_path = join(plans, 'Calm-Fox.md');
+      expect(await edit('B', { tool_input: { file_path } }).ask()).toBe('asks');
+      // The same session can try again.
+      expect(await edit('A').ask()).toBe('cli');
+    });
+
+    it('asks for a file that replaced the own one', async () => {
+      const { edit, create } = await inPlan();
+      await create('A');
+      expect(await edit('A').ask()).toBe('cli');
+      const other = join(configDir, 'other.md');
+      writeFileSync(other, 'plan of B');
+      renameSync(other, file);
+      expect(await edit('A').ask()).toBe('asks');
+    });
+
+    it('asks for a link that replaced the own file', async () => {
+      const { edit, create } = await inPlan();
+      await create('A');
+      const other = join(configDir, 'other.md');
+      renameSync(file, other);
+      symlinkSync(other, file);
+      expect(await edit('A').ask()).toBe('asks');
+    });
+
+    it.each(['plan', 'auto-edit', 'ask'] as const)(
+      'keeps the own file after an edit under %s that replaced it on the disk',
+      async (mode) => {
+        const { h, edit, create } = await inPlan();
+        await create('A');
+        await h.handle.change(mode, id('other'));
+        const next = edit('A', { tool_name: 'Edit' });
+        expect(await next.ask()).toBe(mode === 'ask' ? 'asks' : 'cli');
+        const temporary = `${file}.tmp`;
+        writeFileSync(temporary, 'new plan');
+        renameSync(temporary, file);
+        await next.done('update');
+        await h.handle.change('plan', id('again'));
+        expect(await edit('A').ask()).toBe('cli');
+        expect(await edit('B').ask()).toBe('asks');
+      },
+    );
+
+    it('takes no new file of another mode as a plan file', async () => {
+      const { h, edit } = await inPlan();
+      await h.handle.change('auto-edit', id('auto'));
+      const write = edit('A');
+      expect(await write.ask()).toBe('cli');
+      writeFileSync(file, 'text');
+      await write.done('create');
+      await h.handle.change('plan', id('again'));
+      expect(await edit('A').ask()).toBe('asks');
+    });
   });
 
   it('denies an edit when its decision fails or is invalid', async () => {

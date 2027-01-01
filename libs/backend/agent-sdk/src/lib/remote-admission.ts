@@ -781,7 +781,6 @@ class RemoteWork implements EngineHandle {
       const output: unknown = await this.wiring.decideEdit(
         this.mode,
         input,
-        // The plan files that this CLI session wrote as new files.
         this.planFileBook.of(input.session_id),
       );
       if (typeof output !== 'object' || output === null)
@@ -801,8 +800,10 @@ class RemoteWork implements EngineHandle {
     if (
       input.hook_event_name === 'PostToolUse' ||
       input.hook_event_name === 'PostToolUseFailure'
-    )
+    ) {
       this.fence.settle(input.tool_use_id);
+      await this.attempt(() => this.planFileBook.settle(input));
+    }
     await this.attempt(() => this.ownership.record());
     return {};
   }

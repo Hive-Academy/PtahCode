@@ -39,7 +39,7 @@ import type {
 import { recommendedAnswers } from './ask-user-question.service';
 import { generateRequestId } from './permission-description';
 import { AUTO_EDIT_TOOLS } from './permission-tool-classifier';
-import { ownPlanFile, type WrittenPlanFiles } from './plan-file';
+import type { PlanFileClaims } from './plan-file';
 
 // --- Approval gates -------------------------------------------------------
 
@@ -103,34 +103,23 @@ export function isPermissionResult(value: unknown): value is PermissionResult {
  * Plan the callback refuses every edit until the user approved a plan, then it
  * prompts as under Ask. Only for a plan file does the hook leave Plan to the
  * CLI, which allows the plan file of its own session itself, without the
- * callback: without that file, no plan can be approved. The plan file must be
- * new or one that `written` holds (this work item wrote it): an existing file
- * can be the plan of another session. The hook records each file that it leaves
- * to the CLI in `written`. Auto-edit and Full Auto leave the call to the CLI.
+ * callback: without that file, no plan can be approved. `plans` holds the plan
+ * files of the CLI session and decides which file that is. Auto-edit and Full
+ * Auto leave the call to the CLI.
  */
 export async function decideRemoteEdit(
   mode: Mode,
   input: HookInput,
-  written?: WrittenPlanFiles,
+  plans: PlanFileClaims,
 ): Promise<HookJSONOutput> {
   if (
-    (mode !== 'ask' && mode !== 'plan') ||
     input.hook_event_name !== 'PreToolUse' ||
     !AUTO_EDIT_TOOLS.includes(input.tool_name)
   )
     return {};
-  if (mode === 'plan') {
-    const plan = await ownPlanFile(
-      input.tool_name,
-      input.tool_input,
-      input.transcript_path,
-      written,
-    );
-    if (plan !== null) {
-      written?.add(plan);
-      return {};
-    }
-  }
+  // Every mode: an edit of an own plan file can replace it on the disk.
+  const isPlanFile = await plans.admit(input, { allowNew: mode === 'plan' });
+  if (mode === 'plan' ? isPlanFile : mode !== 'ask') return {};
   return {
     hookSpecificOutput: {
       hookEventName: 'PreToolUse',

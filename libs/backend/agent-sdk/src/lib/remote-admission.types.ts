@@ -17,7 +17,7 @@ import type {
   OwnershipRecord,
   ProcessHost,
 } from './helpers/session-lifecycle/process-ownership';
-import type { WrittenPlanFiles } from './permission/plan-file';
+import type { PlanFileClaims } from './permission/plan-file';
 import type {
   HookCallbackMatcher,
   HookEvent,
@@ -191,13 +191,12 @@ export interface RemoteAdmissionWiring {
   readonly prompts: (input: Admission, emit: Emit) => PromptSettlement;
   /**
    * Decides a released edit under the confirmed mode, before the CLI does.
-   * `written` holds the plan files that this work item wrote; the decision adds
-   * each plan file that it leaves to the CLI.
+   * `plans` holds the plan files of the CLI session that asks.
    */
   readonly decideEdit: (
     mode: Mode,
     input: HookInput,
-    written?: WrittenPlanFiles,
+    plans: PlanFileClaims,
   ) => Promise<HookJSONOutput>;
   readonly spawner: Pick<OffThreadProcessSpawner, 'spawn'>;
   readonly onError: (error: unknown) => void;
