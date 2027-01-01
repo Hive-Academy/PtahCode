@@ -36,6 +36,7 @@ import {
   CodexAccountUsageClient,
   CodexSelectionSnapshot,
   createNodeCodexExecutableProbes,
+  isCodexSpawnRefusal,
   CodexRuntime,
   buildCodexExecutionProfile,
   ownCodexContext,
@@ -468,8 +469,15 @@ export function registerCliCodexLaneFactory(
           !apiCredentials.issuedHere(options.apiCredential))) ||
       (!api && options?.apiCredential) ||
       !admitChatDispatch ||
-      // degradation-audit: reported - a failed admission read is a refusal, reported by the thrown fixed message.
-      !(await admitChatDispatch(normalizedHome, providerId).catch(() => false))
+      !(await admitChatDispatch(normalizedHome, providerId).catch(
+        (error: unknown) => {
+          // A refusal of the host spawn gate is no answer about the account:
+          // it reaches the caller as it is, and is not a missing sign-in.
+          if (isCodexSpawnRefusal(error)) throw error;
+          // degradation-audit: reported - a failed admission read is a refusal, reported by the thrown fixed message.
+          return false;
+        },
+      ))
     )
       throw new Error(
         api

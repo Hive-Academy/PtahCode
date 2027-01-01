@@ -1,5 +1,9 @@
 import 'reflect-metadata';
 import { resolve } from 'node:path';
+import {
+  assertCodexSpawnAllowed,
+  bindCodexSpawnGate,
+} from '@ptah-extension/codex-runtime';
 import type {
   CodexAccountProbeResult,
   CodexHomeAuthEvent,
@@ -321,6 +325,40 @@ describe('Codex payer admission', () => {
     expect((await owner.snapshot(home)).ptahActivated).toBe(false);
     // The grant ended: the marker is still there.
     expect((await owner.snapshot(home)).ptahActivated).toBe(true);
+  });
+
+  it('passes a spawn gate refusal on from admit and keeps the later answer', async () => {
+    const { owner, probe } = setup();
+    const release = bindCodexSpawnGate(() => {
+      throw new Error('A desktop grant is active.');
+    });
+    let refusal: unknown;
+    try {
+      assertCodexSpawnAllowed();
+    } catch (error: unknown) {
+      refusal = error;
+    } finally {
+      release();
+    }
+    probe.mockResolvedValueOnce({
+      ...metadata,
+      status: 'unavailable',
+      stage: 'start',
+      refusal: refusal as Error,
+    });
+    // The refusal is no answer about the account: it is not "not signed in".
+    await expect(owner.admit(home, 'openai-codex')).rejects.toBe(refusal);
+
+    probe.mockResolvedValueOnce({
+      ...metadata,
+      status: 'unavailable',
+      stage: 'start',
+      refusal: refusal as Error,
+    });
+    await expect(owner.isAuthenticated(home)).resolves.toBe(false);
+
+    probe.mockResolvedValue(chat);
+    await expect(owner.admit(home, 'openai-codex')).resolves.toBe(true);
   });
 
   it.each(['chatgpt', 'logout'] as const)(

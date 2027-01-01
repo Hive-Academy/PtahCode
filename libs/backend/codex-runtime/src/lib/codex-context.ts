@@ -1,5 +1,6 @@
 import type { SpawnedProcessHandle } from '@ptah-extension/platform-core';
 import { z } from 'zod';
+import { isCodexSpawnRefusal } from './codex-spawn-gate';
 import { CodexContextStateError } from './codex-context-state-error';
 import {
   CodexApiOpenError,
@@ -2025,6 +2026,7 @@ class RuntimeContext implements CodexContext {
       throw new CodexApiOpenError('codexApiKeyUnavailable');
     }
     let admitted = false;
+    let gateRefusal: Error | undefined;
     try {
       // Probe the actual child first. A transition during the probe must
       // still be refused by the host immediately before submitting.
@@ -2032,9 +2034,13 @@ class RuntimeContext implements CodexContext {
       const matches = providerId === 'openai-codex' && mode === 'subscription';
       if (matches && admitChatDispatch && !this.isClosed())
         admitted = await admitChatDispatch(normalizedHome, providerId);
-    } catch {
-      // Never propagate account probe or admission diagnostics to chat.
+    } catch (error: unknown) {
+      // Never propagate account probe or admission diagnostics to chat. A
+      // refusal of the host spawn gate is no answer about the account: it
+      // goes to the caller, and the context stays alive.
+      if (isCodexSpawnRefusal(error)) gateRefusal = error;
     }
+    if (gateRefusal) throw gateRefusal;
     const identity = this.committedIdentity;
     if (
       admitted &&

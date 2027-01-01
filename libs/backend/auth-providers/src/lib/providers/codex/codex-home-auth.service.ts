@@ -8,7 +8,10 @@ import {
   type IStateStorage,
 } from '@ptah-extension/platform-core';
 import type { CodexConnectionId } from '@ptah-extension/shared';
-import { CodexAccountProbe } from '@ptah-extension/codex-runtime';
+import {
+  CodexAccountProbe,
+  isCodexSpawnRefusal,
+} from '@ptah-extension/codex-runtime';
 import { NativeApiKeyAccess } from '../../auth/native-api-key-access';
 import {
   CodexActivationState,
@@ -107,6 +110,12 @@ class HostQueue {
 
 const queues = new WeakMap<IStateStorage, HostQueue>();
 
+/**
+ * The refusal of the host spawn gate behind an unknown snapshot. A refusal is
+ * no answer about the account, so `admit` passes it on instead of saying no.
+ */
+const refusals = new WeakMap<CodexHomeSnapshot, Error>();
+
 export class CodexHomeAuthService implements CodexHomeAuthReader {
   private readonly state: CodexActivationState;
   private readonly queue: HostQueue;
@@ -140,6 +149,8 @@ export class CodexHomeAuthService implements CodexHomeAuthReader {
   async admit(home: string, provider: CodexConnectionId): Promise<boolean> {
     if (provider !== 'openai-codex') return false;
     const snapshot = await this.inspect(home, false);
+    const refusal = refusals.get(snapshot);
+    if (refusal) throw refusal;
     if (
       snapshot.busy ||
       this.queue.pending ||
@@ -339,8 +350,11 @@ export class CodexHomeAuthService implements CodexHomeAuthReader {
     }
     // The spawn gate refused the probe, so nothing was read: the account is
     // unknown and the saved activation marker stays as it is.
-    if (result?.status === 'unavailable' && result.refusal)
-      return { snapshot: this.unknown(false) };
+    if (result?.status === 'unavailable' && result.refusal) {
+      const snapshot = this.unknown(false);
+      refusals.set(snapshot, result.refusal);
+      return { snapshot };
+    }
     const homeAccount = result ? kind(result) : 'unknown';
     const installed = !(
       result?.status === 'unavailable' && result.missingExecutable
@@ -420,7 +434,11 @@ export class CodexHomeAuthService implements CodexHomeAuthReader {
   }
 
   isAuthenticated(home: string): Promise<boolean> {
-    return this.admit(home, 'openai-codex');
+    return this.admit(home, 'openai-codex').catch((error: unknown) => {
+      // A spawn gate refusal read nothing: the answer stays "not confirmed".
+      if (isCodexSpawnRefusal(error)) return false;
+      throw error;
+    });
   }
 
   getUsageEligibility(home: string): Promise<CodexUsageEligibility> {

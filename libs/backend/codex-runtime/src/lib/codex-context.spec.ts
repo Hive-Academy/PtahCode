@@ -3,6 +3,10 @@ import { childEventParent } from './codex-context';
 import { RuntimeContext } from './codex-context';
 import { CodexRequestRejectedError } from './codex-app-server-process';
 import { CodexEventTranslator } from './codex-event-translator';
+import {
+  assertCodexSpawnAllowed,
+  bindCodexSpawnGate,
+} from './codex-spawn-gate';
 import { buildCodexExecutionProfile } from './codex-execution-profile';
 import {
   buildCodexThreadConfig,
@@ -3034,5 +3038,53 @@ describe('RuntimeContext userInputAsync lifecycle', () => {
       turn: { id: 'turn-1', status: 'completed', items: [] },
     });
     expect(turnSignal.aborted).toBe(true);
+  });
+});
+
+describe('RuntimeContext chat admission', () => {
+  const refusalOfGate = (): Error => {
+    const release = bindCodexSpawnGate(() => {
+      throw new Error('A desktop grant is active.');
+    });
+    try {
+      assertCodexSpawnAllowed();
+    } catch (error: unknown) {
+      return error as Error;
+    } finally {
+      release();
+    }
+    throw new Error('the gate did not refuse');
+  };
+  const admission = (admitChatDispatch: () => Promise<boolean>) => {
+    const onFailure = jest.fn();
+    const context = Object.assign(Object.create(RuntimeContext.prototype), {
+      state: 'idle',
+      profile: {
+        normalizedHome: '/home',
+        providerId: 'openai-codex',
+        admitChatDispatch,
+      },
+      process: { verifiedCodexHome: '/home' },
+      readBillingMode: jest.fn(async () => 'subscription'),
+      onFailure,
+    }) as RuntimeContext;
+    const require = (): Promise<void> =>
+      Reflect.apply(Reflect.get(context, 'requireChatPayer'), context, []);
+    return { onFailure, require };
+  };
+
+  it('passes a spawn gate refusal on and keeps the context alive', async () => {
+    const refusal = refusalOfGate();
+    const { onFailure, require } = admission(async () => {
+      throw refusal;
+    });
+    await expect(require()).rejects.toBe(refusal);
+    expect(onFailure).not.toHaveBeenCalled();
+  });
+
+  it('still fails the context when the account is not admitted', async () => {
+    const { onFailure, require } = admission(async () => false);
+    await expect(require()).rejects.toThrow('Codex account unavailable');
+    expect(onFailure).toHaveBeenCalledTimes(1);
   });
 });
