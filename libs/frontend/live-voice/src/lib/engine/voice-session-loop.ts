@@ -111,8 +111,6 @@ interface TrackedSentence {
   readonly id: number;
   readonly text: string;
   played?: boolean;
-  /** Its speech failed. The shared failure ids are cleared when the sentence is discarded. */
-  failed?: true;
 }
 
 interface ReplyRecord {
@@ -144,8 +142,21 @@ interface StreamBlockEntry {
   readonly epoch: number;
   cut: boolean;
   closed: boolean;
-  /** The first sentence of this block that was queued for playback. */
-  spoke?: string;
+  /**
+   * The sentences of this block that were queued for playback, in order, each
+   * with what became of it. The turn end needs them after the reply record has
+   * dropped an ended sentence.
+   */
+  readonly sentences: StreamSentence[];
+  /** The Retry attempt that speaks this block's failed sentences again. */
+  retryAttempt?: number;
+}
+
+interface StreamSentence {
+  readonly id: number;
+  readonly text: string;
+  /** waiting: queued or playing; retried: a Retry speaks it again. */
+  state: 'waiting' | 'done' | 'failed' | 'cut' | 'retried';
 }
 
 const collapse = (text: string): string => text.replace(/\s+/g, ' ').trim();
@@ -576,7 +587,6 @@ export class VoiceSessionLoop {
         );
         if (failedSentence) {
           failedSentence.played = false;
-          failedSentence.failed = true;
           record.text = this.unplayedReplyText(record.sentences);
         }
         record.status = 'failed';
@@ -667,6 +677,7 @@ export class VoiceSessionLoop {
       const failedDiscard =
         event.state === 'discarded' &&
         this.failedSentenceIds.delete(sentence.id);
+      this.markStreamSentence(sentence.id, event.state, failedDiscard);
       if (
         event.state === 'discarded' &&
         !this.retryingDiscard &&
@@ -1138,6 +1149,17 @@ export class VoiceSessionLoop {
       ...this.nextGroup('reply:retry', target.attempt),
       replyEpoch: target.record.epoch,
     };
+    for (const entry of this.streamBlocks.values()) {
+      if (
+        entry.group.attempt !== target.attempt &&
+        entry.retryAttempt !== target.attempt
+      )
+        continue;
+      entry.retryAttempt = group.attempt;
+      for (const sentence of entry.sentences)
+        if (sentence.state === 'failed' || sentence.state === 'waiting')
+          sentence.state = 'retried';
+    }
     this.submitReply(
       target.record.text,
       group,
@@ -1521,6 +1543,7 @@ export class VoiceSessionLoop {
           epoch: mutedEpoch,
           cut: true,
           closed: closesBlock,
+          sentences: [],
         });
       }
       return 'dropped';
@@ -1547,6 +1570,7 @@ export class VoiceSessionLoop {
         epoch,
         cut: false,
         closed: false,
+        sentences: [],
       };
       this.streamBlocks.set(blockKey, entry);
     }
@@ -1561,7 +1585,12 @@ export class VoiceSessionLoop {
     }
     const added = this.takeEnqueuedSentences(text);
     // The first sentence, as the queue holds it: a whole chunk can join sentences.
-    entry.spoke ??= added[0]?.text;
+    for (const sentence of added)
+      entry.sentences.push({
+        id: sentence.id,
+        text: sentence.text,
+        state: 'waiting',
+      });
     const existing = this.replies.get(entry.group.attempt);
     const sentences = existing ? [...existing.sentences, ...added] : added;
     this.replies.set(entry.group.attempt, {
@@ -1668,12 +1697,32 @@ export class VoiceSessionLoop {
     this.finishTurn();
   }
 
+  /** Keeps what became of a streamed sentence on its block, beyond the reply record. */
+  private markStreamSentence(
+    id: number,
+    state: 'ended' | 'discarded' | 'held' | 'paused' | 'playing',
+    failed: boolean,
+  ): void {
+    for (const entry of this.streamBlocks.values()) {
+      const item = entry.sentences.find((sentence) => sentence.id === id);
+      if (!item) continue;
+      if (state === 'ended') item.state = 'done';
+      else if (state === 'discarded') {
+        if (failed) item.state = 'failed';
+        // Retry drops the queued sentences itself and speaks them again.
+        else if (!this.retryingDiscard) item.state = 'cut';
+      }
+      return;
+    }
+  }
+
   /**
-   * The unclosed block of `text` whose streamed sentences really play or still
-   * wait for playback, with the part of it that no sentence covers yet. Null
-   * when none did: the speech failed or was cut, a finished opening block of an
-   * earlier message does not match, or the played text does not lead the block
-   * (the rest cannot be told safely, so the visible text is read, not lost).
+   * The unclosed block of `text` whose streamed sentences played, play now or
+   * still wait, with the part of it that no sentence covers yet. Null when the
+   * block did not play: a sentence failed or was cut, or a finished opening
+   * block of an earlier message does not match. Also null when the played text
+   * does not lead the block: the rest cannot be told safely, so the visible
+   * text is read, not lost.
    */
   private heardUnclosedBlock(text: string): { rest: string } | null {
     const blocks = authoredSpokenDirectives(text, { allowUnboundedTail: true })
@@ -1681,22 +1730,22 @@ export class VoiceSessionLoop {
       .map((match) => collapse(cleanSpokenChunk(match.content)))
       .filter(Boolean);
     for (const entry of this.streamBlocks.values()) {
-      const first = collapse(entry.spoke ?? '');
+      const first = collapse(entry.sentences[0]?.text ?? '');
       const block = first ? blocks.find((b) => b.includes(first)) : undefined;
-      const record = block ? this.replies.get(entry.group.attempt) : undefined;
-      if (!block || !record || entry.cut || record.sentences.length === 0)
-        continue;
-      const waiting = this.playback.hasAttempt(entry.group.attempt);
-      const alive = record.sentences.every(
+      if (!block || entry.cut) continue;
+      const retryFailed =
+        entry.retryAttempt !== undefined &&
+        this.replies.get(entry.retryAttempt)?.status === 'failed';
+      const alive = entry.sentences.every(
         (sentence) =>
-          !sentence.failed &&
-          (sentence.played ||
-            (waiting && !this.failedSentenceIds.has(sentence.id))),
+          sentence.state === 'done' ||
+          sentence.state === 'waiting' ||
+          (sentence.state === 'retried' && !retryFailed),
       );
       if (!alive) continue;
       const rest = textAfter(
         block,
-        record.sentences.map((sentence) => sentence.text).join(' '),
+        entry.sentences.map((sentence) => sentence.text).join(' '),
       );
       if (rest !== null) return { rest };
     }

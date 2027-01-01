@@ -5600,6 +5600,163 @@ describe('VoiceSessionLoop', () => {
         expect(synthesizedTexts(h)).toContain(WRITTEN);
       });
 
+      describe('sentences that already ended when the turn ends', () => {
+        const BLOCK =
+          'The deployment succeeded. All checks passed. More details follow.';
+        const TEXT = `${WRITTEN}\n\n<!-- spoken: ${BLOCK}`;
+
+        it('does not read the visible text when every streamed sentence ended', async () => {
+          const h = createHarness('hands-free');
+          await h.loop.start();
+          const token = armUserTurn(h);
+          h.loop.speakStreamChunk(
+            'm1:0',
+            'The deployment succeeded.',
+            false,
+            token,
+          );
+          await flush();
+          await flush();
+          h.audio.ended.shift()?.();
+          await flush();
+          h.loop.onTurnBoundary(TEXT, token, true, {
+            blocks: [],
+            heardAny: true,
+          });
+          await flush();
+          await flush();
+          expect(synthesizedTexts(h)).toEqual([
+            'The deployment succeeded.',
+            'All checks passed.',
+            'More details follow.',
+          ]);
+        });
+
+        it('keeps the match when the first sentence ended and the second plays', async () => {
+          const h = createHarness('hands-free');
+          await h.loop.start();
+          const token = armUserTurn(h);
+          h.loop.speakStreamChunk(
+            'm1:0',
+            'The deployment succeeded. All checks passed.',
+            false,
+            token,
+          );
+          await flush();
+          await flush();
+          h.audio.ended.shift()?.();
+          await flush();
+          await flush();
+          h.loop.onTurnBoundary(TEXT, token, true, {
+            blocks: [],
+            heardAny: true,
+          });
+          await flush();
+          await flush();
+          expect(synthesizedTexts(h)).toEqual([
+            'The deployment succeeded.',
+            'All checks passed.',
+            'More details follow.',
+          ]);
+        });
+
+        it('keeps the match when an earlier chunk ended and a later one waits', async () => {
+          const h = createHarness('hands-free');
+          await h.loop.start();
+          const token = armUserTurn(h);
+          h.loop.speakStreamChunk(
+            'm1:0',
+            'The deployment succeeded.',
+            false,
+            token,
+          );
+          await flush();
+          await flush();
+          h.audio.ended.shift()?.();
+          await flush();
+          h.loop.speakStreamChunk('m1:0', 'All checks passed.', false, token);
+          await flush();
+          await flush();
+          h.loop.onTurnBoundary(TEXT, token, true, {
+            blocks: [],
+            heardAny: true,
+          });
+          await flush();
+          await flush();
+          expect(synthesizedTexts(h)).toEqual([
+            'The deployment succeeded.',
+            'All checks passed.',
+            'More details follow.',
+          ]);
+        });
+
+        it('reads the visible text when Retry of the failed sentence fails again', async () => {
+          const h = createHarness('hands-free');
+          await h.loop.start();
+          const token = armUserTurn(h);
+          const failing = async () => ({
+            success: true,
+            data: { ok: true, audioBase64: '', mimeType: 'audio/mpeg' },
+          });
+          h.rpc.call.mockImplementationOnce(failing);
+          h.loop.speakStreamChunk(
+            'm1:0',
+            'The deployment succeeded.',
+            false,
+            token,
+          );
+          await flush();
+          await flush();
+          h.rpc.call.mockImplementationOnce(failing);
+          h.loop.retrySpeech();
+          await flush();
+          await flush();
+          h.loop.onTurnBoundary(TEXT, token, true, {
+            blocks: [],
+            heardAny: true,
+          });
+          await flush();
+          await flush();
+          expect(synthesizedTexts(h)).toContain(WRITTEN);
+        });
+
+        it('reads nothing twice when a failed sentence was played to its end by Retry', async () => {
+          const h = createHarness('hands-free');
+          await h.loop.start();
+          const token = armUserTurn(h);
+          h.rpc.call.mockImplementationOnce(async () => ({
+            success: true,
+            data: { ok: true, audioBase64: '', mimeType: 'audio/mpeg' },
+          }));
+          h.loop.speakStreamChunk(
+            'm1:0',
+            'The deployment succeeded.',
+            false,
+            token,
+          );
+          await flush();
+          await flush();
+          h.loop.retrySpeech();
+          await flush();
+          await flush();
+          h.audio.ended.shift()?.();
+          await flush();
+          h.loop.onTurnBoundary(
+            'The deployment succeeded.\n\n<!-- spoken: The deployment succeeded. More details follow.',
+            token,
+            true,
+            { blocks: [], heardAny: true },
+          );
+          await flush();
+          await flush();
+          const spoken = synthesizedTexts(h);
+          // One failed try and the Retry; the visible paragraph must not add a third.
+          expect(
+            spoken.filter((text) => text === 'The deployment succeeded.'),
+          ).toHaveLength(2);
+        });
+      });
+
       it('reads the visible text when the speech of the block was cut before it played', async () => {
         const h = createHarness('hands-free');
         await h.loop.start();
