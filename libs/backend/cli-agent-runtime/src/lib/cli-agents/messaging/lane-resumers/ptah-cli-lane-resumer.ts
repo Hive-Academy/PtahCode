@@ -1,5 +1,5 @@
 import { LaneTurnInputRefusal } from '../../cli-adapters/cli-adapter.interface';
-import { isDesktopGrantRefusal } from '../../agent-message-router.service';
+import { isDesktopGrantRefusal } from '../../desktop-grant-refusal';
 import {
   EFFORT_LEVELS,
   type AgentProcessInfo,

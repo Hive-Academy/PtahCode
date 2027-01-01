@@ -75,7 +75,7 @@ function snapshot(version: string) {
 
 describe('Electron Codex lanes', () => {
   const logger = Object.create(Logger.prototype) as Logger;
-  it('uses a bundled lane selection once after an unsupported installed method', async () => {
+  it('reuses the same bundled lane selection after an unsupported installed method', async () => {
     const selected = snapshot('0.166.0');
     const first = await selected.selectForOpen();
     expect(first.selected.source).toBe('installed');
@@ -87,7 +87,7 @@ describe('Electron Codex lanes', () => {
     expect(fallback.reason).toContain('turn/start');
     await expect(
       selected.activateFallback(first.selected, 'turn/start'),
-    ).rejects.toThrow();
+    ).resolves.toBe(fallback);
   });
   it.each(hosts)(
     'registers a lane on $platform/$arch packaged=$isPackaged',

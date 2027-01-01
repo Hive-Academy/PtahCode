@@ -36,6 +36,7 @@ import {
   type LaneTurnRequest,
 } from '@ptah-extension/shared';
 import { CliDetectionService } from './cli-detection.service';
+import { isDesktopGrantRefusal } from './desktop-grant-refusal';
 import {
   currentLaneNotice,
   isLanePaused,
@@ -77,14 +78,7 @@ export const MAX_PENDING_MESSAGES = 8;
 export const DELIVERABLE_REPORT_QUEUE_DETAIL =
   'Queued: this lane is writing a deliverable report; interrupting would discard it.';
 
-/** True for the refusal of the host while an agent controls the desktop. */
-export function isDesktopGrantRefusal(error: unknown): boolean {
-  return (
-    error instanceof Error &&
-    'errorCode' in error &&
-    error.errorCode === 'DESKTOP_GRANT_ACTIVE'
-  );
-}
+export { isDesktopGrantRefusal } from './desktop-grant-refusal';
 
 /** Record states that no messaging mechanism can serve. */
 export type AgentMessageErrorCode = 'not_found' | 'restored' | 'not_running';
@@ -610,13 +604,7 @@ export class AgentMessageRouter {
     try {
       await this.awaitTurnSettled(tracked);
       const sentAt = Date.now();
-      sentId = this.rememberDirect(
-        agentId,
-        tracked,
-        message,
-        messageId,
-        input,
-      );
+      sentId = this.rememberDirect(agentId, tracked, message, messageId, input);
       await continueWith(dispatcher, agentId, message, sentId, input);
       resubmitted = true;
       // The manager held the message after it accepted it: not delivered.
@@ -641,8 +629,7 @@ export class AgentMessageRouter {
         `The ${tracked.info.cli} turn was interrupted but the message could not be re-submitted: ${describeError(error)}.`,
       );
     } finally {
-      if (sentId !== undefined)
-        this.settleDirect(agentId, sentId, resubmitted);
+      if (sentId !== undefined) this.settleDirect(agentId, sentId, resubmitted);
       this.interrupting.delete(agentId);
       if (!resubmitted) await this.flushPending(agentId, tracked, dispatcher);
     }
