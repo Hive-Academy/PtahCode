@@ -480,6 +480,9 @@ esac
     expect(lookup.env?.['REF']).toBe('${{ github.ref }}');
     expect(lookup.env?.['DRY_RUN']).toBe('${{ github.event.inputs.dry-run }}');
     expect(lookup.env?.['RELEASE_REF']).toBe('refs/heads/release/electron');
+    expect(lookup.env?.['RELEASE_REF']).toBe(
+      `refs/heads/${lookup.env?.['BASE_BRANCH']}`,
+    );
     expect(lookup.env?.['EVENT_NAME']).toBe('${{ github.event_name }}');
     expect(lookup.env?.['SHA']).toBe('${{ github.sha }}');
     expect(lookup.env?.['REPO']).toBe('${{ github.repository }}');
