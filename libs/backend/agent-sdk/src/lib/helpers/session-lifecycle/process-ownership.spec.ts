@@ -385,9 +385,20 @@ describe('process identities', () => {
           signal: new AbortController().signal,
         }),
       );
-      const grandchild = await new Promise<number>((resolve) =>
-        child.stdout.once('data', (data) => resolve(Number(String(data)))),
-      );
+      // The first chunk is not always the whole line, nor the only output:
+      // wait for a complete line that is only digits.
+      const grandchild = await new Promise<number>((resolve) => {
+        let text = '';
+        const onData = (data: unknown): void => {
+          text += String(data);
+          const line = /^(\d+)\r?\n/m.exec(text);
+          if (line) {
+            child.stdout.off('data', onData);
+            resolve(Number(line[1]));
+          }
+        };
+        child.stdout.on('data', onData);
+      });
       await ownership.assign(child);
       const last = items.at(-1);
       expect(

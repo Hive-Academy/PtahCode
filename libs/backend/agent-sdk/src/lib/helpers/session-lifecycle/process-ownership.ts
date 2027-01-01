@@ -15,7 +15,7 @@
  * processes, and it then reports `unknown`.
  */
 
-import { execFile } from 'node:child_process';
+import { execFile, type ExecFileOptions } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { readFile, readdir } from 'node:fs/promises';
 import { setTimeout as delay } from 'node:timers/promises';
@@ -25,7 +25,18 @@ import type { SpawnOptions } from '../../types/sdk-types/claude-sdk.types';
 import { spawnedChildPid } from '../child-exit-proof';
 import type { PtahSpawnedProcess } from '../off-thread-process-spawner';
 
-const run = promisify(execFile);
+/**
+ * Built at the first call and not at import: a suite that mocks
+ * `node:child_process` without `execFile` still loads this file, through the
+ * remote admission module.
+ */
+function run(
+  file: string,
+  args: readonly string[],
+  options: ExecFileOptions,
+): Promise<{ stdout: string; stderr: string }> {
+  return promisify(execFile)(file, args, { ...options, encoding: 'utf8' });
+}
 
 const COMMAND_TIMEOUT_MS = 5_000;
 const POLL_MS = 100;
