@@ -49,11 +49,11 @@ function key(p: string): string {
   return process.platform === 'win32' ? path.normalize(p).toLowerCase() : p;
 }
 
-/** Only a checkout root can supply a Git common directory. */
-async function commonDirOf(
+/** Identify the checkout containing a canonical directory, including subfolders. */
+async function checkoutOf(
   dir: string,
   signal?: AbortSignal,
-): Promise<string | undefined> {
+): Promise<{ root: string; commonDir: string } | undefined> {
   try {
     const { stdout, exitCode } = await execGit(
       ['rev-parse', '--show-toplevel', '--git-common-dir'],
@@ -65,13 +65,16 @@ async function commonDirOf(
     if (
       exitCode !== 0 ||
       lines.length !== 2 ||
-      !top ||
-      key(top) !== key(dir) ||
+      !isUsablePath(top) ||
       !common ||
       isUncLike(common)
     )
       return undefined;
-    return await realDirectory(path.resolve(dir, common));
+    const root = await realDirectory(top);
+    if (!root || key(root) !== key(top) || !canonicalPathInsideRoot(dir, root))
+      return undefined;
+    const commonDir = await realDirectory(path.resolve(dir, common));
+    return commonDir ? { root, commonDir } : undefined;
   } catch {
     // degradation-audit: reported — a failed Git probe denies the extra root.
     return undefined;
@@ -107,20 +110,25 @@ async function registeredWorktreeContaining(
   const live = listed.filter(
     (entry) => !entry.isBare && !entry.prunable && isUsablePath(entry.path),
   );
-  if (!live.some((entry) => key(entry.path) === key(folder))) return false;
-  const match = live.find((entry) => canonicalPathInsideRoot(cwd, entry.path));
+  const source = await checkoutOf(folder, signal);
+  if (!source || !live.some((entry) => key(entry.path) === key(source.root)))
+    return false;
+
+  // Opening a subfolder identifies the repository but does not grant access
+  // to the rest of its checkout. A nested worktree has its own listed root.
+  const match = live
+    .filter((entry) => canonicalPathInsideRoot(cwd, entry.path))
+    .sort((a, b) => b.path.length - a.path.length)[0];
   if (!match || signal?.aborted) return false;
+  if (key(match.path) === key(source.root)) return false;
   const candidate = await realDirectory(match.path);
   if (!candidate || key(candidate) !== key(match.path)) return false;
 
-  const [folderCommon, candidateCommon] = await Promise.all([
-    commonDirOf(folder, signal),
-    commonDirOf(candidate, signal),
-  ]);
+  const target = await checkoutOf(candidate, signal);
   return (
-    folderCommon !== undefined &&
-    candidateCommon !== undefined &&
-    key(folderCommon) === key(candidateCommon)
+    target !== undefined &&
+    key(target.root) === key(candidate) &&
+    key(target.commonDir) === key(source.commonDir)
   );
 }
 

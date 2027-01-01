@@ -33,6 +33,7 @@ function initRepo(dir: string): void {
 describe('validatedSpawnRoot', () => {
   let tmp: string; // canonical temp root
   let repo: string;
+  let src: string;
   let linked: string; // linked worktree OUTSIDE the open folder
   let otherRepo: string;
   let outside: string;
@@ -40,11 +41,12 @@ describe('validatedSpawnRoot', () => {
   beforeAll(() => {
     tmp = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'vsr-')));
     repo = path.join(tmp, 'repo');
+    src = path.join(repo, 'src');
     linked = path.join(tmp, 'linked');
     otherRepo = path.join(tmp, 'other');
     outside = path.join(tmp, 'outside');
     initRepo(repo);
-    fs.mkdirSync(path.join(repo, 'src'));
+    fs.mkdirSync(src);
     git(repo, 'worktree', 'add', '-q', '-b', 'feature', linked);
     fs.mkdirSync(path.join(linked, 'pkg'));
     initRepo(otherRepo);
@@ -86,6 +88,7 @@ describe('validatedSpawnRoot', () => {
   it('rejects directories that are neither in a folder nor a worktree', async () => {
     expect(await validatedSpawnRoot(outside, [repo])).toBeUndefined();
     expect(await validatedSpawnRoot(otherRepo, [repo])).toBeUndefined();
+    expect(await validatedSpawnRoot(otherRepo, [src])).toBeUndefined();
     expect(await validatedSpawnRoot(tmp, [repo])).toBeUndefined();
   });
 
@@ -173,6 +176,7 @@ describe('validatedSpawnRoot', () => {
     git(repo, 'worktree', 'add', '-q', '-b', 'gone', gone);
     fs.rmSync(gone, { recursive: true, force: true });
     expect(await validatedSpawnRoot(gone, [repo])).toBeUndefined();
+    expect(await validatedSpawnRoot(gone, [src])).toBeUndefined();
   });
 
   symlinkIt('rejects a worktree path replaced by a symlink', async () => {
@@ -181,6 +185,7 @@ describe('validatedSpawnRoot', () => {
     fs.rmSync(swapped, { recursive: true, force: true });
     fs.symlinkSync(outside, swapped, 'dir');
     expect(await validatedSpawnRoot(swapped, [repo])).toBeUndefined();
+    expect(await validatedSpawnRoot(swapped, [src])).toBeUndefined();
   });
 
   it('rejects a listed worktree pointing at a different repository', async () => {
@@ -191,11 +196,41 @@ describe('validatedSpawnRoot', () => {
       `gitdir: ${path.join(otherRepo, '.git')}\n`,
     );
     expect(await validatedSpawnRoot(forged, [repo])).toBeUndefined();
+    expect(await validatedSpawnRoot(forged, [src])).toBeUndefined();
   });
 
-  it('does not treat a worktree as valid when its open folder is a subdirectory', async () => {
-    expect(
-      await validatedSpawnRoot(linked, [path.join(repo, 'src')]),
-    ).toBeUndefined();
+  it('accepts a registered sibling worktree from an open repository subfolder', async () => {
+    expect(await validatedSpawnRoot(linked, [src])).toBe(linked);
+  });
+
+  it('recognizes only the detached source checkout in a review attempt', async () => {
+    const attempt = path.join(tmp, 'attempt');
+    const checkout = path.join(attempt, 'src');
+    const output = path.join(attempt, 'out');
+    fs.mkdirSync(output, { recursive: true });
+    git(repo, 'worktree', 'add', '--detach', checkout, 'HEAD');
+    expect(await validatedSpawnRoot(checkout, [repo])).toBe(checkout);
+    expect(await validatedSpawnRoot(attempt, [repo])).toBeUndefined();
+    expect(await validatedSpawnRoot(output, [repo])).toBeUndefined();
+  });
+
+  it('accepts a nested cwd in a second worktree from an open linked subfolder', async () => {
+    const second = path.join(tmp, 'second');
+    git(repo, 'worktree', 'add', '-q', '-b', 'second', second);
+    const nested = path.join(second, 'packages', 'lib');
+    fs.mkdirSync(nested, { recursive: true });
+    expect(await validatedSpawnRoot(nested, [path.join(linked, 'pkg')])).toBe(
+      nested,
+    );
+  });
+
+  it('keeps parents and siblings in the same checkout outside the open subfolder', async () => {
+    for (const open of [src, path.join(linked, 'pkg')]) {
+      const parent = path.dirname(open);
+      const sibling = path.join(parent, 'docs');
+      fs.mkdirSync(sibling);
+      expect(await validatedSpawnRoot(parent, [open])).toBeUndefined();
+      expect(await validatedSpawnRoot(sibling, [open])).toBeUndefined();
+    }
   });
 });
