@@ -216,6 +216,8 @@ describe('TaskMaintenanceDialogComponent', () => {
       'no-branch': 0,
       'invalid-frontmatter': 0,
       'ineligible-status': 0,
+      'open-phases': 0,
+      'phases-unreadable': 0,
       ...over,
     });
     const at = new Date(2026, 11, 6, 9, 5).getTime();
@@ -234,7 +236,11 @@ describe('TaskMaintenanceDialogComponent', () => {
       const fixture = render({
         exclusionsOpen: true,
         prLastScanAt: at,
-        prSkipCounts: counts({ 'no-session-link': 3, 'ineligible-status': 1 }),
+        prSkipCounts: counts({
+          'no-session-link': 3,
+          'ineligible-status': 1,
+          'open-phases': 2,
+        }),
       });
       const summary = q(fixture, 'tasks-pr-check-summary')?.textContent ?? '';
       expect(summary).toContain('Last check 09:05');
@@ -264,6 +270,14 @@ describe('TaskMaintenanceDialogComponent', () => {
         'Not in progress or review',
       );
       expect(read('ineligible-status').count).toBe('1');
+      expect(read('open-phases')).toEqual({
+        text: expect.stringContaining('Open phases'),
+        count: '2',
+      });
+      expect(read('phases-unreadable')).toEqual({
+        text: expect.stringContaining('Phase table unreadable'),
+        count: '0',
+      });
     });
 
     it('says every task was checked when nothing was skipped', () => {

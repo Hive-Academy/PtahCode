@@ -1,10 +1,11 @@
 // node --test scripts/check-task-phase-status.test.mjs
 import assert from 'node:assert/strict';
-import { execFileSync } from 'node:child_process';
+import { execFileSync, spawnSync } from 'node:child_process';
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { test } from 'node:test';
+import { fileURLToPath } from 'node:url';
 import { parseTaskFile } from './check-task-carrier-pr-gate.mjs';
 import {
   blobAt,
@@ -455,4 +456,63 @@ test('two commits with no common history end with exit 1', (t) => {
   const two = commit({ 'B/task.md': task('backlog') });
   assert.equal(run(cwd, one, two), 1);
   assert.match(out.errors.join('\n'), /could not run/);
+});
+
+test('the script runs as its own Node process and uses the shared phase rule', (t) => {
+  // A later move of libs/shared/src/lib/utils/task-phase-table.ts, or a
+  // change that Node 24 cannot load, breaks this test and not only the CI step.
+  const script = fileURLToPath(
+    new URL('./check-task-phase-status.mjs', import.meta.url),
+  );
+  const { cwd, commit } = repo(t);
+  const base = commit({ 'A/task.md': task('backlog') });
+  const open = commit({
+    'A/task.md': task('in_review'),
+    'A/context.md': table('merged', 'not started'),
+  });
+  const closed = commit({
+    'A/task.md': task('in_review'),
+    'A/context.md': table('merged', 'dropped'),
+  });
+  const node = (head) =>
+    spawnSync(process.execPath, [script, base, head], {
+      cwd,
+      encoding: 'utf8',
+    });
+  const failing = node(open);
+  assert.equal(failing.status, 1, failing.stderr);
+  assert.match(failing.stderr, /"pr 2" is not started/);
+  const passing = node(closed);
+  assert.equal(passing.status, 0, passing.stderr);
+  assert.match(passing.stdout, /1 checked, 0 failures/);
+});
+
+test('a missing typescript package stops the script with a message and exit 1', (t) => {
+  // The script compiles the shared phase rule with the repository's TypeScript.
+  // Without it the script must fail loudly and never read "no phase table".
+  const dir = mkdtempSync(join(tmpdir(), 'task-phase-preload-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const preload = join(dir, 'no-typescript.cjs');
+  writeFileSync(
+    preload,
+    [
+      "const Module = require('node:module');",
+      'const resolve = Module._resolveFilename;',
+      'Module._resolveFilename = function (request, parent, ...rest) {',
+      "  if (request === 'typescript' && /check-task-phase-status\\.mjs$/.test(parent?.filename ?? '')) {",
+      '    throw new Error("Cannot find module \'typescript\'");',
+      '  }',
+      '  return resolve.call(this, request, parent, ...rest);',
+      '};',
+    ].join('\n'),
+  );
+  const script = fileURLToPath(
+    new URL('./check-task-phase-status.mjs', import.meta.url),
+  );
+  const result = spawnSync(process.execPath, ['--require', preload, script], {
+    encoding: 'utf8',
+  });
+  assert.equal(result.status, 1);
+  assert.match(result.stderr, /typescript package is missing/);
+  assert.doesNotMatch(result.stdout, /0 failures/);
 });

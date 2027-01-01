@@ -1,4 +1,5 @@
 import {
+  fenceSpans,
   scanSpokenDirectives,
   type SpokenDirectiveMatch,
 } from '@ptah-extension/shared';
@@ -10,63 +11,23 @@ const LINE_START_INDENT = /^[ ]{0,3}$/;
 const BACKTICK_RUN = /`+/g;
 /** A line that ends the paragraph before it: blank, or an HTML comment. */
 const PARAGRAPH_BREAK = /^(?:[ \t]*\r?$|[ ]{0,3}<!--)/;
-// Same container prefix and fence line as `fenceSpans` in
-// libs/shared/src/lib/utils/markdown-fence.ts, which the shared package does
-// not export (only `isInsideFence`, which scans the whole text per call).
-const CONTAINER_PREFIX = /^(?:[ ]{0,3}>[ \t]?)*/;
-const FENCE_LINE = /^[ ]{0,3}(`{3,}|~{3,})[ \t]*(.*)$/;
-
 type Span = readonly [number, number];
 
-/**
- * One pass over the lines of `text`: its fenced code blocks (start,
- * end-exclusive), by the same rules as the shared `fenceSpans`, and the start
- * of every line that ends a paragraph, fence edges included.
- */
-function blockStructure(text: string): {
-  fences: Span[];
-  breaks: number[];
-} {
-  const fences: Span[] = [];
+/** Backticks inside a fence are skipped, so only its start needs a paragraph break. */
+function blockStructure(text: string): { fences: Span[]; breaks: number[] } {
+  const fences = fenceSpans(text);
   const breaks: number[] = [];
-  let open: {
-    char: string;
-    length: number;
-    start: number;
-    prefix: string;
-  } | null = null;
+  let nextFence = 0;
   let offset = 0;
   for (const line of text.split('\n')) {
-    const lineEnd = offset + line.length;
-    const raw = line.endsWith('\r') ? line.slice(0, -1) : line;
-    const prefix = CONTAINER_PREFIX.exec(raw)?.[0] ?? '';
-    const match = FENCE_LINE.exec(raw.slice(prefix.length));
-    if (open) {
-      if (
-        match &&
-        prefix === open.prefix &&
-        match[1][0] === open.char &&
-        match[1].length >= open.length &&
-        match[2] === ''
-      ) {
-        fences.push([open.start, lineEnd]);
-        breaks.push(lineEnd);
-        open = null;
-      }
-    } else if (match && !(match[1][0] === '`' && match[2].includes('`'))) {
-      open = {
-        char: match[1][0],
-        length: match[1].length,
-        start: offset,
-        prefix,
-      };
+    if (offset === fences[nextFence]?.[0]) {
       breaks.push(offset);
-    } else if (PARAGRAPH_BREAK.test(raw)) {
+      nextFence++;
+    } else if (PARAGRAPH_BREAK.test(line)) {
       breaks.push(offset);
     }
-    offset = lineEnd + 1;
+    offset += line.length + 1;
   }
-  if (open) fences.push([open.start, text.length]);
   return { fences, breaks };
 }
 
@@ -497,6 +458,36 @@ export function spokenBlocks(
   return selectSpokenDirectives(text, fencedFallback)
     .map((match) => cleanSpokenChunk(match.content))
     .filter((block) => block.length > 0);
+}
+
+/**
+ * The last complete spoken block that follows prose on its own line, as in
+ * `All checks passed. <!-- spoken: The build is green. -->`. It is not an
+ * authored block, so it is never spoken: a quoted example must not be read
+ * aloud. Callers show it as a caption, so a result that the model wrote in the
+ * wrong place is not lost. Blocks in code and in blockquotes do not count, and
+ * neither does one that a valid block follows. Empty when there is none.
+ */
+export function ignoredSpokenBlock(text: string): string {
+  if (!text.includes('<!--')) return '';
+  const authored = authoredSpokenDirectives(text, {
+    allowUnboundedTail: false,
+  }).filter((match) => match.complete);
+  const starts = new Set(authored.map((match) => match.start));
+  // A valid block after it is the result; a quoted example before it is not.
+  const lastEnd = Math.max(-1, ...authored.map((match) => match.end));
+  const spans = inlineCodeSpans(text);
+  const ignored = scanSpokenDirectives(text, { allowUnboundedTail: false })
+    .filter((match) => {
+      if (!match.complete || match.fenced || starts.has(match.start))
+        return false;
+      if (match.start < lastEnd || inSpans(spans, match.start)) return false;
+      const lineStart = text.lastIndexOf('\n', match.start - 1) + 1;
+      const before = text.slice(lineStart, match.start);
+      return /[^\s>]/.test(before) && !before.trimStart().startsWith('>');
+    })
+    .at(-1);
+  return ignored ? cleanSpokenChunk(ignored.content) : '';
 }
 
 /** Longest reply excerpt shown as a caption when the reply is not spoken. */

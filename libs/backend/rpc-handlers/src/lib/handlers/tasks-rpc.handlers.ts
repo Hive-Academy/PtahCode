@@ -479,7 +479,7 @@ export class TasksRpcHandlers {
 
   /**
    * `tasks:prScanStatus` — the last PR reconcile scan's skip counts (0a.7),
-   * zero-filled over the four reasons the drawer shows. Unbound holder or no
+   * zero-filled over the reasons the drawer shows. Unbound holder or no
    * finished scan → `{ lastScanAt: null, skipped: null }`.
    */
   private registerPrScanStatus(): void {

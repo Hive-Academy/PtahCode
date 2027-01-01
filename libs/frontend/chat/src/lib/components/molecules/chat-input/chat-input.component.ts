@@ -79,6 +79,7 @@ import {
   type ChatVoiceComposer,
   ChatVoiceRegistry,
 } from '../../../services/chat-voice/chat-voice-registry.service';
+import { DelegateFirstHintService } from '../../../services/chat-voice/delegate-first-hint.service';
 import {
   SessionGitStatsStore,
   sessionBranch,
@@ -433,11 +434,14 @@ let nextTrayId = 0;
                   [store]="session.store"
                   [answersQuestion]="voice.answersQuestion()"
                   [readsWrittenReply]="session.blocklessReplies() >= 3"
+                  [delegateOffer]="delegateHintOffer()"
                   [draftId]="inputId"
                   [keptText]="session.textBeforeCapture()"
                   [showModes]="voice.micModesAvailable"
                   [announce]="!isCompact()"
                   (action)="onVoiceAction($event)"
+                  (delegateEnable)="onDelegateHintEnable()"
+                  (delegateDismiss)="onDelegateHintDismiss()"
                   (modeChange)="onVoiceModeChange($event)"
                   (retryClip)="onFailedClip($event, true)"
                   (removeClip)="onFailedClip($event, false)"
@@ -1158,6 +1162,27 @@ export class ChatInputComponent implements OnInit, OnDestroy {
     () => this.resolvedTab()?.delegateFirst === true,
   );
 
+  private readonly delegateHint = inject(DelegateFirstHintService);
+
+  /** The one-time offer of Delegate first while live voice runs in this chat. */
+  protected readonly delegateHintOffer = computed(() =>
+    this.delegateHint.offerFor(
+      this.resolvedTab(),
+      this.knownDelegateFirstProvider(),
+    ),
+  );
+
+  protected onDelegateHintEnable(): void {
+    const tabId = this.composerTabId();
+    if (tabId) this.tabManager.setDelegateFirst(tabId, true);
+    this.onDelegateHintDismiss();
+  }
+
+  protected onDelegateHintDismiss(): void {
+    this.delegateHint.dismiss();
+    this.textareaRef()?.nativeElement.focus({ preventScroll: true });
+  }
+
   protected onDelegateFirstChange(event: Event): void {
     if (
       this.delegateFirstUnsupported() ||
@@ -1177,6 +1202,9 @@ export class ChatInputComponent implements OnInit, OnDestroy {
         this.draftTabId = tabId;
         this.saveDraft();
       }
+    }
+    if (enabled && this.voiceSession() && this.delegateHintOffer()) {
+      this.delegateHint.dismiss();
     }
     this.tabManager.setDelegateFirst(tabId, enabled);
   }

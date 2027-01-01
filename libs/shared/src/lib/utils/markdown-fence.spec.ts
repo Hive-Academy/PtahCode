@@ -61,7 +61,8 @@ describe('isInsideFence', () => {
   });
 
   it('recognizes a fence quoted inside a blockquote', () => {
-    const text = '> ~~~\n> <!-- spoken: decoy -->\n> ~~~\n<!-- spoken: real -->';
+    const text =
+      '> ~~~\n> <!-- spoken: decoy -->\n> ~~~\n<!-- spoken: real -->';
     expect(isInsideFence(text, text.indexOf('decoy'))).toBe(true);
     expect(isInsideFence(text, text.indexOf('real'))).toBe(false);
   });
@@ -69,6 +70,42 @@ describe('isInsideFence', () => {
   it('does not close a blockquoted fence with a line outside the blockquote', () => {
     const text = '> ~~~\n> <!-- spoken -->\n~~~';
     expect(isInsideFence(text, text.indexOf('<!-- spoken'))).toBe(true);
+  });
+
+  it.each([
+    '- ~~~html\n  example\n  ~~~',
+    '1. ```html\n   example\n   ```',
+    '10) item\n\n    ~~~\n    example\n    ~~~',
+    '- item\n  > ~~~\n  > example\n  >~~~',
+    '> - ```html\n>   example\n>   ```',
+    ' >  > ~~~\n>> example\n> >~~~',
+    '- ~~~\n\n\texample',
+    '-\n  ~~~\n  example',
+    'Paragraph\n\n2. second\n   ~~~\n   example',
+    '1. first\n2. second\n   ~~~\n   example',
+    '<!-- comment -->\n2. ~~~html\n   example\n   ~~~',
+    '<!-- comment\n\ncontinued -->\n2. ~~~html\n   example\n   ~~~',
+    '    indented code\n2. ~~~html\n   example\n   ~~~',
+    '> ~~~\n> example',
+  ])('ends the fence at its closer or container boundary in %s', (code) => {
+    const text = code + '\n\noutside';
+    expect(isInsideFence(text, text.indexOf('example'))).toBe(true);
+    expect(isInsideFence(text, text.indexOf('outside'))).toBe(false);
+  });
+
+  it.each(['- - -', '* * *\n', '-\n', 'Title\n-', 'Paragraph\n2. second'])(
+    'keeps the indented fence at top level after %s',
+    (prefix) => {
+      const text = prefix + '\n   ~~~html\nexample\n   ~~~\n\noutside';
+      expect(isInsideFence(text, text.indexOf('example'))).toBe(true);
+      expect(isInsideFence(text, text.indexOf('outside'))).toBe(false);
+    },
+  );
+
+  it('keeps list markers inside a top-level fence literal', () => {
+    const text = '~~~\n- ~~~\nexample\n~~~\noutside';
+    expect(isInsideFence(text, text.indexOf('example'))).toBe(true);
+    expect(isInsideFence(text, text.indexOf('outside'))).toBe(false);
   });
 
   it('does not count a leading tab as indentation within the 0-3 column fence budget (CodeRabbit review)', () => {

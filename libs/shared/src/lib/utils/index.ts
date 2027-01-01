@@ -1,5 +1,5 @@
-export { stripSpokenBlock } from './strip-spoken-block';
-export { isInsideFence } from './markdown-fence';
+export { removeSpokenMatches, stripSpokenBlock } from './strip-spoken-block';
+export { fenceSpans, isInsideFence } from './markdown-fence';
 export {
   scanSpokenDirectives,
   type SpokenDirectiveMatch,
