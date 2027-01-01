@@ -22,7 +22,10 @@ import { ActionBannerService } from '../../../services/action-banner.service';
 import { ArtifactStore } from '../../../services/artifact.store';
 import { DisplayDockState } from '../../../services/display-dock/display-dock.state';
 import { DisplayWindowSync } from '../../../services/display-window/display-window-sync.service';
-import { RemoteDisplaySheetComponent } from './remote-display-sheet.component';
+import {
+  RemoteDisplaySheetComponent,
+  type RemoteDisplayNeedsYou,
+} from './remote-display-sheet.component';
 
 @Component({ selector: 'ptah-display-panel', standalone: true, template: '' })
 class StubPanel {
@@ -52,6 +55,7 @@ class StubPanel {
         [dock]="dock"
         [tabId]="tabId()"
         [overlay]="overlay()"
+        [needsYou]="needsYou()"
       />
     }
   `,
@@ -60,6 +64,10 @@ class HostComponent {
   readonly dock = new DisplayDockState();
   readonly overlay = signal(true);
   readonly tabId = signal('tab-1');
+  readonly needsYou = signal<RemoteDisplayNeedsYou>({
+    questions: 0,
+    permissions: 0,
+  });
 }
 
 const surface: DisplaySurface = {
@@ -157,6 +165,96 @@ describe('RemoteDisplaySheetComponent', () => {
     expect(panel()?.surfaces()).toEqual([surface]);
     expect(find('[data-testid="remote-display-artifact-note"]')).toBeNull();
     expect(call).not.toHaveBeenCalled();
+  });
+
+  describe('needs-you row', () => {
+    const status = (): HTMLElement | null =>
+      find('[data-testid="remote-display-needs-you"] [role="status"]');
+    const goToChat = (): HTMLButtonElement | null =>
+      find('[data-testid="remote-display-go-to-chat"]');
+
+    async function open(needsYou?: RemoteDisplayNeedsYou): Promise<void> {
+      if (needsYou) fixture.componentInstance.needsYou.set(needsYou);
+      dock.openSurface('tab-1', 'id:chart');
+      await settle();
+    }
+
+    it('is hidden with no request', async () => {
+      await open();
+      expect(status()?.textContent?.trim()).toBe('');
+      expect(goToChat()).toBeNull();
+      expect(status()?.parentElement?.className).toBe('');
+    });
+
+    it.each([
+      [
+        { questions: 1, permissions: 0 },
+        'Ptah needs you: a question is waiting.',
+      ],
+      [
+        { questions: 0, permissions: 1 },
+        'Ptah needs you: a permission request is waiting.',
+      ],
+      [
+        { questions: 1, permissions: 1 },
+        'Ptah needs you: 2 requests are waiting.',
+      ],
+      [
+        { questions: 3, permissions: 0 },
+        'Ptah needs you: 3 requests are waiting.',
+      ],
+    ])('names the waiting requests %j', async (needsYou, text) => {
+      await open(needsYou);
+      expect(status()?.textContent?.trim()).toBe(text);
+      expect(goToChat()?.classList).toContain('!min-h-11');
+    });
+
+    it('shows only while the sheet covers the chat', async () => {
+      fixture.componentInstance.overlay.set(false);
+      await open({ questions: 1, permissions: 0 });
+      const region = status();
+      expect(region?.textContent?.trim()).toBe('');
+      expect(region?.parentElement?.className).toBe('');
+      expect(goToChat()).toBeNull();
+
+      fixture.componentInstance.overlay.set(true);
+      await settle();
+      expect(status()).toBe(region);
+      expect(region?.textContent).toContain('a question is waiting');
+      expect(goToChat()).not.toBeNull();
+    });
+
+    it('announces a request that arrives while the sheet is open', async () => {
+      await open();
+      const region = status();
+      expect(region?.getAttribute('aria-live')).toBe('polite');
+      closeButton()?.blur();
+      fixture.componentInstance.needsYou.set({ questions: 1, permissions: 0 });
+      await settle();
+      // The same element must change: a new live region is not announced.
+      expect(status()).toBe(region);
+      expect(region?.textContent).toContain('a question is waiting');
+      expect(document.activeElement).toBe(document.body);
+    });
+
+    it('closes the sheet with "Go to chat"', async () => {
+      await open({ questions: 1, permissions: 0 });
+      const close = jest.spyOn(dock, 'close');
+      goToChat()?.click();
+      await settle();
+      expect(close).toHaveBeenCalledWith('tab-1');
+      expect(find('ptah-remote-display-sheet')).toBeNull();
+    });
+
+    it('keeps the focus in the sheet when the request is settled elsewhere', async () => {
+      await open({ questions: 1, permissions: 0 });
+      goToChat()?.focus();
+      expect(document.activeElement).toBe(goToChat());
+      fixture.componentInstance.needsYou.set({ questions: 0, permissions: 0 });
+      await settle();
+      expect(goToChat()).toBeNull();
+      expect(document.activeElement).toBe(closeButton());
+    });
   });
 
   it('applies the panel actions to the dock', async () => {

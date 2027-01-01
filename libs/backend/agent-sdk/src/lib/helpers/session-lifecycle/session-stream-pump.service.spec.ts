@@ -15,6 +15,7 @@ import type { Logger } from '@ptah-extension/vscode-core';
 import {
   formatExplicitUserStopContext,
   type AISessionConfig,
+  type HeldPeerMessagesDropped,
   type SessionId,
 } from '@ptah-extension/shared';
 
@@ -387,6 +388,60 @@ describe('SessionStreamPump — one message per turn (TASK_2026_294)', () => {
     ]);
     expect(h.pump.claimHeldPeerMessages(TAB)).toEqual([]);
     expect(h.registry.find(TAB as string)?.messageQueue).toHaveLength(1);
+  });
+
+  it('reports the held peer messages dropped with the record once, in order', async () => {
+    const h = makeHarness();
+    const origin = { kind: 'peer' as const, from: 'parent' };
+    const events: HeldPeerMessagesDropped[] = [];
+    const states: string[] = [];
+    h.pump.onHeldPeerMessagesDropped(() => {
+      throw new Error('listener failed');
+    });
+    h.pump.onHeldPeerMessagesDropped((event) => events.push(event));
+    h.pump.onQueuedFollowUpState((change) => states.push(change.state));
+    const peer = (content: string) =>
+      h.pump.sendMessage(TAB, content, undefined, undefined, { origin });
+    await peer('claimed');
+    h.pump.claimHeldPeerMessages(TAB);
+    await peer('first');
+    await h.pump.sendMessage(TAB, 'follow-up', undefined, undefined, {
+      queueIntent: 'next-turn',
+      clientMessageId: 'follow-up-1',
+    });
+    await peer('second');
+    const record = h.registry.find(TAB as string);
+    if (!record) throw new Error('expected a record');
+    h.registry.bindRealSessionId(TAB as string, 'sdk-id');
+
+    h.registry.remove(record);
+
+    expect(events).toHaveLength(1);
+    expect(events[0].sessionIds).toEqual([TAB, 'sdk-id']);
+    expect(events[0].messages.map((message) => message.content)).toEqual([
+      'first',
+      'second',
+    ]);
+    expect(states).toContain('failed');
+    expect(record.messageQueue).toHaveLength(0);
+    expect(h.logger.warn).toHaveBeenCalledWith(
+      '[SessionLifecycle] Held peer message drop listener failed',
+      expect.any(Error),
+    );
+  });
+
+  it('reports no drop when every held peer message was claimed', async () => {
+    const h = makeHarness();
+    const listener = jest.fn();
+    h.pump.onHeldPeerMessagesDropped(listener);
+    await h.pump.sendMessage(TAB, 'claimed', undefined, undefined, {
+      origin: { kind: 'peer', from: 'parent' },
+    });
+    h.pump.claimHeldPeerMessages(TAB);
+    const record = h.registry.find(TAB as string);
+    if (!record) throw new Error('expected a record');
+    h.registry.remove(record);
+    expect(listener).not.toHaveBeenCalled();
   });
 
   it('does not claim a peer turn already yielded to the SDK', async () => {

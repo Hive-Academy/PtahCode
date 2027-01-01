@@ -291,8 +291,11 @@ function makeHarness(
   );
   const questionRequestsSig = signal<AskUserQuestionRequest[]>([]);
   const unmatchedPermissionsSig = signal<PermissionRequest[]>([]);
+  const permissionRequestsSig = signal<PermissionRequest[]>([]);
   const routingTargetRevision = signal(0);
-  const permissionTargetTabsForMock = jest.fn((): readonly string[] => []);
+  const permissionTargetTabsForMock = jest.fn(
+    (_promptId: string): readonly string[] => [],
+  );
   const chatStoreStub = {
     isCompactingForTab: isCompactingForTabMock,
     currentSessionId: sessionIdSig.asReadonly(),
@@ -310,6 +313,7 @@ function makeHarness(
     queueRestoreContent: signal(null),
     queuedContent: signal<string | null>(null),
     agentPanelOpen: signal(false),
+    permissionRequests: permissionRequestsSig.asReadonly(),
     unmatchedPermissions: unmatchedPermissionsSig.asReadonly(),
     unmatchedPermissionsForTab: (tabId: string): PermissionRequest[] =>
       unmatchedPermissionsSig().filter((request) => {
@@ -901,6 +905,8 @@ function makeHarness(
     activeTabIdSig,
     questionRequestsSig,
     unmatchedPermissionsSig,
+    permissionRequestsSig,
+    permissionTargetTabsForMock,
     chatStoreStub,
     authBannerSig,
     carryOverOfferSig,
@@ -4246,13 +4252,51 @@ describe('ChatViewComponent — compact card gate (forced only)', () => {
       expect(openDisplay({ isRemoteClient: false }).sheet()).toBeNull();
     });
 
+    it('shows no sheet on the desktop after a pin either', () => {
+      const { dock, sheet } = openDisplay({ isRemoteClient: false });
+      dock.setPinned('tab-abc', true);
+      expect(sheet()).toBeNull();
+    });
+
     it('shows no sheet when the host supplies the dock (Command Center)', () => {
       const hostDock = new DisplayDockState();
       const { dock, sheet } = openDisplay({ isRemoteClient: true, hostDock });
       expect(dock).toBe(hostDock);
       expect(dock.tab('tab-abc').open).toBe(true);
       expect(sheet()).toBeNull();
+      dock.setPinned('tab-abc', true);
+      expect(sheet()).toBeNull();
     });
+
+    it.each([
+      ['a paired browser', true, { kind: 'surface', surfaceKey: 'id:chart' }],
+      [
+        'the desktop',
+        false,
+        { kind: 'artifact', artifactId: 'abcdefghijklmnop' },
+      ],
+    ])(
+      'when the agent publishes a report to a host dock (Command Center), on %s',
+      (_name, isRemoteClient, selection) => {
+        const hostDock = new DisplayDockState();
+        const { h, dock } = openDisplay({
+          isRemoteClient,
+          hostDock,
+          sessionContextTabId: 'tab-abc',
+        });
+        expect(dock).toBe(hostDock);
+        TestBed.inject(ArtifactStore).requestAutoOpen({
+          id: 'abcdefghijklmnop',
+          title: 'Report',
+          revision: 1,
+          sessionId: 'tab-abc',
+          viewerUrl: 'ptah-artifact://abcdefghijklmnop/index.html',
+          createdAt: '2026-10-20T12:00:00.000Z',
+        });
+        h.fixture.detectChanges();
+        expect(dock.tab('tab-abc').selection).toEqual(selection);
+      },
+    );
 
     describe('without a user action', () => {
       function view(hostWidth: number) {
@@ -4339,6 +4383,18 @@ describe('ChatViewComponent — compact card gate (forced only)', () => {
         expect(dock.tab('tab-abc').open).toBe(true);
       });
 
+      it('keeps a pinned agent-opened column as a cover when the chat becomes narrow', () => {
+        const { dock, resize, sheet } = view(1200);
+        dock.requestAutoOpen('tab-abc', 'turn-1', 'id:chart');
+        dock.setPinned('tab-abc', true);
+        expect(sheet()).not.toBeNull();
+        resize(390);
+        expect(sheet()).not.toBeNull();
+        resize(1200);
+        resize(390);
+        expect(sheet()).not.toBeNull();
+      });
+
       it('keeps a user-opened column as a cover when the chat becomes narrow', () => {
         const { dock, resize, sheet, inertChat } = view(1200);
         dock.openSurface('tab-abc', 'id:chart');
@@ -4374,6 +4430,12 @@ describe('ChatViewComponent — compact card gate (forced only)', () => {
           dock: h.fixture.debugElement.injector.get(DisplayDockState),
           show: (tabId: string) => {
             h.activeTabIdSig.set(tabId);
+            h.fixture.detectChanges();
+          },
+          resize: (width: number) => {
+            (
+              h.component as unknown as { _hostWidth: WritableSignal<number> }
+            )._hostWidth.set(width);
             h.fixture.detectChanges();
           },
           sheet: () => root.querySelector('ptah-remote-display-sheet'),
@@ -4473,6 +4535,135 @@ describe('ChatViewComponent — compact card gate (forced only)', () => {
           expect(dock.tab('tab-abc').selection).toEqual(selection);
         },
       );
+
+      describe('with a request that waits in the covered chat', () => {
+        const question = (
+          id: string,
+          sessionId: string,
+        ): AskUserQuestionRequest => ({
+          id,
+          sessionId,
+          toolName: 'AskUserQuestion',
+          questions: [
+            {
+              question: 'Proceed?',
+              header: 'Choice',
+              options: [],
+              multiSelect: false,
+            },
+          ],
+          timestamp: 0,
+          timeoutAt: 0,
+        });
+
+        function covered(hostWidth = 390) {
+          const opened = view({ hostWidth });
+          const { h, dock } = opened;
+          const row = (): string => {
+            h.fixture.detectChanges();
+            return (
+              opened
+                .sheet()
+                ?.querySelector(
+                  '[data-testid="remote-display-needs-you"] [role="status"]',
+                )
+                ?.textContent?.trim() ?? 'no row'
+            );
+          };
+          const openDisplay = (): void => {
+            dock.openSurface('tab-abc', 'id:chart');
+            h.fixture.detectChanges();
+          };
+          return { ...opened, row, openDisplay };
+        }
+
+        it('shows a pending question, and "Go to chat" uncovers its card', () => {
+          const { h, sheet, inertChat, row, openDisplay } = covered();
+          h.questionRequestsSig.set([question('q-1', h.sessionId)]);
+          openDisplay();
+          expect(row()).toBe('Ptah needs you: a question is waiting.');
+
+          sheet()
+            ?.querySelector<HTMLElement>(
+              '[data-testid="remote-display-go-to-chat"]',
+            )
+            ?.click();
+          h.fixture.detectChanges();
+          expect(sheet()).toBeNull();
+          expect(inertChat()).toBeNull();
+          expect(
+            h.fixture.nativeElement.querySelector(
+              'ptah-question-card[data-request-id="q-1"]',
+            ),
+          ).not.toBeNull();
+        });
+
+        it('shows the row when a pinned display covers the chat after a rotation', () => {
+          const { h, dock, resize, sheet, row } = covered(1200);
+          dock.requestAutoOpen('tab-abc', 'turn-1', 'id:chart');
+          h.questionRequestsSig.set([question('q-1', h.sessionId)]);
+          dock.setPinned('tab-abc', true);
+          expect(row()).toBe('');
+
+          resize(390);
+          expect(sheet()).not.toBeNull();
+          expect(row()).toBe('Ptah needs you: a question is waiting.');
+        });
+
+        it('shows a request that arrives while the sheet is open, only for this tab', () => {
+          const { h, row, openDisplay } = covered();
+          openDisplay();
+          expect(row()).toBe('');
+
+          h.questionRequestsSig.set([question('q-2', 'other-session')]);
+          expect(row()).toBe('');
+          h.questionRequestsSig.set([question('q-3', h.sessionId)]);
+          expect(row()).toBe('Ptah needs you: a question is waiting.');
+        });
+
+        it('shows no row beside a wide chat, where the card is visible', () => {
+          const { h, sheet, inertChat, row, openDisplay } = covered(1200);
+          h.questionRequestsSig.set([question('q-1', h.sessionId)]);
+          openDisplay();
+          expect(row()).toBe('');
+          expect(
+            sheet()?.querySelector('[data-testid="remote-display-go-to-chat"]'),
+          ).toBeNull();
+          expect(inertChat()).toBeNull();
+        });
+
+        it('shows a permission request with an inline tool card', () => {
+          const { h, row, openDisplay } = covered();
+          openDisplay();
+          const targets = new Map([
+            ['p-other', ['tab-b']],
+            ['p-inline', ['tab-abc']],
+          ]);
+          h.permissionTargetTabsForMock.mockImplementation(
+            (id: string) => targets.get(id) ?? [],
+          );
+          const permission = (id: string): PermissionRequest => ({
+            id,
+            toolName: 'Bash',
+            toolUseId: `tool-${id}`,
+            toolInput: {},
+            timestamp: 0,
+            description: 'Run a command?',
+            timeoutAt: 0,
+          });
+          h.permissionRequestsSig.set([permission('p-other')]);
+          expect(row()).toBe('');
+          h.permissionRequestsSig.set([
+            permission('p-other'),
+            permission('p-inline'),
+          ]);
+          // Not in the fallback list: its card is in the transcript.
+          expect(h.component.resolvedUnmatchedPermissions()).toEqual([]);
+          expect(row()).toBe(
+            'Ptah needs you: a permission request is waiting.',
+          );
+        });
+      });
 
       it('leaves Escape alone while a narrow chat hides the open display', () => {
         const { h, dock, sheet, pressEscape } = view({ hostWidth: 390 });
