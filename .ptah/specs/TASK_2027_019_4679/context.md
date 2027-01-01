@@ -11,6 +11,14 @@ does not block a merge the way `failure` does.
 - The partial text names the findings that the verifier could not judge (withheld) and the
   severities of findings that its lane budget never reached (unverified).
 
+- Review fix: the longest partial text was over the 140 characters that GitHub and
+  `ReviewStatusUpdateSchema` allow, so the write failed and the check stayed pending.
+  `fitStatusDescription` shortens the text in one place, before the status record is stored, so
+  the stored text is the text that is sent. The parts are in order of importance (severity,
+  interruption, what ran, what was posted, gaps), so the cut from the end drops the gaps first, at a
+  word limit with an ellipsis and never inside a surrogate pair. An old stored record over the
+  limit is shortened when it is retried. The pull request comment keeps the full text.
+
 ## Not in scope
 
 - No success state for a partial review, even a triage-only one.
