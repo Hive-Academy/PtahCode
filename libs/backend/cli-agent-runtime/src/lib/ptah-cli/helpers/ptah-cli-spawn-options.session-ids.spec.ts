@@ -83,7 +83,12 @@ describe('PtahCliSpawnOptions — hook session ids', () => {
         parentSessionId: PARENT_SESSION,
       });
 
-      expect(subagentCreateHooks).toHaveBeenCalledWith('/repo', PARENT_SESSION);
+      expect(subagentCreateHooks).toHaveBeenCalledWith(
+        '/repo',
+        PARENT_SESSION,
+        undefined,
+        { memoryContext: true },
+      );
     });
 
     it('treats a blank parent session id as absent, not as an id', async () => {
@@ -93,7 +98,12 @@ describe('PtahCliSpawnOptions — hook session ids', () => {
         parentSessionId: '',
       });
 
-      expect(subagentCreateHooks).toHaveBeenCalledWith('/repo', undefined);
+      expect(subagentCreateHooks).toHaveBeenCalledWith(
+        '/repo',
+        undefined,
+        undefined,
+        { memoryContext: true },
+      );
     });
 
     it('warns — instead of dropping subagents silently — when there is no parent', async () => {

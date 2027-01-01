@@ -54,6 +54,7 @@ import {
   type ClaudeBuiltinPolicy,
   type HookEvent,
   type HookCallbackMatcher,
+  type MemoryPromptInjector,
   type McpHttpServerConfig,
 } from '@ptah-extension/agent-sdk';
 import { AGENT_GENERATION_TOKENS } from '@ptah-extension/agent-generation';
@@ -140,7 +141,10 @@ export interface PtahSpawnSkillScope {
  * deliberately not interchangeable — see `assembleSpawnOptions`.
  */
 export interface PtahSpawnSessionContext {
-  /** False for isolated lanes that must run without MCP servers. */
+  /**
+   * False for isolated lanes that must run without MCP servers. They also get
+   * no saved workspace memory.
+   */
   readonly attachMcp?: boolean;
   /**
    * The session that ASKED for this agent — a chat session, or the tab id it
@@ -199,6 +203,12 @@ export class PtahCliSpawnOptions {
     /** Bound gateway: a spawn that gets `ptah` runs strict MCP (C11). */
     @inject(PLATFORM_TOKENS.MCP_GATEWAY, { isOptional: true })
     private readonly mcpGateway?: IMcpGateway,
+    /** Saved workspace memory; a host without it spawns lanes without memory. */
+    @inject(SDK_TOKENS.SDK_MEMORY_PROMPT_INJECTOR, { isOptional: true })
+    private readonly memoryPromptInjector?: Pick<
+      MemoryPromptInjector,
+      'buildSessionStartBlock'
+    >,
   ) {}
 
   /**
@@ -267,6 +277,7 @@ export class PtahCliSpawnOptions {
         promptResult.content,
         role ? renderRoleBlock(role, 'ptah-cli') : undefined,
         PTAH_LANE_POLICY,
+        mcpDisabled ? undefined : await this.buildMemoryBlock(cwd),
       ]
         .filter(Boolean)
         .join('\n\n') || undefined;
@@ -366,6 +377,8 @@ export class PtahCliSpawnOptions {
         const subagentHooks = this.subagentHookHandler.createHooks(
           cwd,
           parentSessionId,
+          undefined,
+          { memoryContext: !mcpDisabled },
         );
         Object.assign(hooks, subagentHooks);
       }
@@ -425,7 +438,10 @@ export class PtahCliSpawnOptions {
       outputStyleName: outputStyle.outputStyleName,
       capabilityFlags,
       capabilityIsolation: {
-        ...capabilityIsolationOptions(policy, gatewayServesPtah(this.mcpGateway, mcpServers)),
+        ...capabilityIsolationOptions(
+          policy,
+          gatewayServesPtah(this.mcpGateway, mcpServers),
+        ),
         ...(mcpDisabled ? { strictMcpConfig: true } : {}),
       },
       builtinPolicy,
@@ -480,6 +496,29 @@ export class PtahCliSpawnOptions {
         }`,
       );
       return undefined;
+    }
+  }
+
+  /** The saved workspace memory for a lane, or '' without one. */
+  private async buildMemoryBlock(cwd: string): Promise<string> {
+    if (!this.memoryPromptInjector) return '';
+    try {
+      return await this.memoryPromptInjector.buildSessionStartBlock(
+        cwd,
+        undefined,
+        undefined,
+        [],
+        'lane',
+      );
+      // degradation-audit: optional-capability - saved memory is additive
+      // context; a failure is logged below and the spawn proceeds without it.
+    } catch (error: unknown) {
+      this.logger.warn(
+        `[PtahCliSpawnOptions] Failed to read workspace memory: ${
+          error instanceof Error ? error.message : String(error)
+        }`,
+      );
+      return '';
     }
   }
 

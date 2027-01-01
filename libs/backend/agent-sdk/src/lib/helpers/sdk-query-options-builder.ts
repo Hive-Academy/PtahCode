@@ -2111,6 +2111,7 @@ export class SdkQueryOptionsBuilder {
       activityHold,
       this.ptahUiHintEnabled(sessionConfig),
       phase?.kind,
+      botMemoryAccess === undefined,
     );
     // The SDK may auto-allow SendMessage before canUseTool. PreToolUse still
     // runs for auto-allowed tools and can deny a stopped or near-limit target.
@@ -3486,12 +3487,14 @@ export class SdkQueryOptionsBuilder {
     activityHold?: ActivityHold,
     ptahUiHint = false,
     phaseKind?: PhaseKind,
+    memoryContext = false,
   ): Partial<Record<HookEvent, HookCallbackMatcher[]>> {
     // Root tool lifetime, not child registration, owns watchdog protection.
     const subagentHooks = this.subagentHookHandler.createHooks(
       cwd,
       sessionId,
       phaseKind,
+      { memoryContext },
     );
     const compactionHooks = this.compactionHookHandler.createHooks(
       sessionId,

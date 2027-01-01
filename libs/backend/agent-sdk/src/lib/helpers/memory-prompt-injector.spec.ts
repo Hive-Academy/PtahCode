@@ -1750,6 +1750,136 @@ describe('MemoryPromptInjector memory root', () => {
   });
 });
 
+describe('MemoryPromptInjector lane and subagent audiences', () => {
+  const longRecords = Array.from({ length: 100 }, (_, i) =>
+    makeRecord({
+      id: `m-${i}`,
+      subject: `note ${i} ${'日'.repeat(200)}`,
+      content: '本'.repeat(300),
+    }),
+  );
+  const longLister = (): IMemoryLister => ({
+    listAll: jest.fn((_root?: string, _tier?: string, limit?: number) => ({
+      memories: longRecords.slice(0, limit),
+      total: longRecords.length,
+    })),
+  });
+  const withLister = (
+    lister: IMemoryLister,
+    workspace = makeWorkspace({ observationCount: 50 }),
+  ): MemoryPromptInjector =>
+    makeInjector(makeReader({ hits: [], bm25Only: true }), lister, workspace);
+
+  it('keeps each audience in its byte cap', async () => {
+    const injector = withLister(longLister());
+
+    const lane = await injector.buildSessionStartBlock(W1, 50, 0, [], 'lane');
+    const subagent = await injector.buildSubagentBlock(W1);
+
+    expect(lane).toContain('1. note 0');
+    expect(subagent).toContain('1. note 0');
+    expect(Buffer.byteLength(lane)).toBeLessThanOrEqual(
+      MEMORY_BLOCK_MAX_BYTES.lane,
+    );
+    expect(Buffer.byteLength(subagent)).toBeLessThanOrEqual(
+      MEMORY_BLOCK_MAX_BYTES.subagent,
+    );
+  });
+
+  it('caches each audience of one root apart', async () => {
+    const lister = longLister();
+    const injector = withLister(lister);
+
+    const chat = await injector.buildSessionStartBlock(W1);
+    const subagent = await injector.buildSubagentBlock(W1);
+    const lane = await injector.buildSessionStartBlock(
+      W1,
+      undefined,
+      undefined,
+      [],
+      'lane',
+    );
+    await injector.buildSubagentBlock(W1);
+
+    expect(lister.listAll).toHaveBeenCalledTimes(3);
+    expect(Buffer.byteLength(chat)).toBeGreaterThan(
+      MEMORY_BLOCK_MAX_BYTES.subagent,
+    );
+    expect(Buffer.byteLength(lane)).toBeGreaterThan(
+      MEMORY_BLOCK_MAX_BYTES.subagent,
+    );
+    expect(Buffer.byteLength(subagent)).toBeLessThanOrEqual(
+      MEMORY_BLOCK_MAX_BYTES.subagent,
+    );
+  });
+
+  it.each([
+    { observationCount: 50, limit: 3 },
+    { observationCount: 1, limit: 1 },
+  ])(
+    'lists $limit memories for a subagent when the setting is $observationCount',
+    async ({ observationCount, limit }) => {
+      const lister = longLister();
+
+      await withLister(
+        lister,
+        makeWorkspace({ observationCount }),
+      ).buildSubagentBlock(W1);
+
+      expect(lister.listAll).toHaveBeenCalledWith(W1, undefined, limit, 0);
+    },
+  );
+
+  it('gives no lane or subagent block when injection is off', async () => {
+    const lister = longLister();
+    const injector = withLister(
+      lister,
+      makeWorkspace({ injectionEnabled: false }),
+    );
+
+    expect(await injector.buildSessionStartBlock(W1, 3, 0, [], 'lane')).toBe(
+      '',
+    );
+    expect(await injector.buildSubagentBlock(W1)).toBe('');
+    expect(lister.listAll).not.toHaveBeenCalled();
+  });
+
+  it.each([undefined, '', '  '])(
+    'gives no subagent block for the root %p',
+    async (root) => {
+      const lister = longLister();
+
+      expect(await withLister(lister).buildSubagentBlock(root)).toBe('');
+      expect(lister.listAll).not.toHaveBeenCalled();
+    },
+  );
+
+  it('turns a failed settings read into no subagent block', async () => {
+    const workspace = {
+      getConfiguration: () => {
+        throw new Error('settings unavailable');
+      },
+    } as unknown as IWorkspaceProvider;
+
+    await expect(
+      withLister(longLister(), workspace).buildSubagentBlock(W1),
+    ).resolves.toBe('');
+  });
+
+  it('rethrows an ownership refusal from the subagent block', async () => {
+    const refusal = new MemoryOwnershipError('OWNER_NOT_LIVE', 'refused');
+    const lister: IMemoryLister = {
+      listAll: () => {
+        throw refusal;
+      },
+    };
+
+    await expect(withLister(lister).buildSubagentBlock(W1)).rejects.toBe(
+      refusal,
+    );
+  });
+});
+
 describe('MemoryPromptInjector cleans stored text in every block', () => {
   const FAKE_KEY = `sk-${'fake0'.repeat(6)}`;
   const KEY_BODY = 'notarealkeybody';
@@ -1779,6 +1909,22 @@ describe('MemoryPromptInjector cleans stored text in every block', () => {
           makeReader({ hits: [], bm25Only: true }),
           makeLister({ memories: hostileRecords(2), total: 2 }),
         ).buildSessionStartBlock(W1, 5, 5, [{ name: HOSTILE, count: 1 }]),
+    ],
+    [
+      'buildSessionStartBlock for a lane',
+      () =>
+        makeInjector(
+          makeReader({ hits: [], bm25Only: true }),
+          makeLister({ memories: hostileRecords(2), total: 2 }),
+        ).buildSessionStartBlock(W1, undefined, undefined, [], 'lane'),
+    ],
+    [
+      'buildSubagentBlock',
+      () =>
+        makeInjector(
+          makeReader({ hits: [], bm25Only: true }),
+          makeLister({ memories: hostileRecords(2), total: 2 }),
+        ).buildSubagentBlock(W1),
     ],
     [
       'buildBlock',

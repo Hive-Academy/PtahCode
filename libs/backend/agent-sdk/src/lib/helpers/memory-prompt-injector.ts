@@ -1,10 +1,11 @@
 /**
  * MemoryPromptInjector — prepends recalled memory hits to the session system prompt.
  *
- * Three injection paths:
+ * Injection paths:
  *   - buildBlock(query, cwd): mid-session semantic recall (uses IMemoryReader)
  *   - buildSessionStartBlock(workspaceRoot, observationCount, corpusCount):
- *       session-start workspace memory roster (uses IMemoryLister)
+ *       session-start workspace memory roster (uses IMemoryLister), for a chat
+ *       or a lane; `buildSubagentBlock(workspaceRoot)` is its short form
  *   - buildCorpusBlock(corpusName, budgetTokens): knowledge-agent priming —
  *       resolves the named corpus + its member memories and emits a 5-field
  *       summary block bounded by `0.9 × budget`. Used by `SdkQueryOptionsBuilder`
@@ -36,6 +37,7 @@ import {
   renderMemorySnapshot,
   renderRecallBlock,
   sanitizeMemoryText,
+  type MemoryBlockAudience,
 } from './memory-block-renderer';
 import { PromptReadCache } from './prompt-read-cache';
 import { TOKENS, type Logger } from '@ptah-extension/vscode-core';
@@ -121,6 +123,7 @@ const SESSION_START_DEFAULT_OBSERVATION_COUNT = 3;
 const SESSION_START_DEFAULT_CORPUS_COUNT = 2;
 const SESSION_START_MAX_OBSERVATIONS = 50;
 const SESSION_START_MAX_CORPORA = 50;
+const SUBAGENT_MAX_OBSERVATIONS = 3;
 
 const CORPUS_PRIMING_BUDGET_KEY = 'memory.corpus.primingTokenBudget';
 const CORPUS_PRIMING_DEFAULT_BUDGET = 50_000;
@@ -290,6 +293,7 @@ export class MemoryPromptInjector {
         observationCount,
         corpusCount,
         corpora,
+        'chat',
       ),
     );
   }
@@ -318,13 +322,14 @@ export class MemoryPromptInjector {
    *   - any error path
    *
    * Privacy: only the subject and one cleaned fact line of each memory, plus
-   * corpus name/count, cross the boundary.
+   * corpus name/count, cross the boundary. `audience` selects the byte cap.
    */
   async buildSessionStartBlock(
     workspaceRoot?: string,
     observationCount?: number,
     corpusCount?: number,
     corpora: readonly CorpusSummary[] = [],
+    audience: MemoryBlockAudience = 'chat',
   ): Promise<string> {
     if (!workspaceRoot?.trim()) return '';
     const memoryRoot = checkoutMemoryRoot(workspaceRoot);
@@ -342,7 +347,7 @@ export class MemoryPromptInjector {
       return '';
     }
     const key = JSON.stringify([
-      ['ordinary'],
+      ['ordinary', audience],
       ['unowned', memoryRoot],
       observationCount,
       corpusCount,
@@ -357,8 +362,34 @@ export class MemoryPromptInjector {
         observationCount,
         corpusCount,
         corpora,
+        audience,
       ),
     );
+  }
+
+  /**
+   * The session-start snapshot for an SDK subagent: at most three memories and
+   * no corpora. Returns '' in the same cases as `buildSessionStartBlock`.
+   */
+  async buildSubagentBlock(workspaceRoot?: string): Promise<string> {
+    try {
+      return await this.buildSessionStartBlock(
+        workspaceRoot,
+        undefined,
+        undefined,
+        [],
+        'subagent',
+      );
+    } catch (err: unknown) {
+      // degradation-audit: optional-capability - the snapshot is additive
+      // context; '' starts the subagent without it, as with no memories.
+      if (err instanceof MemoryOwnershipError) throw err;
+      this.logger.warn(
+        '[MemoryPromptInjector] Subagent memory block failed; skipping injection',
+        { error: err instanceof Error ? err.message : String(err) },
+      );
+      return '';
+    }
   }
 
   /**
@@ -367,9 +398,10 @@ export class MemoryPromptInjector {
    */
   private async buildSessionStartBlockUncached(
     listPage: (limit: number) => MemoryListPage | Promise<MemoryListPage>,
-    observationCount?: number,
-    corpusCount?: number,
-    corpora: readonly CorpusSummary[] = [],
+    observationCount: number | undefined,
+    corpusCount: number | undefined,
+    corpora: readonly CorpusSummary[],
+    audience: MemoryBlockAudience,
   ): Promise<string> {
     const injectionEnabled =
       this.workspace.getConfiguration<boolean>(
@@ -397,7 +429,9 @@ export class MemoryPromptInjector {
     const memoryLimit = clampPositive(
       resolvedObservationCount,
       SESSION_START_DEFAULT_OBSERVATION_COUNT,
-      SESSION_START_MAX_OBSERVATIONS,
+      audience === 'subagent'
+        ? SUBAGENT_MAX_OBSERVATIONS
+        : SESSION_START_MAX_OBSERVATIONS,
     );
     const corpusLimit = clampPositive(
       resolvedCorpusCount,
@@ -410,7 +444,7 @@ export class MemoryPromptInjector {
       return renderMemorySnapshot({
         memories,
         corpora: corpora.slice(0, corpusLimit),
-        audience: 'chat',
+        audience,
         maxMemories: memoryLimit,
       });
     } catch (err: unknown) {
