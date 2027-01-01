@@ -43,9 +43,13 @@ import {
   type MemoryListPage,
   type MemoryRecord,
 } from '@ptah-extension/memory-contracts';
-import type { IWorkspaceProvider } from '@ptah-extension/platform-core';
+import {
+  PLATFORM_TOKENS,
+  type IWorkspaceProvider,
+} from '@ptah-extension/platform-core';
+import { container as rootContainer } from 'tsyringe';
 
-import type { Logger } from '@ptah-extension/vscode-core';
+import { TOKENS, type Logger } from '@ptah-extension/vscode-core';
 import {
   MemoryPromptInjector,
   type CorpusMemberView,
@@ -2014,5 +2018,44 @@ describe('MemoryPromptInjector cleans stored text in every block', () => {
 
     expect(block.match(/^\d+\. /gm)).toHaveLength(2);
     expect(usage.recordUse).toHaveBeenCalledWith(['h-0', 'h-1']);
+  });
+});
+
+describe('MemoryPromptInjector in a host without a memory store', () => {
+  // A host that binds neither the reader nor the lister must still resolve the
+  // injector, so lanes and subagents start as they did before memory reached
+  // them. No memory block is the result.
+  function resolveWithoutStore(): MemoryPromptInjector {
+    const c = rootContainer.createChildContainer();
+    c.register(TOKENS.LOGGER, { useValue: createMockLogger() });
+    c.register(PLATFORM_TOKENS.WORKSPACE_PROVIDER, {
+      useValue: makeWorkspace(),
+    });
+    c.registerSingleton(MemoryPromptInjector);
+    return c.resolve(MemoryPromptInjector);
+  }
+
+  it('resolves and builds no recall block', async () => {
+    const injector = resolveWithoutStore();
+    await expect(
+      injector.buildBlock('how does the deploy work', '/work/app'),
+    ).resolves.toBe('');
+  });
+
+  it('builds no session, lane or subagent block', async () => {
+    const injector = resolveWithoutStore();
+    await expect(injector.buildSessionStartBlock('/work/app')).resolves.toBe(
+      '',
+    );
+    await expect(
+      injector.buildSessionStartBlock(
+        '/work/app',
+        undefined,
+        undefined,
+        [],
+        'lane',
+      ),
+    ).resolves.toBe('');
+    await expect(injector.buildSubagentBlock('/work/app')).resolves.toBe('');
   });
 });

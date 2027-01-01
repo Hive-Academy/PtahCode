@@ -139,10 +139,12 @@ export class MemoryPromptInjector {
   private readonly sessionStartCache = new PromptReadCache();
   constructor(
     @inject(TOKENS.LOGGER) private readonly logger: Logger,
-    @inject(MEMORY_CONTRACT_TOKENS.MEMORY_READER)
-    private readonly memoryReader: IMemoryReader,
-    @inject(MEMORY_CONTRACT_TOKENS.MEMORY_LISTER)
-    private readonly memoryLister: IMemoryLister,
+    // A host without a memory store binds neither port. The injector then
+    // builds no block, so lanes and subagents start as they did before.
+    @inject(MEMORY_CONTRACT_TOKENS.MEMORY_READER, { isOptional: true })
+    private readonly memoryReader: IMemoryReader | null,
+    @inject(MEMORY_CONTRACT_TOKENS.MEMORY_LISTER, { isOptional: true })
+    private readonly memoryLister: IMemoryLister | null,
     @inject(PLATFORM_TOKENS.WORKSPACE_PROVIDER)
     private readonly workspace: IWorkspaceProvider,
     @inject(MEMORY_CONTRACT_TOKENS.MEMORY_USAGE_RECORDER, {
@@ -165,6 +167,7 @@ export class MemoryPromptInjector {
    */
   async buildBlock(query: string, workspaceRoot?: string): Promise<string> {
     if (query.trim().length < MIN_QUERY_LENGTH) return '';
+    if (!this.memoryReader) return '';
     const scope = workspaceScope(
       workspaceRoot && checkoutMemoryRoot(workspaceRoot),
     );
@@ -332,10 +335,12 @@ export class MemoryPromptInjector {
     audience: MemoryBlockAudience = 'chat',
   ): Promise<string> {
     if (!workspaceRoot?.trim()) return '';
+    const lister = this.memoryLister;
+    if (!lister) return '';
     const memoryRoot = checkoutMemoryRoot(workspaceRoot);
     let revision: number | undefined;
     try {
-      revision = this.memoryLister.getRevision?.();
+      revision = lister.getRevision?.();
     } catch (err: unknown) {
       // degradation-audit: reported - logged at warn; the session starts
       // without a memory block, as for the injector's other read failures.
@@ -357,8 +362,8 @@ export class MemoryPromptInjector {
     return this.sessionStartCache.run(key, () =>
       this.buildSessionStartBlockUncached(
         (limit) =>
-          this.memoryLister.listSnapshot?.(memoryRoot, limit) ??
-          this.memoryLister.listAll(memoryRoot, undefined, limit, 0),
+          lister.listSnapshot?.(memoryRoot, limit) ??
+          lister.listAll(memoryRoot, undefined, limit, 0),
         observationCount,
         corpusCount,
         corpora,
