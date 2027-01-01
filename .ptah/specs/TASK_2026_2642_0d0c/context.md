@@ -5,14 +5,14 @@
 Program definition: `TASK_2026_2261_63e3` (`task-description.md`, "Phase 2b", lines 166-172).
 Earlier phases are merged: phase 1 `TASK_2026_2274_eb79`, phase 2a `TASK_2026_2391_c203`.
 
-| Phase                                      | Task ID             | PR     | State                   |
-| ------------------------------------------ | ------------------- | ------ | ----------------------- |
-| 1 — audit, record, manual editor           | TASK_2026_2274_eb79 | #1433  | merged                  |
-| 2a — bot-private memory ownership          | TASK_2026_2391_c203 | merged | done                    |
-| 2b — conversation, run history, delegation | TASK_2026_2642_0d0c | —      | in progress (this task) |
-| 3a — schedules and catch-up                | —                   | —      | not started             |
-| 3b — gateway dispatch                      | —                   | —      | not started             |
-| 4 — designer output, controlled transition | —                   | —      | not started             |
+The program table is in `TASK_2026_2261_63e3`. This task does not copy it.
+Delegation was planned as PR 3 of this task. It is not built and moved to
+`TASK_2026_2662_9528`.
+
+| Phase | PR | State | Batches |
+|---|---|---|---|
+| 2b conversation, run history and rollover | #2084 | merged | - |
+| 2b delegation (planned PR 3), moved to TASK_2026_2662_9528 | - | dropped | - |
 
 ## Request
 
@@ -34,7 +34,7 @@ limit), and an approved Electron conversation design (NOT yet approved).
 - Run history that survives rename and restart.
 - Minimal per-session bot-policy gate (`BotRunPolicyProvider`): a top-level bot session with no
   child-policy entry honors deny rules even at yolo.
-- Delegation: a delegated phase returns a result without role files and with no wider memory
+- Delegation (dropped, moved to TASK_2026_2662_9528): a delegated phase returns a result without role files and with no wider memory
   or permissions.
 - CLI start/message/status/stop through the same application service.
 - Automatic triggers stay unavailable until phase 3.
