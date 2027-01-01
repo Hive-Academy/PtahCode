@@ -3,6 +3,7 @@
  * databases. Only the dialogs and the preparation are fakes.
  */
 import 'reflect-metadata';
+import { execFileSync } from 'node:child_process';
 import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
@@ -203,6 +204,57 @@ describe('knowledge exchange memories', () => {
     });
   });
 
+  describe('knowledge:listImportedMemories', () => {
+    const list = (params: unknown = { workspaceRoot: ROOT }) =>
+      call('knowledge:listImportedMemories', params) as Promise<{
+        items: { id: string; content: string }[];
+        total: number;
+      }>;
+
+    const hold = (content: string, passage: string) =>
+      memories.insertMemoryWithChunks(
+        {
+          tier: 'recall',
+          kind: 'fact',
+          content,
+          workspaceRoot: ROOT,
+          quarantine: { reason: MEMORY_IMPORT_QUARANTINE_REASON },
+        },
+        [{ ord: 0, text: passage, tokenCount: 1 }],
+      );
+
+    it('keeps the answer within a size budget and reports the real total', async () => {
+      const big = 'x'.repeat(100 * 1024);
+      for (let n = 0; n < 40; n += 1) await hold(`${n}${big}`, `${n}${big}`);
+
+      const result = await list();
+
+      expect(result.total).toBe(40);
+      expect(result.items.length).toBeGreaterThan(0);
+      expect(result.items.length).toBeLessThan(result.total);
+      expect(JSON.stringify(result).length).toBeLessThan(2.5 * 1024 * 1024);
+    });
+
+    it('always returns the first memory, even when it is over the budget', async () => {
+      const huge = 'y'.repeat(3 * 1024 * 1024);
+      await hold(huge, 'short');
+      await hold(`z${huge}`, 'short');
+
+      const result = await list();
+
+      expect(result.total).toBe(2);
+      expect(result.items).toHaveLength(1);
+    });
+
+    it('returns every memory when they fit in the budget', async () => {
+      await hold('one', 'one');
+      await hold('two', 'two');
+      const result = await list();
+      expect(result.items).toHaveLength(2);
+      expect(result.total).toBe(2);
+    });
+  });
+
   describe('knowledge:exportBase', () => {
     function seedExportableBase(): string {
       const baseId = store.createBase({ name: 'Handbook' }).id;
@@ -327,6 +379,45 @@ describe('knowledge exchange memories', () => {
       }
       expect(store.listBases()).toHaveLength(1);
       expect(memories.all()).toEqual([]);
+    });
+
+    // A named pipe is a path that is not a regular file: it reports size 0 and
+    // a read of it does not end.
+    (process.platform === 'win32' ? it.skip : it)(
+      'refuses a path that is not a regular file and stays ready',
+      async () => {
+        const pipe = path.join(dir, 'pipe.ptahkb.json');
+        execFileSync('mkfifo', [pipe]);
+        openFiles.mockResolvedValue([pipe]);
+
+        await expect(importInto(ROOT)).rejects.toMatchObject({
+          errorCode: 'INVALID_PARAMS',
+          message: 'The file could not be read',
+        });
+
+        // A second import is not refused as "already running".
+        chooseFile({ scope: 'workspace', items: [item()] });
+        expect(await importInto(ROOT)).toMatchObject({ imported: true });
+      },
+      2_000,
+    );
+
+    it('refuses a file above the size limit before it reads the file', async () => {
+      const big = path.join(dir, 'big.ptahkb.json');
+      fs.writeFileSync(big, '');
+      fs.truncateSync(big, 64 * 1024 * 1024 + 1);
+      openFiles.mockResolvedValue([big]);
+      const read = jest.spyOn(fs.promises, 'readFile');
+      try {
+        await expect(importInto(ROOT)).rejects.toMatchObject({
+          errorCode: 'INVALID_PARAMS',
+          message:
+            'This file is larger than the limit for a knowledge base file',
+        });
+        expect(read).not.toHaveBeenCalled();
+      } finally {
+        read.mockRestore();
+      }
     });
 
     it('creates no base for workspace memories when no folder is open', async () => {

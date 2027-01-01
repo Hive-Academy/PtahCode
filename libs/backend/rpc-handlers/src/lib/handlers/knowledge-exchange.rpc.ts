@@ -1,3 +1,4 @@
+import { constants as fsConstants } from 'node:fs';
 import * as fsp from 'node:fs/promises';
 import * as os from 'node:os';
 import * as nodePath from 'node:path';
@@ -35,6 +36,7 @@ import type {
   KnowledgeExportBaseParams,
   KnowledgeExportBaseResult,
   KnowledgeImportBaseResult,
+  KnowledgeImportedMemoryWire,
   KnowledgeListImportedMemoriesResult,
 } from '@ptah-extension/shared';
 import { findOpenWorkspaceRoot } from '../utils/workspace-authorization';
@@ -55,6 +57,44 @@ const EXCHANGE_FILE_FILTERS: Record<string, string[]> = {
 
 /** How many held-back memories one `knowledge:listImportedMemories` returns. */
 const IMPORTED_MEMORIES_LIMIT = 100;
+
+/**
+ * The most text, in characters, that one answer of the held memories carries.
+ * One memory can hold about 6 MiB of text, so the count of items alone does
+ * not bound the answer.
+ */
+const IMPORTED_MEMORIES_TEXT_BUDGET = 2 * 1024 * 1024;
+
+/** The characters of every text field of one held memory. */
+function textLength(item: {
+  subject: string | null;
+  content: string;
+  request: string | null;
+  investigated: string | null;
+  learned: string | null;
+  completed: string | null;
+  nextSteps: string | null;
+  concepts: readonly string[];
+  files: readonly string[];
+  passages: readonly string[];
+}): number {
+  const fields = [
+    item.subject,
+    item.content,
+    item.request,
+    item.investigated,
+    item.learned,
+    item.completed,
+    item.nextSteps,
+    ...item.concepts,
+    ...item.files,
+    ...item.passages,
+  ];
+  return fields.reduce((sum, text) => sum + (text?.length ?? 0), 0);
+}
+
+/** The size of one read from the chosen file. */
+const READ_CHUNK_BYTES = 1024 * 1024;
 
 /**
  * The export and import of a knowledge base file, with its optional memory
@@ -329,28 +369,34 @@ export class KnowledgeExchangeRpc {
       reason: MEMORY_IMPORT_QUARANTINE_REASON,
       limit: IMPORTED_MEMORIES_LIMIT,
     });
-    const items = page.rows.flatMap((row) => {
+    const items: KnowledgeImportedMemoryWire[] = [];
+    // The answer carries full text, so it is bounded by the text it holds.
+    // `total` stays the real count: the panel shows that more are held.
+    let budget = 0;
+    for (const row of page.rows) {
       // The raw lookup: `getActiveById` reads a quarantined row as missing.
       const memory = memoryStore.getById(row.id);
-      if (!memory) return [];
-      return [
-        {
-          id: memory.id,
-          tier: memory.tier,
-          kind: memory.kind,
-          subject: memory.subject,
-          content: memory.content,
-          request: memory.request,
-          investigated: memory.investigated,
-          learned: memory.learned,
-          completed: memory.completed,
-          nextSteps: memory.nextSteps,
-          concepts: memory.concepts,
-          files: memory.files,
-          passages: memoryStore.getChunks(row.id).map((chunk) => chunk.text),
-        },
-      ];
-    });
+      if (!memory) continue;
+      const item = {
+        id: memory.id,
+        tier: memory.tier,
+        kind: memory.kind,
+        subject: memory.subject,
+        content: memory.content,
+        request: memory.request,
+        investigated: memory.investigated,
+        learned: memory.learned,
+        completed: memory.completed,
+        nextSteps: memory.nextSteps,
+        concepts: memory.concepts,
+        files: memory.files,
+        passages: memoryStore.getChunks(row.id).map((chunk) => chunk.text),
+      };
+      budget += textLength(item);
+      // The first memory is always returned, so the user can act on one.
+      if (items.length > 0 && budget > IMPORTED_MEMORIES_TEXT_BUDGET) break;
+      items.push(item);
+    }
     return { items, total: page.total };
   }
 
@@ -365,24 +411,55 @@ export class KnowledgeExchangeRpc {
     );
   }
 
-  /** Reads the chosen file; the size limit is applied before any byte is read. */
+  /**
+   * Reads the chosen file. Only a regular file is read, its size is checked on
+   * the open handle, and no more than the limit plus one byte is ever read, so
+   * a pipe, a device or a file that grows cannot make the read unbounded.
+   */
   private async readExchangeFile(file: string): Promise<Uint8Array> {
-    let size: number;
+    const unreadable = () =>
+      new RpcUserError('The file could not be read', 'INVALID_PARAMS');
+    let handle: fsp.FileHandle | undefined;
     try {
-      size = (await fsp.stat(file)).size;
-    } catch {
-      throw new RpcUserError('The file could not be read', 'INVALID_PARAMS');
-    }
-    if (size > MAX_EXCHANGE_FILE_BYTES) {
-      throw new RpcUserError(
-        'This file is larger than the limit for a knowledge base file',
-        'INVALID_PARAMS',
+      // A path that is not a regular file is refused before it is opened,
+      // because opening a pipe can wait for a writer.
+      if (!(await fsp.stat(file)).isFile()) throw unreadable();
+      // Non-blocking, in case the path was swapped for a pipe after the check.
+      handle = await fsp.open(
+        file,
+        fsConstants.O_RDONLY | fsConstants.O_NONBLOCK,
       );
-    }
-    try {
-      return await fsp.readFile(file);
-    } catch {
-      throw new RpcUserError('The file could not be read', 'INVALID_PARAMS');
+      const stats = await handle.stat();
+      if (!stats.isFile()) throw unreadable();
+      if (stats.size > MAX_EXCHANGE_FILE_BYTES) {
+        throw new RpcUserError(
+          'This file is larger than the limit for a knowledge base file',
+          'INVALID_PARAMS',
+        );
+      }
+      const chunks: Buffer[] = [];
+      let total = 0;
+      while (total <= MAX_EXCHANGE_FILE_BYTES) {
+        const chunk = Buffer.allocUnsafe(
+          Math.min(READ_CHUNK_BYTES, MAX_EXCHANGE_FILE_BYTES + 1 - total),
+        );
+        const { bytesRead } = await handle.read(chunk, 0, chunk.length, null);
+        if (bytesRead === 0) break;
+        chunks.push(chunk.subarray(0, bytesRead));
+        total += bytesRead;
+      }
+      if (total > MAX_EXCHANGE_FILE_BYTES) {
+        throw new RpcUserError(
+          'This file is larger than the limit for a knowledge base file',
+          'INVALID_PARAMS',
+        );
+      }
+      return Buffer.concat(chunks, total);
+    } catch (error) {
+      if (error instanceof RpcUserError) throw error;
+      throw unreadable();
+    } finally {
+      await handle?.close().catch(() => undefined);
     }
   }
 }
