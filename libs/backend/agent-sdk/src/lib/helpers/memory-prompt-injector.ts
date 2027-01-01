@@ -22,7 +22,7 @@
  *   - session start: the subject and one fact line of each memory, plus corpus
  *     name/count, cross the boundary; never the rest of the memory
  *   - recall: the subject and the matched chunk text, up to the caps
- *   - corpus priming: subject, 5-field summaries and type
+ *   - corpus priming: subject, 5-field summaries and type, cleaned the same way
  *   - no tool_response_text, no JSONL excerpt
  *   - session-start and recall text is cleaned by `memory-block-renderer`
  *     (credentials, home paths, tags, line breaks) and capped in bytes
@@ -35,6 +35,7 @@ import { injectable, inject } from 'tsyringe';
 import {
   renderMemorySnapshot,
   renderRecallBlock,
+  sanitizeMemoryText,
 } from './memory-block-renderer';
 import { PromptReadCache } from './prompt-read-cache';
 import { TOKENS, type Logger } from '@ptah-extension/vscode-core';
@@ -484,13 +485,15 @@ export class MemoryPromptInjector {
 
     const groups = new Map<string, CorpusMemberView[]>();
     for (const m of members) {
-      const key = (m.type || 'discovery').trim() || 'discovery';
+      const key = sanitizeMemoryText(m.type || 'discovery', 40) || 'discovery';
       const bucket = groups.get(key);
       if (bucket) bucket.push(m);
       else groups.set(key, [m]);
     }
 
-    const sections: string[] = [`## Knowledge corpus: ${resolvedName}`];
+    const sections: string[] = [
+      `## Knowledge corpus: ${sanitizeMemoryText(resolvedName, 120)}`,
+    ];
     let cumulativeTokens = estimateTokens(sections[0]);
     let truncated = false;
 
@@ -541,12 +544,18 @@ function estimateTokens(text: string): number {
 }
 
 function formatMemberEntry(m: CorpusMemberView): string {
-  const parts: string[] = [`- **${m.subject ?? '(no subject)'}**`];
-  if (m.request) parts.push(`  - request: ${m.request}`);
-  if (m.investigated) parts.push(`  - investigated: ${m.investigated}`);
-  if (m.learned) parts.push(`  - learned: ${m.learned}`);
-  if (m.completed) parts.push(`  - completed: ${m.completed}`);
-  if (m.nextSteps) parts.push(`  - nextSteps: ${m.nextSteps}`);
+  // Stored text is cleaned like the snapshot and recall blocks: one line per
+  // field, secrets and home paths removed, markup escaped.
+  const field = (value: string | null): string =>
+    sanitizeMemoryText(value ?? '', 2000);
+  const parts: string[] = [
+    `- **${sanitizeMemoryText(m.subject ?? '', 200) || '(no subject)'}**`,
+  ];
+  if (m.request) parts.push(`  - request: ${field(m.request)}`);
+  if (m.investigated) parts.push(`  - investigated: ${field(m.investigated)}`);
+  if (m.learned) parts.push(`  - learned: ${field(m.learned)}`);
+  if (m.completed) parts.push(`  - completed: ${field(m.completed)}`);
+  if (m.nextSteps) parts.push(`  - nextSteps: ${field(m.nextSteps)}`);
   return parts.join('\n');
 }
 
