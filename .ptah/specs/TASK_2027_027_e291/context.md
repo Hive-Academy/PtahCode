@@ -12,11 +12,24 @@ started PowerShell again.
 
 ## Evidence (CI, Windows, not proven by an error text)
 The test "writes the exclude line once ..." in `git-info.service.worktrees.real-git.spec.ts`
-failed twice with `first.success` false (two different pull requests). Both failures were the
-first add of the file, which is the first use of PowerShell in the whole real-git job. The same
-spec passed in the other runs, and the other adds of the same run passed. The two adds of that
-test are sequential (`await` one after the other), so parallel adds are not the cause. The error
-text was not printed at that time.
+failed 4 times in 42 runs of the job `git-real-git (windows-latest)` in about 2.5 hours, in
+three pull requests and once on `main`. Each time at line 130, `first.success` false: the
+first add of the first test of the file. The other tests of the file, and the other adds in the
+same run, passed. The two adds of that test are sequential, so parallel adds are not the cause.
+The error text was not printed at that time.
+
+Run time of that spec file (from the Jest `PASS` or `FAIL` line):
+
+| Runs | Count | Median | Range |
+| --- | --- | --- | --- |
+| passed | 37 | 12.9 s | 9.3 to 19.4 s |
+| failed | 4 | 20.8 s | 17.8 to 22.2 s |
+
+A failed file takes about 8 s longer than a passed one, although the failing test stops early.
+The wait sits in the failing add. The 5 s limit of the PowerShell read is the only wait of that
+size on the path of the first add (the git calls of the add have limits of 10 s and 30 min, and
+the repository is created by several git calls just before, so git itself is warm). This fits, but it
+does not prove the cause: a failed file has 8 s extra, a limit of 5 s explains 5 s.
 
 ## Change
 `readProcessStartTime(pid)` for this process:
