@@ -797,16 +797,24 @@ maybe('the knowledge exchange file', () => {
         documentCount: 2,
       });
 
-      let nested: unknown = 1;
-      for (let depth = 0; depth < 5_000; depth += 1) nested = [nested];
       const { memories, ...without } = file;
       const codes = [
         { ...without, memories: { version: 1, items: [{ text: 'b' }] } },
         { ...without, memories: null },
         without,
-        { ...without, memories: nested },
       ].map((changed) =>
         codeOf(() => parseKnowledgeExport(JSON.stringify(changed))),
+      );
+      // Build the hostile JSON directly: serializing a 5,000-deep array can
+      // overflow the test runner's stack before the parser gets to reject it.
+      const nested = `${'['.repeat(5_000)}1${']'.repeat(5_000)}`;
+      const withoutJson = JSON.stringify(without);
+      codes.push(
+        codeOf(() =>
+          parseKnowledgeExport(
+            `${withoutJson.slice(0, -1)},"memories":${nested}}`,
+          ),
+        ),
       );
       expect(memories).toBeDefined();
       expect(codes).toEqual(['integrity', 'integrity', 'integrity', 'invalid']);
