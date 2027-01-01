@@ -802,6 +802,26 @@ describe('BotDelegationService', () => {
     ).toEqual(capOf('plan', { deny: ['WebFetch'], attended: false }));
   });
 
+  it('keeps stored and supplied denials when the live caller narrows its limits', async () => {
+    const task = await delegate(saveBot().id);
+    resolveCaller.mockReturnValue(
+      accept(capOf('plan', { deny: ['Bash'], attended: false })),
+    );
+    await service.messageById({
+      conversationId: task.conversationId,
+      callerSessionId: CALLER,
+      currentCap: capOf('yolo', { deny: ['Edit'] }),
+      prompt: 'Follow-up',
+      clientMessageId: randomUUID(),
+    });
+    expect(
+      stores.runRepo.findConversationById(task.conversationId)?.conversation
+        .callerCap,
+    ).toEqual(
+      capOf('plan', { deny: ['WebFetch', 'Edit', 'Bash'], attended: false }),
+    );
+  });
+
   it('claims with the cap that is stored at the claim, not at the start of the dispatch', async () => {
     const bot = saveBot();
     const resolution = await fake.host.resolve();
@@ -1027,6 +1047,61 @@ describe('BotDelegationService', () => {
       stoppedRuns: 0,
       failedConversationIds: [],
     });
+  });
+
+  it('retries ending the session of an interrupted turn without stopping it again', async () => {
+    const task = await delegate(saveBot().id);
+    const { tabId } = fake.started[0];
+    fake.host.retireForRevision.mockRejectedValueOnce(new Error('busy'));
+
+    await expect(service.stopDelegationsOfCaller(CALLER)).resolves.toEqual({
+      stoppedRuns: 1,
+      failedConversationIds: [task.conversationId],
+    });
+    expect(runState(task.conversationId, task.runId)).toBe('stopped');
+    await expect(service.stopDelegationsOfCaller(CALLER)).resolves.toEqual({
+      stoppedRuns: 0,
+      failedConversationIds: [],
+    });
+    await service.stopDelegationsOfCaller(CALLER);
+    expect(fake.host.interruptTurn).toHaveBeenCalledTimes(1);
+    expect(fake.host.retireForRevision.mock.calls).toEqual([
+      [tabId, `sdk-${tabId}`, expect.any(String)],
+      [tabId, `sdk-${tabId}`, expect.any(String)],
+    ]);
+  });
+
+  it('ends the stopped session on retry when cancelling the queue failed', async () => {
+    const task = await delegate(saveBot().id);
+    const next = await followUp(task.conversationId);
+    jest.spyOn(stores.runRepo, 'cancelQueued').mockImplementationOnce(() => {
+      throw new Error('store closed');
+    });
+
+    await expect(
+      service.stopDelegationsOfCaller(CALLER),
+    ).resolves.toMatchObject({ failedConversationIds: [task.conversationId] });
+    expect(runState(task.conversationId, task.runId)).toBe('stopped');
+    expect(fake.host.retireForRevision).not.toHaveBeenCalled();
+
+    await expect(service.stopDelegationsOfCaller(CALLER)).resolves.toEqual({
+      stoppedRuns: 1,
+      failedConversationIds: [],
+    });
+    expect(runState(task.conversationId, next.run.id)).toBe('cancelled');
+    expect(fake.host.interruptTurn).toHaveBeenCalledTimes(1);
+    expect(fake.host.retireForRevision).toHaveBeenCalledTimes(1);
+  });
+
+  it('retires an unbound session only once when its caller ends', async () => {
+    fake.host.start.mockResolvedValueOnce({ started: true });
+    await delegate(saveBot().id);
+    await expect(service.stopDelegationsOfCaller(CALLER)).resolves.toEqual({
+      stoppedRuns: 1,
+      failedConversationIds: [],
+    });
+    expect(fake.host.retireUnboundSession).toHaveBeenCalledTimes(1);
+    expect(fake.host.retireForRevision).not.toHaveBeenCalled();
   });
 
   it('shows a visible failure on a task that cannot be stopped, cancels its queue, and ends its session', async () => {

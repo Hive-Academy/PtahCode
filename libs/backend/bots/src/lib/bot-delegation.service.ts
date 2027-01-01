@@ -308,10 +308,11 @@ export class BotDelegationService {
       mode: input.mode ?? 'queue',
     });
     assertBotCanRun(bot);
-    // Refuses a caller that ended or runs in another root than the task.
-    this.resolveCap(callerSessionId, target.workspaceRoot);
+    // The live limits may have changed since the sender captured currentCap.
+    const liveCap = this.resolveCap(callerSessionId, target.workspaceRoot);
     try {
       conversations.runRepository.tightenCallerCap(conversationId, currentCap);
+      conversations.runRepository.tightenCallerCap(conversationId, liveCap);
     } catch (error: unknown) {
       mapRunRepoError(error);
     }
@@ -344,11 +345,17 @@ export class BotDelegationService {
     const failedConversationIds = await this.forEachDelegationOf(
       callerSessionId,
       'Failed to stop a delegated bot run of an ended caller',
-      async (target) => {
-        const stopped = await this.deps.conversations.stopRuns(target);
+      async (target, activeRunId) => {
+        const stopped = await this.deps.conversations.stopRuns(
+          target,
+          activeRunId,
+        );
         stoppedRuns +=
           stopped.cancelled.length + (stopped.stoppedRunId === null ? 0 : 1);
-        await this.deps.conversations.endFailedSession(target);
+        await this.deps.conversations.endPendingSession(
+          target,
+          stopped.stoppedRunId,
+        );
       },
     );
     return { stoppedRuns, failedConversationIds };
@@ -391,7 +398,10 @@ export class BotDelegationService {
   private async forEachDelegationOf(
     callerSessionId: string,
     failureContext: string,
-    action: (target: BotPumpTarget) => Promise<void>,
+    action: (
+      target: BotPumpTarget,
+      activeRunId: string | null,
+    ) => Promise<void>,
   ): Promise<string[]> {
     const { conversations } = this.deps;
     await conversations.ready();
@@ -406,7 +416,10 @@ export class BotDelegationService {
       try {
         const snapshot = repository.findConversationById(conversationId);
         if (snapshot !== null && isOwnedBy(snapshot, callerSessionId)) {
-          await action(targetOf(snapshot.conversation));
+          await action(
+            targetOf(snapshot.conversation),
+            snapshot.activeRun?.id ?? null,
+          );
         }
         opened?.delete(conversationId);
       } catch (error: unknown) {

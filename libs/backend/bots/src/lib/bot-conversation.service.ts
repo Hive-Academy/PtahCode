@@ -127,8 +127,8 @@ export class BotConversationService {
   private readonly pump: BotRunPump;
   private readonly rolloverCoordinator: BotRolloverCoordinator;
   private readonly promptTooLongByLink = new Map<string, BotRolloverPrompt>();
-  /** Conversations of {@link failRuns} whose session end is not confirmed. */
-  private readonly unendedSessions = new Set<string>();
+  /** Stopped or failed delegations whose session end is not confirmed. */
+  private readonly unendedSessions = new Map<string, 'stopped' | 'failed'>();
   private readonly unsubscribeHost: () => void;
   private reconcilePromise: Promise<BotReconcileResult> | null = null;
   private lastReconcileAt: number | null = null;
@@ -648,8 +648,27 @@ export class BotConversationService {
   }
 
   /** Stops the active run and cancels the queue of one conversation. */
-  stopRuns(target: BotPumpTarget): ReturnType<BotRunPump['stop']> {
-    return this.pump.stop(target);
+  async stopRuns(
+    target: BotPumpTarget,
+    endingCallerRunId: string | null = null,
+  ): ReturnType<BotRunPump['stop']> {
+    try {
+      return await this.pump.stop(target);
+    } catch (error: unknown) {
+      // Cancelling the queue can fail after the active turn was stopped.
+      const { conversationId } = target;
+      if (endingCallerRunId && !this.unendedSessions.has(conversationId)) {
+        this.unendedSessions.set(conversationId, 'stopped');
+        const run = this.runRepository.findRun(
+          conversationId,
+          endingCallerRunId,
+        );
+        if (run?.state !== 'stopped') {
+          this.unendedSessions.delete(conversationId);
+        }
+      }
+      throw error;
+    }
   }
 
   /**
@@ -667,7 +686,7 @@ export class BotConversationService {
       snapshot !== null &&
       (snapshot.activeRun !== null || snapshot.queued.length > 0) &&
       !this.unendedSessions.has(conversationId);
-    if (recorded) this.unendedSessions.add(conversationId);
+    if (recorded) this.unendedSessions.set(conversationId, 'failed');
     try {
       await this.pump.failActiveRun(target, error);
     } catch (failure: unknown) {
@@ -678,22 +697,34 @@ export class BotConversationService {
       }
       throw failure;
     }
-    return this.endFailedSession(target);
+    return this.endPendingSession(target);
   }
 
   /**
-   * Ends the session that {@link failRuns} left without a confirmed end.
-   * Throws when it does not end. Returns false when there is none.
+   * Ends the session of a stopped turn or retries a pending session end.
+   * A stop already retires an unbound session by its tab, but only interrupts
+   * the current turn of a bound session.
    */
-  async endFailedSession(target: BotPumpTarget): Promise<boolean> {
+  async endPendingSession(
+    target: BotPumpTarget,
+    stoppedRunId: string | null = null,
+  ): Promise<boolean> {
     const { conversationId } = target;
-    if (!this.unendedSessions.has(conversationId)) return false;
+    if (stoppedRunId !== null) {
+      this.unendedSessions.set(conversationId, 'stopped');
+    }
+    const pending = this.unendedSessions.get(conversationId);
+    if (pending === undefined) return false;
     const link =
       this.runRepository.findConversationById(conversationId)?.activeLink;
-    if (link && !(await this.pump.endIdleSession(target, link.sessionId))) {
+    if (
+      link &&
+      (pending === 'failed' || link.sessionId !== null) &&
+      !(await this.pump.endIdleSession(target, link.sessionId))
+    ) {
       throw new BotDomainError(
         'BOT_ACTIVE_WORK',
-        'The session of the failed bot run did not end.',
+        'The session of the bot run did not end.',
       );
     }
     this.unendedSessions.delete(conversationId);
