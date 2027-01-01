@@ -124,6 +124,8 @@ describe('readCarryOverHostFacts', () => {
           chat('same time', OLD),
           chat('older', OLD - 1),
           chat('broken', Number.NaN),
+          { ...chat('bot', NOW), sessionKind: 'bot' },
+          { ...chat('old bot', NOW), botId: 'b1' },
         ],
       );
       await expect(read(from)).resolves.toEqual({
@@ -156,14 +158,14 @@ describe('readCarryOverHostFacts', () => {
       expect(sessions.getForWorkspace).not.toHaveBeenCalled();
     });
 
-    it('keeps the age when the chat list fails or hangs', async () => {
+    it('keeps the age and says the rest is unknown when the chat list fails or hangs', async () => {
       const failing = activity(
         async () => chat(SESSION_ID, OLD),
         () => Promise.reject(new Error('db')),
       ).from;
       const aged = {
         folder: FOLDER,
-        activity: { readAt: NOW, lastActiveAt: OLD },
+        activity: { readAt: NOW, lastActiveAt: OLD, newerChats: 'unknown' },
       };
       await expect(read(failing)).resolves.toEqual(aged);
       expect(failing.onFailure).toHaveBeenCalledWith(

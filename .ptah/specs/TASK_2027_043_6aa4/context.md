@@ -21,27 +21,39 @@ almost two coordinators for the same pull requests.
 
 ## Change
 
-- The prompt says the time now, the last recorded activity of the old chat and its age,
-  and how many other chats of the folder worked after it, with the time of the last one.
+- When the store knows the time of the old chat, the prompt says the time now, the last
+  recorded activity of the old chat and its age, and how many other chats of the folder were
+  active after it, with the time of the last one. Bot chats do not count. When the chat list
+  cannot be read, the prompt says that newer activity is unknown.
 - The instruction says that the record can be out of date, and to check the current state
   before a change or an order to other agents.
 - A message that is exactly one agent envelope (or one joined batch) gets the label
-  `Agent message (not from the user):`.
-- A completed Codex turn sets `lastActiveAt`.
+  `Agent message (not from the user):`. Any other message with an agent tag (joined, cut or
+  quoted) gets a neutral label: only text outside the tags can be from the user. The label
+  is decided before redaction. A line in message text that equals a label is quoted.
+- The end of a Codex turn and of a provider-session turn sets `lastActiveAt`, also when the
+  turn failed or was interrupted.
 
 ## Decisions
 
-| Id | Decision | Reason |
-| --- | --- | --- |
-| D1 | Give a count and a time of newer chats, not their names | The names of other chats must not reach the new provider |
-| D2 | Count child chats too | A handoff successor is stored as a child; the real front desk was one |
-| D3 | Do not block the switch when newer chats exist | They can be unrelated; the new chat asks or checks |
-| D4 | Do not move the child chats of the old chat | The handoff service owns that, and another branch changes it now |
+| Id  | Decision                                                | Reason                                                                             |
+| --- | ------------------------------------------------------- | ---------------------------------------------------------------------------------- |
+| D1  | Give a count and a time of newer chats, not their names | The names of other chats must not reach the new provider                           |
+| D2  | Count child chats too                                   | A handoff successor is stored as a child; the real front desk was one              |
+| D3  | Do not block the switch when newer chats exist          | They can be unrelated; the new chat asks or checks                                 |
+| D5  | Do not split a message that joins reports and user text | A report body can hold a closing tag, so a split could give agent text to the user |
+| D4  | Do not move the child chats of the old chat             | The handoff service owns that, and another branch changes it now                   |
 
 ## Limits
 
 - The count can include unrelated chats and delegated chats of the old chat.
-- Codex chats whose last turn ended before this change keep their old stored time.
+- Codex and provider-session chats whose last turn ended before this change keep their old
+  stored time.
+- Claude chats store the time when the CLI answers a turn, not the end of it. On the real
+  database the stored time of two long chats was equal to their last user turn, so the review
+  claim that Claude turns never move it does not hold.
+- Messages from a parent chat and plain host notices have no envelope and keep `User:`.
+- When the first message is an agent message, the prompt does not keep a first request.
 - The facts are text for the model. They do not force it to check.
 
 ## Follow-ups (after the Codex limits and the sidebar pull requests merge)

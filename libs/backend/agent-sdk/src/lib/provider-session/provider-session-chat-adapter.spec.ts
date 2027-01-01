@@ -282,7 +282,10 @@ function setup(
       pool.clear();
     }),
     holds: (id, live) => pool.get(id) === live,
-    identity: { save: jest.fn(async () => undefined) },
+    identity: {
+      save: jest.fn(async () => undefined),
+      recordActivity: jest.fn(async () => undefined),
+    },
     presentation: { present: jest.fn(), cancelPrompt: jest.fn() },
     setTabId: jest.fn(),
     publish: jest.fn(async (_id, stream) => {
@@ -407,6 +410,30 @@ describe('ProviderSessionChatAdapter', () => {
     });
     await resumed;
     expect(checkBeforeDispatch).toHaveBeenCalledTimes(3);
+    await h.adapter.dispose();
+  });
+
+  it('records activity at the end of every turn, also a failed one', async () => {
+    const h = setup();
+    const record = h.ports.identity.recordActivity as jest.Mock;
+    const { id, live } = await startCompleted(h);
+    expect(record.mock.calls).toEqual([[id]]);
+
+    // A write that fails is logged and does not change the turn.
+    record.mockRejectedValueOnce(new Error('db'));
+    await h.adapter.sendMessageToSession(id, 'second');
+    live.emit({
+      type: 'terminal',
+      status: 'failed',
+      disposition: 'reusable',
+    });
+    await flush();
+    expect(record.mock.calls).toEqual([[id], [id]]);
+    expect(h.logger.warn).toHaveBeenCalledWith(
+      '[ProviderSessionChatAdapter] Chat activity was not recorded.',
+      { error: 'db' },
+    );
+    expect(h.adapter.canSendFollowUp(id)).toBe(true);
     await h.adapter.dispose();
   });
 

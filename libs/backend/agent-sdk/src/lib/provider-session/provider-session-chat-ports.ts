@@ -160,6 +160,11 @@ export interface ProviderSessionChatIdentityPort {
     title?: string,
     questionCards?: ChatQuestionCards,
   ): Promise<void>;
+  /**
+   * Record the end of a turn, whatever its result, as the last activity of the
+   * chat. `save` runs only when a process attaches. Best effort.
+   */
+  recordActivity?(sessionId: SessionId): Promise<void>;
 }
 
 /** What the host binds to `SDK_TOKENS.PROVIDER_SESSION_CHAT_PORTS`. */

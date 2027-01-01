@@ -3,7 +3,10 @@
  * a provider carry-over. Every fact is optional: one that is missing, slow or
  * failing is left out and never delays or stops the switch.
  */
-import type { SessionMetadataStore } from '@ptah-extension/agent-sdk';
+import type {
+  SessionMetadata,
+  SessionMetadataStore,
+} from '@ptah-extension/agent-sdk';
 import type { SessionOrganizationService } from '@ptah-extension/session-organization';
 import type { SessionId } from '@ptah-extension/shared';
 import type { GitInfoService } from '@ptah-extension/vscode-core';
@@ -12,7 +15,7 @@ import { withCarryOverDeadline } from './chat-carry-over-deadline';
 
 /** Longest wait for git; the switch goes on without the git facts after it. */
 export const CARRY_OVER_GIT_FACTS_TIMEOUT_MS = 2_500;
-/** Longest wait for the chat list; the switch goes on without it after it. */
+/** Longest wait for the chat activity; the switch then goes on without it. */
 export const CARRY_OVER_ACTIVITY_TIMEOUT_MS = 2_500;
 /** Most changed files the prompt names; the rest is a count. */
 export const CARRY_OVER_CHANGED_FILES_MAX = 20;
@@ -36,12 +39,11 @@ export interface CarryOverActivity {
   readonly lastActiveAt: number;
   /**
    * Chats of the same folder with later activity. A count and a time only: the
-   * names of other chats must not reach the new provider.
+   * names of other chats must not reach the new provider. `unknown` when the
+   * list could not be read, absent when there is none.
    */
-  readonly newerChats?: {
-    readonly total: number;
-    readonly lastActiveAt: number;
-  };
+  readonly newerChats?:
+    { readonly total: number; readonly lastActiveAt: number } | 'unknown';
 }
 
 export interface CarryOverHostFactSources {
@@ -88,7 +90,7 @@ async function readActivity(
         const since = lastActiveAt;
         // Children too: the successor of a handoff can be stored as one.
         const newer = (await sessions.getForWorkspace(folder, true))
-          .filter((chat) => chat.sessionId !== sessionId)
+          .filter((chat) => chat.sessionId !== sessionId && !isBotChat(chat))
           .map((chat) => chat.lastActiveAt)
           .filter((at) => isTime(at) && at > since);
         return {
@@ -106,10 +108,17 @@ async function readActivity(
       },
     );
   } catch (error: unknown) {
-    // degradation-audit: reported - logged by class name; the prompt keeps the age when it is known.
+    // degradation-audit: reported - logged by class name; the prompt keeps the age when it is known, and says the rest is unknown.
     onFailure('chat activity', error);
-    return isTime(lastActiveAt) ? { readAt, lastActiveAt } : undefined;
+    return isTime(lastActiveAt)
+      ? { readAt, lastActiveAt, newerChats: 'unknown' }
+      : undefined;
   }
+}
+
+/** Bot conversations have their own page; no chat of the user continues in one. */
+function isBotChat(chat: Pick<SessionMetadata, 'botId' | 'sessionKind'>) {
+  return chat.botId !== undefined || chat.sessionKind === 'bot';
 }
 
 /** A time that `Date` can print. */

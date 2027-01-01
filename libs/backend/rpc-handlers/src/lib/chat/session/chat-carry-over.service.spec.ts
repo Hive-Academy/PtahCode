@@ -337,7 +337,7 @@ describe('ChatCarryOverService', () => {
     });
     const { prompt } = h.startSession.mock.calls[0][0] as { prompt: string };
     expect(prompt).toContain(
-      '- Newer activity: 1 other chat in this folder worked after that, the last at 2027-01-01 20:00 UTC.',
+      '- Newer activity: 1 other chat was active in this folder after that, the last at 2027-01-01 20:00 UTC.',
     );
     // Only a count leaves the host, and nothing is written to the old chat.
     expect(prompt).not.toContain('front-desk');
