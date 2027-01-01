@@ -1459,7 +1459,7 @@ describe('SettingsRpcHandlers', () => {
       expect(result.imported).toEqual(['config:model.selected']);
       expect(result.errors).toEqual([
         expect.stringContaining(
-          'config:desktopControl.enabled: Change desktop control',
+          'config:desktopControl.enabled: Desktop control cannot be changed',
         ),
       ]);
       expect(h.workspaceProvider.setConfiguration).toHaveBeenCalledTimes(1);
