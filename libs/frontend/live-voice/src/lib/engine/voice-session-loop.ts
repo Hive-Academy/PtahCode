@@ -1811,14 +1811,15 @@ export class VoiceSessionLoop {
    */
   private heardUnclosedBlock(text: string): { rest: string } | null {
     const blocks = this.unclosedBlocks(text);
+    let mutedByListener = false;
     for (const entry of this.streamBlocks.values()) {
       if (entry.closed) continue;
       const offered = entry.sentences
         .map((sentence) => sentence.text)
         .join(' ');
-      // Muted before a sentence was queued: nothing to match, the listener chose silence.
+      // Muted before a sentence was queued: nothing to match against the text.
       if (!offered) {
-        if (entry.userCut) return { rest: '' };
+        if (entry.userCut) mutedByListener = true;
         continue;
       }
       const rest = blocks
@@ -1830,7 +1831,8 @@ export class VoiceSessionLoop {
       if (!this.streamBlockPlayed(entry)) continue;
       return { rest: entry.cut ? '' : rest };
     }
-    return null;
+    // Only when no block matched, and only for a block that is there to silence.
+    return mutedByListener && blocks.length > 0 ? { rest: '' } : null;
   }
 
   public abandonTurn(

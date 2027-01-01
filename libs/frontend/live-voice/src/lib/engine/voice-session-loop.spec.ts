@@ -5968,6 +5968,64 @@ describe('VoiceSessionLoop', () => {
         expect(synthesizedTexts(h)).not.toContain(WRITTEN);
       });
 
+      it('reads the text of a later message after the listener muted and unmuted during an earlier block', async () => {
+        const h = createHarness('hands-free');
+        await h.loop.start();
+        const token = armUserTurn(h);
+        h.loop.toggleOutputMute();
+        h.loop.speakStreamChunk('m1:0', 'The first one.', false, token);
+        h.loop.toggleOutputMute();
+        h.loop.onTurnBoundary('Plain answer of the last message.', token, true, {
+          blocks: [],
+          heardAny: false,
+        });
+        await flush();
+        await flush();
+        expect(synthesizedTexts(h)).toContain(
+          'Plain answer of the last message.',
+        );
+      });
+
+      it('speaks the rest of a later message block after the listener muted before an earlier one streamed', async () => {
+        const h = createHarness('hands-free');
+        await h.loop.start();
+        const token = armUserTurn(h);
+        h.loop.toggleOutputMute();
+        h.loop.speakStreamChunk('m1:0', 'The first one.', false, token);
+        h.loop.toggleOutputMute();
+        h.loop.speakStreamChunk('m2:0', 'The build passed.', false, token);
+        await flush();
+        await flush();
+        h.loop.onTurnBoundary(
+          `${WRITTEN}\n\n<!-- spoken: The build passed. Two tests need a look`,
+          token,
+          true,
+          { blocks: [], heardAny: true },
+        );
+        await flush();
+        await flush();
+        expect(synthesizedTexts(h)).toContain('Two tests need a look');
+        expect(synthesizedTexts(h)).not.toContain(WRITTEN);
+      });
+
+      it('stays silent for the unclosed block that the listener muted before its first sentence', async () => {
+        const h = createHarness('hands-free');
+        await h.loop.start();
+        const token = armUserTurn(h);
+        h.loop.toggleOutputMute();
+        h.loop.speakStreamChunk('m1:0', 'The build passed.', false, token);
+        h.loop.toggleOutputMute();
+        h.loop.onTurnBoundary(
+          `${WRITTEN}\n\n<!-- spoken: The build passed. Two tests need a look`,
+          token,
+          true,
+          { blocks: [], heardAny: false },
+        );
+        await flush();
+        await flush();
+        expect(synthesizedTexts(h)).toEqual([]);
+      });
+
       it('reads the block itself when a reply holds only a block that never closed', async () => {
         const h = createHarness('hands-free');
         await h.loop.start();
