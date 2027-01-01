@@ -51,6 +51,6 @@ Source of the batch counts: `implementation-plan.md`, "Schedule and validation w
 | Phase | PR | State | Batches |
 |---|---|---|---|
 | PR 1 | #2003 | merged | 13 |
-| PR 2: host contracts | - | in progress (branch `feat/remote-chat-pr2`, not pushed) | 7 (T1, D1, S1, B1, M2, S2, C1) |
+| PR 2: host contracts | - | in progress (branch `feat/remote-run-on-machine`, not pushed) | 7 (T1, D1, S1, B1, M2, S2, C1) |
 | PR 3: Run on machine picker in new chats | - | not started | 16 |
 | PR 4: remove approved parity items (LAST) | - | not started | 1 |

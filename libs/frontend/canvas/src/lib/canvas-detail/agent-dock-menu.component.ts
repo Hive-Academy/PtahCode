@@ -46,7 +46,7 @@ let nextMenuId = 0;
         #trigger
         trigger
         type="button"
-        class="relative inline-flex h-8 min-w-6 shrink-0 items-center gap-1 rounded-full px-2 text-xs text-base-content compact:min-h-11 compact:min-w-11 hover:bg-base-200 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[oklch(var(--s))]"
+        class="relative inline-flex h-8 min-w-6 shrink-0 items-center gap-1 rounded-full px-2 text-xs text-base-content compact:min-h-11 compact:min-w-11 max-[479.98px]:!min-h-9 max-[479.98px]:!min-w-9 hover:bg-base-200 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[oklch(var(--s))]"
         aria-haspopup="menu"
         [attr.aria-expanded]="open()"
         [attr.aria-label]="triggerLabel()"
