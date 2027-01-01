@@ -812,6 +812,34 @@ describe('CodexRolloutUsageCollector', () => {
     expect(result.consumedBytes).toBe(await bytesRead(replay));
   });
 
+  it.each([false, true])(
+    'reuses the cursor tail for recent totals (count crosses tail boundary: %s)',
+    async (crossesTail) => {
+      const recent = count(10, 2);
+      const replay = fixture([
+        meta,
+        turnContext('gpt-5'),
+        JSON.stringify({ type: 'response_item', text: 'x'.repeat(300_000) }),
+        crossesTail ? recent.padEnd(4200) : recent,
+      ]);
+      const { cursor } = await collectAll(replay);
+      const forward = 256 * 1024;
+      const next = count(20, 4);
+      replay.append([
+        '{"type":"response_item"}'.padEnd(forward - next.length - 2),
+        next,
+      ]);
+      replay.files.readFileRangeNoFollow.mockClear();
+      const result = await replay.collector.collect(file, cursor, forward);
+      expect(result.events).toMatchObject([billed('gpt-5')]);
+      expect(result.more).toBe(false);
+      // Only a split count requires an earlier range beyond the identity reads.
+      const recovery = crossesTail ? 256 * 1024 : 0;
+      expect(result.consumedBytes).toBe(forward + 68 * 1024 + recovery);
+      expect(result.consumedBytes).toBe(await bytesRead(replay));
+    },
+  );
+
   it('reports the bytes of the backward search as consumed', async () => {
     const replay = fixture([
       meta,

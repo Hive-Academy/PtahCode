@@ -277,6 +277,7 @@ export class CodexRolloutUsageCollector implements UsageCollector {
         : undefined;
     if (known && !resume) this.resumeModels.delete(file);
     const originalOffset = offset;
+    const cursorTail = tail;
     /** The cursor is inside a record, so the bytes up to the next newline are only its tail. */
     const cutsRecord = offset > 0 && hasUnread && tail.at(-1) !== 10;
     // Include the identity reads before the forward scan replaces the cursor tail.
@@ -343,6 +344,7 @@ export class CodexRolloutUsageCollector implements UsageCollector {
                   originalOffset,
                   cutsRecord,
                   model === undefined ? 'totals-and-model' : 'totals',
+                  cursorTail,
                 );
                 recoveredBytes += previous.readBytes;
                 totals = previous.totals;
@@ -569,6 +571,7 @@ export class CodexRolloutUsageCollector implements UsageCollector {
     offset: number,
     cutsRecord: boolean,
     wanted: 'totals' | 'totals-and-model' | 'model' | 'writes',
+    cursorTail?: Uint8Array,
   ): Promise<PriorState> {
     if (!this.files.readFileRangeNoFollow)
       throw new Error('Bounded range read is unavailable');
@@ -584,6 +587,13 @@ export class CodexRolloutUsageCollector implements UsageCollector {
     // The last byte is the newline of the last record. Dropping it from a cut record as well
     // leaves that record unreadable, so its counters are no baseline.
     let end = offset - 1;
+    // The identity check already read and charged this range on this pass.
+    // Exclude the last byte just like the normal backward read.
+    let recent =
+      wanted === 'totals' &&
+      cursorTail?.length === Math.min(offset, TAIL_CHECK_BYTES)
+        ? cursorTail.subarray(0, -1)
+        : undefined;
     const evidenceStart = end - EVIDENCE_SEARCH_BYTES;
     const isDone = () => {
       if (wanted === 'writes')
@@ -592,16 +602,16 @@ export class CodexRolloutUsageCollector implements UsageCollector {
       return modelDone && (wanted === 'model' || totals !== null);
     };
     while (end > 0 && !isDone()) {
-      const start = Math.max(0, end - MAX_RANGE);
-      const part = await this.files.readFileRangeNoFollow(
-        file,
-        start,
-        end - start,
-      );
-      readBytes += part.bytes.length;
-      const bytes = new Uint8Array(part.bytes.length + suffix.length);
-      bytes.set(part.bytes);
-      bytes.set(suffix, part.bytes.length);
+      const start = Math.max(0, end - (recent?.length ?? MAX_RANGE));
+      const part =
+        recent ??
+        (await this.files.readFileRangeNoFollow(file, start, end - start))
+          .bytes;
+      if (!recent) readBytes += part.length;
+      recent = undefined;
+      const bytes = new Uint8Array(part.length + suffix.length);
+      bytes.set(part);
+      bytes.set(suffix, part.length);
       // The suffix already excludes its newline. Treat byte zero of the
       // file as a record boundary even without a preceding newline.
       let lineEnd = bytes.length;
