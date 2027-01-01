@@ -3255,7 +3255,55 @@ describe('wake probe (A1)', () => {
       expect(winner.readyState).toBe(1);
     });
 
-    it('two hidden pages that connect in the same moment do not take turns', () => {
+    it('a hidden page that connects makes a page in its last ask window yield', () => {
+      window.localStorage.setItem(TOKEN_KEY, TOKEN);
+      const hostAuth = hostAuthFactory();
+      // First windows of 300 and 380 ms: tab A connects at 400 ms, tab B would at 480 ms.
+      // Tab B sent its last ask at 380 ms, before tab A was linked, so only the announcement
+      // can stop it. From 100 ms apart, tab A is linked in time to answer that last ask.
+      jest.mocked(Math.random).mockReturnValueOnce(0).mockReturnValueOnce(0.32);
+      const tabA = loadTab('hidden');
+      const tabB = loadTab('hidden');
+      jest.advanceTimersByTime(400);
+      expect(FakeSocket.instances).toHaveLength(1);
+      const winner = lastSocket();
+      answerPings(winner);
+      jest.advanceTimersByTime(200);
+      hostAuth(winner);
+
+      jest.advanceTimersByTime(5_000);
+      expect(FakeSocket.instances).toHaveLength(1);
+      jest.advanceTimersByTime(55_000);
+      expect(FakeSocket.instances).toHaveLength(1);
+      expect(winner.readyState).toBe(1);
+      expect(tabA.overlayOpen()).toBe(false);
+      expect(tabB.overlayTitle()).toBe('Reconnecting');
+    });
+
+    it('a visible page ignores the announcement of a hidden page that connects', () => {
+      window.localStorage.setItem(TOKEN_KEY, TOKEN);
+      const hostAuth = hostAuthFactory();
+      jest.mocked(Math.random).mockReturnValueOnce(0).mockReturnValueOnce(0.32);
+      loadTab('hidden');
+      const tabB = loadTab('hidden');
+      jest.advanceTimersByTime(390);
+      // Visible without a wake event: its ask window is still open at the announcement.
+      setVisibilityState('visible', tabB.doc);
+      jest.advanceTimersByTime(90);
+      expect(FakeSocket.instances).toHaveLength(2);
+      const live = lastSocket();
+      hostAuth(live);
+
+      // The same message does nothing to a visible page with a live link.
+      new FakeChannel('ptah-remote-page').postMessage({ t: 'here' });
+      jest.advanceTimersByTime(60_000);
+      expect(FakeSocket.instances).toHaveLength(2);
+      expect(live.readyState).toBe(1);
+      expect(tabB.overlayOpen()).toBe(false);
+    });
+
+    // Neither announcement arrives before the other page has left its ask window.
+    it('two hidden pages whose windows end in the same tick both connect: the later sign-in stays live, the older page stops with 4411', () => {
       window.localStorage.setItem(TOKEN_KEY, TOKEN);
       const hostAuth = hostAuthFactory();
       const tabA = loadTab('hidden');
@@ -3263,8 +3311,13 @@ describe('wake probe (A1)', () => {
       jest.advanceTimersByTime(ASK_MS);
       expect(FakeSocket.instances).toHaveLength(2);
       const [first, second] = FakeSocket.instances;
+      const closes: number[] = [];
+      first.addEventListener('close', (event) =>
+        closes.push((event as CloseEvent).code),
+      );
       hostAuth(first);
       hostAuth(second);
+      expect(closes).toEqual([4411]);
 
       jest.advanceTimersByTime(5 * 60_000);
       expect(FakeSocket.instances).toHaveLength(2);
@@ -3475,8 +3528,10 @@ describe('wake probe (A1)', () => {
           tab.win.dispatchEvent(new Event('pagehide'));
         }
       }
-      // Only windows that end within 100 ms of each other still collide.
-      expect(kicked).toBe(19);
+      // It was 19 of 30 before a page announced its connect: windows that ended within 100 ms
+      // of each other collided. Now only windows that end within the channel delay (1 ms) do,
+      // and this seed has no such pair.
+      expect(kicked).toBe(0);
     });
 
     it('a hidden page answers while it connects and stops when the attempt fails', () => {

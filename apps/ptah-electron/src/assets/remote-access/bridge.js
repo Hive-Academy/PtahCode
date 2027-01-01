@@ -1367,6 +1367,9 @@
       if (peerChannel && started && !stopped && (!hidden || linked)) {
         peerChannel.postMessage({ t: 'here' });
         // Nothing else checks the link of a hidden page: a dead one must stop answering.
+        // This ask still gets an answer and only starts the probe, so the waiting page connects
+        // at its next ask, 30 s later: after about 61 s at most, not 30 s (34-59 s measured in
+        // a real browser with a dead link that reports no close).
         if (hidden) sendProbe();
       }
     } else if (kind === 'here' && peerAskOpen && hidden) {
@@ -1400,8 +1403,13 @@
         retryTimer = null;
         peerAskOpen = false;
         if (stopped || hasActiveSocket()) return;
-        if (isRecheck) connect();
-        else connectOrYield(true);
+        if (!isRecheck) {
+          connectOrYield(true);
+          return;
+        }
+        // Tell a page that still waits: it yields instead of connecting a moment later.
+        if (peerChannel) peerChannel.postMessage({ t: 'here' });
+        connect();
       },
       isRecheck
         ? PEER_RECHECK_MS
