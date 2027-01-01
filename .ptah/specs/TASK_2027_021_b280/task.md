@@ -1,6 +1,6 @@
 ---
 id: TASK_2027_021_b280
-status: backlog
+status: in_review
 type: BUGFIX
 title: "Fit the phone top bar, split row and voice pill to 40 px"
 depends_on: []
