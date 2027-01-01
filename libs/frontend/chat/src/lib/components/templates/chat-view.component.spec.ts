@@ -4260,6 +4260,36 @@ describe('ChatViewComponent — compact card gate (forced only)', () => {
       expect(sheet()).toBeNull();
     });
 
+    it.each([
+      ['a paired browser', true, { kind: 'surface', surfaceKey: 'id:chart' }],
+      [
+        'the desktop',
+        false,
+        { kind: 'artifact', artifactId: 'abcdefghijklmnop' },
+      ],
+    ])(
+      'when the agent publishes a report to a host dock (Command Center), on %s',
+      (_name, isRemoteClient, selection) => {
+        const hostDock = new DisplayDockState();
+        const { h, dock } = openDisplay({
+          isRemoteClient,
+          hostDock,
+          sessionContextTabId: 'tab-abc',
+        });
+        expect(dock).toBe(hostDock);
+        TestBed.inject(ArtifactStore).requestAutoOpen({
+          id: 'abcdefghijklmnop',
+          title: 'Report',
+          revision: 1,
+          sessionId: 'tab-abc',
+          viewerUrl: 'ptah-artifact://abcdefghijklmnop/index.html',
+          createdAt: '2026-10-20T12:00:00.000Z',
+        });
+        h.fixture.detectChanges();
+        expect(dock.tab('tab-abc').selection).toEqual(selection);
+      },
+    );
+
     describe('without a user action', () => {
       function view(hostWidth: number) {
         const h = makeHarness({

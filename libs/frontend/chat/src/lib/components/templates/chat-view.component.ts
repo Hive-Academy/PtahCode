@@ -1628,8 +1628,10 @@ export class ChatViewComponent implements OnDestroy {
         dock,
         tabId: this.resolvedTabId,
         main: !this._sessionContext,
-        // Artifact content has no remote transport yet.
-        canShowArtifacts: () => !this.showsDisplayInPage(),
+        // Artifact content has no remote transport yet. This holds for a host
+        // dock too (Command Center): a paired browser has no Display window.
+        canShowArtifacts: () =>
+          this._vscode.isAvailableRemotely('displayWindow:open'),
       });
     }
     if (dock !== null) {
