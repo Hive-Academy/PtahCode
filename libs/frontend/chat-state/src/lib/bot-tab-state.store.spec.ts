@@ -51,6 +51,31 @@ describe('BotTabStateStore', () => {
     expect(store.get('c-2')()?.id).toBe('c-2');
   });
 
+  it('does not let a late rollover release clear a newer request', () => {
+    const finish = store.beginRollover('c-1');
+    expect(store.isRolloverPending('c-1')).toBe(true);
+    expect(store.isRolloverPending('c-2')).toBe(false);
+    store.clear('c-1');
+    expect(store.isRolloverPending('c-1')).toBe(false);
+
+    const finishNext = store.beginRollover('c-1');
+    finish();
+    expect(store.isRolloverPending('c-1')).toBe(true);
+    finishNext();
+    expect(store.isRolloverPending('c-1')).toBe(false);
+  });
+
+  it('hands pending state to rollover pushes even if the reply is delayed', () => {
+    const finish = store.beginRollover('c-1');
+    store.set(conversation('c-1'));
+    expect(store.isRolloverPending('c-1')).toBe(true);
+    store.set(conversation('c-1', { phase: 'rolling-over' }));
+    expect(store.isRolloverPending('c-1')).toBe(false);
+    store.set(conversation('c-1'));
+    expect(store.isRolloverPending('c-1')).toBe(false);
+    finish();
+  });
+
   const tab = {
     bot: {
       botId: 'helper',

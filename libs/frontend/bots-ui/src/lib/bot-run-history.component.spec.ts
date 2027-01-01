@@ -33,12 +33,19 @@ const page = (runs: BotRun[], nextCursor: string | null = null) =>
 const replies = (
   entries: BotsTranscriptResult['entries'],
   incomplete = false,
+  nextCursor: string | null = null,
 ) =>
   new RpcResult<BotsTranscriptResult>(true, {
     entries,
-    nextCursor: null,
+    nextCursor,
     incomplete,
   });
+const reply = (sequence: number) => ({
+  runId: run(sequence).id,
+  role: 'assistant' as const,
+  text: `Reply ${sequence}`,
+  timestamp: sequence,
+});
 
 describe('Bot run history', () => {
   let fixture: ComponentFixture<BotRunHistoryComponent>;
@@ -62,6 +69,8 @@ describe('Bot run history', () => {
 
   async function settle() {
     fixture.detectChanges();
+    // Drain the run and transcript requests, including any continuation pages.
+    await new Promise<void>((resolve) => setTimeout(resolve, 0));
     await fixture.whenStable();
     fixture.detectChanges();
   }
@@ -83,6 +92,7 @@ describe('Bot run history', () => {
       limit: 25,
     });
     expect(root.textContent).toContain('No runs yet.');
+    expect(transcript).not.toHaveBeenCalled();
   });
 
   it('shows runs with their replies and a safe error text', async () => {
@@ -106,6 +116,99 @@ describe('Bot run history', () => {
     expect(items[0].textContent).toContain('The request timed out.');
     expect(items[0].textContent).not.toContain('raw detail');
     expect(items[1].textContent).toContain('Part A\n\nPart B');
+  });
+
+  it('shows channel and elapsed time only when known', async () => {
+    runs.mockResolvedValue(
+      page([
+        run(2, { channel: 'voice', startedAt: 0, endedAt: 63000 }),
+        run(1, { channel: null, endedAt: null }),
+      ]),
+    );
+    await click('Past runs');
+    const items = root.querySelectorAll('[data-testid="bot-history-run"]');
+    expect(items[0].textContent).toContain('voice');
+    expect(items[0].textContent).toContain('1m 3s');
+    expect(items[1].textContent).not.toContain('voice');
+    expect(items[1].textContent).not.toContain('0s');
+  });
+
+  it('anchors the transcript to the displayed runs when a newer run arrives', async () => {
+    runs.mockResolvedValue(page([run(9), run(8)]));
+    transcript.mockImplementation(
+      ({ cursor, limit }: { cursor?: string; limit: number }) => {
+        const available = [10, 9, 8].filter(
+          (n) => !cursor || n < Number(cursor),
+        );
+        return Promise.resolve(replies(available.slice(0, limit).map(reply)));
+      },
+    );
+    await click('Past runs');
+    expect(transcript).toHaveBeenCalledWith({
+      botId: BOT_ID,
+      workspaceRoot: '/work',
+      cursor: '10',
+      limit: 2,
+    });
+    expect(root.textContent).toContain('Reply 9');
+    expect(root.textContent).toContain('Reply 8');
+  });
+
+  it('follows a clipped transcript even on the last page of runs', async () => {
+    runs.mockResolvedValue(page([run(2), run(1)]));
+    transcript
+      .mockResolvedValueOnce(replies([reply(2)], false, '2'))
+      .mockResolvedValueOnce(replies([reply(1)]));
+    await click('Past runs');
+    expect(transcript).toHaveBeenCalledTimes(2);
+    expect(transcript).toHaveBeenLastCalledWith(
+      expect.objectContaining({ cursor: '2', limit: 1 }),
+    );
+    expect(root.textContent).toContain('Reply 2');
+    expect(root.textContent).toContain('Reply 1');
+    expect(root.textContent).not.toContain('Some replies could not be loaded.');
+  });
+
+  it.each(['3', '4', 'invalid'])(
+    'stops at a non-progressing or invalid cursor %s',
+    async (cursor) => {
+      runs.mockResolvedValue(page([run(2), run(1)]));
+      transcript.mockResolvedValueOnce(replies([reply(2)], false, cursor));
+      await click('Past runs');
+      expect(transcript).toHaveBeenCalledTimes(1);
+      expect(root.textContent).toContain('Reply 2');
+      expect(root.textContent).toContain('Some replies could not be loaded.');
+    },
+  );
+
+  it('keeps the first replies when the transcript continuation fails', async () => {
+    runs.mockResolvedValue(page([run(2), run(1)]));
+    transcript
+      .mockResolvedValueOnce(replies([reply(2)], false, '2'))
+      .mockRejectedValueOnce(new Error('raw failure'));
+    await click('Past runs');
+    expect(root.textContent).toContain('Reply 2');
+    expect(root.textContent).toContain('Some replies could not be loaded.');
+    expect(root.textContent).not.toContain('raw failure');
+  });
+
+  it('loads older replies only through the oldest visible run', async () => {
+    runs
+      .mockResolvedValueOnce(page([run(9)], '9'))
+      .mockResolvedValueOnce(page([run(8), run(7)], '7'));
+    transcript
+      .mockResolvedValueOnce(replies([reply(9)], false, '9'))
+      .mockResolvedValueOnce(replies([reply(8)], false, '8'))
+      .mockResolvedValueOnce(replies([reply(7)], false, '7'));
+    await click('Past runs');
+    await click('Load older runs');
+    expect(transcript).toHaveBeenCalledTimes(3);
+    expect(transcript).toHaveBeenLastCalledWith(
+      expect.objectContaining({ cursor: '8', limit: 1 }),
+    );
+    expect(root.textContent).toContain('Reply 9');
+    expect(root.textContent).toContain('Reply 7');
+    expect(root.textContent).toContain('Load older runs');
   });
 
   it('adds older runs with the same cursor for both reads', async () => {
@@ -153,6 +256,24 @@ describe('Bot run history', () => {
     await click('Past runs');
     expect(root.textContent).toContain('Prompt 1');
     expect(root.textContent).toContain('Some replies could not be loaded.');
+  });
+
+  it('does not continue a clipped transcript after switching bots', async () => {
+    let finish!: () => void;
+    runs.mockResolvedValueOnce(page([run(2), run(1)]));
+    transcript.mockReturnValueOnce(
+      new Promise((resolve) => {
+        finish = () => resolve(replies([reply(2)], false, '2'));
+      }),
+    );
+    await click('Past runs');
+    fixture.componentRef.setInput('botId', OTHER_ID);
+    await settle();
+    finish();
+    await settle();
+    expect(transcript).toHaveBeenCalledTimes(1);
+    expect(root.textContent).toContain('No runs yet.');
+    expect(root.textContent).not.toContain('Reply 2');
   });
 
   it('ignores a late answer for the previous bot', async () => {

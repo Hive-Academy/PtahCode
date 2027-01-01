@@ -81,6 +81,7 @@ import type { TabState } from '@ptah-extension/chat-types';
 import {
   CHAT_ADMISSION_RPC_MARGIN_MS,
   CLIENT_MESSAGE_ID_PATTERN,
+  TabId,
   type ExecutionChatMessage,
   type InlineImageAttachment,
   type SessionId,
@@ -5203,10 +5204,6 @@ describe('MessageSenderService', () => {
           () =>
             rpcSuccess({ success: false, errorCode: 'SESSION_ENDED' as const }),
         ],
-        [
-          'a coded refusal',
-          () => ({ ...rpcError('raw'), errorCode: 'BOT_DISABLED' }),
-        ],
       ])('uses a new id after %s', async (_l, reply) => {
         rpcCall.mockResolvedValueOnce(timeout()).mockResolvedValue(reply());
 
@@ -5222,6 +5219,43 @@ describe('MessageSenderService', () => {
         expect(next).not.toBe(first);
       });
 
+      it.each(['direct', 'queued'])(
+        'keeps the original id after a %s retry is refused before the host checks for a run',
+        async (path) => {
+          rpcCall
+            .mockResolvedValueOnce(timeout())
+            .mockResolvedValueOnce({
+              ...rpcError('raw'),
+              errorCode: 'BOT_DISABLED',
+            })
+            .mockResolvedValue(rpcSuccess({ success: true }));
+          await send('run it');
+          const [first] = sentIds();
+          if (path === 'queued') {
+            await service.submitQueuedFollowUp({
+              content: 'run it',
+              sessionId: SESSION as SessionId,
+              tabId: TAB,
+              clientMessageId: service.botRetryId(TAB, 'run it') ?? RUN,
+            });
+          } else {
+            await send('run it');
+          }
+          await send('run it');
+          expect(sentIds()).toEqual([first, first, first]);
+          expect(service.botRetryId(TAB, 'run it')).toBeUndefined();
+        },
+      );
+
+      it('does not reserve an id for a first attempt refused before admission', async () => {
+        rpcCall.mockResolvedValue({
+          ...rpcError('raw'),
+          errorCode: 'BOT_DISABLED',
+        });
+        await send('run it');
+        expect(service.botRetryId(TAB, 'run it')).toBeUndefined();
+      });
+
       it('uses a new id after Stop', async () => {
         rpcCall.mockResolvedValue(timeout());
 
@@ -5235,7 +5269,7 @@ describe('MessageSenderService', () => {
       });
 
       it('keeps the id when a rollover replaces the tab before the retry', async () => {
-        const NEXT = '44444444-4444-4444-8444-444444444444';
+        const NEXT = TabId.from('44444444-4444-4444-8444-444444444444');
         Object.assign(tabManager, {
           findBotTabByConversation: jest.fn(
             () => tabsSignal().find((tab) => tab.id === NEXT) ?? null,
@@ -5276,21 +5310,26 @@ describe('MessageSenderService', () => {
           .mockResolvedValue(
             rpcSuccess({ success: true, queueState: 'admitted' }),
           );
-        const queue = (content: string) =>
+        const queue = (
+          content: string,
+          clientMessageId = service.botRetryId(TAB, content) ?? RUN,
+        ) =>
           service.submitQueuedFollowUp({
             content,
             sessionId: SESSION as SessionId,
             tabId: TAB,
-            clientMessageId: RUN,
+            clientMessageId,
           });
 
         await send('run it');
         await queue('other');
+        // An older held copy already has its own id, even for matching text.
+        await queue('run it', RUN);
         await queue('run it');
         await queue('run it');
 
         const [first] = sentIds();
-        expect(sentIds()).toEqual([first, RUN, first, RUN]);
+        expect(sentIds()).toEqual([first, RUN, RUN, first, RUN]);
       });
 
       it('keeps the bubble id as the message id of an ordinary chat', async () => {

@@ -180,14 +180,9 @@ export class BotTabBannerComponent {
 
   private readonly conversationId = computed(() => this.bot().conversationId);
 
-  /**
-   * The main panel reuses this instance across tabs, so what one conversation
-   * started or failed at must not show on another one.
-   */
-  private readonly pending = linkedSignal({
-    source: this.conversationId,
-    computation: () => false,
-  });
+  private readonly pending = computed(() =>
+    this.botState.isRolloverPending(this.conversationId()),
+  );
 
   private readonly snapshot = computed(() =>
     this.botState.snapshotForTab({ bot: this.bot() }),
@@ -325,13 +320,15 @@ export class BotTabBannerComponent {
     if (!this.canRollover()) return;
     const bot = this.bot();
     this.requestFailure.set(null);
-    this.pending.set(true);
-
-    const failure = await this.requestRollover(bot);
-
-    if (this.conversationId() !== bot.conversationId) return;
-    this.pending.set(false);
-    this.requestFailure.set(failure);
+    const finish = this.botState.beginRollover(bot.conversationId);
+    try {
+      const failure = await this.requestRollover(bot);
+      if (this.conversationId() === bot.conversationId) {
+        this.requestFailure.set(failure);
+      }
+    } finally {
+      finish();
+    }
   }
 
   /** Resolves with the text to show, or null when the session changed. */

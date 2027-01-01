@@ -45,6 +45,12 @@ const OPEN_ERROR_MESSAGES: Partial<Record<RpcUserErrorCode, string>> = {
   UNAUTHORIZED_WORKSPACE: 'Open the workspace of this bot first.',
 };
 
+const WORKSPACE_CHANGED = {
+  ok: false,
+  superseded: true,
+  message: 'The workspace changed while the bot was opening. Try again.',
+} as const;
+
 /** Opens a bot as a normal chat tab, from any page. */
 @Injectable({ providedIn: 'root' })
 export class BotTabLauncherService {
@@ -60,9 +66,16 @@ export class BotTabLauncherService {
 
   /** Never rejects: every failure comes back as a message for the user. */
   async open(request: BotTabOpenRequest): Promise<BotTabOpenResult> {
+    const initialWorkspace = this.tabs.activeWorkspacePath;
     try {
-      return await this.run(request);
+      return await this.run(request, initialWorkspace);
     } catch (error: unknown) {
+      if (
+        this.tabs.activeWorkspacePath !== initialWorkspace &&
+        (!request.workspaceRoot || !this.isShown(request.workspaceRoot))
+      ) {
+        return WORKSPACE_CHANGED;
+      }
       this.logger.error('BotTabLauncher', 'Could not open a bot tab', error);
       return this.failed(request);
     }
@@ -79,7 +92,10 @@ export class BotTabLauncherService {
     if (!result.ok && !result.superseded) this.banner.showError(result.message);
   }
 
-  private async run(request: BotTabOpenRequest): Promise<BotTabOpenResult> {
+  private async run(
+    request: BotTabOpenRequest,
+    initialWorkspace: string | null,
+  ): Promise<BotTabOpenResult> {
     const { botId, workspaceRoot } = request;
     if (!workspaceRoot) {
       return {
@@ -89,6 +105,9 @@ export class BotTabLauncherService {
     }
     const opening = this.store.beginRequest();
     const result = await this.rpc.call('bots:open', { botId, workspaceRoot });
+    // Only activate the requested workspace if the user has not since moved.
+    if (this.tabs.activeWorkspacePath !== initialWorkspace)
+      return WORKSPACE_CHANGED;
     if (!result.isSuccess()) return this.failed(request, result.errorCode);
     const { conversation } = result.data;
     // Moves a tab that is still open under an earlier session's ids.
@@ -101,18 +120,11 @@ export class BotTabLauncherService {
         message: "Could not switch to this bot's workspace. Try again.",
       };
     }
-    if (!surfaceNavigationLanded(await this.router.navigateToSurface('chat'))) {
+    if (!this.isShown(workspaceRoot)) return WORKSPACE_CHANGED;
+    const navigation = await this.router.navigateToSurface('chat');
+    if (!this.isShown(workspaceRoot)) return WORKSPACE_CHANGED;
+    if (!surfaceNavigationLanded(navigation)) {
       return { ok: false, message: 'Could not open the chat page. Try again.' };
-    }
-
-    // The user can switch the workspace while the page opens. The tab and its
-    // tile would then go into a workspace that is not the bot's.
-    if (!this.isShown(workspaceRoot)) {
-      return {
-        ok: false,
-        superseded: true,
-        message: 'The workspace changed while the bot was opening. Try again.',
-      };
     }
 
     // A push can have replaced the snapshot during the waits above.

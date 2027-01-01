@@ -179,6 +179,18 @@ function otherVersionsToggle(
 }
 
 describe('ModelSelectorComponent.effectiveModel', () => {
+  it('does not label an empty ordinary chat model as a bot model', async () => {
+    const activeTabId = TabId.create();
+    const { fixture } = await renderHarness({
+      tabs: [{ id: activeTabId }],
+      activeTabId,
+      currentModel: '',
+      availableIds: [],
+    });
+
+    expect(triggerButton(fixture).textContent).not.toContain('Bot model');
+  });
+
   it('keeps a resumed main-panel tab sessionModel after a global models-list refresh selects default', () => {
     const activeTabId = TabId.create();
     const { component, stubs } = makeHarness({

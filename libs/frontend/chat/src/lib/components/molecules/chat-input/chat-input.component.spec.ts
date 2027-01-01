@@ -2009,6 +2009,55 @@ describe('ChatInputComponent', () => {
   // ============================================================================
 
   describe('isActiveTabStreaming (Stop affordance, TASK_2026_382 review B5)', () => {
+    it('shows Stop only on the bot requesting a new session before any push', async () => {
+      mockTabManager.isTabStreaming.mockReturnValue(false);
+      tabsSignal.set([
+        { id: 'tab-bot', status: 'loaded', bot: BOT },
+        {
+          id: 'other',
+          status: 'loaded',
+          bot: { ...BOT, conversationId: 'other' },
+        },
+      ]);
+      activeTabIdSignal.set('tab-bot');
+      const store = TestBed.inject(BotTabStateStore);
+      const finish = store.beginRollover(BOT.conversationId);
+      expect(component.isActiveTabStreaming()).toBe(true);
+      activeTabIdSignal.set('other');
+      expect(component.isActiveTabStreaming()).toBe(false);
+      activeTabIdSignal.set('tab-bot');
+      await component.handleStop();
+      expect(mockChatStore.abortWithConfirmation).toHaveBeenCalledTimes(1);
+      finish();
+      expect(component.isActiveTabStreaming()).toBe(false);
+    });
+
+    it.each(['working', 'rolling-over'] as const)(
+      'shows Stop on a restored %s bot without a stream until the idle push',
+      (phase) => {
+        mockTabManager.isTabStreaming.mockReturnValue(false);
+        tabsSignal.set([{ id: 'tab-bot', status: 'loaded', bot: BOT }]);
+        activeTabIdSignal.set('tab-bot');
+        const store = TestBed.inject(BotTabStateStore);
+        const snapshot = {
+          id: BOT.conversationId,
+          botId: BOT.botId,
+          botName: BOT.botName,
+          workspaceRoot: BOT.workspaceRoot,
+          currentRevision: 1,
+          activeRun: null,
+          queued: [],
+          activeLink: null,
+          rolloverPrompt: null,
+          lastRolloverFailure: null,
+        };
+        store.setFromReply({ ...snapshot, phase }, store.beginRequest());
+        expect(component.isActiveTabStreaming()).toBe(true);
+        store.set({ ...snapshot, phase: 'idle' });
+        expect(component.isActiveTabStreaming()).toBe(false);
+      },
+    );
+
     it('shows Stop while a live tree is unsettled even though the spinner set is clear', () => {
       // Exactly the window `MessageDispatchService` queues in: `status` reads
       // `loaded` and `_streamingTabIds` is empty, but the transcript is still

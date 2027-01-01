@@ -164,6 +164,29 @@ describe('BotTabLauncherService', () => {
     expect(requestCanvasTab).toHaveBeenCalledWith(TAB_1, WS_A, 'Helper', true);
   });
 
+  it.each(['success', 'refusal', 'exception'])(
+    'ignores a late bots:open %s after a workspace change',
+    async (outcome) => {
+      if (outcome === 'refusal') {
+        call.mockResolvedValueOnce(
+          new RpcResult(false, undefined, 'unavailable', 'BOT_DISABLED'),
+        );
+      } else if (outcome === 'exception') {
+        call.mockRejectedValueOnce(new Error('unavailable'));
+      }
+      const opening = launcher.openFromChat(BOT_ID);
+      tabs.switchWorkspace(WS_B);
+      await opening;
+
+      expect(tabs.activeWorkspacePath).toBe(WS_B);
+      expect(activateFolder).not.toHaveBeenCalled();
+      expect(navigateToSurface).not.toHaveBeenCalled();
+      expect(requestCanvasTab).not.toHaveBeenCalled();
+      expect(tabs.findTabByIdAcrossWorkspaces(TAB_1)).toBeNull();
+      expect(showError).not.toHaveBeenCalled();
+    },
+  );
+
   it('opens nothing when the workspace switch fails', async () => {
     tabs.switchWorkspace(WS_B);
     activateFolder.mockResolvedValue({ kind: 'superseded' });

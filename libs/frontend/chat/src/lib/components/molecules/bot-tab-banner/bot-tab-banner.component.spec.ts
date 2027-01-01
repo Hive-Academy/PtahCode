@@ -336,6 +336,7 @@ describe('BotTabBannerComponent', () => {
     find('bot-tab-rollover-start')?.click();
     fixture.detectChanges();
     expect(text('bot-tab-state')).toBe('Rolling over');
+    expect(store.isRolloverPending(BOT.conversationId)).toBe(true);
     find('bot-tab-new-session')?.click();
     expect(call).toHaveBeenCalledTimes(1);
     expect(call).toHaveBeenCalledWith(
@@ -352,6 +353,7 @@ describe('BotTabBannerComponent', () => {
     );
     await settle();
     expect(text('bot-tab-state')).toBe('Idle');
+    expect(store.isRolloverPending(BOT.conversationId)).toBe(false);
     expect(find('bot-tab-rollover-failure')).toBeNull();
   });
 
@@ -414,6 +416,7 @@ describe('BotTabBannerComponent', () => {
 
     reject(new Error('late'));
     await settle();
+    expect(store.isRolloverPending(BOT.conversationId)).toBe(false);
     expect(find('bot-tab-rollover-failure')).toBeNull();
   });
 

@@ -981,16 +981,20 @@ export class FollowUpQueueService {
     const tab = this.findTab(tabId);
     const retry = this.uncertainRetries.get(tabId);
     this.uncertainRetries.delete(tabId);
+    const retryId =
+      retry &&
+      !!tab &&
+      retry.sessionId === sessionKeyForTab(tab) &&
+      retry.content === sanitized &&
+      retry.origin === sendOptions.origin &&
+      retry.authoredText === sendOptions.authoredText
+        ? retry.clientMessageId
+        : tab?.bot
+          ? this.sender.botRetryId(tabId, sanitized, sendOptions)
+          : undefined;
     const entry: QueuedFollowUpEntry = {
-      clientMessageId:
-        retry &&
-        !!tab &&
-        retry.sessionId === sessionKeyForTab(tab) &&
-        retry.content === sanitized &&
-        retry.origin === sendOptions.origin &&
-        retry.authoredText === sendOptions.authoredText
-          ? retry.clientMessageId
-          : uuidv4(),
+      // A second copy enqueued while the retry is held is a separate message.
+      clientMessageId: retryId && !this.store.get(retryId) ? retryId : uuidv4(),
       tabId,
       sessionId: tab?.claudeSessionId ?? null,
       content: sanitized,

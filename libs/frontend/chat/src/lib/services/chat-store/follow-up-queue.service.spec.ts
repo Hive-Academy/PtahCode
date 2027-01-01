@@ -262,7 +262,12 @@ describe('FollowUpQueueService', () => {
         { provide: ClaudeRpcService, useValue: { call: rpcCall } },
         {
           provide: MessageSenderService,
-          useValue: { submitQueuedFollowUp: submit, send, sendBudgetAdvisory },
+          useValue: {
+            submitQueuedFollowUp: submit,
+            send,
+            sendBudgetAdvisory,
+            botRetryId: jest.fn(),
+          },
         },
         {
           provide: StreamingHandlerService,
@@ -3723,6 +3728,62 @@ describe('FollowUpQueueService', () => {
       expect(store.forView(TAB, S1)).toHaveLength(1);
       expect(service.canSendNow(TAB)).toBe(true);
       expect(service.isClaudeSession(TAB)).toBe(true);
+    });
+
+    it('uses the direct retry id for submit, receipt lookup, send now and withdrawal', async () => {
+      openBot(S1);
+      const id = '66666666-6666-4666-8666-666666666666';
+      jest
+        .mocked(TestBed.inject(MessageSenderService).botRetryId)
+        .mockReturnValue(id);
+      submit.mockResolvedValueOnce({
+        success: false,
+        error: 'RPC timeout: chat:continue',
+      });
+      rpcCall.mockResolvedValueOnce({
+        success: true,
+        data: { items: [], receipt: 'queued' },
+      });
+      const ref = service.enqueue(TAB, 'next')!;
+      await flush();
+      expect(ref.clientMessageId).toBe(id);
+      expect(submit).toHaveBeenCalledWith(
+        expect.objectContaining({ clientMessageId: id }),
+      );
+      expect(rpcCall).toHaveBeenCalledWith(
+        'chat:queued-list',
+        expect.objectContaining({ clientMessageId: id }),
+      );
+      expect(store.get(id)?.phase).toBe('queued');
+
+      rpcCall.mockResolvedValueOnce({ success: true, data: { ok: false } });
+      await service.sendNow(ref);
+      expect(rpcCall).toHaveBeenLastCalledWith(
+        'chat:queued-steer',
+        expect.objectContaining({ clientMessageId: id }),
+      );
+      rpcCall.mockResolvedValueOnce({
+        success: true,
+        data: { withdrawn: true },
+      });
+      expect(await service.withdraw(ref, { restore: false })).toBe(true);
+      expect(rpcCall).toHaveBeenLastCalledWith(
+        'chat:queued-withdraw',
+        expect.objectContaining({ clientMessageId: id }),
+      );
+    });
+
+    it('keeps a second matching message separate while a direct retry is held', () => {
+      openBot(S1);
+      const sender = TestBed.inject(MessageSenderService);
+      Object.assign(sender, { isDirectContinueInFlight: () => true });
+      jest.mocked(sender.botRetryId).mockReturnValue(RUN);
+      const first = service.enqueue(TAB, 'next')!;
+      const next = service.enqueue(TAB, 'next')!;
+      expect(first.clientMessageId).toBe(RUN);
+      expect(next.clientMessageId).not.toBe(RUN);
+      expect(store.forTab(TAB)).toHaveLength(2);
+      expect(submit).not.toHaveBeenCalled();
     });
 
     it.each([null, S1])(

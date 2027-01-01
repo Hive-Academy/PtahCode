@@ -720,9 +720,8 @@ let nextTrayId = 0;
                     />
                   </div>
 
-                  <!-- Stop Button (streaming only), same 28 px circle as Send.
-                 Gated on the same busy predicate the dispatcher queues on, so
-                 a queued send always has a Stop to drain it. Exactly one Stop
+                  <!-- Stop button, same 28 px circle as Send.
+                 Available during generation and bot work. Exactly one Stop
                  exists at a time: while folded it lives on the compact bar,
                  because this card is then inert and clipped to zero height,
                  so a Stop left here keeps a layout box nothing can click. -->
@@ -939,8 +938,8 @@ export class ChatInputComponent implements OnInit, OnDestroy {
   readonly authMethodLabel = this.authState.authMethodLabel;
 
   /**
-   * Stop-button visibility. Reads `isTabBusyGenerating` — the SAME predicate
-   * `MessageDispatchService` uses to decide send-vs-queue.
+   * Stop-button visibility. Include the dispatcher's busy predicate and bot
+   * work that can be stopped before the first stream event.
    *
    * This used to read `tabManager.isTabStreaming()` (the `_streamingTabIds`
    * spinner set) alone, which is only one of that predicate's three sources.
@@ -957,6 +956,15 @@ export class ChatInputComponent implements OnInit, OnDestroy {
     // Resolved across workspaces, like the dispatcher: a canvas tile or a tab
     // parked in a background workspace is absent from `tabs()`.
     const tab = this.tabManager.findTabByIdAcrossWorkspaces(tabId)?.tab ?? null;
+    if (tab?.bot) {
+      const phase = this.botTabState.snapshotForTab(tab)?.phase;
+      if (
+        phase === 'working' ||
+        phase === 'rolling-over' ||
+        this.botTabState.isRolloverPending(tab.bot.conversationId)
+      )
+        return true;
+    }
     return isTabBusyGenerating({
       status: tab?.status,
       streamingState: tab?.streamingState,

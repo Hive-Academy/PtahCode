@@ -15,6 +15,7 @@ import type {
   BotTranscriptEntry,
 } from '@ptah-extension/shared';
 import {
+  formatDuration,
   PtahAlertComponent,
   PtahBadgeDirective,
   PtahButtonDirective,
@@ -153,10 +154,16 @@ function repliesByRunId(
                       [label]="labelOf(run.state)"
                     />
                     <span ptahBadge tone="neutral">{{ run.kind }}</span>
+                    @if (run.channel) {
+                      <span ptahBadge tone="neutral">{{ run.channel }}</span>
+                    }
                     @if (run.revision !== null) {
                       <span ptahBadge tone="neutral"
                         >Rev {{ run.revision }}</span
                       >
+                    }
+                    @if (durationOf(run); as duration) {
+                      <span class="muted">{{ duration }}</span>
                     }
                   </div>
                   <p class="text-sm whitespace-pre-wrap break-words">
@@ -246,6 +253,57 @@ export class BotRunHistoryComponent {
     return botRunErrorMessage(run.error);
   }
 
+  protected durationOf(run: BotRun): string | null {
+    return run.startedAt === null || run.endedAt === null
+      ? null
+      : formatDuration(run.endedAt - run.startedAt);
+  }
+
+  /**
+   * Transcript pages can end early at the entry cap. Anchor the first read to
+   * the runs already displayed so a new arrival cannot displace a reply.
+   * Each exclusive cursor must cover at least one more run on this page.
+   */
+  private async loadReplies(runs: readonly BotRun[], sequence: number) {
+    const target = this.target();
+    const entries: BotTranscriptEntry[] = [];
+    let incomplete = false;
+    let remaining = runs;
+    while (remaining.length) {
+      const cursor = remaining[0].sequence + 1;
+      const result = await safeRpcCall(() =>
+        this.client.transcript({
+          ...target,
+          cursor: String(cursor),
+          limit: remaining.length,
+        }),
+      );
+      if (sequence !== this.loadSequence || target !== this.target())
+        return null;
+      if (!result.isSuccess()) {
+        incomplete = true;
+        break;
+      }
+      const { entries: page, nextCursor } = result.data;
+      const ids = new Set(remaining.map((run) => run.id));
+      entries.push(...page.filter((entry) => ids.has(entry.runId)));
+      incomplete ||= result.data.incomplete === true;
+      if (nextCursor === null) break;
+      const next = Number(nextCursor);
+      if (
+        !Number.isSafeInteger(next) ||
+        String(next) !== nextCursor ||
+        next < 0 ||
+        next >= cursor
+      ) {
+        incomplete = true;
+        break;
+      }
+      remaining = remaining.filter((run) => run.sequence < next);
+    }
+    return { replies: repliesByRunId(entries), incomplete };
+  }
+
   /** Null reads the newest page and replaces the list; a cursor appends. */
   private async load(cursor: string | null): Promise<void> {
     const target = this.target();
@@ -257,11 +315,7 @@ export class BotRunHistoryComponent {
       limit: HISTORY_PAGE_SIZE,
       ...(cursor === null ? {} : { cursor }),
     };
-    // Both methods page over the runs, so the same cursor gives the same runs.
-    const [runs, transcript] = await Promise.all([
-      safeRpcCall(() => this.client.runs(params)),
-      safeRpcCall(() => this.client.transcript(params)),
-    ]);
+    const runs = await safeRpcCall(() => this.client.runs(params));
     if (sequence !== this.loadSequence || target !== this.target()) return;
     if (!runs.isSuccess()) {
       this.history.update((state) => ({
@@ -274,11 +328,14 @@ export class BotRunHistoryComponent {
       }));
       return;
     }
-    const replies = transcript.isSuccess()
-      ? repliesByRunId(transcript.data.entries)
-      : new Map<string, string>();
-    const incomplete =
-      !transcript.isSuccess() || transcript.data.incomplete === true;
+    const transcript = await this.loadReplies(runs.data.runs, sequence);
+    if (
+      !transcript ||
+      sequence !== this.loadSequence ||
+      target !== this.target()
+    )
+      return;
+    const { replies, incomplete } = transcript;
     this.history.update((state) => ({
       runs:
         cursor === null

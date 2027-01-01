@@ -652,9 +652,7 @@ describe('MessageDispatchService', () => {
     });
 
     it('holds a retry in the follow-up queue while chat:start may still run on the host', async () => {
-      tabs = [
-        makeTab({ id: 'tab-1', claudeSessionId: null, status: 'loaded' }),
-      ];
+      tabs = [makeTab({ claudeSessionId: null })];
       isStartPendingMock.mockReturnValue(true);
 
       await service.sendOrQueueMessage('retry', { tabId: 'tab-1' });

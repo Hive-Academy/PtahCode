@@ -27,7 +27,11 @@ import { MessageFinalizationService } from '@ptah-extension/chat-streaming';
 import { SessionLoaderService } from './session-loader.service';
 import { KnowledgeInjectionStore } from '../knowledge-injection.store';
 import type { TabState } from '@ptah-extension/chat-types';
-import type { ExecutionChatMessage } from '@ptah-extension/shared';
+import {
+  SessionId,
+  TabId,
+  type ExecutionChatMessage,
+} from '@ptah-extension/shared';
 
 function makeUserMessage(id: string): ExecutionChatMessage {
   return { id, role: 'user', rawContent: 'hi' } as ExecutionChatMessage;
@@ -262,14 +266,42 @@ describe('ConversationService', () => {
       ).toHaveBeenCalledWith('tab-1', 'sess-1');
     });
 
-    describe('a bot tab before its first reply', () => {
-      const TAB = '11111111-1111-4111-8111-111111111111';
+    describe('a bot tab', () => {
+      const TAB = TabId.from('11111111-1111-4111-8111-111111111111');
+      const SESSION = SessionId.from('22222222-2222-4222-8222-222222222222');
       const bot = {
         botId: 'helper',
         botName: 'Helper',
         workspaceRoot: '/repo',
         conversationId: 'conversation-1',
       };
+
+      it('stops successive rollovers with the same last user bubble and no stream', async () => {
+        tabsSignal.set([
+          makeTab({
+            id: TAB,
+            claudeSessionId: SESSION,
+            messages: [makeUserMessage('previous-turn')],
+            bot,
+          }),
+        ]);
+        activeTabIdSignal.set(TAB);
+        rpcCall.mockResolvedValue({ success: true });
+
+        await Promise.all([
+          service.abortCurrentMessage(),
+          service.abortCurrentMessage(),
+        ]);
+        expect(rpcCall).toHaveBeenCalledTimes(1);
+
+        await service.abortCurrentMessage();
+        expect(rpcCall).toHaveBeenCalledTimes(2);
+        expect(rpcCall).toHaveBeenLastCalledWith('chat:abort', {
+          sessionId: SESSION,
+          source: 'stop-button',
+        });
+        expect(tabManager.markTabIdle).not.toHaveBeenCalled();
+      });
 
       it('stops the first turn with the tab id as the session', async () => {
         tabsSignal.set([
@@ -309,7 +341,7 @@ describe('ConversationService', () => {
           if (method === 'chat:running-agents') {
             // The reply of the first turn names the session meanwhile.
             tabsSignal.update(([tab]) => [
-              { ...tab, claudeSessionId: 'sess-bound' } as TabState,
+              { ...tab, claudeSessionId: SESSION },
             ]);
             return { data: { agents: [] } };
           }

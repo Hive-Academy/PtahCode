@@ -1196,6 +1196,7 @@ export class SessionLoaderService {
       ? this.requireTargetTab(sessionId, targetTabId)
       : null;
     const isResync = opts?.reason === 'resync' && targetTabId !== undefined;
+    const isBotHistory = !!targetedTab?.bot && opts?.reason === undefined;
     let switchGeneration = this.switchGeneration;
     let tabClosed = false;
     const isCurrentSwitch = () =>
@@ -1298,7 +1299,13 @@ export class SessionLoaderService {
           : {}),
       };
       this._inFlightSessions.set(loadKey, inFlight);
-      if (targetedTab && (isResync || opts?.reason === 'compaction')) {
+      // A push can bind a bot tab while its first turn is already running.
+      // Fence that turn before session:load, or the resume initializer below
+      // will discard any chunks received during the metadata request.
+      if (
+        targetedTab &&
+        (isBotHistory || isResync || opts?.reason === 'compaction')
+      ) {
         replayClaim = this.historyReplayer.claim(
           targetedTab.id,
           sessionId,
@@ -1322,12 +1329,19 @@ export class SessionLoaderService {
       });
       loadMs = performance.now() - startedAt;
       if (!isCurrentSwitch()) return { staleSnapshot: false, replayed: false };
+      if (
+        isBotHistory &&
+        targetTabId &&
+        !this.tabOwnsSession(targetTabId, sessionId)
+      ) {
+        return { staleSnapshot: false, replayed: false };
+      }
 
       if (replayClaim && !this.historyReplayer.isCurrent(replayClaim)) {
         return { staleSnapshot: false, replayed: false };
       }
       if (
-        isResync &&
+        (isResync || isBotHistory) &&
         (reservationOverflowed ||
           (replayClaim && this.historyReplayer.overflowedDuring(replayClaim)))
       ) {
@@ -1447,6 +1461,29 @@ export class SessionLoaderService {
         { timeout: SessionLoaderService.RESUME_TIMEOUT_MS },
       );
       resumeMs = performance.now() - resumeStartedAt;
+      if (isBotHistory && targetTabId) {
+        if (
+          !isCurrentSwitch() ||
+          !this.tabOwnsSession(targetTabId, sessionId)
+        ) {
+          return { staleSnapshot: false, replayed: false };
+        }
+        if (this.historyReplayer.overflowedDuring(replayClaim)) {
+          // Overflow has already delivered the live chunks into this tab.
+          // Keep them intact and let the fresh resync recover the history.
+          const tab =
+            this.tabManager.findTabByIdAcrossWorkspaces(targetTabId)?.tab;
+          if (tab?.status === 'resuming')
+            this.tabManager.markLoaded(targetTabId);
+          if (
+            this.sessionManager.sessionId() === sessionId &&
+            this.sessionManager.status() === 'resuming'
+          ) {
+            this.sessionManager.setStatus('loaded');
+          }
+          return { staleSnapshot: false, replayed: false };
+        }
+      }
       if (targetTabId) this.requireTargetTab(sessionId, targetTabId);
       if (replayClaim && !this.historyReplayer.isCurrent(replayClaim)) {
         return { staleSnapshot: false, replayed: false };
@@ -1698,7 +1735,8 @@ export class SessionLoaderService {
           this.historyReplayer.hasProviderHistory(resolvedTabId)
         ) {
           if (this.historyReplayer.overflowedDuring(replayClaim)) {
-            void this.streamViewport.requestStreamResync(resolvedTabId);
+            if (!isBotHistory)
+              void this.streamViewport.requestStreamResync(resolvedTabId);
           } else {
             void this.livenessReconciler.reconcileTab(resolvedTabId, sessionId);
           }
@@ -1805,6 +1843,14 @@ export class SessionLoaderService {
       }
       if (isResync && (reservationOverflowed || claimOverflowed))
         freshResyncNeeded = true;
+      if (
+        isBotHistory &&
+        claimOverflowed &&
+        targetTabId &&
+        this.tabOwnsSession(targetTabId, sessionId)
+      ) {
+        freshResyncNeeded = true;
+      }
       if (
         opts?.reason === 'compaction' &&
         currentAtEnd &&

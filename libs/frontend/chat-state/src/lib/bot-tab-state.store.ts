@@ -25,6 +25,8 @@ interface BotTabRecord {
   readonly pushed: boolean;
   /** A tab moved to a new session that has not run yet. */
   readonly rebound: boolean;
+  /** A local New session request, before the first rollover snapshot. */
+  readonly rolloverRequest: number | null;
 }
 
 const EMPTY_RECORD: BotTabRecord = {
@@ -33,6 +35,7 @@ const EMPTY_RECORD: BotTabRecord = {
   order: 0,
   pushed: false,
   rebound: false,
+  rolloverRequest: null,
 };
 
 /**
@@ -63,6 +66,8 @@ export class BotTabStateStore {
       order: ++this.order,
       pushed: true,
       rebound: current.rebound && conversation.phase === 'idle',
+      rolloverRequest:
+        conversation.phase === 'rolling-over' ? null : current.rolloverRequest,
     }));
   }
 
@@ -80,6 +85,8 @@ export class BotTabStateStore {
       order: request,
       pushed: false,
       rebound: current.rebound && conversation.phase === 'idle',
+      rolloverRequest:
+        conversation.phase === 'rolling-over' ? null : current.rolloverRequest,
     }));
     return true;
   }
@@ -126,6 +133,27 @@ export class BotTabStateStore {
   /** Reactive. True from a move to a new session until that session runs. */
   isRebound(conversationId: string): boolean {
     return this.records().get(conversationId)?.rebound ?? false;
+  }
+
+  /** Keep Stop available until the host reports rollover or the request ends. */
+  beginRollover(conversationId: string): () => void {
+    const request = this.beginRequest();
+    this.write(conversationId, (current) => ({
+      ...current,
+      rolloverRequest: request,
+    }));
+    return () => {
+      if (this.records().get(conversationId)?.rolloverRequest !== request)
+        return;
+      this.write(conversationId, (current) => ({
+        ...current,
+        rolloverRequest: null,
+      }));
+    };
+  }
+
+  isRolloverPending(conversationId: string): boolean {
+    return this.records().get(conversationId)?.rolloverRequest != null;
   }
 
   /** Mark a composer draft as being sent. Returns the release. */

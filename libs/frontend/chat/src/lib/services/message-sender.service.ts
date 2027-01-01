@@ -319,6 +319,8 @@ interface BotSubmission {
   /** The host dedupes per conversation, so a replacement tab keeps the id. */
   readonly conversationId: string;
   readonly fingerprint: string;
+  /** A previous attempt may already have created a run. */
+  unconfirmed: boolean;
   /** Another send of the same text during an attempt is a second message. */
   inFlight: boolean;
 }
@@ -603,6 +605,15 @@ export class MessageSenderService {
       : undefined;
   }
 
+  /** A retry that enters the queue needs the original id before it is stored. */
+  botRetryId(
+    tabId: string,
+    content: string,
+    options?: SendMessageOptions,
+  ): string | undefined {
+    return this.unconfirmedBotSubmission(tabId, content, options)?.id;
+  }
+
   /**
    * A rollover replaces the tab of a bot, and its unanswered message may have
    * run on the host. The same text sent in the new tab must keep its id.
@@ -634,6 +645,7 @@ export class MessageSenderService {
         this.tabManager.findTabByIdAcrossWorkspaces(tabId)?.tab.bot
           ?.conversationId ?? '',
       fingerprint: botSubmissionFingerprint(content, options),
+      unconfirmed: false,
       inFlight: false,
     };
     this.botSubmissions.set(tabId, submission);
@@ -649,10 +661,15 @@ export class MessageSenderService {
     let definitive = false;
     try {
       const result = await attempt;
-      definitive = isDefinitiveBotReply(result);
+      // The host can refuse a retry (e.g. the bot is now disabled) before it
+      // looks up the first run. Only a reply from the run resolves that doubt.
+      definitive =
+        (!submission.unconfirmed || result.success) &&
+        isDefinitiveBotReply(result);
       return result;
     } finally {
       submission.inFlight = false;
+      submission.unconfirmed = !definitive;
       // A rollover may have moved it to the replacement tab meanwhile.
       if (definitive) {
         for (const [key, held] of this.botSubmissions) {
@@ -1854,8 +1871,8 @@ export class MessageSenderService {
       content,
       options?.origin,
     );
-    // The turn of an unanswered direct send can already stream here, so its
-    // retry comes through the queue. The host must still see the same message.
+    // The queue chose the id at enqueue time. A later send of identical text
+    // while the entry is held must not change the id used by its controls.
     const botRetry = tab?.bot
       ? this.unconfirmedBotSubmission(tabId, content, options)
       : undefined;
@@ -1866,7 +1883,7 @@ export class MessageSenderService {
       ...this.promptFields(content, narration.apply(content), tab, options),
       sessionId,
       tabId,
-      clientMessageId: botRetry?.id ?? clientMessageId,
+      clientMessageId,
       queueIntent: 'next-turn',
       ...(options?.voice ? { voice: true as const } : {}),
       name: tab?.name,
@@ -1877,7 +1894,7 @@ export class MessageSenderService {
       ...(images && images.length > 0 ? { images } : {}),
       ...(effectiveEffort ? { effort: effectiveEffort } : {}),
     });
-    const result = await (botRetry
+    const result = await (botRetry?.id === clientMessageId
       ? this.trackBotSubmission(botRetry, attempt)
       : attempt);
     this.recordContinueRole(tabId, result, content);

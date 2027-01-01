@@ -106,7 +106,8 @@ export class ConversationService {
     if (!tab) return null;
     // The reply that binds a bot tab to its session can arrive while Stop
     // runs. The tab id named the session when Stop started; it still does.
-    const unboundBotTarget = !!tab.bot && target.sessionId === tab.id;
+    const unboundBotTarget =
+      !!tab.bot && target.sessionId === SessionId.safeParse(tab.id);
     return unboundBotTarget || sessionKeyForTab(tab) === target.sessionId
       ? tab
       : null;
@@ -128,6 +129,9 @@ export class ConversationService {
     tab: TabState | null | undefined,
   ): string | null {
     const streamingMessageId = tab?.streamingState?.currentMessageId ?? null;
+    // Successive bot rollovers can share the last user bubble. Until a stream
+    // identifies the work, only coalesce Stops while the request is in flight.
+    if (tab?.bot && !streamingMessageId) return null;
     const messages = tab?.messages ?? [];
     let lastUserMessageId: string | null = null;
     for (let i = messages.length - 1; i >= 0; i--) {
