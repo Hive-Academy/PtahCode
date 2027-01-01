@@ -42,7 +42,15 @@ const { phaseTableProblems } = loadTypeScript(
 
 /** Compile one import-free TypeScript file to CommonJS and return its exports. */
 function loadTypeScript(relativePath) {
-  const ts = createRequire(import.meta.url)('typescript');
+  let ts;
+  try {
+    ts = createRequire(import.meta.url)('typescript');
+  } catch (error) {
+    // Never read a missing package as "no phase table": stop with a message.
+    throw new Error(
+      `the check could not run: the typescript package is missing (run npm ci): ${String(error.message).split('\n')[0]}`,
+    );
+  }
   const source = readFileSync(new URL(relativePath, import.meta.url), 'utf8');
   const { outputText } = ts.transpileModule(source, {
     compilerOptions: {

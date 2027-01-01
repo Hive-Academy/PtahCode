@@ -486,3 +486,33 @@ test('the script runs as its own Node process and uses the shared phase rule', (
   assert.equal(passing.status, 0, passing.stderr);
   assert.match(passing.stdout, /1 checked, 0 failures/);
 });
+
+test('a missing typescript package stops the script with a message and exit 1', (t) => {
+  // The script compiles the shared phase rule with the repository's TypeScript.
+  // Without it the script must fail loudly and never read "no phase table".
+  const dir = mkdtempSync(join(tmpdir(), 'task-phase-preload-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const preload = join(dir, 'no-typescript.cjs');
+  writeFileSync(
+    preload,
+    [
+      "const Module = require('node:module');",
+      'const resolve = Module._resolveFilename;',
+      'Module._resolveFilename = function (request, parent, ...rest) {',
+      "  if (request === 'typescript' && /check-task-phase-status\\.mjs$/.test(parent?.filename ?? '')) {",
+      '    throw new Error("Cannot find module \'typescript\'");',
+      '  }',
+      '  return resolve.call(this, request, parent, ...rest);',
+      '};',
+    ].join('\n'),
+  );
+  const script = fileURLToPath(
+    new URL('./check-task-phase-status.mjs', import.meta.url),
+  );
+  const result = spawnSync(process.execPath, ['--require', preload, script], {
+    encoding: 'utf8',
+  });
+  assert.equal(result.status, 1);
+  assert.match(result.stderr, /typescript package is missing/);
+  assert.doesNotMatch(result.stdout, /0 failures/);
+});
