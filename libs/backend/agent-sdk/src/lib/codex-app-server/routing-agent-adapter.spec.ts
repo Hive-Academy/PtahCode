@@ -142,6 +142,22 @@ describe('RoutingAgentAdapter', () => {
     expect(legacyOff).toHaveBeenCalledTimes(1);
     expect(nativeOff).toHaveBeenCalledTimes(1);
   });
+  it('forwards dropped held peer messages from the Claude adapter', () => {
+    const legacy = adapter();
+    const off = jest.fn();
+    legacy.onHeldPeerMessagesDropped = jest.fn().mockReturnValue(off);
+    const router = new RoutingAgentAdapter(
+      { lookup: jest.fn() },
+      legacy,
+      adapter(),
+      { servingProviderId: jest.fn() },
+      { nativeCodex: true },
+    );
+    const listener = jest.fn();
+    router.onHeldPeerMessagesDropped(listener)();
+    expect(legacy.onHeldPeerMessagesDropped).toHaveBeenCalledWith(listener);
+    expect(off).toHaveBeenCalledTimes(1);
+  });
   it('delegates the liveness probe and treats a missing probe as live', () => {
     const legacy = adapter();
     const native = adapter();
