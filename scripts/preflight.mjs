@@ -353,10 +353,14 @@ export const GUARDS = [
     ciCommands: [
       'node --test scripts/check-task-carrier-pr-gate.test.mjs',
       'node scripts/check-task-carrier-pr-gate.mjs "$BASE_SHA" "$HEAD_SHA"',
+      'node --test scripts/check-task-phase-status.test.mjs',
+      'node scripts/check-task-phase-status.mjs "$BASE_SHA" "$GITHUB_SHA"',
     ],
     commands: () => [
       ['node', '--test', 'scripts/check-task-carrier-pr-gate.test.mjs'],
       ['node', 'scripts/check-task-carrier-pr-gate.mjs', mergeBase(), 'HEAD'],
+      ['node', '--test', 'scripts/check-task-phase-status.test.mjs'],
+      ['node', 'scripts/check-task-phase-status.mjs', mergeBase(), 'HEAD'],
     ],
   },
   ...specGuards(WHOLE_TREE_SPECS),
