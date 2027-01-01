@@ -606,6 +606,23 @@ describe('CodexChatAdapter', () => {
     await h.adapter.closeSession(id);
   });
 
+  it('passes the prepared thread limits to the native open', async () => {
+    const h = setup();
+    const threadLimits = { autoCompactTokens: 127_500, nativeSubagents: false };
+    jest
+      .spyOn(h.ports, 'profile')
+      .mockResolvedValue({ profile, resume: identity, threadLimits });
+    await h.adapter.resumeSession(id, { tabId });
+    expect(h.open).toHaveBeenCalledWith(
+      profile,
+      expect.objectContaining({ threadId: id }),
+      undefined,
+      undefined,
+      { preserveTurnSettings: false, threadLimits },
+    );
+    await h.adapter.closeSession(id);
+  });
+
   it('admits a resume before opening the native context', async () => {
     const h = setup();
     const order: string[] = [];

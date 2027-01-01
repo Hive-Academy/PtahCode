@@ -1,0 +1,8 @@
+# Decisions
+
+| ID  | Question                                                     | Choice                         | Evidence                                                                                                     |
+| --- | ------------------------------------------------------------ | ------------------------------ | ------------------------------------------------------------------------------------------------------------ |
+| D1  | Put the limits in the execution profile or beside it?        | Beside it, as an open option   | The profile is hashed; a changed fingerprint refuses each existing thread (`CodexResumeProfileChangedError`) |
+| D2  | Which compaction size when the user set none?                | 127,500 tokens, the lane value | It is tested in lanes; the setting help text now names it                                                    |
+| D3  | Turn native sub-agents off for all chats?                    | Only for child sessions        | Child sessions started almost all of them; a user may ask for them in a top-level chat                       |
+| D4  | Does the Codex executable accept the keys for a chat thread? | Yes                            | Codex 0.180.0 accepted `thread/start` with all keys and refused a wrong type for `agents.enabled`            |
