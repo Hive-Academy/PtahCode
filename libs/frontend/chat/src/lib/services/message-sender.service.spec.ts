@@ -5234,6 +5234,42 @@ describe('MessageSenderService', () => {
         expect(next).not.toBe(first);
       });
 
+      it('keeps the id when a rollover replaces the tab before the retry', async () => {
+        const NEXT = '44444444-4444-4444-8444-444444444444';
+        Object.assign(tabManager, {
+          findBotTabByConversation: jest.fn(
+            () => tabsSignal().find((tab) => tab.id === NEXT) ?? null,
+          ),
+        });
+        rpcCall.mockResolvedValue(timeout());
+
+        await send('run it');
+        // The replacement opens first, then the old tab closes.
+        tabsSignal.update(([old]) => [
+          { ...old, id: NEXT, claudeSessionId: null },
+        ]);
+        activeTabIdSignal.set(NEXT);
+        tabManager.onTabClosed.mock.calls[0][0]({ tabId: TAB });
+        await service.send('run it', { tabId: NEXT, idleOnly: true });
+
+        const [first, retry] = sentIds();
+        expect(retry).toBe(first);
+      });
+
+      it('forgets the id when the bot tab closes without a replacement', async () => {
+        Object.assign(tabManager, {
+          findBotTabByConversation: jest.fn(() => null),
+        });
+        rpcCall.mockResolvedValue(timeout());
+
+        await send('run it');
+        tabManager.onTabClosed.mock.calls[0][0]({ tabId: TAB });
+        await send('run it');
+
+        const [first, next] = sentIds();
+        expect(next).not.toBe(first);
+      });
+
       it('keeps the id when the retry goes through the queue, for that message only', async () => {
         rpcCall
           .mockResolvedValueOnce(timeout())

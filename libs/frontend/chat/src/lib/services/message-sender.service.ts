@@ -316,6 +316,8 @@ type DirectContinueFlight = {
  */
 interface BotSubmission {
   readonly id: string;
+  /** The host dedupes per conversation, so a replacement tab keeps the id. */
+  readonly conversationId: string;
   readonly fingerprint: string;
   /** Another send of the same text during an attempt is a second message. */
   inFlight: boolean;
@@ -461,7 +463,7 @@ export class MessageSenderService {
       this.pendingInitialStarts.delete(event.tabId);
       this.inFlightDirectContinues.delete(event.tabId);
       this.stoppingContinueTabs.delete(event.tabId);
-      this.botSubmissions.delete(event.tabId);
+      this.moveBotSubmissionToReplacement(event.tabId);
       this.folderUnavailable.clear(event.tabId);
     });
     if (unsubscribe) destroyRef.onDestroy(unsubscribe);
@@ -601,6 +603,22 @@ export class MessageSenderService {
       : undefined;
   }
 
+  /**
+   * A rollover replaces the tab of a bot, and its unanswered message may have
+   * run on the host. The same text sent in the new tab must keep its id.
+   */
+  private moveBotSubmissionToReplacement(closedTabId: string): void {
+    const submission = this.botSubmissions.get(closedTabId);
+    if (!submission) return;
+    this.botSubmissions.delete(closedTabId);
+    const next = this.tabManager.findBotTabByConversation?.(
+      submission.conversationId,
+    );
+    if (next && next.id !== closedTabId) {
+      this.botSubmissions.set(next.id, submission);
+    }
+  }
+
   private beginBotSubmission(
     tabId: string,
     content: string,
@@ -612,6 +630,9 @@ export class MessageSenderService {
       options,
     ) ?? {
       id: uuidv4(),
+      conversationId:
+        this.tabManager.findTabByIdAcrossWorkspaces(tabId)?.tab.bot
+          ?.conversationId ?? '',
       fingerprint: botSubmissionFingerprint(content, options),
       inFlight: false,
     };
@@ -621,7 +642,6 @@ export class MessageSenderService {
 
   /** Await one attempt; keep its id for a retry unless the reply is definitive. */
   private async trackBotSubmission(
-    tabId: string,
     submission: BotSubmission,
     attempt: Promise<RpcResult<ChatContinueResult>>,
   ): Promise<RpcResult<ChatContinueResult>> {
@@ -633,8 +653,12 @@ export class MessageSenderService {
       return result;
     } finally {
       submission.inFlight = false;
-      if (definitive && this.botSubmissions.get(tabId) === submission)
-        this.botSubmissions.delete(tabId);
+      // A rollover may have moved it to the replacement tab meanwhile.
+      if (definitive) {
+        for (const [key, held] of this.botSubmissions) {
+          if (held === submission) this.botSubmissions.delete(key);
+        }
+      }
     }
   }
 
@@ -1854,7 +1878,7 @@ export class MessageSenderService {
       ...(effectiveEffort ? { effort: effectiveEffort } : {}),
     });
     const result = await (botRetry
-      ? this.trackBotSubmission(tabId, botRetry, attempt)
+      ? this.trackBotSubmission(botRetry, attempt)
       : attempt);
     this.recordContinueRole(tabId, result, content);
     this.bindBotSession(tabId, result.data?.sessionId);
@@ -2285,7 +2309,7 @@ export class MessageSenderService {
         },
       );
       const result = await (submission
-        ? this.trackBotSubmission(activeTabId, submission, attempt)
+        ? this.trackBotSubmission(submission, attempt)
         : attempt);
       this.recordContinueRole(activeTabId, result, content);
       // After a rollover the session in the reply belongs to the next bot tab.
