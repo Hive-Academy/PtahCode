@@ -1103,6 +1103,35 @@ test(
 );
 
 test(
+  'collect: a local branch named origin/<base> never stands in for the remote ref',
+  { timeout: 60_000 },
+  async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'open-work-'));
+    try {
+      const repo = join(dir, 'repo');
+      gitIn(dir, ['init', '-q', '-b', 'main', repo]);
+      writeFileSync(join(repo, 'a.txt'), 'a\n');
+      gitIn(repo, ['add', '.']);
+      gitIn(repo, ['commit', '-qm', 'init']);
+      writeFileSync(join(repo, 'b.txt'), 'export const unpushedWork = 1;\n');
+      gitIn(repo, ['add', 'b.txt']);
+      gitIn(repo, ['commit', '-qm', 'unpushed']);
+      // A stray local branch "origin/main" at the same commit as main; no remote ref exists.
+      gitIn(repo, ['update-ref', 'refs/heads/origin/main', 'HEAD']);
+      const opts = { staleDays: 2, base: 'main', showPaths: false };
+      const report = await collectIsolated(opts, repo);
+      const mainCheckout = report.items.find(
+        (i) => i.label === '(main checkout)',
+      );
+      assert.equal(mainCheckout.state, 'unknown', mainCheckout.reason);
+      assert.match(mainCheckout.reason, /origin\/main not found/);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  },
+);
+
+test(
   'collect finds the main checkout of a separate git dir and skips a bare entry',
   { timeout: 60_000 },
   async () => {

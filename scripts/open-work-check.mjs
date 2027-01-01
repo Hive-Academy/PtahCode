@@ -1106,7 +1106,12 @@ export async function collect(opts, cwd = process.cwd()) {
     run('git', ['rev-parse', '--is-shallow-repository'], root),
     run(
       'git',
-      ['rev-parse', '--verify', '--quiet', `origin/${opts.base}^{commit}`],
+      [
+        'rev-parse',
+        '--verify',
+        '--quiet',
+        `refs/remotes/origin/${opts.base}^{commit}`,
+      ],
       root,
     ),
   ]);
@@ -1142,7 +1147,8 @@ export async function collect(opts, cwd = process.cwd()) {
     // The main checkout and a checkout of the base branch are compared with origin, so unpushed
     // commits on local main stay open. Without origin/<base> that cannot be checked: unknown.
     const onBase = isRoot || w.branch === opts.base;
-    const itemBase = onBase && upstream.ok ? `origin/${opts.base}` : opts.base;
+    const itemBase =
+      onBase && upstream.ok ? `refs/remotes/origin/${opts.base}` : opts.base;
     const base = {
       ...(await inspectRef(root, itemBase, ref, pr, opts.base)),
       upstreamMissing: onBase && !upstream.ok ? `origin/${opts.base}` : null,
@@ -1227,7 +1233,8 @@ export async function collect(opts, cwd = process.cwd()) {
   const brItems = await pool(branches, async (b) => {
     const isBase = b === opts.base;
     const pr = isBase ? null : prForBranch(prs, b);
-    const itemBase = isBase && upstream.ok ? `origin/${opts.base}` : opts.base;
+    const itemBase =
+      isBase && upstream.ok ? `refs/remotes/origin/${opts.base}` : opts.base;
     const base = {
       ...(await inspectRef(root, itemBase, `refs/heads/${b}`, pr, opts.base)),
       upstreamMissing: isBase && !upstream.ok ? `origin/${opts.base}` : null,
