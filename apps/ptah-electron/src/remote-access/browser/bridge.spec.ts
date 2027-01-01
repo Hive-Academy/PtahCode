@@ -3283,7 +3283,10 @@ describe('wake probe (A1)', () => {
     it('a visible page ignores the announcement of a hidden page that connects', () => {
       window.localStorage.setItem(TOKEN_KEY, TOKEN);
       const hostAuth = hostAuthFactory();
-      jest.mocked(Math.random).mockReturnValueOnce(0).mockReturnValueOnce(0.32);
+      // First windows of 300 and 380 ms, then the numbers: tab A has the lower one.
+      for (const value of [0, 0.32, 0.1, 0.9]) {
+        jest.mocked(Math.random).mockReturnValueOnce(value);
+      }
       loadTab('hidden');
       const tabB = loadTab('hidden');
       jest.advanceTimersByTime(390);
@@ -3302,28 +3305,119 @@ describe('wake probe (A1)', () => {
       expect(tabB.overlayOpen()).toBe(false);
     });
 
-    // Neither announcement arrives before the other page has left its ask window.
-    it('two hidden pages whose windows end in the same tick both connect: the later sign-in stays live, the older page stops with 4411', () => {
-      window.localStorage.setItem(TOKEN_KEY, TOKEN);
-      const hostAuth = hostAuthFactory();
-      const tabA = loadTab('hidden');
-      const tabB = loadTab('hidden');
-      jest.advanceTimersByTime(ASK_MS);
-      expect(FakeSocket.instances).toHaveLength(2);
-      const [first, second] = FakeSocket.instances;
-      const closes: number[] = [];
-      first.addEventListener('close', (event) =>
-        closes.push((event as CloseEvent).code),
-      );
-      hostAuth(first);
-      hostAuth(second);
-      expect(closes).toEqual([4411]);
+    /** Records what the pages say on the channel, and can speak as another page. */
+    function listenOnChannel(): { channel: FakeChannel; heard: string[] } {
+      const channel = new FakeChannel('ptah-remote-page');
+      const heard: string[] = [];
+      channel.onmessage = (event) =>
+        heard.push((event.data as { t: string }).t);
+      return { channel, heard };
+    }
 
-      jest.advanceTimersByTime(5 * 60_000);
-      expect(FakeSocket.instances).toHaveLength(2);
-      expect(tabA.overlayTitle()).toBe('Opened on another tab or device');
-      expect(tabB.overlayOpen()).toBe(false);
-      expect(second.readyState).toBe(1);
+    // Neither 'here' arrives before the other page has left its ask window: the numbers decide.
+    // Math.random gives two first windows, then the number of each page, then the redraws. Tab A
+    // asks first, so tab B hears the equal number first and redraws first.
+    it.each<[string, number[], 'A' | 'B']>([
+      ['tab A has the lower number', [0.2, 0.8], 'A'],
+      ['tab B has the lower number', [0.8, 0.2], 'B'],
+      ['equal numbers are drawn again, A lower', [0.3, 0.3, 0.8, 0.2], 'A'],
+      ['equal numbers are drawn again, B lower', [0.3, 0.3, 0.2, 0.8], 'B'],
+    ])(
+      'of two hidden pages whose windows end in the same tick only one connects: %s',
+      (_label, numbers, winnerName) => {
+        window.localStorage.setItem(TOKEN_KEY, TOKEN);
+        const hostAuth = hostAuthFactory();
+        for (const value of [0.5, 0.5, ...numbers]) {
+          jest.mocked(Math.random).mockReturnValueOnce(value);
+        }
+        const tabA = loadTab('hidden');
+        const tabB = loadTab('hidden');
+        jest.advanceTimersByTime(ASK_MS);
+        expect(FakeSocket.instances).toHaveLength(1);
+        const winner = lastSocket();
+        answerPings(winner);
+        hostAuth(winner);
+        const [live, waiting] =
+          winnerName === 'A' ? [tabA, tabB] : [tabB, tabA];
+        expect(live.overlayOpen()).toBe(false);
+        expect(waiting.overlayTitle()).toBe('Reconnecting');
+
+        // The other page yielded at most 100 ms ago: it asks again 30 s after that.
+        const { heard } = listenOnChannel();
+        jest.advanceTimersByTime(29_800);
+        expect(heard).not.toContain('ask');
+        jest.advanceTimersByTime(200);
+        expect(heard).toContain('ask');
+
+        jest.advanceTimersByTime(5 * 60_000);
+        expect(FakeSocket.instances).toHaveLength(1);
+        expect(winner.readyState).toBe(1);
+        expect(waiting.overlayTitle()).toBe('Reconnecting');
+      },
+    );
+
+    it.each<[string, object]>([
+      ['no number (an older page)', { t: 'ask' }],
+      ['a value that is not a number', { t: 'ask', id: null }],
+    ])(
+      'a hidden page in its last ask window does not yield to an ask with %s',
+      (_label, ask) => {
+        window.localStorage.setItem(TOKEN_KEY, TOKEN);
+        loadTab('hidden');
+        const { channel } = listenOnChannel();
+        jest.advanceTimersByTime(ASK_MS - 50);
+        channel.postMessage(ask);
+        jest.advanceTimersByTime(50);
+        expect(FakeSocket.instances).toHaveLength(1);
+      },
+    );
+
+    it.each<[string, boolean]>([
+      ['is open but never signs in', true],
+      ['hangs while it connects', false],
+    ])(
+      'a hidden page whose socket %s answers at 5 s and not at 16 s',
+      (_label, opens) => {
+        window.localStorage.setItem(TOKEN_KEY, TOKEN);
+        loadTab('hidden');
+        jest.advanceTimersByTime(ASK_MS);
+        if (opens) lastSocket().open();
+        const { channel, heard } = listenOnChannel();
+
+        jest.advanceTimersByTime(5_000);
+        heard.length = 0;
+        channel.postMessage({ t: 'ask' });
+        jest.advanceTimersByTime(10);
+        expect(heard).toEqual(['here']);
+
+        jest.advanceTimersByTime(11_000);
+        heard.length = 0;
+        channel.postMessage({ t: 'ask' });
+        jest.advanceTimersByTime(10);
+        expect(heard).toEqual([]);
+        expect(lastSocket().readyState).toBe(opens ? 1 : 0);
+      },
+    );
+
+    it.each<[string, boolean]>([
+      ['hidden page that is signed in', true],
+      ['visible page that never signs in', false],
+    ])('a %s answers at any age of its link', (_label, signedIn) => {
+      window.localStorage.setItem(TOKEN_KEY, TOKEN);
+      const tab = loadTab();
+      answerPings(tab.socket);
+      if (signedIn) {
+        authOkPing(tab.socket);
+        hide(tab);
+      }
+      const { channel, heard } = listenOnChannel();
+      for (const waitMs of [5_000, 11_000, 10 * 60_000]) {
+        jest.advanceTimersByTime(waitMs);
+        heard.length = 0;
+        channel.postMessage({ t: 'ask' });
+        jest.advanceTimersByTime(100);
+        expect(heard).toEqual(['here']);
+      }
     });
 
     it('a waiting hidden page connects by its timer after the visible page closes', () => {
@@ -3460,8 +3554,9 @@ describe('wake probe (A1)', () => {
       hide(tabA);
       const tabB = loadTab('hidden');
 
-      // Bound: 30 s to the next ask, 8 s probe timeout, both ask windows, 10 ms of messages.
-      jest.advanceTimersByTime(30_000 + 8_000 + ASK_MS + 10);
+      // The first ask of tab B starts the probe. Bound: 8 s probe timeout, both ask windows,
+      // 10 ms of messages. The new link must sign in before the 15 s bound of its answers.
+      jest.advanceTimersByTime(8_000 + ASK_MS + 10);
       expect(tabA.socket.readyState).toBe(3);
       expect(FakeSocket.instances).toHaveLength(2);
       answerPings(lastSocket());
@@ -3529,8 +3624,7 @@ describe('wake probe (A1)', () => {
         }
       }
       // It was 19 of 30 before a page announced its connect: windows that ended within 100 ms
-      // of each other collided. Now only windows that end within the channel delay (1 ms) do,
-      // and this seed has no such pair.
+      // of each other collided. Now the announcement or the lower number stops one of them.
       expect(kicked).toBe(0);
     });
 

@@ -106,6 +106,12 @@
   const PEER_SPREAD_MS = 250;
   const PEER_RECHECK_MS = 100;
   const PEER_YIELD_MS = 30000;
+  /**
+   * How long a hidden page answers for a link that has not signed in. The host closes such a
+   * socket after 5 s, but a dead link reports no close. The same bound caps a socket that hangs
+   * in CONNECTING, which held the other page for about 2 min, at 15 s.
+   */
+  const PEER_LINK_BOUND_MS = 15000;
   const SESSION_TIMEOUT_MS = 10000;
   const TOO_BIG_RELOAD_DELAY_MS = 2000;
   /** A requested reload that has not replaced the page after this long needs a Reload button. */
@@ -519,6 +525,12 @@
   let retryDueAt = null;
   let peerChannel = null;
   let peerAskOpen = false;
+  /** Random number of this page load, drawn at the first last ask (see onPeerAsk). */
+  let pageId = null;
+  /** The number of this page while its last ask window is open, otherwise null. */
+  let goId = null;
+  /** When connect() created the current socket. */
+  let linkStartedAt = 0;
   let reloadTimer = null;
   /** Time of the last reload request and the timer that checks it (see reloadPage). */
   let reloadRequestedAt = null;
@@ -642,6 +654,7 @@
   function clearTimers(preserveRetryDueAt) {
     if (!preserveRetryDueAt) retryDueAt = null;
     peerAskOpen = false;
+    goId = null;
     if (retryTimer !== null) {
       clearTimeout(retryTimer);
       retryTimer = null;
@@ -968,6 +981,7 @@
       return;
     }
     socket = ws;
+    linkStartedAt = Date.now();
     authed = false;
     supportsPing = false;
     clearProbeState();
@@ -1362,33 +1376,59 @@
     const kind = event.data && event.data.t;
     const hidden = document.visibilityState === 'hidden';
     if (kind === 'ask') {
-      // Connecting counts too: a page that starts to connect answers from the start.
-      const linked = socket !== null && socket.readyState <= 1;
-      if (peerChannel && started && !stopped && (!hidden || linked)) {
-        peerChannel.postMessage({ t: 'here' });
-        // Nothing else checks the link of a hidden page: a dead one must stop answering.
-        // This ask still gets an answer and only starts the probe, so the waiting page connects
-        // at its next ask, 30 s later: after about 61 s at most, not 30 s (34-59 s measured in
-        // a real browser with a dead link that reports no close).
-        if (hidden) sendProbe();
-      }
+      onPeerAsk(event.data.id, hidden);
     } else if (kind === 'here' && peerAskOpen && hidden) {
-      // Waiting behind a live page is no outage: the next failure starts a new clock.
-      clearTimers();
-      resetRetryState();
-      showOverlay('reconnecting');
-      retryTimer = setTimeout(function () {
-        retryTimer = null;
-        connectOrYield(false);
-      }, PEER_YIELD_MS);
+      yieldToPeer();
     }
+  }
+
+  function onPeerAsk(otherId, hidden) {
+    // Connecting counts too: a page that starts to connect answers from the start.
+    const linked =
+      socket !== null &&
+      socket.readyState <= 1 &&
+      (authed || Date.now() - linkStartedAt < PEER_LINK_BOUND_MS);
+    if (peerChannel && started && !stopped && (!hidden || linked)) {
+      peerChannel.postMessage({ t: 'here' });
+      // Nothing else checks the link of a hidden page: a dead one must stop answering.
+      // This ask still gets an answer and only starts the probe, so the waiting page connects
+      // at its next ask, 30 s later: after about 61 s at most, not 30 s (34-59 s measured in
+      // a real browser with a dead link that reports no close).
+      if (hidden) sendProbe();
+    }
+    // Two hidden pages in their last ask window: the lower number connects, the other yields.
+    // An ask without a number (first ask, or an older page) is not compared.
+    if (!hidden || goId === null || typeof otherId !== 'number') return;
+    if (otherId < goId) {
+      yieldToPeer();
+    } else if (otherId === goId) {
+      pageId = drawPageId();
+      goId = pageId;
+      if (peerChannel) peerChannel.postMessage({ t: 'ask', id: goId });
+    }
+  }
+
+  function drawPageId() {
+    return Math.floor(Math.random() * 0x100000000);
+  }
+
+  function yieldToPeer() {
+    // Waiting behind a live page is no outage: the next failure starts a new clock.
+    clearTimers();
+    resetRetryState();
+    showOverlay('reconnecting');
+    retryTimer = setTimeout(function () {
+      retryTimer = null;
+      connectOrYield(false);
+    }, PEER_YIELD_MS);
   }
 
   /**
    * The host keeps one connection per device, so a hidden page that connects closes the tab in
    * use. It first asks the other pages, twice, so that two hidden pages do not both connect.
    * The channel and the pairing store are both per origin: an answer means that a live page of
-   * this pairing is here. The messages carry no token, id or text.
+   * this pairing is here. The last ask carries a random number, so that of two pages whose
+   * windows end together only one connects. The messages carry no token, device id or text.
    */
   function connectOrYield(isRecheck) {
     openPeerChannel();
@@ -1402,6 +1442,7 @@
       function () {
         retryTimer = null;
         peerAskOpen = false;
+        goId = null;
         if (stopped || hasActiveSocket()) return;
         if (!isRecheck) {
           connectOrYield(true);
@@ -1415,7 +1456,13 @@
         ? PEER_RECHECK_MS
         : PEER_ASK_MS + Math.round(Math.random() * PEER_SPREAD_MS),
     );
-    peerChannel.postMessage({ t: 'ask' });
+    if (!isRecheck) {
+      peerChannel.postMessage({ t: 'ask' });
+      return;
+    }
+    if (pageId === null) pageId = drawPageId();
+    goId = pageId;
+    peerChannel.postMessage({ t: 'ask', id: goId });
   }
 
   function scheduleReconnect() {
