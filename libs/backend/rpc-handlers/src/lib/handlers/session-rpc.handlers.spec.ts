@@ -1105,6 +1105,13 @@ describe('SessionRpcHandlers', () => {
                 state: 'inactive',
               },
             },
+            {
+              ...makeMetadata({ sessionId: uuidForRow(41) }),
+              providerSessionThread: {
+                nativeSessionId: 'native-session',
+                processGeneration: 1,
+              },
+            },
           ];
           h.metadataStore.getForWorkspace.mockResolvedValue([
             ...nonClaude,
