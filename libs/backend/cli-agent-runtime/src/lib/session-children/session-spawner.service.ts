@@ -200,7 +200,7 @@ import type { SessionHandoffAckStore } from './session-handoff-ack.store';
 import { SessionChildCloseController } from './session-child-close';
 import { childOutcomeOf } from './session-child-outcome';
 import {
-  previewOfHeld,
+  lostHeldMessagesNotice,
   replayHeldPeerMessages,
   transferHeldPeerMessages,
 } from './session-held-message-transfer';
@@ -256,6 +256,8 @@ import type {
 } from './session-spawner.port';
 
 const LOG_PREFIX = '[SessionSpawner]';
+/** Start of the `from` of a peer message that a session sent. */
+const SESSION_ORIGIN_PREFIX = 'ptah-session:';
 /** Tries and delay to save the limit while the session record is created. */
 const CHILD_LIMIT_WRITE_ATTEMPTS = 3;
 const CHILD_LIMIT_WRITE_RETRY_MS = 250;
@@ -343,6 +345,8 @@ interface ChildRuntime {
   /** `turnsSettled` when the session ended; a later settle owns the turn. */
   turnsSettledAtEnd?: number;
   succeeding: boolean;
+  /** A failed handoff is giving this child its held messages back. */
+  returningHeld?: boolean;
   graceTimer?: ReturnType<typeof setTimeout>;
   /** Timestamp of the last settled turn event, for dedupe. */
   lastSettleTimestamp?: number;
@@ -2380,6 +2384,14 @@ export class SessionSpawnerService implements ISessionSpawner {
       };
     }
     const runtime = this.runtimes.get(child.childSessionId);
+    if (runtime?.returningHeld) {
+      // A new message must not get ahead of the older ones.
+      return {
+        delivered: false,
+        reason: 'busy',
+        detail: `child ${child.childSessionId} is taking back its held messages after a failed handoff; send again`,
+      };
+    }
     const target = this.activeIdOf(child);
     if (
       (child.sdkSessionId && this.unsavedLimitIds.has(child.sdkSessionId)) ||
@@ -2592,8 +2604,7 @@ export class SessionSpawnerService implements ISessionSpawner {
   /**
    * Resolves `true` once the adapter holds the message in the child's FIFO, or
    * `false` when the send settles without holding it. A held message that is
-   * lost later is logged; the parent gets a notice only if it is live and the
-   * child is still registered.
+   * lost later is logged; the parent gets a notice only if it is live.
    */
   private sendUntilHeld(
     adapter: IAgentAdapter,
@@ -2615,11 +2626,11 @@ export class SessionSpawnerService implements ISessionSpawner {
           });
           resolve(held);
         } catch (error: unknown) {
+          // degradation-audit: reported - a failure before the hold rejects to the caller; a later one is logged and sent to the parent.
           if (!held) {
             reject(error);
             return;
           }
-          // degradation-audit: reported - logged and sent to the parent.
           const text = `A message to child session ${child.childSessionId} was held but not delivered: ${errorMessage(error)}. Send it again if it is still needed.`;
           this.log(text);
           await this.sendParentNotice(child, text);
@@ -4970,11 +4981,7 @@ export class SessionSpawnerService implements ISessionSpawner {
         },
       };
     }
-    const callerIds = new Set(this.ownerIds(caller));
-    const owned =
-      callerIds.has(child.parentSessionId) ||
-      (!!child.parentSdkSessionId && callerIds.has(child.parentSdkSessionId));
-    if (!owned) {
+    if (!this.isParentOf(caller, child)) {
       return {
         ok: false,
         refusal: {
@@ -5411,6 +5418,14 @@ export class SessionSpawnerService implements ISessionSpawner {
     return isPermissionLevel(level) ? level : undefined;
   }
 
+  private isParentOf(sessionId: string, child: SessionChildRecord): boolean {
+    const ids = new Set(this.ownerIds(sessionId));
+    return (
+      ids.has(child.parentSessionId) ||
+      (!!child.parentSdkSessionId && ids.has(child.parentSdkSessionId))
+    );
+  }
+
   private ownerIds(caller: string): string[] {
     const record = this.lifecycle.find(caller);
     return [
@@ -5801,7 +5816,6 @@ export class SessionSpawnerService implements ISessionSpawner {
     void this.sendParentNotice(child, text);
   }
 
-  /** Tells the parent about each held message that was lost with the session. */
   private onHeldPeerMessagesDropped(event: HeldPeerMessagesDropped): void {
     const child = event.sessionIds
       .map((id) => this.registry.get(id))
@@ -5810,12 +5824,41 @@ export class SessionSpawnerService implements ISessionSpawner {
     this.log(
       `${child.childSessionId} ended with ${event.messages.length} held message(s) not delivered`,
     );
-    for (const message of event.messages) {
-      void this.sendParentNotice(
-        child,
-        `A message to child session ${child.childSessionId} was held but not delivered: the session ended before it ran (${previewOfHeld(message)}). Send it again if it is still needed.`,
+    this.reportLostHeld(
+      child,
+      event.messages,
+      'the session ended before they ran',
+    );
+  }
+
+  /**
+   * Sends the parent one notice for its own lost messages. Messages of other
+   * senders (lane notices, agent reports, the host) are only logged: the
+   * parent did not write them and cannot send them again.
+   */
+  private reportLostHeld(
+    child: SessionChildRecord,
+    messages: readonly HeldPeerMessage[],
+    reason: string,
+  ): void {
+    const owner = this.registry.get(child.childSessionId) ?? child;
+    const fromParent = messages.filter(
+      ({ origin }) =>
+        origin.kind === 'peer' &&
+        origin.from.startsWith(SESSION_ORIGIN_PREFIX) &&
+        this.isParentOf(origin.from.slice(SESSION_ORIGIN_PREFIX.length), owner),
+    );
+    const others = messages.length - fromParent.length;
+    if (others > 0) {
+      this.log(
+        `${child.childSessionId} lost ${others} held message(s) that its parent did not send, because ${reason}`,
       );
     }
+    if (fromParent.length === 0) return;
+    void this.sendParentNotice(
+      child,
+      lostHeldMessagesNotice(child.childSessionId, fromParent, reason),
+    );
   }
 
   private async sendParentNotice(
@@ -5827,16 +5870,12 @@ export class SessionSpawnerService implements ISessionSpawner {
       const handoffs = this.container?.isRegistered(token, true)
         ? this.container.resolve<SessionHandoffAckStore>(token)
         : null;
-      const owner = this.registry.get(child.childSessionId);
-      if (!owner) {
-        this.log(
-          `${child.childSessionId} parent notice dropped: child is no longer registered`,
-        );
-        return;
-      }
+      // The record can be cleared before the notice; the given one still names the parent.
+      const { parentSessionId } =
+        this.registry.get(child.childSessionId) ?? child;
       const forwarded = await deliveryTarget(
         handoffs,
-        owner.parentSessionId,
+        parentSessionId,
         (error) =>
           this.log(
             `parent notice lineage lookup failed: ${errorMessage(error)}`,
@@ -5844,7 +5883,7 @@ export class SessionSpawnerService implements ISessionSpawner {
       );
       const target = SessionId.safeParse(forwarded);
       const current = this.registry.get(child.childSessionId);
-      if (!current || current.parentSessionId !== owner.parentSessionId) {
+      if (current && current.parentSessionId !== parentSessionId) {
         this.log(
           `${child.childSessionId} parent notice dropped: child ownership changed during lookup`,
         );
@@ -6199,6 +6238,7 @@ export class SessionSpawnerService implements ISessionSpawner {
       this.levelFollower.reconcile(successorId, 'new');
       const claimedEarly = claimed;
       // From here the successor owns them; a later failure must not resend them.
+      // The transfer never throws: it returns what it could not deliver.
       claimed = [];
       const undelivered = await transferHeldPeerMessages(
         this.adapter,
@@ -6250,35 +6290,33 @@ export class SessionSpawnerService implements ISessionSpawner {
       };
     } catch (error: unknown) {
       // degradation-audit: reported - failed successor start reverts adoption and link; shared worktree is kept.
-      this.agents.settleLaneAdoption(adopted, 'reverted');
-      nextRuntime.releasePolicy?.();
-      // Clear before release: retention is counted, so a second release by a
-      // later teardown would drop the predecessor's hold on the shared root.
-      const successorRoot = nextRuntime.mcpRoot;
-      nextRuntime.mcpRoot = undefined;
-      if (successorRoot) await this.releaseMcpRoot(successorRoot);
-      if (stoppedMidSuccession) {
-        // The parent stopped the successor: keep that stop. The predecessor
-        // stays handed off and is retired, never made live again.
-        this.retirePredecessor(child.childSessionId);
-      } else {
-        this.runtimes.delete(successorId);
-        this.registry.revertSuccession(child.childSessionId, successorId);
-        runtime.handoffOwner = undefined;
-      }
-      // A stopped handoff retires the predecessor, so nothing can go back to it.
-      const notReturned = stoppedMidSuccession
-        ? claimed
-        : await replayHeldPeerMessages(
-            this.adapter,
-            claimed,
-            child.childSessionId as SessionId,
-            (message) => this.log(message),
-          );
-      for (let count = 0; count < notReturned.length; count++) {
-        void this.sendParentNotice(
+      try {
+        this.agents.settleLaneAdoption(adopted, 'reverted');
+        nextRuntime.releasePolicy?.();
+        // Clear before release: retention is counted, so a second release by a
+        // later teardown would drop the predecessor's hold on the shared root.
+        const successorRoot = nextRuntime.mcpRoot;
+        nextRuntime.mcpRoot = undefined;
+        if (successorRoot) await this.releaseMcpRoot(successorRoot);
+        if (stoppedMidSuccession) {
+          // The parent stopped the successor: keep that stop. The predecessor
+          // stays handed off and is retired, never made live again.
+          this.retirePredecessor(child.childSessionId);
+        } else {
+          this.runtimes.delete(successorId);
+          this.registry.revertSuccession(child.childSessionId, successorId);
+          runtime.handoffOwner = undefined;
+        }
+      } finally {
+        // Also when the cleanup throws: the claimed messages exist only here.
+        // No wait since the revert, so no send gets ahead of them.
+        await this.returnClaimedHeld(
           child,
-          `A message to child session ${child.childSessionId} was not delivered: the handoff to ${successorId} failed. Send it again if it is still needed.`,
+          runtime,
+          this.adapter,
+          claimed,
+          successorId,
+          stoppedMidSuccession,
         );
       }
       if (blockedDetail)
@@ -6294,6 +6332,36 @@ export class SessionSpawnerService implements ISessionSpawner {
     } finally {
       runtime.succeeding = false;
     }
+  }
+
+  /** Gives claimed messages back to a child whose handoff failed. */
+  private async returnClaimedHeld(
+    child: SessionChildRecord,
+    runtime: ChildRuntime,
+    adapter: IAgentAdapter,
+    claimed: readonly HeldPeerMessage[],
+    successorId: string,
+    stopped: boolean,
+  ): Promise<void> {
+    if (claimed.length === 0) return;
+    let lost = claimed;
+    // A stopped handoff retires the predecessor, so nothing can go back to it.
+    if (!stopped) {
+      runtime.returningHeld = true;
+      try {
+        const undelivered = await replayHeldPeerMessages(
+          adapter,
+          claimed,
+          child.childSessionId as SessionId,
+          (message) => this.log(message),
+        );
+        lost = undelivered.map(({ index }) => claimed[index - 1]);
+      } finally {
+        runtime.returningHeld = false;
+      }
+    }
+    if (lost.length > 0)
+      this.reportLostHeld(child, lost, `the handoff to ${successorId} failed`);
   }
 
   retireAcknowledgedPredecessor(

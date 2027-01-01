@@ -296,7 +296,7 @@ function formatChild(child: SessionChildSnapshot): string {
   }
   if (child.undeliveredHeldMessages?.length) {
     lines.push(
-      `  not delivered: handed off to ${child.childSessionId}, but ${child.undeliveredHeldMessages.length} held message(s) could not be sent to it: ` +
+      `  not delivered: continued from ${child.succeeds ?? 'its predecessor'}, but ${child.undeliveredHeldMessages.length} held message(s) could not be sent to this session: ` +
         child.undeliveredHeldMessages
           .map((m) => `#${m.index} "${m.preview}"`)
           .join('; ') +

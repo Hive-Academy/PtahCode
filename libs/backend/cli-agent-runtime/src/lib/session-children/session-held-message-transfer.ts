@@ -15,6 +15,7 @@ export interface UndeliveredHeldMessage {
 }
 
 const PREVIEW_MAX_CHARS = 80;
+const NOTICE_MAX_PREVIEWS = 10;
 
 function previewOf(
   content: string,
@@ -33,7 +34,7 @@ function previewOf(
 }
 
 /** A joined batch is queued with the text of its first notice; name them all. */
-export function previewOfHeld(message: HeldPeerMessage): string {
+function previewOfHeld(message: HeldPeerMessage): string {
   const notices = message.renderAtDelivery
     ? noticesOfBatchHook(message.renderAtDelivery)
     : undefined;
@@ -51,9 +52,27 @@ export function previewOfHeld(message: HeldPeerMessage): string {
   );
 }
 
+/** One notice for all held messages lost for the same reason. */
+export function lostHeldMessagesNotice(
+  childSessionId: string,
+  messages: readonly HeldPeerMessage[],
+  reason: string,
+): string {
+  const previews = messages
+    .slice(0, NOTICE_MAX_PREVIEWS)
+    .map((message) => `"${previewOfHeld(message)}"`);
+  const more = messages.length - previews.length;
+  if (more > 0) previews.push(`and ${more} more`);
+  return `${messages.length} held message(s) to child session ${childSessionId} not delivered, because ${reason}: ${previews.join('; ')}. Send again what is still needed.`;
+}
+
 /**
  * Replay the messages claimed earlier, then those held since, in FIFO order.
  * Call it only after the successor prompt is accepted.
+ *
+ * Accepted gap: a send that passed its checks before the handoff, and whose
+ * content is still being built, can be queued on the predecessor after this
+ * claim. It then runs there, or it is reported as dropped with the record.
  */
 export async function transferHeldPeerMessages(
   adapter: IAgentAdapter,
@@ -62,9 +81,18 @@ export async function transferHeldPeerMessages(
   log: (message: string) => void,
   claimed: readonly HeldPeerMessage[] = [],
 ): Promise<readonly UndeliveredHeldMessage[]> {
+  let heldSince: readonly HeldPeerMessage[] = [];
+  try {
+    heldSince = adapter.claimHeldPeerMessages(predecessorId);
+  } catch (error: unknown) {
+    // degradation-audit: reported - logged; the earlier claimed messages must still reach the started successor.
+    log(
+      `held peer messages of ${predecessorId} not claimed for ${successorId}: ${error instanceof Error ? error.message : String(error)}`,
+    );
+  }
   return replayHeldPeerMessages(
     adapter,
-    [...claimed, ...adapter.claimHeldPeerMessages(predecessorId)],
+    [...claimed, ...heldSince],
     successorId,
     log,
   );

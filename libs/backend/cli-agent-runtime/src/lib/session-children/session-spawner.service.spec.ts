@@ -5902,22 +5902,58 @@ describe('SessionSpawnerService.send', () => {
       ]);
     });
 
+    it('tells the parent when the child record was cleared before the message is lost', async () => {
+      const { h, id, send } = await setup();
+      let lose!: (error: Error) => void;
+      h.adapter.sendMessageToSession.mockImplementationOnce(
+        (_id: string, _text: string, options: SendOptions) =>
+          new Promise<void>((_resolve, reject) => {
+            lose = reject;
+            options.onQueued?.();
+          }),
+      );
+      await send('queue');
+      await h.spawner.stop({ callerSessionId: PARENT, childSessionId: id });
+      h.spawner.clearFinished({ callerSessionId: PARENT });
+      expect(h.registry.get(id)).toBeUndefined();
+
+      lose(new Error('session closed'));
+      await flush();
+      await flush();
+
+      expect(h.adapter.sendMessageToSession).toHaveBeenLastCalledWith(
+        PARENT,
+        expect.stringContaining(
+          `A message to child session ${id} was held but not delivered`,
+        ),
+        expect.anything(),
+      );
+    });
+
     describe('dropped with the session record', () => {
-      const drop = (
+      type Held = HeldPeerMessagesDropped['messages'][number];
+      const held = (
+        content: string,
+        from = `ptah-session:${PARENT}`,
+      ): Held => ({
+        content,
+        origin: { kind: 'peer', from },
+      });
+      const drop = async (
         h: ReturnType<typeof makeHarness>,
         sessionIds: string[],
-      ): void => {
+        messages: Held[] = [held(`fix\n  the lint ${'x'.repeat(100)}`)],
+      ): Promise<void> => {
         for (const listener of h.heldDropListeners)
-          listener({
-            sessionIds,
-            messages: [
-              {
-                content: `fix\n  the lint ${'x'.repeat(100)}`,
-                origin: { kind: 'peer', from: 'parent' },
-              },
-            ],
-          });
+          listener({ sessionIds, messages });
+        await flush();
+        await flush();
       };
+      const notices = (h: ReturnType<typeof makeHarness>) =>
+        h.adapter.sendMessageToSession.mock.calls.map((call) => [
+          call[0],
+          call[1],
+        ]);
 
       it.each(['tab id', 'SDK id'])(
         'gives the parent one notice with a preview, matched by %s',
@@ -5929,14 +5965,12 @@ describe('SessionSpawnerService.send', () => {
             realSessionId: sdkId,
             timestamp: 1,
           });
-          drop(h, kind === 'tab id' ? [id, sdkId] : [sdkId]);
-          await flush();
-          await flush();
+          await drop(h, kind === 'tab id' ? [id, sdkId] : [sdkId]);
           const preview = `fix the lint ${'x'.repeat(67)}...`;
           expect(h.adapter.sendMessageToSession.mock.calls).toEqual([
             [
               PARENT,
-              `A message to child session ${id} was held but not delivered: the session ended before it ran (${preview}). Send it again if it is still needed.`,
+              `1 held message(s) to child session ${id} not delivered, because the session ended before they ran: "${preview}". Send again what is still needed.`,
               {
                 origin: { kind: 'peer', from: 'ptah-host', name: 'Ptah host' },
               },
@@ -5948,16 +5982,105 @@ describe('SessionSpawnerService.send', () => {
       it('ignores an unknown session and stops listening at dispose', async () => {
         const { h } = await setup('generating');
         expect(h.heldDropListeners.size).toBe(1);
-        drop(h, [OTHER]);
-        await flush();
-        await flush();
+        await drop(h, [OTHER]);
         expect(h.adapter.sendMessageToSession).not.toHaveBeenCalled();
         h.spawner.dispose();
         expect(h.heldDropListeners.size).toBe(0);
       });
+
+      it('sends one notice for many messages and caps the previews', async () => {
+        const { h, id } = await setup('generating');
+        await drop(
+          h,
+          [id],
+          Array.from({ length: 12 }, (_, index) => held(`m${index + 1}`)),
+        );
+        const previews = Array.from(
+          { length: 10 },
+          (_, index) => `"m${index + 1}"`,
+        ).join('; ');
+        expect(notices(h)).toEqual([
+          [
+            PARENT,
+            `12 held message(s) to child session ${id} not delivered, because the session ended before they ran: ${previews}; and 2 more. Send again what is still needed.`,
+          ],
+        ]);
+      });
+
+      it('accepts the SDK id of the parent as the sender', async () => {
+        const { h, id } = await setup('generating');
+        await drop(h, [id], [held('one', `ptah-session:${PARENT_SDK}`)]);
+        expect(notices(h)).toEqual([
+          [PARENT, expect.stringContaining('"one"')],
+        ]);
+      });
+
+      it('names only the messages of the parent and logs the others', async () => {
+        const { h, id } = await setup('generating');
+        await drop(
+          h,
+          [id],
+          [
+            held('lane done', 'ptah-host'),
+            held('mine'),
+            held('child report', `ptah-session:${OTHER}`),
+          ],
+        );
+        expect(notices(h)).toEqual([
+          [
+            PARENT,
+            `1 held message(s) to child session ${id} not delivered, because the session ended before they ran: "mine". Send again what is still needed.`,
+          ],
+        ]);
+        expect(h.lines.join('\n')).toContain(
+          `${id} lost 2 held message(s) that its parent did not send`,
+        );
+      });
+
+      it('sends no notice when the parent wrote none of the messages', async () => {
+        const { h, id } = await setup('generating');
+        await drop(h, [id], [held('lane done', 'ptah-host')]);
+        expect(notices(h)).toEqual([]);
+      });
+
+      it('sends one notice for a child that already ended', async () => {
+        const { h, id } = await setup('generating');
+        await h.spawner.stop({ callerSessionId: PARENT, childSessionId: id });
+        expect(h.registry.get(id)?.terminalStatus).toBe('stopped');
+        await drop(h, [id], [held('one'), held('two')]);
+        expect(notices(h)).toEqual([
+          [PARENT, expect.stringContaining('"one"; "two"')],
+        ]);
+      });
+
+      it('logs one dropped notice when the parent is not active', async () => {
+        const { h, id } = await setup('generating');
+        h.active.delete(PARENT);
+        await drop(h, [id], [held('one'), held('two')]);
+        expect(notices(h)).toEqual([]);
+        expect(
+          h.lines.filter((line) =>
+            line.includes('parent notice dropped: verified parent is inactive'),
+          ),
+        ).toHaveLength(1);
+      });
+
+      it('logs one failure when the notice cannot be sent', async () => {
+        const { h, id } = await setup('generating');
+        h.adapter.sendMessageToSession.mockRejectedValue(
+          new Error('parent queue full'),
+        );
+        await drop(h, [id], [held('one'), held('two')]);
+        expect(notices(h)).toHaveLength(1);
+        expect(
+          h.lines.filter((line) =>
+            line.includes('parent notice delivery failed: parent queue full'),
+          ),
+        ).toHaveLength(1);
+      });
     });
 
-    it('hands two held messages to the adapter in the order sent', async () => {
+    it('passes two held sends through to the adapter in call order', async () => {
       const { h, send } = await setup('generating');
       h.adapter.sendMessageToSession.mockImplementation(
         (_id: string, _text: string, options: SendOptions) => {

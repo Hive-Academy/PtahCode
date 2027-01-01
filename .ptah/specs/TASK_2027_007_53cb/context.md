@@ -14,6 +14,9 @@ sessions the call already returns at once and the message waits in the child's F
   `held-until-turn-end` as soon as it fires (`sendUntilHeld`).
 - A held message that is lost later (session ended) gives the parent a notice through the
   existing `sendParentNotice`. No new store or registry.
+- Handoff: messages held by a Claude chat child are claimed when the handoff starts and replayed in
+  order to the successor, or back to the child when the start fails.
+- Messages of the parent that are lost with a session or a failed handoff give it one notice.
 - Tool text and `agent-sessions.md` say what happens, and that held messages live in memory and
   are lost at an app restart.
 - Unchanged and covered by specs: idle child starts a turn, `if-idle` refuses a busy child,

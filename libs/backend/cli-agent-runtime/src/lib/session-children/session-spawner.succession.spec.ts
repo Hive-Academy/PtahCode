@@ -1105,18 +1105,24 @@ describe('SessionSpawnerService succession', () => {
 });
 
 describe('SessionSpawnerService held messages during a handoff', () => {
-  const origin = { kind: 'peer' as const, from: 'parent' };
+  const origin = { kind: 'peer' as const, from: `ptah-session:${PARENT}` };
   type StartOutcome = Awaited<
     ReturnType<ReturnType<typeof makeHarness>['host']['startChildSession']>
   >;
 
   /** A child with a real held queue, and a handoff that waits in its start. */
-  const handingOff = async (contents: readonly string[]) => {
+  const handingOff = async (
+    contents: readonly string[],
+    from: string = origin.from,
+  ) => {
     const h = makeHarness();
     const child = await h.startChild();
     const id = child.childSessionId;
     h.markRan(id);
-    const queue = contents.map((content) => ({ content, origin }));
+    const queue = contents.map((content) => ({
+      content,
+      origin: { ...origin, from },
+    }));
     h.adapter.claimHeldPeerMessages.mockImplementation((target: string) =>
       target === id ? queue.splice(0) : [],
     );
@@ -1141,10 +1147,17 @@ describe('SessionSpawnerService held messages during a handoff', () => {
         call[0],
         call[1],
       ]);
+    // The parent also gets the pause notice of a failed handoff.
+    const lostNotices = () =>
+      sent().filter(
+        ([target, content]) =>
+          target === PARENT && String(content).includes('held message(s)'),
+      );
     return {
       h,
       id,
       queue,
+      lostNotices,
       pending,
       successorId,
       sent,
@@ -1203,7 +1216,8 @@ describe('SessionSpawnerService held messages during a handoff', () => {
     const t = await handingOff(['one', 'two', 'three']);
     t.h.adapter.sendMessageToSession.mockImplementation(
       async (_id: string, content: string) => {
-        if (content === 'two') throw new Error('queue full');
+        if (content === 'two' || content === 'three')
+          throw new Error('queue full');
       },
     );
     // All three are claimed, so a turn end cannot run them meanwhile.
@@ -1218,16 +1232,96 @@ describe('SessionSpawnerService held messages during a handoff', () => {
       [t.id, 'two'],
       [t.id, 'three'],
     ]);
-    const text = `A message to child session ${t.id} was not delivered: the handoff to ${t.successorId} failed. Send it again if it is still needed.`;
-    expect(calls.filter(([, content]) => content === text)).toEqual([
-      [PARENT, text],
+    // One notice names every message that could not go back.
+    expect(t.lostNotices()).toEqual([
+      [
+        PARENT,
+        `2 held message(s) to child session ${t.id} not delivered, because the handoff to ${t.successorId} failed: "two"; "three". Send again what is still needed.`,
+      ],
     ]);
+    t.h.spawner.dispose();
+  });
+
+  it('does not ask the parent to send again a lost message that it did not write', async () => {
+    const t = await handingOff(['lane done'], 'ptah-host');
+    t.h.adapter.sendMessageToSession.mockRejectedValue(new Error('queue full'));
+    t.fail();
+    expect((await t.pending).ok).toBe(false);
+    await flush();
+    expect(t.sent()).toContainEqual([t.id, 'lane done']);
+    expect(t.lostNotices()).toEqual([]);
+    expect(t.h.lines.join('\n')).toContain(
+      `${t.id} lost 1 held message(s) that its parent did not send`,
+    );
+    t.h.spawner.dispose();
+  });
+
+  it('refuses a newer send until the older messages are back on the predecessor', async () => {
+    const t = await handingOff(['one', 'two']);
+    let accept!: () => void;
+    t.h.adapter.sendMessageToSession.mockImplementationOnce(
+      () =>
+        new Promise<void>((resolve) => {
+          accept = resolve;
+        }),
+    );
+    const send = () =>
+      t.h.spawner.send({
+        callerSessionId: PARENT,
+        childSessionId: t.id,
+        message: 'newer',
+        mode: 'queue',
+      });
+    t.fail();
+    await flush();
+    expect(t.sent()).toEqual([[t.id, 'one']]);
+    await expect(send()).resolves.toEqual({
+      delivered: false,
+      reason: 'busy',
+      detail: `child ${t.id} is taking back its held messages after a failed handoff; send again`,
+    });
+
+    accept();
+    expect((await t.pending).ok).toBe(false);
+    await expect(send()).resolves.toMatchObject({ delivered: true });
+    expect(t.sent().filter(([target]) => target === t.id)).toEqual([
+      [t.id, 'one'],
+      [t.id, 'two'],
+      [t.id, 'newer'],
+    ]);
+    t.h.spawner.dispose();
+  });
+
+  it('returns claimed messages when the cleanup of a failed handoff throws', async () => {
+    const t = await handingOff(['one']);
+    t.h.agents.settleLaneAdoption.mockImplementationOnce(() => {
+      throw new Error('cleanup failed');
+    });
+    t.fail();
+    await expect(t.pending).rejects.toThrow('cleanup failed');
+    expect(t.sent()).toEqual([[t.id, 'one']]);
+    t.h.spawner.dispose();
+  });
+
+  it('still moves claimed messages when the second claim throws', async () => {
+    const t = await handingOff(['one', 'two']);
+    t.h.adapter.claimHeldPeerMessages.mockImplementation(() => {
+      throw new Error('claim failed');
+    });
+    t.succeed();
+    expect((await t.pending).ok).toBe(true);
+    expect(t.sent()).toEqual([
+      [t.successorId, 'one'],
+      [t.successorId, 'two'],
+    ]);
+    expect(t.h.lines.join('\n')).toContain('claim failed');
     t.h.spawner.dispose();
   });
 
   it('reports only the claimed message whose replay to the successor fails', async () => {
     const t = await handingOff(['one', 'two']);
-    t.queue.splice(0);
+    // The turn ends before the start does: only claimed messages can move.
+    const ranOnPredecessor = t.queue.splice(0);
     t.h.adapter.sendMessageToSession.mockImplementation(
       async (_id: string, content: string) => {
         if (content === 'one') throw new Error('send failed');
@@ -1235,6 +1329,7 @@ describe('SessionSpawnerService held messages during a handoff', () => {
     );
     t.succeed();
     expect((await t.pending).ok).toBe(true);
+    expect(ranOnPredecessor).toEqual([]);
     expect(t.sent()).toEqual([
       [t.successorId, 'one'],
       [t.successorId, 'two'],
@@ -1278,7 +1373,7 @@ describe('SessionSpawnerService held messages during a handoff', () => {
         (call) =>
           call[0] === PARENT &&
           String(call[1]).includes(
-            `was not delivered: the handoff to ${successorId} failed`,
+            `because the handoff to ${successorId} failed: "one"`,
           ),
       ),
     ).toHaveLength(1);
