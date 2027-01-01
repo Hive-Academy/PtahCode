@@ -100,14 +100,15 @@ export function isPermissionResult(value: unknown): value is PermissionResult {
  * Decides an edit of a remote work item under the confirmed mode, ahead of the
  * CLI. Under Ask and Plan it forces the permission callback: a subagent pinned to
  * `acceptEdits` or an explicit allow rule would otherwise edit without it. Under
- * Plan the callback refuses the edit until the user approved a plan, then it
- * prompts as under Ask. Only the plan file itself stays with the CLI, which
- * allows it: without it, no plan can be approved. Auto-edit and Full Auto leave the call to the CLI.
+ * Plan the callback refuses every edit until the user approved a plan, then it
+ * prompts as under Ask. Only for a plan file does the hook leave Plan to the
+ * CLI, which allows the plan file of its own session itself, without the
+ * callback: without that file, no plan can be approved. Auto-edit and Full Auto
+ * leave the call to the CLI.
  */
 export async function decideRemoteEdit(
   mode: Mode,
   input: HookInput,
-  plansDir?: string,
 ): Promise<HookJSONOutput> {
   if (
     (mode !== 'ask' && mode !== 'plan') ||
@@ -117,7 +118,7 @@ export async function decideRemoteEdit(
     return {};
   if (
     mode === 'plan' &&
-    (await isPlanFileEdit(input.tool_name, input.tool_input, plansDir))
+    (await isPlanFileEdit(input.tool_name, input.tool_input))
   )
     return {};
   return {

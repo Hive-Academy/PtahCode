@@ -992,22 +992,82 @@ describe('remote edits', () => {
       return { hook, behavior: result?.behavior };
     }
 
-    it.each(['Write', 'Edit'])('leaves %s to the CLI in Plan', async (tool) => {
-      await expect(inPlan(tool, join(plans, 'calm-fox.md'))).resolves.toEqual({
-        hook: {},
-        behavior: 'allow',
-      });
-    });
+    it.each(['Write', 'Edit'])(
+      'leaves %s to the CLI, and the callback refuses it',
+      async (tool) => {
+        await expect(inPlan(tool, join(plans, 'calm-fox.md'))).resolves.toEqual(
+          { hook: {}, behavior: 'deny' },
+        );
+      },
+    );
 
-    it('allows the first plan before the directory exists', async () => {
+    it('leaves the first plan to the CLI before the directory exists', async () => {
       rmSync(plans, { recursive: true });
       await expect(
         inPlan('Write', join(plans, 'calm-fox.md')),
-      ).resolves.toEqual({ hook: {}, behavior: 'allow' });
+      ).resolves.toEqual({ hook: {}, behavior: 'deny' });
+    });
+
+    it('refuses a project file when the plans directory is a link', async () => {
+      rmSync(plans, { recursive: true });
+      symlinkSync(join(configDir, 'project'), plans, 'junction');
+      await expect(
+        inPlan('Write', join(configDir, 'project', 'README.md')),
+      ).resolves.toMatchObject({ behavior: 'deny' });
+    });
+
+    it('refuses a plan file that the CLI does not allow', async () => {
+      const h = await edits();
+      h.state.level = 'plan';
+      await expect(
+        h.outcome({
+          mode: 'plan',
+          input: { file_path: join(plans, 'other-session.md') },
+          planFile: join(plans, 'calm-fox.md'),
+        }),
+      ).resolves.toBe('denied');
+    });
+
+    /** The callback asks the user and returns the answer. */
+    async function expectAsks(h: ReturnType<typeof setup>) {
+      const asked = h.open().length;
+      const run = h.run('Write', { file_path: join(plans, 'calm-fox.md') });
+      await flush();
+      expect(h.open()).toHaveLength(asked + 1);
+      await h.prompts.answer(h.last().requestId, { decision: 'deny' }, by);
+      await expect(run).resolves.toMatchObject({ behavior: 'deny' });
+    }
+
+    it('asks in the callback after the approval, as under Ask', async () => {
+      const h = setup();
+      h.state.level = 'plan';
+      const file_path = join(plans, 'calm-fox.md');
+      await expect(h.run('Write', { file_path })).resolves.toMatchObject({
+        behavior: 'deny',
+      });
+      expect(h.cards).toEqual([]);
+      const plan = h.run('ExitPlanMode', { plan: 'Do it' });
+      await flush();
+      await h.prompts.answer(h.last().requestId, { decision: 'allow' }, by);
+      await plan;
+      await expectAsks(h);
+    });
+
+    it('allows nothing late when Plan changes to Ask', async () => {
+      const h = setup();
+      h.state.level = 'plan';
+      const file_path = join(plans, 'calm-fox.md');
+      const running = h.run('Write', { file_path });
+      // The callback has read Plan by now.
+      await flush();
+      h.state.level = 'ask';
+      h.handler.remoteLevelChanged(TAB);
+      await expect(running).resolves.toMatchObject({ behavior: 'deny' });
+      await expectAsks(h);
     });
 
     it.each<[string, string, () => string]>([
-      ['a file outside', 'Write', () => join(configDir, 'project', 'x.md')],
+      ['a .md file outside', 'Write', () => join(configDir, 'project', 'x.md')],
       ['a traversal', 'Write', () => `${plans}/../x.md`],
       ['a traversal back inside', 'Write', () => `${plans}/nested/../x.md`],
       ['a nested file', 'Write', () => join(plans, 'nested', 'x.md')],

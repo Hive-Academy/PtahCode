@@ -1,7 +1,7 @@
 /**
  * The plan file of a remote chat in Plan (TASK_2026_2589). Claude Code tells the
  * agent to write its plan to `<config dir>/plans/<name>.md` and fills
- * `ExitPlanMode` from that file, so this is the one edit that Plan must allow.
+ * `ExitPlanMode` from that file, so the edit hook leaves this one edit to the CLI.
  */
 import { lstat, realpath } from 'node:fs/promises';
 import { dirname, extname, isAbsolute, join, resolve } from 'node:path';
@@ -31,13 +31,13 @@ async function ifPresent<T>(lookup: Promise<T>): Promise<T | null> {
 
 /**
  * Whether the call writes a `.md` file directly inside the plans directory. A
- * relative path, a `..` segment or a link never counts. Rejects when the path
- * cannot be checked.
+ * relative path, a `..` segment or a link never counts. This does not know which
+ * session owns the file, so it is no reason to allow the edit. Rejects when the
+ * path cannot be checked.
  */
 export async function isPlanFileEdit(
   toolName: string,
   toolInput: unknown,
-  plansDir: string = plansDirectory(),
 ): Promise<boolean> {
   if (!PLAN_FILE_TOOLS.includes(toolName)) return false;
   if (typeof toolInput !== 'object' || toolInput === null) return false;
@@ -50,7 +50,7 @@ export async function isPlanFileEdit(
   )
     return false;
   const target = resolve(file);
-  const root = resolve(plansDir);
+  const root = resolve(plansDirectory());
   const parent = await ifPresent(realpath(dirname(target)));
   // The first plan of a machine: Claude Code creates the directory.
   if (parent === null)

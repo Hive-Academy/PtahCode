@@ -70,7 +70,6 @@ import {
   decideLimitedToolCall,
   isPlanChildAllowedTool,
 } from './permission/limited-tool-decision';
-import { isPlanFileEdit } from './permission/plan-file';
 import { isLimitedChildPolicy } from './permission/sdk-permission-mode';
 import {
   isLaneOwnPtahTool,
@@ -1321,8 +1320,10 @@ export class SdkPermissionHandler implements ISdkPermissionHandler {
           ? botPolicyInitialLevel(activeBotPolicy)
           : this._permissionLevel;
 
-      // The CLI does not refuse an edit in Plan mode: it asks here. An approved
-      // plan ends the refusal although the chosen level still says Plan.
+      // The CLI does not refuse an edit in Plan mode: it asks here. Before the
+      // approval this never allows one, whatever its path: the CLI allows its
+      // own plan file itself, without a call. An approved plan ends the refusal
+      // although the chosen level still says Plan.
       if (remote && effectiveLevel !== 'plan') remote.planApproved = false;
       if (
         remote &&
@@ -1330,9 +1331,6 @@ export class SdkPermissionHandler implements ISdkPermissionHandler {
         !remote.planApproved &&
         AUTO_EDIT_TOOLS.includes(toolName)
       ) {
-        // ExitPlanMode reads the plan from this file.
-        if (await isPlanFileEdit(toolName, input))
-          return { behavior: 'allow' as const, updatedInput: input };
         return {
           behavior: 'deny' as const,
           message: REMOTE_PLAN_EDIT_REFUSAL,
