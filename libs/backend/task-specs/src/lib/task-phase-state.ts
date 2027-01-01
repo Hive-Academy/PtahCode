@@ -1,6 +1,7 @@
 import { lstat, readFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import {
+  CONTEXT_FILE,
   isSingleTaskPathSegment,
   readPhaseTables,
   type PhaseTableState,
@@ -24,7 +25,7 @@ export async function readTaskPhaseReading(
   taskId: string,
 ): Promise<TaskPhaseReading> {
   if (!isSingleTaskPathSegment(taskId)) return UNREADABLE;
-  const file = join(workspaceRoot, '.ptah', 'specs', taskId, 'context.md');
+  const file = join(workspaceRoot, '.ptah', 'specs', taskId, CONTEXT_FILE);
   try {
     const stat = await lstat(file);
     if (!stat.isFile() || stat.size > MAX_CONTEXT_BYTES) return UNREADABLE;
