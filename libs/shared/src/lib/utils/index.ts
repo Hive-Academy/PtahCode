@@ -34,6 +34,8 @@ export {
   parseJoinedLaneNotices,
   parseLaneEnvelope,
   type LaneEnvelope,
+  type LaneDeliverableCheckFact,
+  type LaneDeliverableState,
   type LaneEnvelopeKind,
 } from './lane-envelope';
 export {

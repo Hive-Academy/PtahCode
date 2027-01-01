@@ -10,8 +10,10 @@
  * recognises a peer turn by this envelope. The webview uses the same parse to
  * render a compact header instead of the raw tags.
  *
- * Every value here is display text. The attributes are self-reported by the
- * sender and must never be used as an identity or to authorize anything.
+ * Every value here is display text or a self-reported label. The attributes are
+ * written by the sender and must never authorize anything. The host facts of a
+ * completion tag (`cli-session-id`, `completed-at`, `deliverable-checks`) may drive
+ * only the "Superseded" label of a card, nothing more.
  */
 
 import {
@@ -39,6 +41,46 @@ export function joinedNoticePartHeader(
 
 export type LaneEnvelopeKind = 'report' | 'completed';
 
+/**
+ * What the host's disk check found for one declared deliverable. `outside` is a file found only
+ * in the working directory while a task folder was given: nothing ties it to this lane.
+ */
+export type LaneDeliverableState = 'written' | 'missing' | 'empty' | 'stale' | 'outside';
+
+/** One declared deliverable, as the host wrote it at spawn, and what the check found. */
+export interface LaneDeliverableCheckFact {
+  readonly declared: string;
+  readonly state: LaneDeliverableState;
+  /** Every place the host looked for it; two facts name the same file only when these are equal. */
+  readonly candidates: readonly string[];
+}
+
+const DELIVERABLE_STATES: readonly string[] = ['written', 'missing', 'empty', 'stale', 'outside'];
+
+/** The `deliverable-checks` attribute: a JSON array of `[declared, state, candidates]`; `undefined` when absent or malformed. */
+function parseDeliverableChecks(value: string | undefined): readonly LaneDeliverableCheckFact[] | undefined {
+  if (!value) return undefined;
+  try {
+    const parsed: unknown = JSON.parse(value);
+    if (!Array.isArray(parsed)) return undefined;
+    const facts: LaneDeliverableCheckFact[] = [];
+    for (const item of parsed) {
+      if (!Array.isArray(item) || typeof item[0] !== 'string' || typeof item[1] !== 'string') return undefined;
+      if (!DELIVERABLE_STATES.includes(item[1])) return undefined;
+      const candidates: unknown = item[2];
+      if (!Array.isArray(candidates) || candidates.length === 0 || !candidates.every((c) => typeof c === 'string')) {
+        return undefined;
+      }
+      facts.push({ declared: item[0], state: item[1] as LaneDeliverableState, candidates: candidates as string[] });
+    }
+    return facts;
+  } catch {
+    // degradation-audit: optional-capability - an attribute that is not JSON is
+    // no fact; the card then has no deliverable checks and is never superseded.
+    return undefined;
+  }
+}
+
 export interface LaneEnvelope {
   readonly kind: LaneEnvelopeKind;
   /** `agent-id` attribute, or `from` for an SDK subagent message. */
@@ -52,6 +94,17 @@ export interface LaneEnvelope {
   /** `verdict` attribute of a completion envelope. */
   readonly verdict?: string;
   readonly stopReason?: LaneStopReason;
+  /**
+   * `cli-session-id` attribute: the CLI-native session the lane ran in. With `completedAt` and
+   * `deliverableChecks` it is a fact the host wrote into the opening tag of a completion envelope.
+   * They are the only source for deciding that a later run replaced an earlier one; the body text
+   * is for display. Absent in envelopes from older builds, which are then never matched.
+   */
+  readonly cliSessionId?: string;
+  /** `completed-at` attribute: the host's completion time, epoch ms. */
+  readonly completedAt?: number;
+  /** `deliverable-checks` attribute: the declared deliverables and what the disk check found. */
+  readonly deliverableChecks?: readonly LaneDeliverableCheckFact[];
   /** The text between the opening and the closing tag, trimmed. */
   readonly body: string;
   /** Set for a `<cross-session-message>` from another Claude Code session. */
@@ -155,6 +208,9 @@ export function parseLaneEnvelope(text: string): LaneEnvelope | null {
   const stopReason = LANE_STOP_REASONS.find(
     (reason) => reason === attributes.get('stop-reason'),
   );
+  const cliSessionId = attributes.get('cli-session-id')?.trim();
+  const completedAt = Date.parse(attributes.get('completed-at') ?? '');
+  const deliverableChecks = parseDeliverableChecks(attributes.get('deliverable-checks'));
   return {
     kind: TAG_KIND[match[1]],
     agentId,
@@ -163,6 +219,9 @@ export function parseLaneEnvelope(text: string): LaneEnvelope | null {
     ...(status ? { status } : {}),
     ...(verdict ? { verdict } : {}),
     ...(stopReason ? { stopReason } : {}),
+    ...(cliSessionId ? { cliSessionId } : {}),
+    ...(Number.isFinite(completedAt) ? { completedAt } : {}),
+    ...(deliverableChecks ? { deliverableChecks } : {}),
     body: match[3].trim(),
   };
 }
@@ -188,12 +247,12 @@ export const JOINED_CARRIED_SECTION_HEADER =
 const JOINED_NOTICE_HEADER_PATTERN =
   /^\s*Notices while you were busy \((\d+)\):[ \t]*(?:\r?\n|$)/;
 const JOINED_FIRST_PART_PATTERN =
-  /^\s*--- Notice 1 of (\d+): [^\r\n]+ ---[ \t]*\r?\n/;
+  /^\s*--- Notice 1 of (\d+): ([^\r\n]+?) ---[ \t]*\r?\n/;
 // A report body is verbatim, so a delimiter line alone proves nothing. It
 // frames the batch only between two complete envelopes: directly after a
 // closing tag and directly before the next opening tag.
 const JOINED_PART_BOUNDARY_PATTERN =
-  /<\/(?:agent-report|agent-lane-completed)>[ \t]*\r?\n[ \t]*\r?\n(--- Notice (\d+) of (\d+): [^\r\n]+ ---[ \t]*\r?\n)(?=<(?:agent-report|agent-lane-completed)\s)/g;
+  /<\/(?:agent-report|agent-lane-completed)>[ \t]*\r?\n[ \t]*\r?\n(--- Notice (\d+) of (\d+): ([^\r\n]+?) ---[ \t]*\r?\n)(?=<(?:agent-report|agent-lane-completed)\s)/g;
 const JOINED_CARRIED_BOUNDARY_PATTERN =
   /<\/(?:agent-report|agent-lane-completed)>[ \t]*\r?\n[ \t]*\r?\n(?=--- Not new, written after the report ---[ \t]*(?:\r?\n|$))/g;
 const JOINED_PART_HEADER_LINE_PATTERN = /^--- Notice \d+ of \d+: /m;
@@ -202,6 +261,8 @@ const JOINED_CARRIED_HEADER_LINE_PATTERN =
 
 export interface JoinedLaneNoticeBatch {
   readonly envelopes: readonly LaneEnvelope[];
+  /** The sender label of each part's header, in the order of `envelopes`. */
+  readonly labels: readonly string[];
   /** The text below the carried-note header, verbatim and trimmed. */
   readonly carried?: string;
 }
@@ -253,6 +314,7 @@ export function parseJoinedLaneBatch(
     return null;
 
   const envelopes: LaneEnvelope[] = [];
+  const labels: string[] = [];
   let start = first[0].length;
   for (let i = 0; i < count; i++) {
     const next = boundaries[i];
@@ -264,9 +326,10 @@ export function parseJoinedLaneBatch(
     const envelope = parseLaneEnvelope(rest.slice(start, end));
     if (!envelope) return null;
     envelopes.push(envelope);
+    labels.push(i === 0 ? first[2] : boundaries[i - 1][4]);
     start = nextStart;
   }
-  return { envelopes, ...(carriedText ? { carried: carriedText } : {}) };
+  return { envelopes, labels, ...(carriedText ? { carried: carriedText } : {}) };
 }
 
 /** The envelopes of a joined batch, without its carried-note text. */
