@@ -283,6 +283,7 @@ function extractActiveSpaceId(url: string): string | null {
           [attr.inert]="compactGitOpen() ? '' : null"
           [title]="compactTitle()"
           [subtitle]="compactSubtitle()"
+          [subtitleShort]="compactSubtitleShort()"
           [showBack]="showNoFolderBack()"
           [titleOpensDrawer]="compactTitleOpensDrawer()"
           [showGit]="layout.hasWorkspaceFolders()"
@@ -1638,7 +1639,8 @@ export class ElectronShellComponent {
     }
   });
 
-  protected readonly compactSubtitle = computed(() => {
+  /** Workspace and provider names of the compact bar, or null when it shows neither. */
+  private readonly compactSubtitleParts = computed(() => {
     if (
       !(this.layout.hasWorkspaceFolders?.() ?? false) ||
       this.appState.openConfigurationSurface() !== null ||
@@ -1651,6 +1653,28 @@ export class ElectronShellComponent {
     const providerId =
       tab?.providerId ?? this.authState?.activeProviderId?.() ?? null;
     const provider = providerId ? this.formatSessionProvider(providerId) : null;
+    return { workspace, provider };
+  });
+
+  protected readonly compactSubtitle = computed(() => {
+    const parts = this.compactSubtitleParts();
+    if (!parts) return null;
+    const { workspace, provider } = parts;
+    if (workspace && provider) return `${workspace} - ${provider}`;
+    return workspace ?? provider;
+  });
+
+  /**
+   * The phone form of the subtitle. Only the provider drops its parenthetical
+   * qualifier ("Claude (subscription)" becomes "Claude"); the workspace name
+   * stays as it is, even when it contains parentheses.
+   */
+  protected readonly compactSubtitleShort = computed(() => {
+    const parts = this.compactSubtitleParts();
+    if (!parts) return null;
+    const { workspace } = parts;
+    const provider =
+      parts.provider?.replace(/\s*\([^)]*\)/g, '').trim() || null;
     if (workspace && provider) return `${workspace} - ${provider}`;
     return workspace ?? provider;
   });

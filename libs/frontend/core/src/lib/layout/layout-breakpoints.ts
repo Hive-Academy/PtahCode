@@ -14,4 +14,10 @@ export const LAYOUT_BREAKPOINT_QUERIES = {
   expanded: '(min-width: 1024px)',
 } as const;
 
+/**
+ * The phone line: below 480 px. It matches the `max-[479.98px]:` Tailwind
+ * variant and the `cq-narrow` container line, and sits inside `compact`.
+ */
+export const PHONE_WIDTH_QUERY = '(max-width: 479.98px)';
+
 export type LayoutBreakpoint = 'compact' | 'medium' | 'expanded';
