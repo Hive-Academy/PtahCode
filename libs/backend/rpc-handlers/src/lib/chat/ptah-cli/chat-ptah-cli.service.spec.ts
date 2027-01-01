@@ -277,6 +277,23 @@ describe('ChatPtahCliService', () => {
       );
     });
 
+    it('passes the inline images of the first turn to startChatSession', async () => {
+      const s = makeSuite();
+      const images = [{ data: 'aGk=', mediaType: 'image/png' }];
+
+      await s.service.handleStart({
+        prompt: 'describe this',
+        tabId: TAB_UUID,
+        workspacePath: '/tmp/ws',
+        ptahCliId: AGENT_ID,
+        options: { images },
+      } as ChatStartParams);
+
+      expect(s.agentAdapter.startChatSession).toHaveBeenCalledWith(
+        expect.objectContaining({ images }),
+      );
+    });
+
     it('retains the exact conversation name passed to startChatSession', async () => {
       const s = makeSuite();
       const conversationName = 'Review the billing flow';
@@ -609,6 +626,26 @@ describe('ChatPtahCliService', () => {
         SESSION_UUID,
         'more',
         { files: [] },
+      );
+      expect(out.success).toBe(true);
+    });
+
+    it('forwards inline images of a follow-up turn to the session', async () => {
+      const s = makeSuite();
+      s.service.registerResumedSession(SESSION_UUID, AGENT_ID, TAB_UUID, '/ws');
+      const images = [{ data: 'aGk=', mediaType: 'image/png' }];
+
+      const out = await s.service.handleContinue({
+        prompt: 'and this one',
+        tabId: TAB_UUID,
+        sessionId: SESSION_UUID as SessionId,
+        images,
+      } as ChatContinueParams);
+
+      expect(s.agentAdapter.sendMessageToSession).toHaveBeenCalledWith(
+        SESSION_UUID,
+        'and this one',
+        { files: [], images },
       );
       expect(out.success).toBe(true);
     });

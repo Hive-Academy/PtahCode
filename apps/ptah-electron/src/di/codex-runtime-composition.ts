@@ -265,25 +265,30 @@ export function createElectronCodexScopeFactory(
     }
     const container = input.parent.createChildContainer();
     try {
-      const workspace = input.parent.resolve<IWorkspaceProvider>(PLATFORM_TOKENS.WORKSPACE_PROVIDER);
+      const workspace = input.parent.resolve<IWorkspaceProvider>(
+        PLATFORM_TOKENS.WORKSPACE_PROVIDER,
+      );
       registerCodexRuntime(container, {
         ...input.ports,
         // The catalog feeds the main-chat slash picker; lane contexts use
         // other settings and close on their own schedule, so keep them out.
-        activeSkillCatalog: consumer === 'chat' && input.parent.isRegistered(
-          CODEX_RUNTIME_TOKENS.ActiveSkillCatalog,
-          true,
-        )
-          ? input.parent.resolve<CodexActiveSkillCatalog>(
-              CODEX_RUNTIME_TOKENS.ActiveSkillCatalog,
-            )
-          : undefined,
+        activeSkillCatalog:
+          consumer === 'chat' &&
+          input.parent.isRegistered(
+            CODEX_RUNTIME_TOKENS.ActiveSkillCatalog,
+            true,
+          )
+            ? input.parent.resolve<CodexActiveSkillCatalog>(
+                CODEX_RUNTIME_TOKENS.ActiveSkillCatalog,
+              )
+            : undefined,
         usage: input.ports.usage
           ? { ...input.ports.usage, ...input.usageNotifications }
           : null,
         // Chat and lane scopes both register here, so each context is observed once.
         childBudget: {
-          readSetting: (key, fallback) => workspace.getConfiguration('ptah', key, fallback),
+          readSetting: (key, fallback) =>
+            workspace.getConfiguration('ptah', key, fallback),
         },
         sink,
       });
@@ -741,6 +746,10 @@ export function createElectronCodexHistoryPort(
         normalizedHome: savedHome,
         workspaceId: workspace,
         providerId: execution.providerId,
+        // The runtime refuses a codex-api thread that lacks its transport.
+        ...(execution.providerId === 'codex-api'
+          ? { apiTransport: 'env-key' as const }
+          : {}),
         profileFingerprint:
           session.codexThread?.profileFingerprint ?? profile.profileFingerprint,
       };
@@ -859,14 +868,20 @@ export async function resolveElectronCodexUsageRef(
   return electronCodexUsageRef(container, logger, home);
 }
 
-type CodexApiCredentialSource = NonNullable<ConstructorParameters<typeof CodexAppServerLaneAdapter>[10]>;
-type LaunchCredential = NonNullable<Awaited<ReturnType<NativeApiKeyAccess['forCodexApiLaunch']>>>;
+type CodexApiCredentialSource = NonNullable<
+  ConstructorParameters<typeof CodexAppServerLaneAdapter>[10]
+>;
+type LaunchCredential = NonNullable<
+  Awaited<ReturnType<NativeApiKeyAccess['forCodexApiLaunch']>>
+>;
 
 /** Resolve only the registered host singleton. Never auto-construct a second revision owner. */
 function createApiCredentials(container: DependencyContainer) {
   const issued = new WeakMap<CodexApiLaunchCredentialPort, LaunchCredential>();
-  const keys = () => container.isRegistered(NativeApiKeyAccess, true)
-    ? container.resolve(NativeApiKeyAccess) : undefined;
+  const keys = () =>
+    container.isRegistered(NativeApiKeyAccess, true)
+      ? container.resolve(NativeApiKeyAccess)
+      : undefined;
   return {
     async status() {
       try {
@@ -899,7 +914,7 @@ function createApiCredentials(container: DependencyContainer) {
       const credential = issued.get(handle);
       if (!credential) return false;
       try {
-        return await keys()?.isLaunchCredentialCurrent(credential) ?? false;
+        return (await keys()?.isLaunchCredentialCurrent(credential)) ?? false;
       } catch {
         // degradation-audit: reported - a failed currency check is reported as revoked, which fails closed.
         return false;
@@ -911,20 +926,33 @@ function createApiCredentials(container: DependencyContainer) {
 /** Resolve lazily so every consumer uses the host's shared transition queue and key store. */
 export function createElectronCodexHomeAuth(container: DependencyContainer) {
   const apiCredentials = createApiCredentials(container);
-  const prepareApi = async (home: string, selection: CodexSelection, signal?: AbortSignal) => {
-    await assertCodexApiExecutableSupported(selection.selected, selection.bundledFallback);
+  const prepareApi = async (
+    home: string,
+    selection: CodexSelection,
+    signal?: AbortSignal,
+  ) => {
+    await assertCodexApiExecutableSupported(
+      selection.selected,
+      selection.bundledFallback,
+    );
     signal?.throwIfAborted();
     const revision = apiCredentials.revision();
-    const apiCredential = revision === undefined ? undefined : await apiCredentials.launch(revision);
+    const apiCredential =
+      revision === undefined
+        ? undefined
+        : await apiCredentials.launch(revision);
     if (!apiCredential) return undefined;
     const admitChatDispatch = async (requestedHome: string, provider: string) =>
-      requestedHome === home && provider === 'codex-api' && apiCredentials.isCurrent(apiCredential);
+      requestedHome === home &&
+      provider === 'codex-api' &&
+      apiCredentials.isCurrent(apiCredential);
     signal?.throwIfAborted();
     return { apiCredential, admitChatDispatch };
   };
-  const owner = () => container.resolve<CodexHomeAuthService>(
-    AUTH_PROVIDERS_TOKENS.SDK_CODEX_HOME_AUTH,
-  );
+  const owner = () =>
+    container.resolve<CodexHomeAuthService>(
+      AUTH_PROVIDERS_TOKENS.SDK_CODEX_HOME_AUTH,
+    );
   const admit = async (home: string, providerId: string) =>
     providerId === 'openai-codex' && owner().admit(home, providerId);
   return {
@@ -941,38 +969,65 @@ export function createElectronCodexHomeAuth(container: DependencyContainer) {
         const { normalizedHome, providerId } = profile;
         if (providerId === 'codex-api') {
           const [, , selection, options] = args;
-          if (!selection || !options?.apiCredential || !('admitChatDispatch' in profile) ||
-              typeof profile.admitChatDispatch !== 'function')
+          if (
+            !selection ||
+            !options?.apiCredential ||
+            !('admitChatDispatch' in profile) ||
+            typeof profile.admitChatDispatch !== 'function'
+          )
             throw new Error('codexApiKeyUnavailable');
-          if (!('disabledUserMcpServers' in profile) || !Array.isArray(profile.disabledUserMcpServers) ||
-              profile.disabledUserMcpServers.includes('ptah') || profile.mcpServers.some(server => server.transport === 'stdio'))
+          if (
+            !('disabledUserMcpServers' in profile) ||
+            !Array.isArray(profile.disabledUserMcpServers) ||
+            profile.disabledUserMcpServers.includes('ptah') ||
+            profile.mcpServers.some((server) => server.transport === 'stdio')
+          )
             throw new Error('codexApiConfigRejected');
-          await assertCodexApiExecutableSupported(selection.selected, selection.bundledFallback);
-          if (!await apiCredentials.isCurrent(options.apiCredential))
+          await assertCodexApiExecutableSupported(
+            selection.selected,
+            selection.bundledFallback,
+          );
+          if (!(await apiCredentials.isCurrent(options.apiCredential)))
             throw new Error('codexApiKeyUnavailable');
           return runtime.open(profile, ...args);
         }
         // degradation-audit: reported - Chat open refuses the selected connection without exposing the home probe error.
-        if (args[3]?.apiCredential || !await admit(normalizedHome, providerId).catch(() => false))
-          throw new Error('Codex account unavailable for the selected connection.');
+        if (
+          args[3]?.apiCredential ||
+          !(await admit(normalizedHome, providerId).catch(() => false))
+        )
+          throw new Error(
+            'Codex account unavailable for the selected connection.',
+          );
         return runtime.open(profile, ...args);
       };
       // Keep the scoped runtime intact for history and disposal.
       return new Proxy(runtime, {
-        get: (target, key) => key === 'open' ? open : Reflect.get(target, key),
+        get: (target, key) =>
+          key === 'open' ? open : Reflect.get(target, key),
       });
     },
     admit,
     async requirePayer(
-      identity: Pick<CodexThreadIdentity, 'normalizedHome' | 'providerId' | 'apiTransport'>,
+      identity: Pick<
+        CodexThreadIdentity,
+        'normalizedHome' | 'providerId' | 'apiTransport'
+      >,
       mode: 'subscription' | 'api-key' | 'unknown',
     ): Promise<void> {
       const { normalizedHome, providerId } = identity;
       // RuntimeContext.readBillingMode already revalidated the API credential,
       // the child provider and its generation. Home transitions only affect ChatGPT.
-      if (providerId === 'codex-api' && identity.apiTransport === 'env-key' && mode === 'api-key') return;
-      if (mode !== 'subscription' || !await admit(normalizedHome, providerId))
-        throw new Error('Codex account unavailable for the selected connection.');
+      if (
+        providerId === 'codex-api' &&
+        identity.apiTransport === 'env-key' &&
+        mode === 'api-key'
+      )
+        return;
+      if (mode !== 'subscription' || !(await admit(normalizedHome, providerId)))
+        throw new Error(
+          'Codex account unavailable for the selected connection.',
+        );
     },
   };
 }
@@ -1015,7 +1070,8 @@ function createElectronCodexAdapterPorts(
     billingAuth,
     nativeKeys: billingAuth.nativeKeys,
     selectionSnapshot: input.selectionSnapshot,
-    usageRefForHome: (home) => resolveElectronCodexUsageRef(container, logger, home),
+    usageRefForHome: (home) =>
+      resolveElectronCodexUsageRef(container, logger, home),
     // Resolved per open, not at composition, so DI order never matters here.
     codexOwner: {
       ownerForCodexHome: (home) =>
@@ -1025,13 +1081,17 @@ function createElectronCodexAdapterPorts(
           )
           .ownerForCodexHome(home),
       ownerForCodexApiHome: (home) =>
-        container.resolve<ProviderOwnerResolver>(
-          AUTH_PROVIDERS_TOKENS.PROVIDER_OWNER_RESOLVER,
-        ).ownerForCodexApiHome(home),
+        container
+          .resolve<ProviderOwnerResolver>(
+            AUTH_PROVIDERS_TOKENS.PROVIDER_OWNER_RESOLVER,
+          )
+          .ownerForCodexApiHome(home),
       codexApiSpendOwnerKey: (home) =>
-        container.resolve<ProviderOwnerResolver>(
-          AUTH_PROVIDERS_TOKENS.PROVIDER_OWNER_RESOLVER,
-        ).codexApiSpendOwnerKey(home),
+        container
+          .resolve<ProviderOwnerResolver>(
+            AUTH_PROVIDERS_TOKENS.PROVIDER_OWNER_RESOLVER,
+          )
+          .codexApiSpendOwnerKey(home),
     },
     readSavedPermissionLevel: (workspacePath) =>
       resolveSavedCodexPermissionLevel(
@@ -1215,7 +1275,9 @@ function registerElectronCodexBinding(
 function createElectronCodexBackgroundRunner(context: BindingContext) {
   const { container, input, logger } = context;
   const billingAuth = createElectronCodexHomeAuth(container);
-  const spawner = container.resolve<IProcessSpawner>(SDK_TOKENS.SDK_PROCESS_SPAWNER);
+  const spawner = container.resolve<IProcessSpawner>(
+    SDK_TOKENS.SDK_PROCESS_SPAWNER,
+  );
   // Runtime messages and their metadata can contain provider diagnostics.
   const runtimeLogger = {
     debug: () => logger.debug('Background Codex runtime diagnostic'),
@@ -1225,7 +1287,8 @@ function createElectronCodexBackgroundRunner(context: BindingContext) {
   };
   const accountProbe = CodexAccountProbe.forHost({
     spawner,
-    executable: async () => (await input.selectionSnapshot.selectForOpen()).selected,
+    executable: async () =>
+      (await input.selectionSnapshot.selectForOpen()).selected,
     profileForHome: buildCodexAccountProbeProfile,
     logger: runtimeLogger,
   });
@@ -1241,8 +1304,11 @@ function createElectronCodexBackgroundRunner(context: BindingContext) {
       const codexHome = electronCodexAccountHome();
       const absoluteCwd = resolve(cwd);
       const realCwd = realpathSync(absoluteCwd);
-      if (!statSync(realCwd).isDirectory()) throw new Error('Invalid background Codex working directory');
-      const homeEntry = statSync(codexHome, { throwIfNoEntry: false })?.isDirectory()
+      if (!statSync(realCwd).isDirectory())
+        throw new Error('Invalid background Codex working directory');
+      const homeEntry = statSync(codexHome, {
+        throwIfNoEntry: false,
+      })?.isDirectory()
         ? { kind: 'directory' as const, realpath: codexHome }
         : { kind: 'missing' as const };
       return {
@@ -1257,28 +1323,43 @@ function createElectronCodexBackgroundRunner(context: BindingContext) {
         },
       };
     },
-    ...createElectronCodexBackgroundPorts(accountProbe, billingAuth, spawner, runtimeLogger),
+    ...createElectronCodexBackgroundPorts(
+      accountProbe,
+      billingAuth,
+      spawner,
+      runtimeLogger,
+    ),
   });
   return { runner, closeProbe: () => accountProbe.close() };
 }
 
 export function createElectronCodexBackgroundPorts(
   accountProbe: Pick<CodexAccountProbe, 'probe'>,
-  billingAuth: Pick<ReturnType<typeof createElectronCodexHomeAuth>, 'admit' | 'requirePayer' | 'prepareApi'>,
+  billingAuth: Pick<
+    ReturnType<typeof createElectronCodexHomeAuth>,
+    'admit' | 'requirePayer' | 'prepareApi'
+  >,
   spawner: IProcessSpawner,
   runtimeLogger: ConstructorParameters<typeof CodexRuntime>[0]['logger'],
-): Pick<CodexBackgroundRunnerPorts, 'readAccount' | 'createScope' | 'prepareApi'> {
+): Pick<
+  CodexBackgroundRunnerPorts,
+  'readAccount' | 'createScope' | 'prepareApi'
+> {
   return {
     prepareApi: billingAuth.prepareApi,
     readAccount: async ({ codexHome, providerId, selection, signal }) => {
       signal.throwIfAborted();
       if (providerId !== 'openai-codex') return { status: 'signed-out' };
       const result = await accountProbe.probe(codexHome, {
-        executable: selection.selected, refresh: true,
+        executable: selection.selected,
+        refresh: true,
       });
       signal.throwIfAborted();
       if (result.status === 'signed-in') {
-        if (result.account?.type !== 'chatgpt' || !await billingAuth.admit(codexHome, providerId))
+        if (
+          result.account?.type !== 'chatgpt' ||
+          !(await billingAuth.admit(codexHome, providerId))
+        )
           return { status: 'signed-out' };
         signal.throwIfAborted();
       }
@@ -1288,7 +1369,9 @@ export function createElectronCodexBackgroundPorts(
       signal.throwIfAborted();
       const receipts: Promise<void>[] = [];
       let seal!: () => void;
-      const exited = new Promise<void>((resolve) => { seal = resolve; }).then(async () => {
+      const exited = new Promise<void>((resolve) => {
+        seal = resolve;
+      }).then(async () => {
         const outcomes = await Promise.allSettled(receipts);
         if (outcomes.some(({ status }) => status === 'rejected')) {
           throw new Error('Background Codex process settlement failed');
@@ -1299,10 +1382,14 @@ export function createElectronCodexBackgroundPorts(
         sink: approvalSink,
         selectionSnapshot: {
           // The runner supplies the job's selected executable explicitly to open.
-          selectForOpen: async () => { throw new Error('Background Codex executable selection required'); },
+          selectForOpen: async () => {
+            throw new Error('Background Codex executable selection required');
+          },
           current: () => undefined,
           markUnsupported: () => undefined,
-          activateFallback: async () => { throw new Error('Background Codex startup fallback is disabled'); },
+          activateFallback: async () => {
+            throw new Error('Background Codex startup fallback is disabled');
+          },
         },
         store: {
           persist: async () => undefined,
@@ -1318,16 +1405,25 @@ export function createElectronCodexBackgroundPorts(
           },
         },
         logger: runtimeLogger,
-        onProcessAcquired: (receipt) => { receipts.push(receipt); },
+        onProcessAcquired: (receipt) => {
+          receipts.push(receipt);
+        },
       });
       let closing: Promise<void> | undefined;
       return {
         runtime: {
           async open(...args) {
             const live = await runtime.open(...args);
-            const { providerId, normalizedHome, processGeneration, apiTransport } = live.identity;
+            const {
+              providerId,
+              normalizedHome,
+              processGeneration,
+              apiTransport,
+            } = live.identity;
             return {
-              get identity() { return live.identity; },
+              get identity() {
+                return live.identity;
+              },
               ...('exited' in live && { exited: live.exited }),
               reportedSettings: live.reportedSettings?.bind(live),
               listModels: () => live.listModels(),
@@ -1335,13 +1431,21 @@ export function createElectronCodexBackgroundPorts(
               close: () => live.close(),
               async startTurn(turn) {
                 signal.throwIfAborted();
-                const mode = await live.readBillingMode?.() ?? 'unknown';
-                await billingAuth.requirePayer({ providerId, normalizedHome, apiTransport }, mode);
+                const mode = (await live.readBillingMode?.()) ?? 'unknown';
+                await billingAuth.requirePayer(
+                  { providerId, normalizedHome, apiTransport },
+                  mode,
+                );
                 signal.throwIfAborted();
                 const current = live.identity;
-                if (current.providerId !== providerId || current.normalizedHome !== normalizedHome ||
-                    current.processGeneration !== processGeneration)
-                  throw new Error('Codex account unavailable for the selected connection.');
+                if (
+                  current.providerId !== providerId ||
+                  current.normalizedHome !== normalizedHome ||
+                  current.processGeneration !== processGeneration
+                )
+                  throw new Error(
+                    'Codex account unavailable for the selected connection.',
+                  );
                 return live.startTurn(turn);
               },
             };
@@ -1429,7 +1533,10 @@ export async function bindElectronCodexChat(
           try {
             await disposeBaseBinding();
           } finally {
-            await Promise.all([scope.closeSharedUsage(), closeBackgroundProbe?.()]);
+            await Promise.all([
+              scope.closeSharedUsage(),
+              closeBackgroundProbe?.(),
+            ]);
           }
         })();
         await closing;
@@ -1459,7 +1566,8 @@ export async function bindElectronCodexChat(
         const registry = container.resolve<IBackgroundNativeRunnerRegistry>(
           SDK_TOKENS.SDK_BACKGROUND_NATIVE_RUNNER_REGISTRY,
         );
-        const { runner, closeProbe } = createElectronCodexBackgroundRunner(context);
+        const { runner, closeProbe } =
+          createElectronCodexBackgroundRunner(context);
         closeBackgroundProbe = closeProbe;
         registerElectronCodexBinding(
           context,
@@ -1469,7 +1577,8 @@ export async function bindElectronCodexChat(
         );
         registry.register(runner);
         unregisterBackground = () => {
-          if (registry.get(runner.kind) === runner) registry.unregister(runner.kind);
+          if (registry.get(runner.kind) === runner)
+            registry.unregister(runner.kind);
         };
         bound = true;
       },

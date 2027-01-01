@@ -1711,7 +1711,7 @@ describe('CodexAppServerProcess', () => {
   it('bounds queued writes when the pipe is blocked', async () => {
     await start();
     child.blockWrites = true;
-    const requests = Array.from({ length: 5 }, () =>
+    const requests = Array.from({ length: 25 }, () =>
       runtime
         .request('turn/steer', {
           threadId: 'thread',
@@ -1728,7 +1728,75 @@ describe('CodexAppServerProcess', () => {
           result.message === 'Codex request write failed',
       ),
     ).toBe(true);
-    expect(child.stdin.writableLength).toBeLessThan(4 * 1024 * 1024);
+    expect(child.stdin.writableLength).toBeLessThan(21 * 1024 * 1024);
+  });
+
+  it('still writes requests while a large turn waits for the pipe', async () => {
+    await start();
+    child.blockWrites = true;
+    // A turn near the frame limit leaves room for 4 MiB of other frames.
+    const image = `data:image/png;base64,${'A'.repeat(15 * 1024 * 1024)}`;
+    const turn = runtime
+      .request('turn/start', {
+        threadId: 'thread',
+        input: [{ type: 'image', url: image }],
+      })
+      .catch((error: unknown) => error);
+    const others = [0, 1].map(() =>
+      runtime
+        .request('turn/steer', {
+          threadId: 'thread',
+          expectedTurnId: 'x'.repeat(900_000),
+          input: [],
+        })
+        .catch((error: unknown) => error),
+    );
+    await flush();
+    // The pipe takes one frame at a time; the others wait behind the turn.
+    expect(child.stdin.writableLength).toBeGreaterThan(16 * 1024 * 1024);
+    expect(child.stdin.writableEnded).toBe(false);
+    expect(child.killed).toBe(false);
+    void runtime.close();
+    await Promise.all([turn, ...others]);
+  });
+
+  it('sends a turn that carries an inline image larger than 1 MiB', async () => {
+    await start();
+    const image = `data:image/png;base64,${'A'.repeat(2 * 1024 * 1024)}`;
+    const pending = runtime.request('turn/start', {
+      threadId: 'thread',
+      input: [
+        { type: 'text', text: 'describe this' },
+        { type: 'image', url: image },
+      ],
+    });
+    await flush();
+    const sent = child.frames.at(-1) as { id: number; method: string };
+    expect(sent.method).toBe('turn/start');
+    child.send({
+      id: sent.id,
+      result: {
+        turn: { id: 'turn-1', status: 'inProgress', items: [], error: null },
+      },
+    });
+    await expect(pending).resolves.toMatchObject({ turn: { id: 'turn-1' } });
+  });
+
+  it('refuses a frame above the outbound limit without writing it', async () => {
+    await start();
+    const before = child.frames.length;
+    await expect(
+      runtime.request('turn/start', {
+        threadId: 'thread',
+        input: [
+          {
+            type: 'image',
+            url: `data:image/png;base64,${'A'.repeat(17 * 1024 * 1024)}`,
+          },
+        ],
+      }),
+    ).rejects.toThrow('Codex request write failed');
+    expect(child.frames).toHaveLength(before);
   });
 
   it('validates server requests and responses and uses the five minute approval deadline', async () => {

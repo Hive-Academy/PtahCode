@@ -7,6 +7,7 @@ import {
   CodexHomeMismatchError,
   CodexRequestRejectedError,
   CodexUnsupportedMethodError,
+  CODEX_OUTBOUND_FRAME_BYTES,
   type CodexAppServerHandlers,
 } from './codex-app-server-process';
 import {
@@ -54,6 +55,9 @@ import type {
   CodexTurnSettings,
   CodexUserInputAnswer,
 } from './codex-runtime.types';
+
+/** Room left in one outbound frame for the thread, cwd and sandbox fields. */
+const CODEX_MAX_TURN_INPUT_BYTES = CODEX_OUTBOUND_FRAME_BYTES - 256 * 1024;
 
 export interface CodexRuntimeOptions {
   readonly spawner: IProcessSpawner;
@@ -1440,8 +1444,8 @@ class RuntimeContext implements CodexContext {
       this.profile.enhancedPrompt !== input.text
         ? `${this.profile.enhancedPrompt}\n\n${input.text}`
         : input.text;
-    return [
-      { type: 'text', text },
+    const items = [
+      { type: 'text' as const, text },
       ...(input.skill ? [input.skill] : []),
       ...(input.attachments ?? (initial ? this.profile.attachments : [])).map(
         (attachment) =>
@@ -1457,6 +1461,16 @@ class RuntimeContext implements CodexContext {
               },
       ),
     ];
+    // A frame over the wire limit is refused at write time, and that tears
+    // the shared process down. Refuse the turn here instead.
+    if (
+      items.some((item) => item.type === 'image') &&
+      Buffer.byteLength(JSON.stringify(items)) > CODEX_MAX_TURN_INPUT_BYTES
+    )
+      throw new Error(
+        'The attached images are too large to send in one turn. Remove an image and try again.',
+      );
+    return items;
   }
 
   private async start(

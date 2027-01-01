@@ -375,6 +375,9 @@ export class RoutingAgentAdapter implements IAgentAdapter {
     ...args: Parameters<IAgentAdapter['setCompactionStartCallback']>
   ): void {
     this.legacy.setCompactionStartCallback(...args);
+    // The native Codex adapter reports its own compaction start. Provider
+    // sessions have no compaction event, so they get no callback.
+    this.native?.setCompactionStartCallback(...args);
   }
   setAgentNoticeCallback(
     ...args: Parameters<NonNullable<IAgentAdapter['setAgentNoticeCallback']>>

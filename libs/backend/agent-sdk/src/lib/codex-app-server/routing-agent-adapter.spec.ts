@@ -94,6 +94,24 @@ describe('RoutingAgentAdapter', () => {
     expect(providers.setLiveStatsCallback).toHaveBeenCalledWith(callback);
     expect(native.setLiveStatsCallback).not.toHaveBeenCalled();
   });
+  it('forwards the compaction start callback to legacy and native Codex only', () => {
+    const legacy = adapter();
+    const native = adapter();
+    const providers = adapter();
+    const router = new RoutingAgentAdapter(
+      { lookup: jest.fn() },
+      legacy,
+      native,
+      { servingProviderId: jest.fn() },
+      undefined,
+      providers,
+    );
+    const callback = jest.fn();
+    router.setCompactionStartCallback(callback);
+    expect(legacy.setCompactionStartCallback).toHaveBeenCalledWith(callback);
+    expect(native.setCompactionStartCallback).toHaveBeenCalledWith(callback);
+    expect(providers.setCompactionStartCallback).not.toHaveBeenCalled();
+  });
   it('delegates queue operations by owner and fans in state listeners', async () => {
     const legacy = adapter();
     const native = adapter();
@@ -295,38 +313,41 @@ describe('RoutingAgentAdapter', () => {
     expect(native.startChatSession).toHaveBeenCalledWith({ tabId: 'tab' });
     expect(legacy.resumeSession).toHaveBeenCalledWith(id);
   });
-  it.each(['openai-codex', 'codex-api'])('rejects a persisted legacy %s identity for resume and chat changes', (providerId) => {
-    const legacy = adapter();
-    const native = adapter();
-    const router = new RoutingAgentAdapter(
-      {
-        lookup: () => ({
-          persisted: { ...legacyIdentity, providerId },
-        }),
-      },
-      legacy,
-      native,
-      { servingProviderId: jest.fn() },
-      { nativeCodex: true },
-    );
-    expect(() => router.resumeSession(id)).toThrow(ChatRuntimeAdmissionError);
-    expect(() => router.sendMessageToSession(id, 'hello')).toThrow(
-      ChatRuntimeAdmissionError,
-    );
-    expect(() => router.executeSlashCommand(id, 'help', {})).toThrow(
-      ChatRuntimeAdmissionError,
-    );
-    expect(() => router.setSessionModel(id, 'model')).toThrow(
-      ChatRuntimeAdmissionError,
-    );
-    expect(() => router.setSessionEffort(id, undefined)).toThrow(
-      ChatRuntimeAdmissionError,
-    );
-    expect(legacy.resumeSession).not.toHaveBeenCalled();
-    expect(legacy.sendMessageToSession).not.toHaveBeenCalled();
-    expect(legacy.executeSlashCommand).not.toHaveBeenCalled();
-    expect(legacy.setSessionModel).not.toHaveBeenCalled();
-  });
+  it.each(['openai-codex', 'codex-api'])(
+    'rejects a persisted legacy %s identity for resume and chat changes',
+    (providerId) => {
+      const legacy = adapter();
+      const native = adapter();
+      const router = new RoutingAgentAdapter(
+        {
+          lookup: () => ({
+            persisted: { ...legacyIdentity, providerId },
+          }),
+        },
+        legacy,
+        native,
+        { servingProviderId: jest.fn() },
+        { nativeCodex: true },
+      );
+      expect(() => router.resumeSession(id)).toThrow(ChatRuntimeAdmissionError);
+      expect(() => router.sendMessageToSession(id, 'hello')).toThrow(
+        ChatRuntimeAdmissionError,
+      );
+      expect(() => router.executeSlashCommand(id, 'help', {})).toThrow(
+        ChatRuntimeAdmissionError,
+      );
+      expect(() => router.setSessionModel(id, 'model')).toThrow(
+        ChatRuntimeAdmissionError,
+      );
+      expect(() => router.setSessionEffort(id, undefined)).toThrow(
+        ChatRuntimeAdmissionError,
+      );
+      expect(legacy.resumeSession).not.toHaveBeenCalled();
+      expect(legacy.sendMessageToSession).not.toHaveBeenCalled();
+      expect(legacy.executeSlashCommand).not.toHaveBeenCalled();
+      expect(legacy.setSessionModel).not.toHaveBeenCalled();
+    },
+  );
   it('routes historic Codex cleanup and status to its legacy owner', async () => {
     const legacy = adapter();
     const native = adapter();
@@ -478,7 +499,10 @@ describe('RoutingAgentAdapter', () => {
         { nativeCodex },
       );
       const config = { tabId: 'tab', cwd: '/workspace' };
-      if (!nativeCodex && (provider === 'openai-codex' || provider === 'codex-api')) {
+      if (
+        !nativeCodex &&
+        (provider === 'openai-codex' || provider === 'codex-api')
+      ) {
         await expect(router.startChatSession(config)).rejects.toBeInstanceOf(
           ChatRuntimeAdmissionError,
         );

@@ -187,6 +187,7 @@ export class ChatPtahCliService {
         sessionName,
         prompt,
         files: options?.files,
+        ...(options?.images?.length ? { images: options.images } : {}),
         mcpServerRunning,
         enhancedPromptsContent,
         providerProfile: profile,
@@ -312,6 +313,7 @@ export class ChatPtahCliService {
     }
 
     const files = params.files ?? [];
+    const images = params.images;
     const pin = this.userLanePins?.noteChat({
       ...params,
       tabId: entry.leaseKey,
@@ -319,6 +321,7 @@ export class ChatPtahCliService {
     try {
       await this.agentAdapter.sendMessageToSession(sessionId, prompt, {
         files,
+        ...(images?.length ? { images } : {}),
       });
       pin?.accept?.();
     } catch (error) {
