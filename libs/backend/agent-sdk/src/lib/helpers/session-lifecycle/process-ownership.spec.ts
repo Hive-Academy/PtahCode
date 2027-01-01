@@ -373,30 +373,46 @@ describe('process identities', () => {
         onError: () => undefined,
       });
       await ownership.prepare();
+      // A failed test must not leave the detached process running indefinitely.
+      // Write the PID as plain text even when Nx forces color on numeric logs.
       const script = `
         const c = require('node:child_process').spawn(process.execPath,
-          ['-e', 'setInterval(()=>{},1e3)'], { detached: true, stdio: 'ignore' });
-        console.log(c.pid); setInterval(()=>{}, 1e3);`;
+          ['-e', 'setTimeout(()=>{},60000)'], { detached: true, stdio: 'ignore' });
+        process.stdout.write(String(c.pid) + '\\n');`;
       const child = spawner.spawn(
         ownership.wrap({
           command: process.execPath,
           args: ['-e', script],
-          env: process.env,
+          env: { ...process.env, FORCE_COLOR: 'true' },
           signal: new AbortController().signal,
         }),
       );
       // The first chunk is not always the whole line, nor the only output:
       // wait for a complete line that is only digits.
-      const grandchild = await new Promise<number>((resolve) => {
+      const grandchild = await new Promise<number>((resolve, reject) => {
         let text = '';
+        const onEnd = () => onError(new Error('No detached child PID'));
+        const timer = setTimeout(onEnd, 10_000);
+        const cleanup = () => {
+          clearTimeout(timer);
+          child.stdout.off('data', onData);
+          child.stdout.off('end', onEnd);
+          child.stdout.off('error', onError);
+        };
+        const onError = (error: Error) => {
+          cleanup();
+          reject(error);
+        };
         const onData = (data: unknown): void => {
           text += String(data);
           const line = /^(\d+)\r?\n/m.exec(text);
           if (line) {
-            child.stdout.off('data', onData);
+            cleanup();
             resolve(Number(line[1]));
           }
         };
+        child.stdout.once('end', onEnd);
+        child.stdout.once('error', onError);
         child.stdout.on('data', onData);
       });
       await ownership.assign(child);

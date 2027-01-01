@@ -907,6 +907,54 @@ describe('turns and the end of work', () => {
   });
 });
 
+describe('a stalled process record', () => {
+  beforeEach(() => jest.useFakeTimers());
+  afterEach(() => jest.useRealTimers());
+
+  it.each([
+    { phase: 'assignment', snapshot: 1 },
+    { phase: 'before interrupt', snapshot: 2 },
+    { phase: 'before abort', snapshot: 3 },
+    { phase: 'natural finish', snapshot: 2 },
+  ])('returns unknown during $phase', async ({ phase, snapshot }) => {
+    const h = setup();
+    let release = (): void => undefined;
+    const gate = new Promise<void>((resolve) => (release = resolve));
+    let records = 0;
+    const handle = h.engine.prepare(input(), async (item) => {
+      if ('kind' in item && item.kind === 'processes') {
+        records++;
+        if (records === snapshot) await gate;
+      }
+      await h.emit(item);
+    });
+    if (phase !== 'assignment') await handle.ready;
+    if (phase === 'natural finish') {
+      await handle.submit('hello');
+      h.bound().observe(state('running'));
+      h.bound().streamEnded();
+    }
+    await jest.advanceTimersByTimeAsync(0);
+    if (phase === 'assignment' || phase === 'natural finish')
+      expect(records).toBe(snapshot);
+
+    const stop = handle.stop();
+    await jest.advanceTimersByTimeAsync(60_000);
+    expect(records).toBe(snapshot);
+    expect(h.cancel).toHaveBeenCalled();
+    expect(h.trace).toContain('interrupt');
+    expect(h.session.abort).toHaveBeenCalled();
+    expect(h.table.size).toBe(0);
+    expect(await stop).toBe('unknown');
+
+    // A late write cannot restore proof for an unrecorded interval.
+    release();
+    await jest.advanceTimersByTimeAsync(0);
+    expect(h.kinds()).not.toContain('ended');
+    expect(await handle.stop()).toBe('unknown');
+  });
+});
+
 describe('stop', () => {
   it('records before the interrupt and before the abort', async () => {
     const h = await running();

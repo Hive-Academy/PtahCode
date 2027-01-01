@@ -445,6 +445,7 @@ class RemoteWork implements EngineHandle {
   private query: { interrupt(): Promise<unknown> } | null = null;
   private session: RemoteSession | null = null;
   private assigned: Promise<void> | null = null;
+  private ownershipTimedOut = false;
   private settling: Promise<EndProof> | null = null;
   private submitted = false;
   /** The first input waits for its check, so no turn can have ended yet. */
@@ -479,7 +480,10 @@ class RemoteWork implements EngineHandle {
     this.ownership = createProcessOwnership({
       containerName: input.containerName,
       host,
-      sync: (item) => this.send(item),
+      // Reject inside the ownership journal so it remembers a missed write.
+      // The send queue still preserves the order of any late writes.
+      sync: (item) =>
+        bounded(this.send(item), CONTROL_TIMEOUT_MS, 'The ownership write'),
       onError: wiring.onError,
     });
     this.prompts = wiring.prompts(input, (item) => this.send(item));
@@ -925,6 +929,29 @@ class RemoteWork implements EngineHandle {
 
   // --- End ---
 
+  private async awaitOwnership(
+    step: Promise<void>,
+    timeout: number,
+    name: string,
+  ): Promise<void> {
+    try {
+      await bounded(step, timeout, name);
+    } catch (error) {
+      // A queued snapshot can time out before its write even starts. An
+      // earlier successful record cannot prove the missing interval.
+      if (error instanceof TimeoutError) this.ownershipTimedOut = true;
+      this.wiring.onError(error);
+    }
+  }
+
+  private recordBeforeEnd(): Promise<void> {
+    return this.awaitOwnership(
+      this.ownership.record(),
+      CONTROL_TIMEOUT_MS,
+      'The process snapshot',
+    );
+  }
+
   private async attempt(step: () => unknown): Promise<void> {
     try {
       await step();
@@ -940,7 +967,7 @@ class RemoteWork implements EngineHandle {
     this.cancelFinish();
     this.phase = 'finishing';
     void this.settle(async () => {
-      await this.attempt(() => this.ownership.record());
+      await this.recordBeforeEnd();
       const proof = await this.end();
       if (proof === 'ended') this.notify({ kind: 'ended', reason });
       else
@@ -958,11 +985,13 @@ class RemoteWork implements EngineHandle {
     this.fence.close();
     const { assigned, query } = this;
     if (assigned)
-      await this.attempt(() =>
-        bounded(assigned, ASSIGN_TIMEOUT_MS, 'The process assignment'),
+      await this.awaitOwnership(
+        assigned,
+        ASSIGN_TIMEOUT_MS,
+        'The process assignment',
       );
     // Before the interrupt: a child that detaches later is then known.
-    await this.attempt(() => this.ownership.record());
+    await this.recordBeforeEnd();
     await this.attempt(() =>
       bounded(
         this.prompts.cancel('The work was stopped'),
@@ -975,7 +1004,7 @@ class RemoteWork implements EngineHandle {
         bounded(query.interrupt(), INTERRUPT_TIMEOUT_MS, 'The interrupt'),
       );
     // Before the abort: the interrupt can leave new children behind.
-    await this.attempt(() => this.ownership.record());
+    await this.recordBeforeEnd();
     return this.end();
   }
 
@@ -985,6 +1014,7 @@ class RemoteWork implements EngineHandle {
     // Not awaited: it can wait for a process that only `terminate` ends.
     void this.attempt(() => this.session?.abort());
     const proof = await this.ownership.terminate();
+    if (this.ownershipTimedOut) return 'unknown';
     if (proof === 'ended') {
       this.phase = 'ended';
       this.onEnded();
