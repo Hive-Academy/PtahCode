@@ -33,3 +33,16 @@ an error, but on the connection of the global default.
 
 - A session without a stored workspace still uses its folder.
 - The check of bot sessions (`admitBotSession`) still reads the folder. It is not changed here.
+
+## Follow-ups
+
+- The provider switch (`ChatCarryOverService`) reads the provider for the session folder, and
+  starts the new chat with that folder as its workspace. For a chat in a worktree it therefore
+  uses the global default. This needs the workspace of the old chat in the offer, the check
+  before the launch and the launch itself. It waits for pull request #2285, which changes the
+  same file.
+- On a resume, the admission uses the stored provider of the session, and the options builder
+  uses the current provider of the workspace. After a provider switch they can differ. This is
+  the same for chats in the workspace folder.
+- The output style is still chosen for the folder (`sdk-query-options-builder.ts`), while the slash
+  router uses the workspace.

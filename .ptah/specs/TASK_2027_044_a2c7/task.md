@@ -1,11 +1,11 @@
 ---
 id: TASK_2027_044_a2c7
-status: in_progress
+status: in_review
 type: BUGFIX
 title: Use the workspace provider for a chat that runs in a worktree
 depends_on: []
 created: '2027-01-01T22:30:48.881Z'
-updated: '2027-01-01T22:35:51.484Z'
+updated: '2027-01-01T22:42:08.584Z'
 description: >-
   A child or resumed Claude chat in a worktree read its provider from the
   worktree folder, fell back to the global default, and was refused when that
