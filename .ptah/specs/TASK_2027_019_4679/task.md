@@ -1,12 +1,14 @@
 ---
 id: TASK_2027_019_4679
-status: backlog
+status: in_review
 type: BUGFIX
 title: Fail a partial review that has a Critical or Major finding
 depends_on: []
-created: "2027-01-01T01:06:56.462Z"
-updated: "2027-01-01T01:06:56.462Z"
-description: "Review status: partial with a Critical or Major finding becomes failure; text names withheld findings and unverified severities."
+created: '2027-01-01T01:06:56.462Z'
+updated: '2027-01-01T03:10:13.814Z'
+description: >-
+  Review status: partial with a Critical or Major finding becomes failure; text
+  names withheld findings and unverified severities.
 estimate: S
 ---
 
