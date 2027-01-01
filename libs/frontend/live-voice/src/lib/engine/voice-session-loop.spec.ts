@@ -5570,6 +5570,36 @@ describe('VoiceSessionLoop', () => {
         expect(synthesizedTexts(h)).toContain(WRITTEN);
       });
 
+      it('reads the visible text when one sentence of the block failed and a later one still waits', async () => {
+        const h = createHarness('hands-free');
+        await h.loop.start();
+        const token = armUserTurn(h);
+        // The first sentence fails (empty audio); the second one is not done yet.
+        h.rpc.call.mockImplementationOnce(async () => ({
+          success: true,
+          data: { ok: true, audioBase64: '', mimeType: 'audio/mpeg' },
+        }));
+        const pending = deferred<unknown>();
+        h.rpc.call.mockImplementationOnce(() => pending.promise);
+        h.loop.speakStreamChunk(
+          'm1:0',
+          'The deployment succeeded. All checks passed.',
+          false,
+          token,
+        );
+        await flush();
+        await flush();
+        h.loop.onTurnBoundary(
+          `${WRITTEN}\n\n<!-- spoken: The deployment succeeded. All checks passed. More details follow.`,
+          token,
+          true,
+          { blocks: [], heardAny: true },
+        );
+        await flush();
+        await flush();
+        expect(synthesizedTexts(h)).toContain(WRITTEN);
+      });
+
       it('reads the visible text when the speech of the block was cut before it played', async () => {
         const h = createHarness('hands-free');
         await h.loop.start();

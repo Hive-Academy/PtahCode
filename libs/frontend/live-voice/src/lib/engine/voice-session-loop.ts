@@ -111,6 +111,8 @@ interface TrackedSentence {
   readonly id: number;
   readonly text: string;
   played?: boolean;
+  /** Its speech failed. The shared failure ids are cleared when the sentence is discarded. */
+  failed?: true;
 }
 
 interface ReplyRecord {
@@ -574,6 +576,7 @@ export class VoiceSessionLoop {
         );
         if (failedSentence) {
           failedSentence.played = false;
+          failedSentence.failed = true;
           record.text = this.unplayedReplyText(record.sentences);
         }
         record.status = 'failed';
@@ -1686,8 +1689,9 @@ export class VoiceSessionLoop {
       const waiting = this.playback.hasAttempt(entry.group.attempt);
       const alive = record.sentences.every(
         (sentence) =>
-          sentence.played ||
-          (waiting && !this.failedSentenceIds.has(sentence.id)),
+          !sentence.failed &&
+          (sentence.played ||
+            (waiting && !this.failedSentenceIds.has(sentence.id))),
       );
       if (!alive) continue;
       const rest = textAfter(
