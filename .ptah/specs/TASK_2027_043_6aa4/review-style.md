@@ -113,3 +113,52 @@ judgement below comes from reading the code.
 - Key concern: the limits understate how approximate "last activity" is outside Codex.
 - A 10/10 version would: state the per-runtime meaning of the time, always date the prompt, and
   fix the two comments.
+
+## Re-review at a3c0728bda
+
+Scope: `c0752c2d91..a3c0728bda`, and the branch against `9250531292`.
+
+Checks, under the verify lock: `prettier --check` clean; `eslint` 0 errors, 3 warnings
+(`max-lines` on two oversized files, one non-null assertion in
+`provider-session-chat-adapter.spec.ts:482`); `tsc --noEmit` clean for the lib and spec configs
+of `rpc-handlers` and `agent-sdk`; Jest on the six changed spec files, 382 of 382 passed.
+
+**Verdict: APPROVED** (8/10). 0 Blocking, 0 Serious, 0 Moderate, 3 Minor.
+
+### Earlier findings
+
+| Finding | State |
+| --- | --- |
+| Activity meaning per runtime | Resolved. Codex stamps on usage and turn-time writes; provider sessions stamp through `recordActivity` on turn idle; the wrong comment is gone; `## Limits` states the Claude meaning |
+| Garbled timeout comment | Resolved |
+| `context.md` "says the time now" | Resolved; the condition is stated |
+| "worked after that" | Resolved ("was / were active") |
+| No `agent-message` / `cross-session-message` cases | Resolved (`chat-carry-over-transcript.spec.ts`, both forms) |
+
+The statement in `## Limits` about the stored times on the real database cannot be checked from
+the repository.
+
+### New parts
+
+- The port method sits on the existing identity port, and the host binds it to `touch`. The
+  failure path is logged and does not affect the turn, and a test covers it.
+- The origin is read before redaction and kept as a narrow union; a test shows why the order
+  matters. The comment about joined user turns matches
+  `session-history-reader.service.ts:1065-1077`.
+- The new tests assert behaviour and would fail without their source change (by reading). They
+  use fixed or mocked times.
+
+### Open findings (all Minor, none blocks the push)
+
+- `chat-carry-over-transcript.ts` (`AGENT_TAG_PATTERN`): repeats the four envelope tag names and
+  the "Another Claude session" preamble of `libs/shared/src/lib/utils/lane-envelope.ts:115-133`.
+  A new envelope kind added there would be labelled `User:`. A shared exported tag list would
+  remove the drift. The nested ternary for `envelopes` in `agentOrigin` is also hard to read.
+- `provider-session-chat-ports.ts` (`recordActivity?`): optional although the one production
+  binding always provides it, so a later host can omit it silently. Also, both specs mock the
+  write, so nothing runs `touch` on a stored provider-session row through the guards of
+  `_saveInternal` (`session-metadata-store.ts:2600-2640`). By reading, the session view passes
+  them; a failure would only log a warning.
+- `chat-carry-over-host-facts.ts:119-122` (`isBotChat`): the same predicate as in
+  `rpc-handlers/src/lib/bots/bot-session-ownership.guard.ts:179`. Two uses, so leaving it is
+  acceptable.

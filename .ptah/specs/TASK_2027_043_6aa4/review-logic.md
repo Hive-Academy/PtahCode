@@ -162,3 +162,58 @@ over `renderCarryOverPrompt` (log: `.ptah/tmp/review-proof.log`).
   record before merging, redacting or cutting.
 
 Verdict: **REVISE**
+
+## Re-review at a3c0728bda
+
+Reviewed `git diff c0752c2d91..a3c0728bda` and its interactions with the first commit.
+Assessment: **APPROVED**, 8/10. 0 Blocking, 0 Serious, 0 Moderate, 4 Minor. This replaces the
+verdict above.
+
+### Status of the earlier findings
+
+| Finding | Status | Evidence |
+| ------- | ------ | -------- |
+| S1, Claude half | Withdrawn, my claim was wrong | `stream-transformer.ts:816-823` calls `onSessionIdResolved` on every system init. The resume callback runs `touch` (`sdk-agent-adapter.ts:2405`), and the start callback calls `create`, which sets the time on an existing row. The stored time is the start of the last turn, as "Limits" says (read) |
+| S1, provider sessions | Fixed | `onIdle` in the turn dependencies calls `recordActivity`, bound to `touch` |
+| S2 | Fixed | The checkpoint and turn-duration writes set the time |
+| M1, M2 | Fixed (run) | Report, user text, report gives `mixed`. `Password:` inside a report gives `agent` |
+| M3 | Fixed for joins and one-sided cuts | A report then user text gives `mixed` (run) |
+| Bot chats, unknown list, forged labels | Fixed | Code and specs |
+
+### Attacks on the fix
+
+- `agentOrigin`: CRLF, indented tags and `>` inside an attribute give the right result. A BOM
+  before the tag and a one-line `<agent-message>` give `mixed`, which is the safe side. I found
+  no realistic input that labels user words as agent-only.
+- Cost at 16 MB: redaction with origin took about the same time as redaction alone (at most
+  0.8 s, runs of spaces, tags and prose). An opening tag with about 2.8 million attributes makes
+  `parseLaneEnvelope` throw "Maximum call stack size exceeded". 1 million did not. The parser ran
+  on every user turn before this commit too, and no real transcript has such a tag. Not counted.
+- Late touch: `touch` reads inside the write queue. A deleted row is skipped, and a rename that
+  was queued first is kept (read). Its `_saveInternal` keeps the stored provider execution,
+  thread and workspace (read; no spec runs `touch` on a provider row).
+- Time on checkpoint writes: the only callers of `persistUsage` and `persistDuration` are in the
+  Codex turn stream, so resume, history reads and repricing do not move the time. The other
+  readers (sort, `since` filter, gateway list, migrator) want this value.
+
+### Open findings (all Minor, all read)
+
+- N1: `parent-notice-gate.ts:96-100`. A host batch with a carried note gets the mixed label.
+  The carried lines are outside the tags, so the label says they can be from the user. They are
+  host text.
+- N2: `provider-session-turn-stream.ts:602`. `onIdle` also runs when the turn was never
+  admitted, so a failed send counts as activity.
+- N3: `session-metadata-store.ts` `updateCodexTurnDuration` now moves the time but emits no
+  `updated` event, so an open sidebar can keep the old order until its next refresh.
+- N4: a cut that removes both the opening and the closing tag of one very large report
+  (`tailOf`) still reads as `User:`.
+
+The synchronous list query and the first request after an agent message stay as before; both
+are acceptable.
+
+### Checks
+
+4 `rpc-handlers` suites (173 tests) and 3 `agent-sdk` suites (246 tests) passed. The origin and
+cost script output is in `.ptah/tmp/review2-proof.log`. Typecheck and lint were not run again.
+
+Verdict: **APPROVED**
