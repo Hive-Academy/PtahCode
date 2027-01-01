@@ -40,6 +40,7 @@ import {
   parseLaneCompletion,
   type LaneEventMetrics,
   type LaneEventTone,
+  type LaneStaleReason,
 } from './lane-event-row.presentation';
 
 import {
@@ -113,6 +114,8 @@ export class LaneEventRowComponent {
   readonly monitorAgent = input<LaneEventMetrics | null>(null);
   readonly monitorStatus = input<string | null>(null);
   readonly laterCompleted = input(false);
+  /** Set when this failure card is history: a later run of the same lane or CLI session finished the work. */
+  readonly stale = input<LaneStaleReason | null>(null);
   readonly isSessionActive = input(false);
   /** Offers Branch and Rewind. */
   readonly historyActions = input(true);
@@ -242,6 +245,7 @@ export class LaneEventRowComponent {
       this.monitorAgent(),
       this.laterCompleted(),
       this.monitorStatus(),
+      this.stale(),
     ),
   );
   protected readonly summary = computed(() => this.presentation().summary);

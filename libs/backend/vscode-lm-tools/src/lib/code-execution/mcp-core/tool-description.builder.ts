@@ -896,7 +896,7 @@ export function buildAgentSpawnTool({
         taskFolder: {
           type: 'string',
           description:
-            'Shared task-spec folder; relative deliverables resolve here.',
+            'Task-spec folder. A relative deliverable is checked here, then in the working directory; a file found only there gives verdict unverified: check it by hand.',
         },
         deliverables: {
           type: 'array',
