@@ -136,8 +136,8 @@ export class ComposerDraftStore {
       this.remoteDrafts?.remove(tabId);
       return undefined;
     }
-    // Shown again, it is an ordinary draft: the mark goes.
-    if (stored.sending) this.store(tabId, stored.text, false);
+    // The mark stays until the user edits the text: the host can still take the
+    // send after this reload, and the next reload checks the chat again.
     const restored: ComposerDraft = {
       text: stored.text,
       files: [],

@@ -499,10 +499,14 @@ describe('ComposerDraftStore', () => {
         expect(create(true).restoreFor('a')?.text).toBe('continue');
       });
 
-      it('stores a restored text as an ordinary draft, without the mark', () => {
+      it('keeps the mark of a restored text until the user edits it', () => {
         put('a', 'lost send', Date.now(), true);
-        create(true).restoreFor('a');
-        expect(stored('a')).toBe('lost send');
+        const store = create(true);
+        store.restoreFor('a');
+        expect(marked('a')).toBe(true);
+        store.save('a', draft('lost send, edited'));
+        jest.advanceTimersByTime(REMOTE_DRAFT_DEBOUNCE_MS);
+        expect(stored('a')).toBe('lost send, edited');
         expect(marked('a')).toBe(false);
       });
 

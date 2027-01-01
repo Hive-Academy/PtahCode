@@ -63,15 +63,22 @@ export type ChatVoiceStart = 'on' | 'no-provider' | 'send-locked' | 'cancelled';
 
 const INFO_TOAST_MS = 4000;
 
+/** Scripts in which a word follows a word without a space. */
+const NO_SPACE_SCRIPT =
+  /^[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Thai}]/u;
+
 /**
  * The spoken words continue the stored text: they start with it, and the next
- * character is no letter or digit ("use" is not the start of "user guide").
+ * character starts a new word ("use" is not the start of "user guide"). Scripts
+ * that are written without spaces always count as a new word.
  */
 function wordsBuildOn(words: string, stored: string): boolean {
   const start = words.trim();
   const prefix = stored.trim();
   if (!start.startsWith(prefix)) return false;
-  return !/^[\p{L}\p{N}]/u.test(start.slice(prefix.length));
+  const next = start.slice(prefix.length);
+  if (NO_SPACE_SCRIPT.test(next)) return true;
+  return !/^[\p{L}\p{N}\p{M}'’]/u.test(next);
 }
 /** Shown when a tap to listen waits for the send that still runs. */
 const LISTEN_AFTER_SEND = 'Ptah listens when the message is sent.';

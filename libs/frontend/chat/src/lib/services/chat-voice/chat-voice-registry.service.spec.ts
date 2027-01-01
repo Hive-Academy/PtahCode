@@ -680,6 +680,15 @@ describe('ChatVoiceRegistry', () => {
       expect(stored()).toBe('use');
     });
 
+    it('a stored text in a script without spaces that the words continue goes with them', async () => {
+      const { registry, drafts } = setup({ isRemoteClient: true });
+      drafts.save('a', { text: '你好', files: [], images: [] });
+      await registry.turnOn('a', () => '你好世界');
+      expect(await registry.activeFor('a')?.loop.finishDraft()).toBe('sent');
+      expect(drafts.get('a')).toBeUndefined();
+      expect(stored()).toBeUndefined();
+    });
+
     it('a newer edit, not the failed words, when the user typed during the send', async () => {
       const { drafts, finish, settle } = await sending();
       const sent = finish();
