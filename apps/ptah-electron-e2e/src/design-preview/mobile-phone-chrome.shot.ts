@@ -1,7 +1,9 @@
 /**
  * Phone top bar details at 320, 360 and 390 px, one test per theme:
  *  - the bell's number badge (1 and 12 notices) is fully inside the bar and
- *    the viewport, and its top row is painted by the badge, not clipped;
+ *    the viewport, and its top row is painted by the badge, not clipped.
+ *    Also checked where the compact bar is taller (480, 600 px, and an
+ *    844x390 phone in landscape);
  *  - with live voice on (a chat in a hidden tab owns the microphone) the voice
  *    pill is 40 px high and the bar stays 41 px;
  *  - with a second pane requested, a phone still shows the one floating
@@ -32,6 +34,13 @@ const SIZES = [
   TINY,
   { width: 360, height: 780 },
   { width: 390, height: 844 },
+] as const;
+
+/** Widths that still use the compact bar, whose bell button is 44 px high. */
+const COMPACT_BAR_SIZES = [
+  { width: 480, height: 800 },
+  { width: 600, height: 800 },
+  { width: 844, height: 390 },
 ] as const;
 
 /** PTAH_SHOT_SOFT=1 lists every failed measure, for a before run. */
@@ -104,7 +113,7 @@ for (const theme of ['light', 'dark'] as const) {
     for (const count of [1, 12]) {
       await seed(seeded, count);
       seeded = count;
-      for (const size of SIZES) {
+      for (const size of [...SIZES, ...COMPACT_BAR_SIZES]) {
         await resize(size);
         await closeSheet(page);
         await settled(page);
@@ -192,27 +201,56 @@ for (const theme of ['light', 'dark'] as const) {
     }
 
     // A second pane requested: a phone keeps one floating details button.
-    await page.evaluate((second) => {
+    // The other pane must be a tab that is not the focused one (the last one
+    // created), or the board treats the request as invalid and drops it.
+    check(firstTab).not.toBe(secondTab);
+    const boardState = () =>
+      page.evaluate(() => {
+        const { ng } = window as unknown as DebugHook;
+        if (!ng) throw new Error('Use copy-renderer-dev for Angular access');
+        const host = Array.from(
+          document.querySelectorAll('ptah-canvas-rail-board'),
+        ).find((el) => (el as HTMLElement).offsetParent !== null);
+        if (!host) throw new Error('No visible canvas rail board');
+        const board = ng.getComponent(host) as {
+          otherTabId(): string | null;
+          splitDisplayed(): boolean;
+          splitVisible(): boolean;
+        };
+        return {
+          other: board.otherTabId(),
+          requested: board.splitDisplayed(),
+          drawn: board.splitVisible(),
+        };
+      });
+    await page.evaluate((first) => {
       const { ng } = window as unknown as DebugHook;
       if (!ng) throw new Error('Use copy-renderer-dev for Angular access');
-      const host = document.querySelector('ptah-canvas-rail-board');
-      if (!host) throw new Error('No canvas rail board');
+      const host = Array.from(
+        document.querySelectorAll('ptah-canvas-rail-board'),
+      ).find((el) => (el as HTMLElement).offsetParent !== null);
+      if (!host) throw new Error('No visible canvas rail board');
       (
         ng.getComponent(host) as { otherTabId: { set(id: string): void } }
-      ).otherTabId.set(second);
-    }, secondTab);
-    check(firstTab).not.toBe(secondTab);
+      ).otherTabId.set(first);
+    }, firstTab);
     for (const size of SIZES) {
       await resize(size);
       await closeSheet(page);
       await settled(page);
-      const details = page.locator('[data-details-trigger]:visible');
       const tag = `${size.width}px split requested`;
+      const state = await boardState();
+      check(state.other, `${tag}: the other pane is still requested`).toBe(
+        firstTab,
+      );
+      check(state.requested, `${tag}: a split is requested`).toBe(true);
+      check(state.drawn, `${tag}: a phone draws no split pane`).toBe(false);
+      const details = page.locator('[data-details-trigger]:visible');
       await check(details, `${tag}: one details button`).toHaveCount(1);
       const floating = await details
         .first()
         .evaluate((el) => !!el.parentElement?.classList.contains('absolute'));
-      log[tag] = { floating };
+      log[tag] = { ...state, floating };
       check(floating, `${tag}: the details button floats`).toBe(true);
     }
     console.log(
