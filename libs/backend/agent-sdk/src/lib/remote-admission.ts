@@ -25,6 +25,7 @@ import {
   type ProcessOwnership,
 } from './helpers/session-lifecycle/process-ownership';
 import { AUTO_EDIT_TOOLS } from './permission/permission-tool-classifier';
+import { createPlanFileBook, type PlanFileBook } from './permission/plan-file';
 import {
   IdSchema,
   type Admission,
@@ -471,6 +472,7 @@ class RemoteWork implements EngineHandle {
     private readonly input: Admission,
     private readonly emit: Emit,
     private readonly onEnded: () => void,
+    private readonly planFileBook: PlanFileBook,
   ) {
     this.sessionId = input.sessionId;
     this.fence = createEditFence({ onError: wiring.onError });
@@ -772,7 +774,12 @@ class RemoteWork implements EngineHandle {
         return denyEdit(
           'Ptah could not confirm the permission mode for this edit.',
         );
-      const output: unknown = await this.wiring.decideEdit(this.mode, input);
+      const output: unknown = await this.wiring.decideEdit(
+        this.mode,
+        input,
+        // The plan files that this CLI session wrote as new files.
+        this.planFileBook.of(input.session_id),
+      );
       if (typeof output !== 'object' || output === null)
         throw new RemoteAdmissionError('Invalid edit decision');
       // A denied edit reaches no callback, so the fence must not wait for it.
@@ -1005,6 +1012,7 @@ export function createRemoteAdmission(
     throw new RemoteAdmissionError('Remote admission needs "spawner"');
   const host = wiring.host ?? createProcessHost();
   const active = new Map<string, RemoteWork>();
+  const planFileBook = createPlanFileBook();
   const keyOf = (ref: Ref) =>
     JSON.stringify([ref.workspaceId, ref.workId, ref.generation]);
   return {
@@ -1012,8 +1020,13 @@ export function createRemoteAdmission(
       const key = keyOf(input.ref);
       if (active.has(key))
         throw new RemoteAdmissionError('This work already has an engine');
-      const work = new RemoteWork(wiring, host, input, emit, () =>
-        active.delete(key),
+      const work = new RemoteWork(
+        wiring,
+        host,
+        input,
+        emit,
+        () => active.delete(key),
+        planFileBook,
       );
       active.set(key, work);
       return work;

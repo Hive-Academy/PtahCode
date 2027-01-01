@@ -1,5 +1,13 @@
 import 'reflect-metadata';
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync } from 'fs';
+import {
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  realpathSync,
+  rmSync,
+  symlinkSync,
+  writeFileSync,
+} from 'fs';
 import { tmpdir } from 'os';
 import { dirname, join, relative } from 'path';
 import type { Logger } from '@ptah-extension/vscode-core';
@@ -966,7 +974,7 @@ describe('remote edits', () => {
     let configDir: string;
     let plans: string;
     beforeEach(() => {
-      configDir = mkdtempSync(join(tmpdir(), 'ptah-plans-'));
+      configDir = realpathSync(mkdtempSync(join(tmpdir(), 'ptah-plans-')));
       plans = join(configDir, 'plans');
       mkdirSync(join(plans, 'nested'), { recursive: true });
       mkdirSync(join(configDir, 'project'));
@@ -977,6 +985,24 @@ describe('remote edits', () => {
       else process.env['CLAUDE_CONFIG_DIR'] = savedConfigDir;
       rmSync(configDir, { recursive: true, force: true });
     });
+
+    /** The hook alone, as the CLI calls it under Plan. */
+    function planHook(
+      file_path: string,
+      transcript_path?: string,
+      written?: Set<string>,
+    ) {
+      return decideRemoteEdit(
+        'plan',
+        {
+          hook_event_name: 'PreToolUse',
+          tool_name: 'Write',
+          tool_input: { file_path },
+          ...(transcript_path === undefined ? {} : { transcript_path }),
+        } as HookInput,
+        written,
+      );
+    }
 
     /** What the hook and the callback each decide before a plan is approved. */
     async function inPlan(tool: string, file_path: string) {
@@ -1008,12 +1034,136 @@ describe('remote edits', () => {
       ).resolves.toEqual({ hook: {}, behavior: 'deny' });
     });
 
+    it('keeps the record of a first plan when a link lies above the config dir', async () => {
+      const home = realpathSync(mkdtempSync(join(tmpdir(), 'ptah-home-')));
+      try {
+        const link = join(home, 'link');
+        symlinkSync(configDir, link);
+        process.env['CLAUDE_CONFIG_DIR'] = link;
+        rmSync(plans, { recursive: true });
+        const written = new Set<string>();
+        const file = join(link, 'plans', 'calm-fox.md');
+        await expect(planHook(file, undefined, written)).resolves.toEqual({});
+        // The CLI created the directory and the file.
+        mkdirSync(plans);
+        writeFileSync(join(plans, 'calm-fox.md'), 'plan');
+        await expect(planHook(file, undefined, written)).resolves.toEqual({});
+        await expect(planHook(file)).resolves.toEqual(ASKS);
+      } finally {
+        rmSync(home, { recursive: true, force: true });
+      }
+    });
+
     it('refuses a project file when the plans directory is a link', async () => {
       rmSync(plans, { recursive: true });
       symlinkSync(join(configDir, 'project'), plans, 'junction');
       await expect(
         inPlan('Write', join(configDir, 'project', 'README.md')),
       ).resolves.toMatchObject({ behavior: 'deny' });
+    });
+
+    it('refuses an existing plan file of another session', async () => {
+      const other = join(plans, 'other-session.md');
+      writeFileSync(other, 'their plan');
+      await expect(inPlan('Write', other)).resolves.toEqual({
+        hook: ASKS,
+        behavior: 'deny',
+      });
+      await expect(inPlan('Edit', other)).resolves.toEqual({
+        hook: ASKS,
+        behavior: 'deny',
+      });
+    });
+
+    it('leaves a new plan file to the CLI, then again for the same work item', async () => {
+      const written = new Set<string>();
+      const file = join(plans, 'calm-fox.md');
+      await expect(planHook(file, undefined, written)).resolves.toEqual({});
+      expect(written).toEqual(new Set([file]));
+      // The CLI wrote the file, so it exists from now on.
+      writeFileSync(file, 'plan');
+      await expect(planHook(file, undefined, written)).resolves.toEqual({});
+      // Another work item has no record of it.
+      await expect(planHook(file, undefined, new Set())).resolves.toEqual(ASKS);
+      await expect(planHook(file)).resolves.toEqual(ASKS);
+    });
+
+    it('keeps one record per spelling of the plans directory', async () => {
+      const linked = join(configDir, 'linked');
+      symlinkSync(plans, linked);
+      const written = new Set<string>();
+      const file = join(plans, 'calm-fox.md');
+      await expect(
+        planHook(join(linked, 'calm-fox.md'), undefined, written),
+      ).resolves.toEqual({});
+      expect(written).toEqual(new Set([file]));
+      writeFileSync(file, 'plan');
+      await expect(planHook(file, undefined, written)).resolves.toEqual({});
+      await expect(
+        planHook(join(linked, 'calm-fox.md'), undefined, written),
+      ).resolves.toEqual({});
+    });
+
+    it('refuses the existing plan file of another session', async () => {
+      const foreign = join(plans, 'other-session.md');
+      writeFileSync(foreign, 'their plan');
+      const written = new Set<string>();
+      await expect(planHook(foreign, undefined, written)).resolves.toEqual(
+        ASKS,
+      );
+      expect(written.size).toBe(0);
+    });
+
+    it('records nothing for a refused edit', async () => {
+      const written = new Set<string>();
+      await expect(
+        planHook(join(configDir, 'project', 'x.md'), undefined, written),
+      ).resolves.toEqual(ASKS);
+      expect(written.size).toBe(0);
+    });
+
+    describe('with another config dir than the host', () => {
+      let sessionDir: string;
+      let sessionPlans: string;
+      let transcript: string;
+      beforeEach(() => {
+        sessionDir = mkdtempSync(join(tmpdir(), 'ptah-session-plans-'));
+        sessionPlans = join(sessionDir, 'plans');
+        mkdirSync(sessionPlans);
+        transcript = join(sessionDir, 'projects', '-work-app', 's-1.jsonl');
+      });
+      afterEach(() => {
+        rmSync(sessionDir, { recursive: true, force: true });
+      });
+
+      it('takes the plans directory of the query, not the host one', async () => {
+        await expect(
+          planHook(join(sessionPlans, 'calm-fox.md'), transcript),
+        ).resolves.toEqual({});
+        await expect(
+          planHook(join(plans, 'calm-fox.md'), transcript),
+        ).resolves.toEqual(ASKS);
+      });
+
+      it.each([
+        ['a relative path', () => join('projects', '-work-app', 's-1.jsonl')],
+        [
+          'a traversal',
+          () => join(sessionDir, 'projects', '-work-app', '..', 's-1.jsonl'),
+        ],
+        ['a path of another shape', () => join(sessionDir, 's-1.jsonl')],
+        [
+          'another extension',
+          () => join(sessionDir, 'projects', '-work-app', 's-1.txt'),
+        ],
+      ])('falls back to the host dir for %s', async (_name, path) => {
+        await expect(
+          planHook(join(plans, 'calm-fox.md'), path()),
+        ).resolves.toEqual({});
+        await expect(
+          planHook(join(sessionPlans, 'calm-fox.md'), path()),
+        ).resolves.toEqual(ASKS);
+      });
     });
 
     it('refuses a plan file that the CLI does not allow', async () => {

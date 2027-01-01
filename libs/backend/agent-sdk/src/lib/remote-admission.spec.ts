@@ -349,6 +349,44 @@ describe('permission changes', () => {
     await expect(change).resolves.toMatchObject({ revision: 2 });
   });
 
+  it('gives every edit decision the plan files of the same CLI session', async () => {
+    const decideEdit = jest.fn(
+      async (
+        _mode: Mode,
+        _input: unknown,
+        written?: { add(path: string): unknown },
+      ): Promise<HookJSONOutput> => {
+        written?.add('/plans/calm-fox.md');
+        return {};
+      },
+    );
+    const h = await running(setup({ decideEdit }));
+    for (const tool_use_id of ['a', 'b'])
+      await h.hook('PreToolUse', { tool_name: 'Write', tool_use_id });
+    const [first, second] = decideEdit.mock.calls.map((call) => call[2]);
+    expect(first).toBe(second);
+    expect(first).toEqual(new Set(['/plans/calm-fox.md']));
+    // A later work item of the same CLI session sees the same record.
+    const next = h.engine.prepare(
+      {
+        ...input(),
+        ref: { ...input().ref, workId: id('next-work') },
+        tabId: id('next-tab'),
+      },
+      h.emit,
+    );
+    await next.ready;
+    await h.hook('PreToolUse', { tool_name: 'Write', tool_use_id: 'n' });
+    expect(decideEdit.mock.calls[2][2]).toBe(first);
+    // Another session of the same worker has its own record.
+    await h.hook('PreToolUse', {
+      tool_name: 'Write',
+      tool_use_id: 'c',
+      session_id: 'another-session',
+    });
+    expect(decideEdit.mock.calls[3][2]).not.toBe(first);
+  });
+
   it('denies an edit when its decision fails or is invalid', async () => {
     const decideEdit = jest
       .fn()

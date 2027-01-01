@@ -39,7 +39,7 @@ import type {
 import { recommendedAnswers } from './ask-user-question.service';
 import { generateRequestId } from './permission-description';
 import { AUTO_EDIT_TOOLS } from './permission-tool-classifier';
-import { isPlanFileEdit } from './plan-file';
+import { ownPlanFile, type WrittenPlanFiles } from './plan-file';
 
 // --- Approval gates -------------------------------------------------------
 
@@ -103,12 +103,15 @@ export function isPermissionResult(value: unknown): value is PermissionResult {
  * Plan the callback refuses every edit until the user approved a plan, then it
  * prompts as under Ask. Only for a plan file does the hook leave Plan to the
  * CLI, which allows the plan file of its own session itself, without the
- * callback: without that file, no plan can be approved. Auto-edit and Full Auto
- * leave the call to the CLI.
+ * callback: without that file, no plan can be approved. The plan file must be
+ * new or one that `written` holds (this work item wrote it): an existing file
+ * can be the plan of another session. The hook records each file that it leaves
+ * to the CLI in `written`. Auto-edit and Full Auto leave the call to the CLI.
  */
 export async function decideRemoteEdit(
   mode: Mode,
   input: HookInput,
+  written?: WrittenPlanFiles,
 ): Promise<HookJSONOutput> {
   if (
     (mode !== 'ask' && mode !== 'plan') ||
@@ -116,11 +119,18 @@ export async function decideRemoteEdit(
     !AUTO_EDIT_TOOLS.includes(input.tool_name)
   )
     return {};
-  if (
-    mode === 'plan' &&
-    (await isPlanFileEdit(input.tool_name, input.tool_input))
-  )
-    return {};
+  if (mode === 'plan') {
+    const plan = await ownPlanFile(
+      input.tool_name,
+      input.tool_input,
+      input.transcript_path,
+      written,
+    );
+    if (plan !== null) {
+      written?.add(plan);
+      return {};
+    }
+  }
   return {
     hookSpecificOutput: {
       hookEventName: 'PreToolUse',
