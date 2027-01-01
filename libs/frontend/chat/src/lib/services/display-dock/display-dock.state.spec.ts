@@ -498,6 +498,22 @@ describe('DisplayDockState', () => {
     });
   });
 
+  it('counts a pin on an agent-opened display as asked for by the user', () => {
+    const dock = new DisplayDockState();
+    dock.requestAutoOpen('t', 'turn-1', 'id:a');
+    expect(dock.tab('t')).toMatchObject({ open: true, userOpened: false });
+
+    dock.setPinned('t', true);
+    expect(dock.tab('t')).toMatchObject({ pinned: true, userOpened: true });
+    dock.setPinned('t', false);
+    expect(dock.tab('t').userOpened).toBe(true);
+
+    dock.close('t');
+    expect(dock.tab('t').userOpened).toBe(false);
+    dock.setPinned('t', true);
+    expect(dock.tab('t')).toMatchObject({ pinned: true, userOpened: false });
+  });
+
   it.each<[string, (dock: DisplayDockState) => void]>([
     ['open', (dock) => dock.open('t')],
     ['openSurface', (dock) => dock.openSurface('t', 'id:a')],

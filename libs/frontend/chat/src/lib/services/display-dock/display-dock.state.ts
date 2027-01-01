@@ -327,10 +327,18 @@ export class DisplayDockState
     }
   }
 
+  /**
+   * Pinning an open display is the user's choice to keep reading it, so it
+   * counts as asked for: a narrow view that shows only a display the user
+   * asked for then keeps it after a resize.
+   */
   setPinned(tabId: string, pinned: boolean): void {
-    this.update(tabId, (state) =>
-      state.pinned === pinned ? state : { ...state, pinned },
-    );
+    this.update(tabId, (state) => {
+      const userOpened = state.userOpened || (pinned && state.open);
+      return state.pinned === pinned && state.userOpened === userOpened
+        ? state
+        : { ...state, pinned, userOpened };
+    });
   }
 
   selectTab(tabId: string, activeTab: DisplayDockTab): void {
