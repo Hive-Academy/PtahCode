@@ -38,3 +38,14 @@ jobs:
         run: |
           node --test scripts/check-task-carrier-pr-gate.test.mjs
           node scripts/check-task-carrier-pr-gate.mjs "$BASE_SHA" "$HEAD_SHA"
+
+      # A separate step, so a failed carrier gate does not hide this result.
+      - name: Test and check task phase status
+        if: ${{ !cancelled() }}
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+        # The checkout is the merge of the PR into its base (github.sha), so a
+        # change on the base that opens a phase after this PR is seen too.
+        run: |
+          node --test scripts/check-task-phase-status.test.mjs
+          node scripts/check-task-phase-status.mjs "$BASE_SHA" "$GITHUB_SHA"
