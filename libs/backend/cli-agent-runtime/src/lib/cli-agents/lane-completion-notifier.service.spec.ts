@@ -16,10 +16,11 @@ import {
   realpathSync,
   rmSync,
   statSync,
+  mkdirSync,
   writeFileSync,
 } from 'fs';
 import { tmpdir } from 'os';
-import { join, resolve } from 'path';
+import { join, posix, resolve, win32 } from 'path';
 
 import {
   AgentId,
@@ -40,6 +41,7 @@ import {
   buildSessionChildCompletionEnvelope,
   sessionChildVerdictOf,
   checkLaneDeliverable,
+  isPathInside,
 } from './lane-completion-notifier.service';
 import type {
   SessionChildCompletionSubject,
@@ -176,6 +178,24 @@ function createHarness(
     envelope: () => sendMessageToSession.mock.calls[0]?.[1],
   };
 }
+
+describe('isPathInside', () => {
+  it('follows the platform rules for case, separators and drives', () => {
+    expect(isPathInside('/ws/t/TASK_1', '/ws/t/TASK_1/a.md', posix)).toBe(true);
+    expect(isPathInside('/ws/t/TASK_1', '/ws/t/TASK_1', posix)).toBe(true);
+    expect(isPathInside('/ws/t/TASK_1', '/ws/t/TASK_10/a.md', posix)).toBe(false);
+    expect(isPathInside('/ws/t/TASK_1', '/ws/t/TASK_1/../TASK_2/a.md', posix)).toBe(false);
+    expect(isPathInside('/ws/t/TASK_1', '/ws/t/TASK_1/..foo/a.md', posix)).toBe(true);
+    // POSIX is case-sensitive.
+    expect(isPathInside('/ws/t/TASK_1', '/ws/t/task_1/a.md', posix)).toBe(false);
+    // Windows: letter case and separators do not matter, another drive is outside.
+    expect(isPathInside('C:\\ws\\t\\TASK_1', 'c:\\WS\\T\\task_1\\a.md', win32)).toBe(true);
+    expect(isPathInside('C:\\ws\\t\\TASK_1', 'C:/ws/t/TASK_1/sub/a.md', win32)).toBe(true);
+    expect(isPathInside('C:\\ws\\t\\TASK_1', 'C:\\ws\\t\\TASK_10\\a.md', win32)).toBe(false);
+    expect(isPathInside('C:\\ws\\t\\TASK_1', 'D:\\ws\\t\\TASK_1\\a.md', win32)).toBe(false);
+    expect(isPathInside('C:\\ws\\t\\TASK_1', 'C:\\ws\\t\\TASK_1\\..\\TASK_2\\a.md', win32)).toBe(false);
+  });
+});
 
 describe('LaneCompletionNotifier.signal', () => {
   it('delivers a held closing report inside one completion envelope', async () => {
@@ -803,6 +823,57 @@ describe('LaneCompletionNotifier.signal', () => {
       expect(result.signal?.verdict).toBe('delivered');
       expect(result.signal?.deliverables[0]).not.toHaveProperty('foundOutsideTaskFolder');
       expect(h.envelope()).not.toContain('check by hand');
+    });
+
+    it('does not call a file outside when the entry already names the task folder', async () => {
+      // The first candidate is the doubled path under the task folder; the real file sits in the
+      // working directory at the same place, which is inside the task folder.
+      const h = createHarness({ files: { '/ws/.ptah/specs/TASK_1/review.md': 9 } });
+      const result = await h.notifier.signal(
+        createInfo({
+          taskFolder: '.ptah/specs/TASK_1',
+          deliverables: ['.ptah/specs/TASK_1/review.md'],
+        }),
+      );
+      expect(result.signal?.verdict).toBe('delivered');
+      expect(result.signal?.deliverables[0]).not.toHaveProperty('foundOutsideTaskFolder');
+      expect(h.envelope()).not.toContain('check by hand');
+    });
+
+    it('treats an absolute task folder and the entry spellings like the relative form', async () => {
+      const run = async (taskFolder: string, entry: string, files: Record<string, number>) => {
+        const h = createHarness({ files });
+        const result = await h.notifier.signal(createInfo({ taskFolder, deliverables: [entry] }));
+        return result.signal?.deliverables[0];
+      };
+      // Absolute task folder, entry that names it: the file is inside, so no flag.
+      expect(
+        await run('/ws/.ptah/specs/TASK_1', '.ptah/specs/TASK_1/review.md', { '/ws/.ptah/specs/TASK_1/review.md': 9 }),
+      ).not.toHaveProperty('foundOutsideTaskFolder');
+      // An entry with `..` that the task folder itself resolves to is the preferred place: not a fallback.
+      expect(
+        await run('.ptah/specs/TASK_1', '../TASK_2/review.md', { '/ws/.ptah/specs/TASK_2/review.md': 9 }),
+      ).not.toHaveProperty('foundOutsideTaskFolder');
+      // An entry with `..` found only through the working directory, outside the task folder, is flagged.
+      expect(
+        await run('.ptah/specs/TASK_1', '../../notes.md', { '/notes.md': 9 }),
+      ).toMatchObject({ foundOutsideTaskFolder: true });
+      // An entry with `..` that stays inside the task folder is inside.
+      expect(
+        await run('.ptah/specs/TASK_1', 'sub/../review.md', { '/ws/.ptah/specs/TASK_1/review.md': 9 }),
+      ).not.toHaveProperty('foundOutsideTaskFolder');
+    });
+
+    it('does not let a sibling folder with the same prefix pass for the task folder', async () => {
+      const h = createHarness({ files: { '/ws/.ptah/specs/TASK_10/review.md': 9 } });
+      const result = await h.notifier.signal(
+        createInfo({
+          taskFolder: '.ptah/specs/TASK_1',
+          deliverables: ['.ptah/specs/TASK_10/review.md'],
+        }),
+      );
+      expect(result.signal?.verdict).toBe('unverified');
+      expect(result.signal?.deliverables[0]).toMatchObject({ foundOutsideTaskFolder: true });
     });
 
     it('does not let a found-outside file hide a missing one', async () => {
@@ -1984,7 +2055,7 @@ describe('LaneCompletionNotifier.signalSessionChild', () => {
       expect(result.delivered).toBe(true);
       if (!result.delivered) return;
       expect(result.envelope.text).toContain(
-        'Not delivered: 1 held message(s)',
+        'Not delivered: handed off to successor-tab, but 1 held message(s)',
       );
       expect(result.envelope.text).toContain('#2 "fix the lint [1 file(s)]"');
     });
@@ -2803,6 +2874,37 @@ describe('LaneCompletionNotifier review capture', () => {
       reviewerRunId: `${AGENT_ID}:${COMPLETED_AT}`,
       text: 'Reviewed-Run: agent-x\nVerdict: REVISE',
     });
+  });
+
+  it('does not capture a review file found only in the shared working directory', async () => {
+    // Another lane in the same directory wrote review.md; this lane wrote none.
+    mkdirSync(join(dir, 'tasks', 'T1'), { recursive: true });
+    writeFileSync(join(dir, 'review.md'), 'Reviewed-Run: other\nVerdict: OK');
+    const h = captureHarness();
+    const delivery = await h.notifier.signal(
+      reviewInfo({ taskFolder: 'tasks/T1', deliverables: ['review.md'] }),
+    );
+    expect(delivery.signal?.verdict).toBe('unverified');
+    await flushCapture();
+    expect(h.captureReview).not.toHaveBeenCalled();
+  });
+
+  it('captures a review file written in the task folder', async () => {
+    mkdirSync(join(dir, 'tasks', 'T1'), { recursive: true });
+    writeFileSync(
+      join(dir, 'tasks', 'T1', 'review.md'),
+      'Reviewed-Run: agent-x\nVerdict: REVISE',
+    );
+    const h = captureHarness();
+    await h.notifier.signal(
+      reviewInfo({ taskFolder: 'tasks/T1', deliverables: ['review.md'] }),
+    );
+    await flushCapture(() => h.captureReview.mock.calls.length > 0);
+    expect(h.captureReview).toHaveBeenCalledWith(
+      expect.objectContaining({
+        text: 'Reviewed-Run: agent-x\nVerdict: REVISE',
+      }),
+    );
   });
 
   it('does not capture a failed review run', async () => {

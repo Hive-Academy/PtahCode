@@ -33,6 +33,8 @@
  * chooses when to call that tool; nothing chooses when a process exits.
  */
 import { isAbsolute, resolve } from 'path';
+import type { PlatformPath } from 'path';
+import * as nodePath from 'path';
 import { inject, injectable } from 'tsyringe';
 import { SessionHandoffAckStore } from '../session-children/session-handoff-ack.store';
 import { deliveryTarget } from '../session-children/session-handoff-lineage';
@@ -202,13 +204,47 @@ export async function checkLaneDeliverable(
     path: chosen.path,
     exists: true,
     bytes: chosen.size,
-    // Found only through the working-directory fallback: another lane in the same directory
-    // could have written it, so it is not proof of this lane's work.
-    ...(chosen.path !== candidates[0] ? { foundOutsideTaskFolder: true } : {}),
+    // Found only through the working-directory fallback and not inside the task folder: another
+    // lane in the same directory could have written it, so it is not proof of this lane's work.
+    // A workspace-relative entry that already names the task folder lands inside it.
+    ...(chosen.path !== candidates[0] &&
+    !isInsideTaskFolder(target, chosen.path)
+      ? { foundOutsideTaskFolder: true }
+      : {}),
     ...(Number.isFinite(startedMs)
       ? { writtenAfterSpawn: chosen.mtime >= startedMs }
       : {}),
   };
+}
+
+/** The task folder as an absolute path, or `undefined` when none was given. */
+function resolvedTaskFolder(target: DeliverableTarget): string | undefined {
+  const { taskFolder, workingDirectory } = target;
+  if (!taskFolder) return undefined;
+  return isAbsolute(taskFolder)
+    ? resolve(taskFolder)
+    : resolve(workingDirectory, taskFolder);
+}
+
+/**
+ * True when `candidate` is `base` or lies below it. A relative check, not a string prefix: a
+ * sibling that only starts with the same name is outside, a `..` segment leaves the folder, and
+ * the path module decides letter case, separators and drive letters (`path.win32` on Windows).
+ */
+export function isPathInside(
+  base: string,
+  candidate: string,
+  api: PlatformPath = nodePath,
+): boolean {
+  const rel = api.relative(base, candidate);
+  if (rel === '') return true;
+  if (api.isAbsolute(rel)) return false; // another drive
+  return rel !== '..' && !rel.startsWith(`..${api.sep}`);
+}
+
+function isInsideTaskFolder(target: DeliverableTarget, path: string): boolean {
+  const base = resolvedTaskFolder(target);
+  return base !== undefined && isPathInside(base, path);
 }
 
 /**
@@ -226,9 +262,7 @@ function deliverableCandidates(
   const { taskFolder, workingDirectory } = target;
   const fromWorkingDirectory = resolve(workingDirectory, entry);
   if (!taskFolder) return [fromWorkingDirectory];
-  const base = isAbsolute(taskFolder)
-    ? taskFolder
-    : resolve(workingDirectory, taskFolder);
+  const base = resolvedTaskFolder(target) as string;
   const fromTaskFolder = resolve(base, entry);
   return fromTaskFolder === fromWorkingDirectory
     ? [fromTaskFolder]
@@ -411,7 +445,7 @@ export function buildSessionChildCompletionEnvelope(
     );
     if (subject.undeliveredHeldMessages?.length) {
       lines.push(
-        `Not delivered: ${subject.undeliveredHeldMessages.length} held message(s) were lost during the handoff: ` +
+        `Not delivered: handed off to ${subject.succeededBy}, but ${subject.undeliveredHeldMessages.length} held message(s) could not be sent to it: ` +
           subject.undeliveredHeldMessages
             .map((m) => `#${m.index} "${m.preview}"`)
             .join('; ') +
@@ -1851,7 +1885,17 @@ export class LaneCompletionNotifier {
       const roots = info.taskFolder
         ? [workingDirectory, resolve(workingDirectory, info.taskFolder)]
         : [workingDirectory];
-      const read = await readReviewDeliverables(deliverables, roots, {
+      // A file that only the working-directory fallback found can belong to
+      // another lane in the shared directory: it is not this reviewer's verdict.
+      const atDeclaredPlace = deliverables.filter(
+        (check) => !check.foundOutsideTaskFolder,
+      );
+      if (atDeclaredPlace.length < deliverables.length)
+        this.logger.warn(
+          '[LaneCompletionNotifier] Review deliverables found outside the task folder not captured',
+          { runId, count: deliverables.length - atDeclaredPlace.length },
+        );
+      const read = await readReviewDeliverables(atDeclaredPlace, roots, {
         fileSystem: this.fileSystem,
       });
       if (read.skipped.length > 0)

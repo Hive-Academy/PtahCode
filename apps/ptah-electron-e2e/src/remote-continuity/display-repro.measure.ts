@@ -3,6 +3,7 @@ import * as fs from 'node:fs';
 import * as path from 'node:path';
 import {
   chromium,
+  expect,
   test,
   type Browser,
   type BrowserContext,
@@ -36,7 +37,15 @@ const ARTIFACT_TITLE = 'Invented release dashboard';
 const FENCE =
   '```ptah-ui display release\ntitle Release checklist\nstats\n  Reviewers | 2\n  Open items | 3\n```\n';
 
-type Size = 'phone' | 'desktop';
+/*
+ * A small tablet. The display covers the chat only below a 600 px chat host.
+ * These sizes give a 640 px and a 524 px host; a 768 px wide portrait view has
+ * the same layout as 720 px, so it stays above the limit and keeps the column.
+ */
+const TABLET_LANDSCAPE = { width: 720, height: 540 };
+const TABLET_PORTRAIT = { width: 540, height: 720 };
+
+type Size = 'phone' | 'desktop' | 'tablet';
 const SIZES: Record<Size, Parameters<Browser['newContext']>[0]> = {
   phone: {
     viewport: { width: 390, height: 844 },
@@ -45,6 +54,12 @@ const SIZES: Record<Size, Parameters<Browser['newContext']>[0]> = {
     deviceScaleFactor: 3,
   },
   desktop: { viewport: { width: 1280, height: 800 } },
+  tablet: {
+    viewport: TABLET_LANDSCAPE,
+    isMobile: true,
+    hasTouch: true,
+    deviceScaleFactor: 2,
+  },
 };
 
 const results: Record<string, unknown> = {};
@@ -779,6 +794,30 @@ function artifactPush(sessionId: string): unknown {
   };
 }
 
+function questionPush(tabId: string): unknown {
+  return {
+    type: 'ask-user-question:request',
+    payload: {
+      id: randomUUID(),
+      toolName: 'AskUserQuestion',
+      questions: [
+        {
+          question: 'Which release channel should the demo use?',
+          header: 'Channel',
+          options: [
+            { label: 'Stable', description: 'Invented option one' },
+            { label: 'Beta', description: 'Invented option two' },
+          ],
+          multiSelect: false,
+        },
+      ],
+      timestamp: Date.now(),
+      timeoutAt: 0,
+      tabId,
+    },
+  };
+}
+
 /** One observed action: click or push, then what the page, the RPCs and the host windows show. */
 async function observe(
   page: Page,
@@ -1088,27 +1127,7 @@ async function remoteRun(size: Size): Promise<void> {
             };
           });
         out['before'] = await state();
-        await hostPush({
-          type: 'ask-user-question:request',
-          payload: {
-            id: randomUUID(),
-            toolName: 'AskUserQuestion',
-            questions: [
-              {
-                question: 'Which release channel should the demo use?',
-                header: 'Channel',
-                options: [
-                  { label: 'Stable', description: 'Invented option one' },
-                  { label: 'Beta', description: 'Invented option two' },
-                ],
-                multiSelect: false,
-              },
-            ],
-            timestamp: Date.now(),
-            timeoutAt: 0,
-            tabId,
-          },
-        });
+        await hostPush(questionPush(tabId));
         await page.waitForTimeout(1_200);
         out['arrived'] = await state();
         for (const mode of ['dark', 'light'] as const) {
@@ -1193,6 +1212,138 @@ async function remoteRun(size: Size): Promise<void> {
     r['consoleRelevant'] = relevantConsole(size);
   } finally {
     pairedState ??= await context.storageState().catch(() => undefined);
+    await context.close().catch(() => undefined);
+  }
+}
+
+// ------------------------------------------------------------------ tablet rotation
+
+/** The agent writes a display block in a live turn; the turn stays open. */
+function displayTurnPushes(tabId: string): unknown[] {
+  const sessionId = String(results['sessionId']);
+  const messageId = `probe-msg-pin-${Date.now()}`;
+  const chunk = (event: Record<string, unknown>): unknown => ({
+    type: 'chat:chunk',
+    payload: {
+      tabId,
+      sessionId,
+      event: { sessionId, timestamp: Date.now(), ...event },
+    },
+  });
+  return [
+    chunk({
+      id: `${messageId}-gen`,
+      eventType: 'turn_state',
+      messageId: `turn-state-${sessionId}`,
+      phase: 'generating',
+      revision: Math.floor(Date.now() / 1000),
+      backgroundTasks: [],
+      sessionCrons: [],
+      terminalReason: null,
+    }),
+    chunk({
+      id: `${messageId}-start`,
+      eventType: 'message_start',
+      messageId,
+      role: 'assistant',
+    }),
+    chunk({
+      id: `${messageId}-text`,
+      eventType: 'text_delta',
+      messageId,
+      blockIndex: 0,
+      delta: `Here is the checklist.\n\n${FENCE}\nI continue with the release. `,
+    }),
+  ];
+}
+
+/**
+ * Step 4d: an agent-opened display on a tablet that turns from landscape to
+ * portrait. Without the pin it must not cover the chat; with the pin it must.
+ */
+async function pinRotationRun(): Promise<void> {
+  const out: Record<string, unknown> = {
+    landscape: TABLET_LANDSCAPE,
+    portrait: TABLET_PORTRAIT,
+  };
+  results['step4d_pinRotation'] = out;
+  const { context, page } = await pair('tablet');
+  try {
+    // The previous-sessions list is reached at a wide size, as on the phone.
+    await page.setViewportSize({ width: 1280, height: 800 });
+    await openSession(page, 'tablet');
+    const sheet = page.locator('ptah-remote-display-sheet:visible');
+    const needsYou = sheet.getByRole('status').first();
+    const pin = page.getByTestId('remote-display-pin');
+    const rotate = async (
+      name: string,
+      viewport: { width: number; height: number },
+    ): Promise<void> => {
+      await page.setViewportSize(viewport);
+      await page.waitForTimeout(1_000);
+      out[name] = await page.evaluate(() => {
+        const width = (selector: string): number | null => {
+          const el = Array.from(document.querySelectorAll(selector)).find(
+            (e) => e.getBoundingClientRect().width > 0,
+          );
+          return el ? Math.round(el.getBoundingClientRect().width) : null;
+        };
+        return {
+          chatWidth: width('ptah-chat-view'),
+          sheetWidth: width('ptah-remote-display-sheet'),
+        };
+      });
+    };
+    const bothThemes = async (name: string): Promise<void> => {
+      for (const mode of ['light', 'dark'] as const) {
+        await page.evaluate((light) => {
+          const root = document.documentElement;
+          root.setAttribute('data-theme', light ? 'anubis-light' : 'anubis');
+          root.setAttribute('data-theme-mode', light ? 'light' : 'dark');
+        }, mode === 'light');
+        await page.waitForTimeout(600);
+        await shot(page, `${name}-${mode}`);
+      }
+    };
+
+    await rotate('beforeDisplay', TABLET_LANDSCAPE);
+    await expect(sheet).toHaveCount(0);
+
+    // The agent opens the display, so it shows as a column.
+    const tabId = (await activeTabId(page)) ?? '';
+    for (const message of displayTurnPushes(tabId)) {
+      await hostPush(message);
+      await page.waitForTimeout(150);
+    }
+    await expect(sheet).toHaveAttribute('role', 'region');
+    await rotate('agentOpenedLandscape', TABLET_LANDSCAPE);
+
+    // Control: without the pin the display must not cover the chat.
+    await rotate('controlPortrait', TABLET_PORTRAIT);
+    await expect(sheet).toHaveCount(0);
+    await shot(page, 'v-pin-control-portrait-dark');
+    await rotate('controlLandscape', TABLET_LANDSCAPE);
+    await expect(sheet).toHaveAttribute('role', 'region');
+
+    await pin.click();
+    await expect(pin).toHaveAttribute('aria-pressed', 'true');
+    await bothThemes('v-pin-landscape');
+
+    await rotate('pinnedPortrait', TABLET_PORTRAIT);
+    await expect(sheet).toHaveAttribute('role', 'dialog');
+    await expect(pin).toHaveAttribute('aria-pressed', 'true');
+    await expect(needsYou).toHaveText('');
+    await bothThemes('v-pin-portrait');
+
+    await hostPush(questionPush(tabId));
+    await expect(needsYou).toHaveText('Ptah needs you: a question is waiting.');
+    await expect(sheet).toHaveAttribute('role', 'dialog');
+    await bothThemes('v-pin-portrait-needs-you');
+    out['passed'] = true;
+  } catch (error) {
+    await shot(page, 'debug-pin-rotation');
+    throw error;
+  } finally {
     await context.close().catch(() => undefined);
   }
 }
@@ -1323,9 +1474,12 @@ test('display-repro', async () => {
   results['hostWindowsAtStart'] = await windowsOf(host.app);
 
   await step('phone', () => remoteRun('phone'));
+  await step('tablet:4d', () => pinRotationRun());
   await step('desktop', () => remoteRun('desktop'));
   await step('electron', () => desktopControl());
 
   // One JSON line for the log; repro.md is written from it.
   console.log(`DISPLAY_REPRO_RESULT ${JSON.stringify(results)}`);
+  // The rotation step is a check, not only a measure.
+  expect(results['tablet:4d:error']).toBeUndefined();
 });

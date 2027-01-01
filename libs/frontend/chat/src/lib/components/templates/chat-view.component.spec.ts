@@ -4415,11 +4415,19 @@ describe('ChatViewComponent — compact card gate (forced only)', () => {
       expect(openDisplay({ isRemoteClient: false }).sheet()).toBeNull();
     });
 
+    it('shows no sheet on the desktop after a pin either', () => {
+      const { dock, sheet } = openDisplay({ isRemoteClient: false });
+      dock.setPinned('tab-abc', true);
+      expect(sheet()).toBeNull();
+    });
+
     it('shows no sheet when the host supplies the dock (Command Center)', () => {
       const hostDock = new DisplayDockState();
       const { dock, sheet } = openDisplay({ isRemoteClient: true, hostDock });
       expect(dock).toBe(hostDock);
       expect(dock.tab('tab-abc').open).toBe(true);
+      expect(sheet()).toBeNull();
+      dock.setPinned('tab-abc', true);
       expect(sheet()).toBeNull();
     });
 
@@ -4538,6 +4546,18 @@ describe('ChatViewComponent — compact card gate (forced only)', () => {
         expect(dock.tab('tab-abc').open).toBe(true);
       });
 
+      it('keeps a pinned agent-opened column as a cover when the chat becomes narrow', () => {
+        const { dock, resize, sheet } = view(1200);
+        dock.requestAutoOpen('tab-abc', 'turn-1', 'id:chart');
+        dock.setPinned('tab-abc', true);
+        expect(sheet()).not.toBeNull();
+        resize(390);
+        expect(sheet()).not.toBeNull();
+        resize(1200);
+        resize(390);
+        expect(sheet()).not.toBeNull();
+      });
+
       it('keeps a user-opened column as a cover when the chat becomes narrow', () => {
         const { dock, resize, sheet, inertChat } = view(1200);
         dock.openSurface('tab-abc', 'id:chart');
@@ -4573,6 +4593,12 @@ describe('ChatViewComponent — compact card gate (forced only)', () => {
           dock: h.fixture.debugElement.injector.get(DisplayDockState),
           show: (tabId: string) => {
             h.activeTabIdSig.set(tabId);
+            h.fixture.detectChanges();
+          },
+          resize: (width: number) => {
+            (
+              h.component as unknown as { _hostWidth: WritableSignal<number> }
+            )._hostWidth.set(width);
             h.fixture.detectChanges();
           },
           sheet: () => root.querySelector('ptah-remote-display-sheet'),
@@ -4733,6 +4759,18 @@ describe('ChatViewComponent — compact card gate (forced only)', () => {
               'ptah-question-card[data-request-id="q-1"]',
             ),
           ).not.toBeNull();
+        });
+
+        it('shows the row when a pinned display covers the chat after a rotation', () => {
+          const { h, dock, resize, sheet, row } = covered(1200);
+          dock.requestAutoOpen('tab-abc', 'turn-1', 'id:chart');
+          h.questionRequestsSig.set([question('q-1', h.sessionId)]);
+          dock.setPinned('tab-abc', true);
+          expect(row()).toBe('');
+
+          resize(390);
+          expect(sheet()).not.toBeNull();
+          expect(row()).toBe('Ptah needs you: a question is waiting.');
         });
 
         it('shows a request that arrives while the sheet is open, only for this tab', () => {

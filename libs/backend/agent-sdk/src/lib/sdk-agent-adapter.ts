@@ -31,6 +31,7 @@ import {
   AISessionConfig,
   AIMessageOptions,
   type HeldPeerMessage,
+  type HeldPeerMessagesDropped,
   type QueuedFollowUpSnapshot,
   type QueuedFollowUpStateChange,
   type SteerQueuedFollowUpResult,
@@ -2943,6 +2944,12 @@ export class SdkAgentAdapter implements IAgentAdapter {
 
   claimHeldPeerMessages(sessionId: SessionId): readonly HeldPeerMessage[] {
     return this.sessionLifecycle.claimHeldPeerMessages(sessionId);
+  }
+
+  onHeldPeerMessagesDropped(
+    listener: (event: HeldPeerMessagesDropped) => void,
+  ): () => void {
+    return this.sessionLifecycle.onHeldPeerMessagesDropped(listener);
   }
 
   queuedInputCount(sessionId: SessionId): number {
