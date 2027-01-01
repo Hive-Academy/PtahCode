@@ -69,7 +69,7 @@ const CONTINUATION_DELAY_MS = 5 * 60_000;
  * A held task is read again after this delay, so a table fixed by a `context.md`
  * edit alone (which may not raise an index change) releases it without a restart.
  */
-const HELD_RECHECK_DELAY_MS = 30 * 60_000;
+export const HELD_RECHECK_DELAY_MS = 30 * 60_000;
 /** The last logged list per root, so an unchanged list is logged once, not at every scan. */
 const lastLogged = new Map<string, string>();
 

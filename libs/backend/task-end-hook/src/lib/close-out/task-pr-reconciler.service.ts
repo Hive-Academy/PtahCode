@@ -13,6 +13,7 @@ import {
   TaskCloseOutService,
   type TaskCloseOutRequest,
 } from './task-close-out.service';
+import { HELD_RECHECK_DELAY_MS } from './task-pr-reconcile-scan';
 
 const taskSchema = z.object({
   repoId: z.string().min(1),
@@ -132,7 +133,14 @@ export class TaskPrReconcilerService {
     const key = `${task.repoId}\0${task.taskId}`;
     if (pr.kind === 'unknown') {
       if (task.status === 'in_review' || task.status === 'in_progress')
-        this.watch(key, task, true, previousBackoff, hasCloseOut, isHeld);
+        this.watch(
+          key,
+          task,
+          MAX_BACKOFF_MS,
+          previousBackoff,
+          hasCloseOut,
+          isHeld,
+        );
       return pr.lookupFailed
         ? { kind: 'unknown', lookupFailed: true }
         : { kind: 'unknown' };
@@ -144,14 +152,21 @@ export class TaskPrReconcilerService {
     }
     if (pr.kind === 'open') {
       if (task.status !== 'done' && task.status !== 'cancelled') {
-        this.watch(key, task, false, undefined, hasCloseOut, isHeld);
+        this.watch(key, task, POLL_MS, undefined, hasCloseOut, isHeld);
       }
       return { kind: 'open', number: pr.number };
     }
     // A poll runs long after the scan read the phase table, so read it again.
     if (await isHeld?.()) {
       if (this.disposed) return { kind: 'unknown' };
-      this.watch(key, task, true, previousBackoff, hasCloseOut, isHeld);
+      this.watch(
+        key,
+        task,
+        HELD_RECHECK_DELAY_MS,
+        previousBackoff,
+        hasCloseOut,
+        isHeld,
+      );
       return { kind: 'unknown' };
     }
     if (this.disposed) return { kind: 'unknown' };
@@ -272,7 +287,7 @@ export class TaskPrReconcilerService {
   private watch(
     key: string,
     task: TaskPrReconcileTask,
-    failed: boolean,
+    maxBackoffMs: number,
     previousBackoff?: number,
     hasCloseOut?: CloseOutLookup,
     isHeld?: HeldLookup,
@@ -280,7 +295,7 @@ export class TaskPrReconcilerService {
     if (this.disposed) return;
     const previous =
       this.watched.get(key)?.backoff ?? previousBackoff ?? POLL_MS;
-    const backoff = failed ? Math.min(previous * 2, MAX_BACKOFF_MS) : POLL_MS;
+    const backoff = Math.min(previous * 2, maxBackoffMs);
     this.watched.set(key, {
       task,
       due: Date.now() + backoff,
@@ -328,7 +343,7 @@ export class TaskPrReconcilerService {
               this.watch(
                 key,
                 entry.task,
-                true,
+                MAX_BACKOFF_MS,
                 entry.backoff,
                 entry.hasCloseOut,
                 entry.isHeld,

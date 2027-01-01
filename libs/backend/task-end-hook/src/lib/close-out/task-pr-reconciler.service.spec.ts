@@ -368,7 +368,7 @@ describe('TaskPrReconcilerService', () => {
     reconciler.dispose();
   });
 
-  it('does not close out a watched task while its phase table holds it, then does', async () => {
+  it('rechecks a watched task within 30 minutes even after repeated phase holds', async () => {
     const { reconciler, prs, run, recordMerge } = setup({
       kind: 'open',
       number: 7,
@@ -381,11 +381,14 @@ describe('TaskPrReconcilerService', () => {
 
     await jest.advanceTimersByTimeAsync(5 * 60_000);
     expect(isHeld).toHaveBeenCalledTimes(1);
+    await jest.advanceTimersByTimeAsync(10 * 60_000);
+    await jest.advanceTimersByTimeAsync(20 * 60_000);
+    expect(isHeld).toHaveBeenCalledTimes(3);
     expect(run).not.toHaveBeenCalled();
     expect(recordMerge).not.toHaveBeenCalled();
 
     isHeld.mockResolvedValue(false);
-    await jest.advanceTimersByTimeAsync(10 * 60_000);
+    await jest.advanceTimersByTimeAsync(30 * 60_000);
     expect(run).toHaveBeenCalledTimes(1);
     expect(jest.getTimerCount()).toBe(0);
     reconciler.dispose();
