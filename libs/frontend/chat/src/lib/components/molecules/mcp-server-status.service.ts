@@ -85,6 +85,25 @@ export class McpServerStatusService {
     );
   }
 
+  /**
+   * True when a session has a server that needs action or a notice the chip
+   * shows. The chip and the phone composer's options button share this rule.
+   */
+  needsAttention(
+    status:
+      | {
+          readonly servers?: readonly SessionMcpServerEntry[];
+          readonly notices?: readonly SessionMcpNotice[];
+        }
+      | null
+      | undefined,
+  ): boolean {
+    return (
+      this.rows(status?.servers).some((row) => row.needsAction) ||
+      this.notices(status?.notices).length > 0
+    );
+  }
+
   rows(
     servers: readonly SessionMcpServerEntry[] = [],
   ): readonly McpServerRow[] {

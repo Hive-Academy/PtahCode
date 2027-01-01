@@ -17,6 +17,7 @@ export const WHOLE_TREE_SPECS = [
   'apps/ptah-electron/src/config/packaged-deps.spec.ts',
   'apps/ptah-electron/src/config/publish-release-rerun.spec.ts',
   'apps/ptah-electron/src/config/renderer-cache-key.spec.ts',
+  'apps/ptah-electron/src/config/sync-release-branch.spec.ts',
   'apps/ptah-electron/src/config/sandbox-runtime-packaging.spec.ts',
   'apps/ptah-electron/src/config/worker-host-packaging.spec.ts',
   'apps/ptah-electron/src/di/desktop-control-composition.spec.ts',
