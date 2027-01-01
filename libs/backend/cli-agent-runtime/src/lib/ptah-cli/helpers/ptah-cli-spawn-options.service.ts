@@ -16,6 +16,8 @@
  *
  */
 
+import { realpath, stat } from 'node:fs/promises';
+import { isAbsolute } from 'node:path';
 import { injectable, inject } from 'tsyringe';
 import type {
   AgentRoleDefinition,
@@ -25,6 +27,9 @@ import type {
 import { Logger, TOKENS } from '@ptah-extension/vscode-core';
 import {
   PLATFORM_TOKENS,
+  checkoutMemoryRoot,
+  isPathWithinRoots,
+  type ICallerWorkspaceResolver,
   type IMcpServerStatus,
   type IMcpCallerCredentials,
   type IMcpGateway,
@@ -209,6 +214,8 @@ export class PtahCliSpawnOptions {
       MemoryPromptInjector,
       'buildSessionStartBlock'
     >,
+    @inject(PLATFORM_TOKENS.CALLER_WORKSPACE_RESOLVER, { isOptional: true })
+    private readonly callerWorkspaceResolver?: ICallerWorkspaceResolver,
   ) {}
 
   /**
@@ -252,6 +259,7 @@ export class PtahCliSpawnOptions {
     phase?: LaneMcpPhaseInput,
   ): Promise<PtahSpawnAssembly> {
     const mcpDisabled = sessionContext?.attachMcp === false;
+    const memoryContext = !mcpDisabled && (await this.canReadMemory(cwd));
     const mcpPort = mcpDisabled ? undefined : this.resolveMcpPort();
     const mcpServerRunning = mcpPort !== undefined;
     const enhancedPromptsContent =
@@ -277,7 +285,7 @@ export class PtahCliSpawnOptions {
         promptResult.content,
         role ? renderRoleBlock(role, 'ptah-cli') : undefined,
         PTAH_LANE_POLICY,
-        mcpDisabled ? undefined : await this.buildMemoryBlock(cwd),
+        memoryContext ? await this.buildMemoryBlock(cwd) : undefined,
       ]
         .filter(Boolean)
         .join('\n\n') || undefined;
@@ -378,7 +386,7 @@ export class PtahCliSpawnOptions {
           cwd,
           parentSessionId,
           undefined,
-          { memoryContext: !mcpDisabled },
+          { memoryContext },
         );
         Object.assign(hooks, subagentHooks);
       }
@@ -496,6 +504,53 @@ export class PtahCliSpawnOptions {
         }`,
       );
       return undefined;
+    }
+  }
+
+  /**
+   * Ptah CLI assembles its prompt before process admission. A directory that
+   * can host a process (including the home fallback) need not be an open
+   * workspace. Check both the caller's scope and the host's open folders.
+   */
+  private async canReadMemory(cwd: string): Promise<boolean> {
+    if (!this.workspace || !this.memoryPromptInjector || !isAbsolute(cwd)) {
+      return false;
+    }
+    try {
+      const scope =
+        this.callerWorkspaceResolver?.resolveCallerWorkspaceRoot() ??
+        this.workspace.getWorkspaceRoot();
+      if (!scope || !isAbsolute(scope)) return false;
+      const roots = this.workspace
+        .getWorkspaceFolders()
+        .filter((root) => isAbsolute(root) && isPathWithinRoots(scope, [root]));
+      if (!roots.length) return false;
+      const [directory, caller, open] = await Promise.all([
+        realpath(cwd),
+        realpath(scope),
+        Promise.all(roots.map((root) => realpath(root))),
+      ]);
+      if (
+        !isPathWithinRoots(caller, open) ||
+        !(await stat(directory)).isDirectory()
+      ) {
+        return false;
+      }
+      // A sibling worktree may sit outside the open folder. Only a verified
+      // Git registration mapping back into this caller's checkout qualifies.
+      const memoryRoot = checkoutMemoryRoot(cwd);
+      if (!isPathWithinRoots(memoryRoot, [checkoutMemoryRoot(scope)]))
+        return false;
+      return (
+        memoryRoot !== cwd ||
+        (isPathWithinRoots(cwd, [scope]) &&
+          isPathWithinRoots(directory, [caller]))
+      );
+    } catch {
+      // degradation-audit: optional-capability - unknown scope or an unreadable
+      // folder disables memory for both the lane and its subagents.
+      this.logger.debug('[PtahCliSpawnOptions] Memory scope unavailable');
+      return false;
     }
   }
 

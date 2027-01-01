@@ -100,12 +100,7 @@ interface WorkspaceProviderStubOptions {
 function makeWorkspace(
   opts: WorkspaceProviderStubOptions = {},
 ): IWorkspaceProvider {
-  const map = new Map<string, unknown>([
-    [
-      'memory.triggers.sessionStart.injectionEnabled',
-      opts.injectionEnabled ?? true,
-    ],
-  ]);
+  const map = new Map<string, unknown>();
   if (opts.observationCount !== undefined) {
     map.set(
       'memory.triggers.sessionStart.observationCount',
@@ -118,6 +113,9 @@ function makeWorkspace(
   return {
     getConfiguration: jest.fn(
       <T>(_section: string, key: string, fallback?: T): T | undefined => {
+        if (key === 'memory.triggers.sessionStart.injectionEnabled') {
+          return (opts.injectionEnabled ?? true) as T;
+        }
         if (map.has(key)) return map.get(key) as T;
         return fallback;
       },
@@ -1215,6 +1213,7 @@ function makeBotMemory(revision = 7): BotMemoryFake {
 function makeBotInjector(
   botMemory: BotMemoryFake | null,
   deps: {
+    workspace?: IWorkspaceProvider;
     reader?: IMemoryReader;
     lister?: IMemoryLister;
     usage?: IMemoryUsageRecorder | null;
@@ -1224,7 +1223,7 @@ function makeBotInjector(
     createMockLogger() as unknown as Logger,
     deps.reader ?? makeReader({ hits: [], bm25Only: false }),
     deps.lister ?? makeLister(),
-    makeWorkspace(),
+    deps.workspace ?? makeWorkspace(),
     deps.usage ?? null,
     null,
     botMemory as unknown as IBotMemoryAccess | null,
@@ -1455,6 +1454,23 @@ describe('MemoryPromptInjector.buildBotSessionStartBlock', () => {
     ).rejects.toMatchObject({
       code: 'OWNER_NOT_LIVE',
     });
+    expect(botMemory.listSnapshot).toHaveBeenCalledTimes(1);
+  });
+
+  it('checks liveness but withholds a cached bot snapshot after injection is disabled', async () => {
+    const settings = { injectionEnabled: true };
+    const botMemory = makeBotMemory();
+    const injector = makeBotInjector(botMemory, {
+      workspace: makeWorkspace(settings),
+    });
+    const access = ownedAccess('A');
+
+    expect(await injector.buildBotSessionStartBlock(access)).toContain(
+      'A subject',
+    );
+    settings.injectionEnabled = false;
+    expect(await injector.buildBotSessionStartBlock(access)).toBe('');
+    expect(botMemory.getRevision).toHaveBeenCalledTimes(2);
     expect(botMemory.listSnapshot).toHaveBeenCalledTimes(1);
   });
 
@@ -1696,6 +1712,27 @@ describe('MemoryPromptInjector memory root', () => {
     });
   });
 
+  it('keeps recall and snapshots scoped to the matching subfolder in the main checkout', async () => {
+    const folder = join(worktree, 'packages', 'a');
+    const expected = join(main, 'packages', 'a');
+    mkdirSync(folder, { recursive: true });
+    mkdirSync(expected, { recursive: true });
+    const reader = makeReader({ hits: [], bm25Only: true });
+    const lister = makeLister({ memories: [makeRecord()], total: 1 });
+    const injector = makeInjector(reader, lister);
+
+    await injector.buildBlock(LONG_QUERY, folder);
+    await injector.buildSessionStartBlock(folder);
+    await injector.buildSessionStartBlock(expected);
+
+    expect(reader.search).toHaveBeenCalledWith(LONG_QUERY, 5, {
+      kind: 'workspace',
+      root: expected,
+    });
+    expect(lister.listAll).toHaveBeenCalledTimes(1);
+    expect(lister.listAll).toHaveBeenCalledWith(expected, undefined, 3, 0);
+  });
+
   it('recall behind a forged pointer searches the folder itself', async () => {
     const reader = makeReader({ hits: [makeHit()], bm25Only: false });
 
@@ -1833,6 +1870,25 @@ describe('MemoryPromptInjector lane and subagent audiences', () => {
       expect(lister.listAll).toHaveBeenCalledWith(W1, undefined, limit, 0);
     },
   );
+
+  it('withholds cached chat, lane and subagent snapshots after injection is disabled', async () => {
+    const settings = { injectionEnabled: true };
+    const lister = longLister();
+    const injector = withLister(lister, makeWorkspace(settings));
+    const snapshots = () =>
+      Promise.all([
+        injector.buildSessionStartBlock(W1),
+        injector.buildSessionStartBlock(W1, 3, 0, [], 'lane'),
+        injector.buildSubagentBlock(W1),
+      ]);
+
+    for (const snapshot of await snapshots()) {
+      expect(snapshot).toContain('1. note 0');
+    }
+    settings.injectionEnabled = false;
+    expect(await snapshots()).toEqual(['', '', '']);
+    expect(lister.listAll).toHaveBeenCalledTimes(3);
+  });
 
   it('gives no lane or subagent block when injection is off', async () => {
     const lister = longLister();
@@ -2025,15 +2081,30 @@ describe('MemoryPromptInjector in a host without a memory store', () => {
   // A host that binds neither the reader nor the lister must still resolve the
   // injector, so lanes and subagents start as they did before memory reached
   // them. No memory block is the result.
-  function resolveWithoutStore(): MemoryPromptInjector {
+  function resolveWithoutStore(
+    logger = createMockLogger(),
+  ): MemoryPromptInjector {
     const c = rootContainer.createChildContainer();
-    c.register(TOKENS.LOGGER, { useValue: createMockLogger() });
+    c.register(TOKENS.LOGGER, { useValue: logger });
     c.register(PLATFORM_TOKENS.WORKSPACE_PROVIDER, {
       useValue: makeWorkspace(),
     });
     c.registerSingleton(MemoryPromptInjector);
     return c.resolve(MemoryPromptInjector);
   }
+
+  it('logs missing ports once when resolved, even across repeated reads', async () => {
+    const logger = createMockLogger();
+    const injector = resolveWithoutStore(logger);
+    expect(logger.debug).toHaveBeenCalledWith(
+      '[MemoryPromptInjector] Memory ports unavailable',
+      { readerAvailable: false, listerAvailable: false },
+    );
+    await injector.buildBlock(LONG_QUERY, '/work/app');
+    await injector.buildSessionStartBlock('/work/app');
+    await injector.buildSubagentBlock('/work/app');
+    expect(logger.debug).toHaveBeenCalledTimes(1);
+  });
 
   it('resolves and builds no recall block', async () => {
     const injector = resolveWithoutStore();

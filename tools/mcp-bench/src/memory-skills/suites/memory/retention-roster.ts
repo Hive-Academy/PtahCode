@@ -23,7 +23,7 @@ import {
 
 export const RANKING_ROSTER_SUITE_ID = 'mem.ranking.roster';
 
-/** The roster the product injects holds 10 subjects by default (`memory-prompt-injector.ts:71`). */
+/** Ranking cutoff for both the product roster and the recency baseline. */
 export const ROSTER_K = 10;
 
 /**
@@ -65,20 +65,33 @@ export async function runRankingRoster(
   } finally {
     clock.restore();
   }
-  const bySubject = new Map(seed.map((row) => [row.subject, row]));
-  const ranked = parseRosterSubjects(block).map((entry) => {
-    const subject =
-      [...bySubject.keys()].find(
-        (candidate) =>
-          entry === candidate || entry.startsWith(`${candidate} — `),
-      ) ?? entry;
-    const row = bySubject.get(subject);
-    if (row === undefined) {
-      throw new Error(
-        `the roster lists a subject the seed did not write: ${subject}`,
-      );
+  // Match the entire rendered entry. A subject may contain the fact separator,
+  // and escaping or truncation can make different seed rows indistinguishable.
+  // This port supplies no corpora. The byte cap drops whole rows until one
+  // remains, which is exactly the single-row render used here.
+  const byEntry = new Map<string, string | null>();
+  for (const row of seed) {
+    const [entry] = parseRosterSubjects(
+      port.renderMemorySnapshot({
+        memories: [row],
+        corpora: [],
+        audience: 'chat',
+        maxMemories: 1,
+      }),
+    );
+    if (entry !== undefined) {
+      byEntry.set(entry, byEntry.has(entry) ? null : row.id);
     }
-    return row.id;
+  }
+  const ranked = parseRosterSubjects(block).map((entry) => {
+    const id = byEntry.get(entry);
+    if (id === undefined) {
+      throw new Error('the roster lists an entry the seed did not write');
+    }
+    if (id === null) {
+      throw new Error('multiple seed rows render as the same roster entry');
+    }
+    return id;
   });
   // Recency only: last use, newest first; ties by seed id.
   const recency = [...seed]

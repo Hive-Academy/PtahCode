@@ -22,7 +22,10 @@ import type {
   MemoryHit,
   MemoryRecord,
 } from '@ptah-extension/memory-contracts';
-import type { IMemoryWriter } from '@ptah-extension/platform-core';
+import {
+  checkoutMemoryRoot,
+  type IMemoryWriter,
+} from '@ptah-extension/platform-core';
 
 export interface MemoryNamespaceDependencies {
   getMemorySearch: () => IMemoryReader | undefined;
@@ -149,6 +152,10 @@ function clampMaxResults(options: unknown): unknown {
   };
 }
 
+function openMemoryRoot(root: string): string | undefined {
+  return root?.trim() ? checkoutMemoryRoot(root) : undefined;
+}
+
 /**
  * Resolve the effective workspace root and scope label from the options bag.
  *
@@ -178,9 +185,11 @@ function resolveSearchScope(
   noWorkspace: boolean;
   validatedOpts: MemorySearchOptions | undefined;
 } {
-  const parsed = MemorySearchOptionsSchema.safeParse(
-    clampMaxResults(optionsOrMaxResults),
-  );
+  const options =
+    typeof optionsOrMaxResults === 'number'
+      ? { maxResults: optionsOrMaxResults }
+      : optionsOrMaxResults;
+  const parsed = MemorySearchOptionsSchema.safeParse(clampMaxResults(options));
   const validatedOpts = parsed.success ? parsed.data : undefined;
 
   if (validatedOpts?.workspaceRoot !== undefined) {
@@ -201,9 +210,9 @@ function resolveSearchScope(
     };
   }
 
-  const root = getWorkspaceRoot();
+  const root = openMemoryRoot(getWorkspaceRoot());
   return {
-    workspaceRoot: root || undefined,
+    workspaceRoot: root,
     scope: 'workspace',
     noWorkspace: !root,
     validatedOpts,
@@ -245,10 +254,7 @@ export function buildMemoryNamespace(
 
       const { workspaceRoot, scope, noWorkspace, validatedOpts } =
         resolveSearchScope(optionsOrMaxResults, getWorkspaceRoot);
-      const maxResults =
-        typeof optionsOrMaxResults === 'number'
-          ? optionsOrMaxResults
-          : (validatedOpts?.maxResults ?? 10);
+      const maxResults = validatedOpts?.maxResults ?? 10;
 
       if (noWorkspace) {
         // A workspace-scoped request never widens to every workspace: without
@@ -302,7 +308,9 @@ export function buildMemoryNamespace(
       // The store reads a blank root as "every workspace", so only an explicit
       // `global: true` may reach it without a root.
       const allWorkspaces = options?.global === true;
-      const root = getWorkspaceRoot();
+      const root = allWorkspaces
+        ? undefined
+        : openMemoryRoot(getWorkspaceRoot());
       if (!allWorkspaces && !root) {
         return {
           memories: [],
@@ -313,7 +321,7 @@ export function buildMemoryNamespace(
       }
       try {
         return lister.listAll(
-          allWorkspaces ? undefined : root,
+          root,
           options?.tier,
           options?.limit ?? 50,
           options?.offset ?? 0,

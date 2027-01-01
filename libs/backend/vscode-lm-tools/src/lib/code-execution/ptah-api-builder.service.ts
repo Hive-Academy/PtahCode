@@ -51,6 +51,7 @@ import type { CodeSymbolIndexer } from '@ptah-extension/workspace-intelligence';
 import { CODE_SYMBOL_INDEXER } from '@ptah-extension/workspace-intelligence';
 import {
   PLATFORM_TOKENS,
+  checkoutMemoryRoot,
   isPathWithinRoots,
   normalizeWorkspaceRoot,
   type LiveChatSessionResolver,
@@ -778,6 +779,7 @@ export class PtahAPIBuilder {
       buildCodeNamespace({
         getCodeSymbolSearch: () => this.codeSymbolReader,
         getMemorySearch: () => this.memorySearch,
+        getMemoryRoot: () => this.getMemoryWorkspaceRoot(),
         getSymbolIndexer: () => this.symbolIndexer,
         getWorkspaceRoot: () => this.getWorkspaceRoot(),
         getHostWorkspaceRoots: () => this.getHostWorkspaceRoots(),
@@ -1132,7 +1134,7 @@ export class PtahAPIBuilder {
           logger: this.logger,
           getMemoryStore: () => this.memoryStore,
           getMemoryWriter: () => this.memoryWriter,
-          getWorkspaceRoot: () => this.getWorkspaceRoot(),
+          getWorkspaceRoot: () => this.getMemoryWorkspaceRoot(),
         }),
       ),
       corpus: this.buildNamespaceSafe('corpus', () =>
@@ -1371,6 +1373,24 @@ export class PtahAPIBuilder {
    */
   private getWorkspaceRoot(): string {
     return this.resolveSessionWorkspaceRoot() ?? os.homedir();
+  }
+
+  /** Memory has no home fallback. A lane may declare a linked checkout. */
+  private getMemoryWorkspaceRoot(): string {
+    const declared = getCallerWorkspaceRoot();
+    if (declared === undefined) return this.resolveSessionWorkspaceRoot() ?? '';
+    if (!path.isAbsolute(declared) || declared.split(/[\\/]/).includes('..')) {
+      return '';
+    }
+    const roots = this.getHostWorkspaceRoots();
+    if (roots.includes(declared)) return declared;
+    // A plain descendant is not a workspace declaration. Only a registered
+    // worktree can qualify via its corresponding folder in the open checkout.
+    // Preserve the literal root for writes. Reads map it at the namespace.
+    const mapped = checkoutMemoryRoot(declared);
+    return mapped !== declared && isPathWithinRoots(mapped, roots)
+      ? declared
+      : '';
   }
 
   /**

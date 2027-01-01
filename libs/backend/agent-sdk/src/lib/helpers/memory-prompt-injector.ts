@@ -155,7 +155,16 @@ export class MemoryPromptInjector {
     private readonly corpus: CorpusReader | null = null,
     @inject(MEMORY_CONTRACT_TOKENS.BOT_MEMORY_ACCESS, { isOptional: true })
     private readonly botMemory: IBotMemoryAccess | null = null,
-  ) {}
+  ) {
+    // The SDK binds this injector as a singleton. Report missing capabilities
+    // once when it resolves, without logging workspace or prompt data.
+    if (!memoryReader || !memoryLister) {
+      logger.debug('[MemoryPromptInjector] Memory ports unavailable', {
+        readerAvailable: !!memoryReader,
+        listerAvailable: !!memoryLister,
+      });
+    }
+  }
 
   /**
    * Returns a formatted memory block for system prompt injection.
@@ -282,6 +291,7 @@ export class MemoryPromptInjector {
       );
       return '';
     }
+    if (!this.sessionStartInjectionEnabled()) return '';
     const key = JSON.stringify([
       ['bot', access.principalBotId],
       partitionScope(access.partition),
@@ -351,6 +361,7 @@ export class MemoryPromptInjector {
       );
       return '';
     }
+    if (!this.sessionStartInjectionEnabled()) return '';
     const key = JSON.stringify([
       ['ordinary', audience],
       ['unowned', memoryRoot],
@@ -397,6 +408,17 @@ export class MemoryPromptInjector {
     }
   }
 
+  /** The setting can change while a cached snapshot is still valid. */
+  private sessionStartInjectionEnabled(): boolean {
+    return (
+      this.workspace.getConfiguration<boolean>(
+        SESSION_START_SECTION,
+        SESSION_START_INJECTION_ENABLED_KEY,
+        true,
+      ) ?? true
+    );
+  }
+
   /**
    * Builds the snapshot block from `listPage`, which reads one partition:
    * the ordinary workspace listing or a bot's admitted partition.
@@ -408,13 +430,6 @@ export class MemoryPromptInjector {
     corpora: readonly CorpusSummary[],
     audience: MemoryBlockAudience,
   ): Promise<string> {
-    const injectionEnabled =
-      this.workspace.getConfiguration<boolean>(
-        SESSION_START_SECTION,
-        SESSION_START_INJECTION_ENABLED_KEY,
-        true,
-      ) ?? true;
-    if (!injectionEnabled) return '';
     const resolvedObservationCount =
       observationCount ??
       this.workspace.getConfiguration<number>(

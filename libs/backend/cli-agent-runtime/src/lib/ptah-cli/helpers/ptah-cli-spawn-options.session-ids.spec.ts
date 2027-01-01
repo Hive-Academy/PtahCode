@@ -87,7 +87,7 @@ describe('PtahCliSpawnOptions — hook session ids', () => {
         '/repo',
         PARENT_SESSION,
         undefined,
-        { memoryContext: true },
+        { memoryContext: false },
       );
     });
 
@@ -102,7 +102,7 @@ describe('PtahCliSpawnOptions — hook session ids', () => {
         '/repo',
         undefined,
         undefined,
-        { memoryContext: true },
+        { memoryContext: false },
       );
     });
 

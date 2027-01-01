@@ -46,6 +46,48 @@ describe('worktreeMainRoot', () => {
     expect(worktreeMainRoot(forged)).toBeNull();
   });
 
+  it('rejects a matching back-pointer with a redirected commondir', () => {
+    const wt = join(base, 'wt');
+    const admin = join(base, 'other', '.git', 'worktrees', 'wt');
+    linkWorktree(wt, admin);
+    writeFileSync(join(admin, 'commondir'), join(main, '.git'));
+    expect(worktreeMainRoot(wt)).toBeNull();
+  });
+
+  it('rejects an admin directory symlinked outside the checkout', () => {
+    const wt = join(base, 'wt');
+    const admin = join(base, 'outside');
+    const registration = join(main, '.git', 'worktrees', 'alias');
+    mkdirSync(admin);
+    symlinkSync(admin, registration, 'junction');
+    linkWorktree(wt, registration);
+    writeFileSync(join(admin, 'commondir'), '../..\n');
+    expect(worktreeMainRoot(wt)).toBeNull();
+  });
+
+  // Windows can return ENOENT instead of ENOTDIR for a file in the path.
+  (process.platform === 'win32' ? it.skip : it)(
+    'stops on a non-directory instead of adopting its parent worktree',
+    () => {
+      const wt = join(base, 'wt');
+      linkWorktree(wt, join(main, '.git', 'worktrees', 'wt'));
+      const file = join(wt, 'file');
+      writeFileSync(file, '');
+      expect(worktreeMainRoot(file)).toBeNull();
+    },
+  );
+
+  it('stops at a malformed marker inside a worktree', () => {
+    const wt = join(base, 'wt');
+    linkWorktree(wt, join(main, '.git', 'worktrees', 'wt'));
+    const nested = join(wt, 'nested');
+    const admin = join(main, '.git', 'worktrees', 'nested');
+    linkWorktree(nested, admin);
+    writeFileSync(join(admin, 'commondir'), '../..\n');
+    writeFileSync(join(nested, '.git'), `broken\ngitdir: ${admin}\n`);
+    expect(worktreeMainRoot(nested)).toBeNull();
+  });
+
   it('accepts a worktree opened through a directory symlink or junction', () => {
     const wt = join(main, '.claude-worktrees', 'wt');
     linkWorktree(wt, join(main, '.git', 'worktrees', 'wt'));

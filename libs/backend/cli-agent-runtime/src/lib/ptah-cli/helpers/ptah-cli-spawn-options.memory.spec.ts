@@ -7,6 +7,15 @@ import 'reflect-metadata';
  * byte caps and the cleaning are checked end to end.
  */
 
+import {
+  mkdirSync,
+  mkdtempSync,
+  rmSync,
+  symlinkSync,
+  writeFileSync,
+} from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { createMockLogger } from '@ptah-extension/shared/testing';
 import type { Logger } from '@ptah-extension/vscode-core';
 import type { AuthEnv } from '@ptah-extension/shared';
@@ -36,6 +45,15 @@ const LANE_MAX_BYTES = 4096;
 const SUBAGENT_MAX_BYTES = 2048;
 const FAKE_KEY = `sk-${'fake0'.repeat(6)}`;
 
+let base: string;
+let repo: string;
+beforeEach(() => {
+  base = mkdtempSync(join(tmpdir(), 'lane-memory-'));
+  repo = join(base, 'project');
+  mkdirSync(join(repo, '.git'), { recursive: true });
+});
+afterEach(() => rmSync(base, { recursive: true, force: true }));
+
 interface StoredMemory {
   readonly subject: string;
   readonly content: string;
@@ -54,6 +72,8 @@ function build(
     memories?: readonly StoredMemory[];
     settings?: Readonly<Record<string, unknown>>;
     injector?: unknown;
+    open?: boolean;
+    caller?: string;
   } = {},
 ) {
   const logger = createMockLogger();
@@ -96,10 +116,16 @@ function build(
     } as never,
     undefined,
     undefined,
-    undefined,
+    {
+      getWorkspaceRoot: () => (options.open === false ? undefined : repo),
+      getWorkspaceFolders: () => (options.open === false ? [] : [repo]),
+      getConfiguration: (_s: string, _key: string, fallback?: unknown) =>
+        fallback,
+    } as never,
     undefined,
     undefined,
     injector as never,
+    { resolveCallerWorkspaceRoot: () => options.caller },
   );
   return { service, listAll, register, logger };
 }
@@ -107,7 +133,7 @@ function build(
 async function spawn(
   service: PtahCliSpawnOptions,
   sessionContext?: PtahSpawnSessionContext,
-  cwd = '/repo',
+  cwd = repo,
 ): Promise<{ prompt: string; startSubagent: () => Promise<unknown> }> {
   const assembly = await service.assembleSpawnOptions(
     AUTH_ENV,
@@ -140,7 +166,7 @@ describe('PtahCliSpawnOptions — workspace memory', () => {
 
     const { prompt } = await spawn(service, { parentSessionId: 'parent' });
 
-    expect(listAll).toHaveBeenCalledWith('/repo', undefined, 50, 0);
+    expect(listAll).toHaveBeenCalledWith(repo, undefined, 50, 0);
     expect(prompt).toContain(`${PTAH_LANE_POLICY}\n\n${HEADING}`);
     const block = memoryPart(prompt);
     expect(block).toContain('1. note 0');
@@ -156,7 +182,7 @@ describe('PtahCliSpawnOptions — workspace memory', () => {
 
     expect(prompt.endsWith(`${PTAH_LANE_POLICY}\n\nLANE MEMORY`)).toBe(true);
     expect(buildSessionStartBlock).toHaveBeenCalledWith(
-      '/repo',
+      repo,
       undefined,
       undefined,
       [],
@@ -197,11 +223,56 @@ describe('PtahCliSpawnOptions — workspace memory', () => {
     expect(register).toHaveBeenCalledTimes(1);
   });
 
+  it('skips lane and subagent memory without an open, authorized directory', async () => {
+    const outside = join(base, 'outside');
+    const link = join(repo, 'link');
+    mkdirSync(outside);
+    symlinkSync(outside, link, 'junction');
+    for (const [options, cwd] of [
+      [{ open: false }, repo],
+      [{ caller: outside }, outside],
+      [{}, outside],
+      [{}, link],
+      [{}, join(repo, 'missing')],
+    ] as const) {
+      const { service, listAll } = build(options);
+      const { prompt, startSubagent } = await spawn(
+        service,
+        { ownSessionId: 'resume' },
+        cwd,
+      );
+      expect(prompt.endsWith(PTAH_LANE_POLICY)).toBe(true);
+      expect(await startSubagent()).toEqual({ continue: true });
+      expect(listAll).not.toHaveBeenCalled();
+    }
+  });
+
+  it('accepts a registered sibling worktree only for its own checkout', async () => {
+    const worktree = join(base, 'sibling');
+    const registration = join(repo, '.git', 'worktrees', 'sibling');
+    mkdirSync(worktree);
+    mkdirSync(registration, { recursive: true });
+    writeFileSync(join(worktree, '.git'), `gitdir: ${registration}\n`);
+    writeFileSync(join(registration, 'gitdir'), `${join(worktree, '.git')}\n`);
+    writeFileSync(join(registration, 'commondir'), '../..\n');
+    const { service, listAll } = build();
+    const { prompt } = await spawn(service, undefined, worktree);
+    expect(prompt).toContain(HEADING);
+    expect(listAll).toHaveBeenCalledWith(repo, undefined, 50, 0);
+
+    const subproject = join(repo, 'subproject');
+    mkdirSync(subproject);
+    const other = build({ caller: subproject });
+    const denied = await spawn(other.service, undefined, worktree);
+    expect(denied.prompt).not.toContain(HEADING);
+    expect(other.listAll).not.toHaveBeenCalled();
+  });
+
   it.each([
     [
       'injection is off',
       { 'memory.triggers.sessionStart.injectionEnabled': false },
-      '/repo',
+      undefined,
     ],
     ['there is no root', {}, ''],
   ])('adds nothing when %s', async (_name, settings, cwd) => {

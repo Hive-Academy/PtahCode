@@ -152,6 +152,23 @@ describe('MemoryCuratorService — the store root of a linked git worktree', () 
     );
   });
 
+  it('keeps a worktree subfolder separate from the main project', async () => {
+    const { svc } = build();
+    const folder = join(worktree, 'packages', 'a');
+    const mainFolder = join(main, 'packages', 'a');
+    mkdirSync(folder, { recursive: true });
+    mkdirSync(mainFolder, { recursive: true });
+
+    await svc.curate({
+      sessionId: 's-subfolder',
+      workspaceRoot: folder,
+      transcript: TRANSCRIPT,
+    });
+
+    expect(alphaRows().map((r) => r.workspace_root)).toEqual([mainFolder]);
+    expect(store.list({ workspaceRoot: main }).memories).toEqual([]);
+  });
+
   it('keeps the main checkout as root when the worktree is removed during the model call', async () => {
     const { svc, extract } = build();
     extract.mockImplementation(async () => {

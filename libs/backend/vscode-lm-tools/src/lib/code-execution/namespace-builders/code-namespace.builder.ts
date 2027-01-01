@@ -68,6 +68,8 @@ export interface CodeNamespaceDependencies {
    */
   getCodeSymbolSearch?: () => ICodeSymbolReader | undefined;
   getMemorySearch: () => IMemoryReader | undefined;
+  /** The host-validated memory root, empty when no workspace is available. */
+  getMemoryRoot?: () => string;
   getSymbolIndexer: () => CodeSymbolIndexer | undefined;
   /** The root symbol searches run against (may be the caller-declared root). */
   getWorkspaceRoot: () => string;
@@ -564,6 +566,10 @@ export function buildCodeNamespace(
 
       // Fallback: filter generic memory hits for legacy `code:` subjects.
       // Retained for runtimes where the dedicated reader is not registered.
+      const memoryRoot = deps.getMemoryRoot?.() ?? workspaceRoot;
+      if (!memoryRoot.trim() || memoryRoot !== workspaceRoot) {
+        return { index, coverage: coverageNow(), bm25Only: true, hits: [] };
+      }
       const reader = getMemorySearch();
       if (!reader) {
         return {

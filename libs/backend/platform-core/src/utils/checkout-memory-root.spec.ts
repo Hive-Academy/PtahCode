@@ -29,10 +29,77 @@ describe('checkoutMemoryRoot', () => {
     expect(checkoutMemoryRoot(worktree)).toBe(main);
   });
 
-  it('returns the main checkout for a folder inside a linked worktree', () => {
+  it('maps a sub-folder of a linked worktree to the same sub-folder of the main checkout', () => {
     const nested = join(worktree, 'libs', 'core');
     mkdirSync(nested, { recursive: true });
-    expect(checkoutMemoryRoot(nested)).toBe(main);
+    expect(checkoutMemoryRoot(nested)).toBe(join(main, 'libs', 'core'));
+  });
+
+  it('gives a sub-folder workspace the same key in the main checkout and a worktree', () => {
+    const inWorktree = join(worktree, 'packages', 'a');
+    const inMain = join(main, 'packages', 'a');
+    mkdirSync(inWorktree, { recursive: true });
+    mkdirSync(inMain, { recursive: true });
+    expect(checkoutMemoryRoot(inWorktree)).toBe(checkoutMemoryRoot(inMain));
+    expect(checkoutMemoryRoot(inWorktree)).not.toBe(main);
+  });
+
+  it.each(['file', 'directory'])(
+    'keeps the worktree path at and below a nested .git %s in main',
+    (kind) => {
+      const folder = join(worktree, 'nested');
+      const child = join(folder, 'src');
+      mkdirSync(child, { recursive: true });
+      mkdirSync(join(main, 'nested'));
+      const marker = join(main, 'nested', '.git');
+      if (kind === 'directory') mkdirSync(marker);
+      else writeFileSync(marker, 'gitdir: ../other\n');
+
+      expect(checkoutMemoryRoot(folder)).toBe(folder);
+      expect(checkoutMemoryRoot(child)).toBe(child);
+    },
+  );
+
+  it.each(['main', 'worktree'])(
+    'keeps the worktree path when a component in %s is a symlink',
+    (side) => {
+      const other = join(base, 'other');
+      mkdirSync(join(other, 'src'), { recursive: true });
+      if (side === 'main') {
+        mkdirSync(join(worktree, 'nested', 'src'), { recursive: true });
+      }
+      const root = side === 'main' ? main : worktree;
+      symlinkSync(other, join(root, 'nested'), 'junction');
+
+      const folder = join(worktree, 'nested');
+      expect(checkoutMemoryRoot(folder)).toBe(folder);
+      expect(checkoutMemoryRoot(join(folder, 'src'))).toBe(join(folder, 'src'));
+    },
+  );
+
+  it('keeps the worktree path when main contains a file instead', () => {
+    const folder = join(worktree, 'nested');
+    mkdirSync(folder);
+    writeFileSync(join(main, 'nested'), '');
+    expect(checkoutMemoryRoot(folder)).toBe(folder);
+  });
+
+  it('uses the nearest worktree for a worktree nested inside a worktree', () => {
+    const inner = join(worktree, 'inner');
+    const innerGit = join(main, '.git', 'worktrees', 'inner');
+    mkdirSync(innerGit, { recursive: true });
+    mkdirSync(join(inner, 'src'), { recursive: true });
+    writeFileSync(join(innerGit, 'commondir'), '../..\n');
+    writeFileSync(join(innerGit, 'gitdir'), `${join(inner, '.git')}\n`);
+    writeFileSync(join(inner, '.git'), `gitdir: ${innerGit}\n`);
+    expect(checkoutMemoryRoot(inner)).toBe(main);
+    expect(checkoutMemoryRoot(join(inner, 'src'))).toBe(join(main, 'src'));
+  });
+
+  it('returns a folder that is no git repository unchanged', () => {
+    const plain = join(base, 'plain', 'sub');
+    mkdirSync(plain, { recursive: true });
+    expect(checkoutMemoryRoot(plain)).toBe(plain);
   });
 
   it('returns the input for a plain repository and a folder inside it', () => {

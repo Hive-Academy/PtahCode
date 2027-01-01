@@ -13,6 +13,9 @@
  *   - input validation: Zod boundary guard at MCP boundary
  */
 
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import type {
   IMemoryReader,
   IMemoryLister,
@@ -227,6 +230,76 @@ describe('buildMemoryNamespace — search (workspace default)', () => {
 // search — workspace scope options
 // ---------------------------------------------------------------------------
 
+describe('buildMemoryNamespace — worktree scope', () => {
+  it('treats a whitespace-only workspace as missing for both reads', async () => {
+    const reader = makeReader();
+    const lister = makeLister();
+    const ns = buildMemoryNamespace(
+      makeDeps({
+        getMemorySearch: () => reader,
+        getMemoryStore: () => lister,
+        getWorkspaceRoot: () => '  \t',
+      }),
+    );
+
+    expect(await ns.search('query')).toMatchObject({ reason: 'no_workspace' });
+    expect(await ns.list()).toMatchObject({ reason: 'no_workspace' });
+    expect(reader.search).not.toHaveBeenCalled();
+    expect(lister.listAll).not.toHaveBeenCalled();
+  });
+
+  it.each(['', 'packages/a'])(
+    'searches and lists the matching checkout folder for "%s" unless a root is explicit',
+    async (folder) => {
+      const base = mkdtempSync(join(tmpdir(), 'memory-namespace-'));
+      try {
+        const main = join(base, 'repo');
+        const worktree = join(base, 'wt');
+        const gitDir = join(main, '.git', 'worktrees', 'wt');
+        const openRoot = join(worktree, folder);
+        const storeRoot = join(main, folder);
+        mkdirSync(gitDir, { recursive: true });
+        mkdirSync(openRoot, { recursive: true });
+        mkdirSync(storeRoot, { recursive: true });
+        writeFileSync(join(gitDir, 'commondir'), '../..\n');
+        writeFileSync(join(gitDir, 'gitdir'), `${join(worktree, '.git')}\n`);
+        writeFileSync(join(worktree, '.git'), `gitdir: ${gitDir}\n`);
+
+        const reader = makeReader();
+        const lister = makeLister();
+        const ns = buildMemoryNamespace(
+          makeDeps({
+            getMemorySearch: () => reader,
+            getMemoryStore: () => lister,
+            getWorkspaceRoot: () => openRoot,
+          }),
+        );
+
+        await ns.search('default');
+        await ns.list();
+        await ns.search('explicit', { workspaceRoot: openRoot });
+
+        expect(reader.search).toHaveBeenCalledWith('default', 10, {
+          kind: 'workspace',
+          root: storeRoot,
+        });
+        expect(lister.listAll).toHaveBeenCalledWith(
+          storeRoot,
+          undefined,
+          50,
+          0,
+        );
+        expect(reader.search).toHaveBeenCalledWith('explicit', 10, {
+          kind: 'workspace',
+          root: openRoot,
+        });
+      } finally {
+        rmSync(base, { recursive: true, force: true });
+      }
+    },
+  );
+});
+
 describe('buildMemoryNamespace — search (workspace scope options)', () => {
   it('{ workspace: true } with workspace available → service called with active workspace path', async () => {
     const reader = makeReader([makeHit()]);
@@ -420,6 +493,27 @@ describe('buildMemoryNamespace — search (workspace scope options)', () => {
     expect(reader.search).toHaveBeenCalledWith('query', 20, {
       kind: 'workspace',
       root: 'D:/project',
+    });
+  });
+
+  it.each([
+    [0, 1],
+    [2.5, 2],
+    [99, 50],
+    [Infinity, 50],
+    [-Infinity, 1],
+    [NaN, 10],
+  ])('clamps positional maxResults %p to %p', async (input, expected) => {
+    const reader = makeReader();
+    const ns = buildMemoryNamespace(
+      makeDeps({ getMemorySearch: () => reader }),
+    );
+
+    await ns.search('query', input);
+
+    expect(reader.search).toHaveBeenCalledWith('query', expected, {
+      kind: 'workspace',
+      root: 'D:/ws',
     });
   });
 
