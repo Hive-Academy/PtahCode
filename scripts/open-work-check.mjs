@@ -118,10 +118,15 @@ export function parseWorktrees(text) {
   return out;
 }
 
-/** Parses `git status --porcelain=v1 -z -uall` into { tracked, untracked } path lists. */
+/**
+ * Parses `git status --porcelain=v1 -z -uall` into { tracked, untracked, staged } path lists.
+ * `staged` holds entries with a change in the index: the work tree alone cannot prove them
+ * equal to the base (staged work, then the file restored or deleted on disk).
+ */
 export function parseStatus(text) {
   const tracked = [];
   const untracked = [];
+  const staged = [];
   const parts = text.split('\0');
   for (let i = 0; i < parts.length; i++) {
     const p = parts[i];
@@ -130,9 +135,10 @@ export function parseStatus(text) {
     const file = p.slice(3);
     if (code === '??') untracked.push(file);
     else tracked.push(file);
+    if (code[0] !== ' ' && code[0] !== '?') staged.push(file);
     if (code[0] === 'R' || code[0] === 'C') i++; // skip the rename source
   }
-  return { tracked, untracked };
+  return { tracked, untracked, staged };
 }
 
 /** Reads `key: value` scalars from a YAML frontmatter block. */
@@ -1098,9 +1104,9 @@ export async function collect(opts, cwd = process.cwd()) {
       w.path,
       20_000,
     );
-    const { tracked, untracked } = st.ok
+    const { tracked, untracked, staged } = st.ok
       ? parseStatus(st.out)
-      : { tracked: [], untracked: [] };
+      : { tracked: [], untracked: [], staged: [] };
     const dirtyFiles = [...tracked, ...untracked];
     let newest = base.lastChangeMs;
     for (const f of dirtyFiles.slice(0, 500)) {
@@ -1136,8 +1142,10 @@ export async function collect(opts, cwd = process.cwd()) {
       ...base,
       dirty: st.ok ? dirtyFiles.length : 0,
       statusUnknown: !st.ok,
-      dirtyStillDifferent: dt.length + du.length,
-      dirtyDifferent: dt.filter((f) => !f.startsWith('.ptah/')),
+      dirtyStillDifferent: new Set([...dt, ...du, ...staged]).size,
+      dirtyDifferent: [...new Set([...dt, ...staged])].filter(
+        (f) => !f.startsWith('.ptah/'),
+      ),
       untrackedCode,
       codeFiles,
       lastChangeMs: newest,

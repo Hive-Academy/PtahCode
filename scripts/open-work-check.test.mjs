@@ -89,8 +89,11 @@ test('parseStatus splits tracked and untracked files and skips rename sources', 
   assert.deepEqual(s, {
     tracked: ['a.ts', 'b.ts'],
     untracked: ['new file.ts'],
+    staged: ['b.ts'],
   });
-  assert.deepEqual(parseStatus(''), { tracked: [], untracked: [] });
+  assert.deepEqual(parseStatus(''), { tracked: [], untracked: [], staged: [] });
+  // Index-only work: staged, then restored or deleted on disk.
+  assert.deepEqual(parseStatus('MM x.ts\0AD y.ts\0').staged, ['x.ts', 'y.ts']);
 });
 
 test('parseFrontmatter reads scalars and ignores folded blocks', () => {
