@@ -24,11 +24,11 @@ function duration(ms: number): string {
   return `${Math.floor(seconds / 60)}m ${seconds % 60}s`;
 }
 
-/** What the disk check found for one deliverable, as the machine-readable facts name it. */
 /** Appended to the deliverable line of a file that only the working-directory fallback found. */
 export const OUTSIDE_TASK_FOLDER_NOTE =
   ' (found outside the task folder, check by hand)';
 
+/** What the disk check found for one deliverable, as the machine-readable facts name it. */
 function deliverableState(check: LaneDeliverableCheck): string {
   if (!check.exists) return 'missing';
   if ((check.bytes ?? 0) === 0) return 'empty';

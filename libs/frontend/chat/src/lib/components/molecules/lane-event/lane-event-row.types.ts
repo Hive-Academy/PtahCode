@@ -7,9 +7,9 @@ export interface LaneEventItem {
   readonly status?: string;
   readonly verdict?: string;
   readonly stopReason?: LaneStopReason;
-  /** Facts the host wrote into the opening tag (`LaneEnvelope`); absent in older history. */
   /** The message arrived from the sender its envelope names; only then may its host facts count. */
   readonly senderFits?: boolean;
+  /** Facts the host wrote into the opening tag (`LaneEnvelope`); absent in older history. */
   readonly cliSessionId?: string;
   readonly completedAt?: number;
   readonly deliverableChecks?: readonly LaneDeliverableCheckFact[];
