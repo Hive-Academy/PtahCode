@@ -44,21 +44,24 @@ import { CanvasFocusHeaderComponent } from './canvas-focus-header.component';
       class="group/pane relative flex h-full min-h-0 flex-col bg-base-100"
     >
       @if (focusedTabId(); as id) {
-        <!-- Compact only. Alone it is a 44 px row; with one pane it floats over the
+        <!-- Below 480 px the floating button looks 36 px, and a pseudo-element
+             (classes on its wrapper, so the split row has none) gives it a 40 px
+             hit area that reaches up and right, not left over the tabs.
+             Compact only. Alone it is a 44 px row; with one pane it floats over the
              end of the lane tabs row so the header stays one row. In a split the
              pane controls own that corner, so the row stays. -->
         <div
           [class]="
             splitDisplayed()
               ? 'hidden shrink-0 justify-end border-b border-surface-border px-2 compact:flex'
-              : 'absolute right-1 top-1 z-20 hidden compact:flex'
+              : 'absolute right-1 top-1 z-20 hidden compact:flex max-[479.98px]:[&_button]:relative max-[479.98px]:[&_button]:before:absolute max-[479.98px]:[&_button]:before:-top-1 max-[479.98px]:[&_button]:before:-right-1 max-[479.98px]:[&_button]:before:bottom-0 max-[479.98px]:[&_button]:before:left-0'
           "
         >
           <button
             #detailsTrigger
             type="button"
             data-details-trigger
-            class="inline-flex min-h-11 min-w-11 items-center justify-center rounded text-sm text-base-content focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary"
+            class="inline-flex min-h-11 min-w-11 items-center justify-center rounded text-sm text-base-content max-[479.98px]:min-h-9 max-[479.98px]:min-w-9 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary"
             [class.px-3]="splitDisplayed()"
             [attr.title]="splitDisplayed() ? null : 'Session details'"
             (click)="toggleDetailsRequested.emit(detailsTrigger)"
@@ -103,7 +106,7 @@ import { CanvasFocusHeaderComponent } from './canvas-focus-header.component';
           [class]="
             splitDisplayed()
               ? 'block'
-              : 'block compact:[&>[role=tablist]]:pr-12'
+              : 'block compact:[&>[role=tablist]]:pr-12 max-[479.98px]:[&>[role=tablist]]:pr-10'
           "
           [class.pr-10]="splitDisplayed() && !voice()"
           [class.pr-20]="splitDisplayed() && voice()"
