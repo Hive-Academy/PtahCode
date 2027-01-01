@@ -379,6 +379,9 @@ describe('PEM private keys', () => {
     [marker('BEGIN', type), 'bodyone', 'bodytwo+/==', marker('END', type)].join(
       newline,
     );
+  /** What stays of a key block: its two fence lines around one marker. */
+  const fenced = (type: string, newline = '\n'): string =>
+    [marker('BEGIN', type), REDACTED, marker('END', type)].join(newline);
   const RSA = ['RSA', 'PRIVATE', 'KEY'].join(' ');
   const PLAIN = ['PRIVATE', 'KEY'].join(' ');
 
@@ -389,12 +392,12 @@ describe('PEM private keys', () => {
     `ENCRYPTED ${PLAIN}`,
     `OPENSSH ${PLAIN}`,
     `PGP ${PLAIN} BLOCK`,
-  ])('redacts a whole %s block and keeps the text around it', (type) => {
+  ])('redacts the body of a %s block and keeps its fence lines', (type) => {
     expect(redactSecrets(`before\n${pem(type)}\nafter`)).toBe(
-      `before\n${REDACTED}\nafter`,
+      `before\n${fenced(type)}\nafter`,
     );
     expect(redactSecrets(`before\r\n${pem(type, '\r\n')}\r\nafter`)).toBe(
-      `before\r\n${REDACTED}\r\nafter`,
+      `before\r\n${fenced(type, '\r\n')}\r\nafter`,
     );
   });
 
@@ -403,31 +406,41 @@ describe('PEM private keys', () => {
     (prefix) => {
       expect(
         redactSecrets(`a\n${prefix}${pem(RSA, `\n${prefix}`)}\nafter`),
-      ).toBe(`a\n${prefix}${REDACTED}\nafter`);
+      ).toBe(
+        `a\n${prefix}${marker('BEGIN', RSA)}\n${REDACTED}\n${prefix}${marker('END', RSA)}\nafter`,
+      );
     },
   );
 
   it('redacts to the end of the text without an END line', () => {
     const open = `${marker('BEGIN', RSA)}\nbodyone\n\nbodytwo`;
-    expect(redactSecrets(`before ${open}`)).toBe(`before ${REDACTED}`);
-    expect(redactSecrets(`before ${open}\n-----END RSA PRIV`)).toBe(
-      `before ${REDACTED}`,
-    );
+    const cut = `before ${marker('BEGIN', RSA)}\n${REDACTED}`;
+    expect(redactSecrets(`before ${open}`)).toBe(cut);
+    expect(redactSecrets(`before ${open}\n-----END RSA PRIV`)).toBe(cut);
     expect(
       redactSecrets(`before ${open}\n${marker('END', 'CERTIFICATE')}\nrest`),
-    ).toBe(`before ${REDACTED}`);
+    ).toBe(cut);
+  });
+
+  it('changes nothing in a text that is redacted already', () => {
+    for (const text of [pem(RSA), `${marker('BEGIN', RSA)}\nbodyone`]) {
+      const once = redactSecrets(text);
+      expect(redactSecrets(once)).toBe(once);
+    }
   });
 
   it('redacts two blocks one by one', () => {
     expect(redactSecrets(`a\n${pem(RSA)}\nb\n${pem(PLAIN)}\nc`)).toBe(
-      `a\n${REDACTED}\nb\n${REDACTED}\nc`,
+      `a\n${fenced(RSA)}\nb\n${fenced(PLAIN)}\nc`,
     );
   });
 
   it('redacts a key in JSON text with escaped line breaks', () => {
     const json = JSON.stringify({ note: `${pem(PLAIN)}\n`, id: 'kept' });
     expect(json).toContain('\\nbodyone\\n');
-    expect(redactSecrets(json)).toBe(`{"note":"${REDACTED}\\n","id":"kept"}`);
+    expect(redactSecrets(json)).toBe(
+      `{"note":"${fenced(PLAIN, '')}\\n","id":"kept"}`,
+    );
     expect(
       redactSecrets(JSON.stringify({ private_key: pem(PLAIN), id: 'kept' })),
     ).toBe(`{"private_key":"${REDACTED}","id":"kept"}`);
@@ -443,7 +456,13 @@ describe('PEM private keys', () => {
       const certificate = pem('CERTIFICATE', newline);
       expect(
         redactSecrets([certificate, pem(PLAIN, newline), 'end'].join(newline)),
-      ).toBe([certificate, REDACTED, 'end'].join(newline));
+      ).toBe(
+        [
+          certificate,
+          fenced(PLAIN, newline === '\n' ? newline : ''),
+          'end',
+        ].join(newline),
+      );
     }
   });
 
