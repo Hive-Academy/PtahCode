@@ -554,6 +554,45 @@ describe('MemoryStore ownership (real fixture database)', () => {
       expect(rowState('mem-owned-purge-w1')).toBeDefined();
       expect(rowState('mem-owned-purge-w2')).toBeDefined();
     });
+
+    it('purgeBySubjectPattern covers the old worktree root, counts both and leaves other rows', () => {
+      for (const [id, owner, root] of [
+        ['purge-main', null, FIXTURE_ROOT_W1],
+        ['purge-old', null, '/wt-1'],
+        ['purge-owned-old', FIXTURE_BOT_A, '/wt-1'],
+        ['purge-other-worktree', null, '/wt-2'],
+        ['purge-no-root', null, null],
+      ] as const) {
+        fixture.seedMemory({
+          id,
+          ownerBotId: owner,
+          workspaceRoot: root,
+          subject: 'purgeme topic',
+        });
+      }
+      const scope = {
+        kind: 'unowned',
+        root: FIXTURE_ROOT_W1,
+        legacyRoot: '/wt-1',
+      } as const;
+      const before = store.getPartitionRevision(scope, 'search');
+      expect(
+        store.purgeBySubjectPattern(
+          'purgeme',
+          'substring',
+          FIXTURE_ROOT_W1,
+          '/wt-1',
+        ),
+      ).toBe(2);
+      expect(rowState('purge-main')).toBeUndefined();
+      expect(rowState('purge-old')).toBeUndefined();
+      expect(rowState('purge-owned-old')).toBeDefined();
+      expect(rowState('purge-other-worktree')).toBeDefined();
+      expect(rowState('purge-no-root')).toBeDefined();
+      expect(store.getPartitionRevision(scope, 'search')).toBeGreaterThan(
+        before,
+      );
+    });
   });
 
   // -------------------------------------------------------------------------

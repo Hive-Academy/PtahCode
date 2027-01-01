@@ -54,6 +54,7 @@ export {
 export type {
   MemoryOwnerContext,
   MemoryPartition,
+  UnownedMemoryPartition,
   MemoryOwnershipErrorCode,
   AdmittedBotAccess,
   BotMemoryAdmissionRequest,

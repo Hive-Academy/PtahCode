@@ -441,8 +441,8 @@ export class MemorySearchService implements IMemoryReader {
   }
 
   /**
-   * `partition` (bot access only) replaces `scope`; absent, the search is the
-   * ordinary unowned one. `principal` keys the cache.
+   * `partition` replaces `scope`; absent, the search is the ordinary unowned
+   * one. `principal` keys the cache.
    *
    * A workspace scope with a blank root finds nothing: `searchRich` reads a
    * blank root as every workspace, which only `all-workspaces` may request.
@@ -455,6 +455,8 @@ export class MemorySearchService implements IMemoryReader {
     principal: CacheKeyPrincipal = ORDINARY_PRINCIPAL,
   ): Promise<MemoryHitPage> {
     const workspaceRoot = scope.kind === 'workspace' ? scope.root : undefined;
+    const legacyRoot =
+      scope.kind === 'workspace' ? scope.legacyRoot : undefined;
     if (
       !partition &&
       scope.kind === 'workspace' &&
@@ -471,7 +473,10 @@ export class MemorySearchService implements IMemoryReader {
           topK,
           workspaceRoot,
           undefined,
-          partition,
+          partition ??
+            (legacyRoot === undefined
+              ? undefined
+              : { kind: 'unowned', root: workspaceRoot, legacyRoot }),
           principal,
         );
         return {
@@ -495,7 +500,7 @@ export class MemorySearchService implements IMemoryReader {
    * no workspace, and `undefined`/`''` searches every workspace. Quarantined
    * memories are never returned, and neither are bot-owned ones.
    *
-   * `partition` (bot access only) is the only owner and root filter when
+   * `partition` (bot access or an open worktree) is the only owner and root filter when
    * present, and `workspaceRoot` is then ignored. `principal` is the cache-key
    * caller identity; it is not forwarded to the search worker.
    */
@@ -819,7 +824,7 @@ export class MemorySearchService implements IMemoryReader {
     partition?: MemoryPartition,
     principal: CacheKeyPrincipal = ORDINARY_PRINCIPAL,
   ): Promise<MemSearchIndexResponse> {
-    // `partition` (bot access only) replaces `filter.workspaceRoot`; absent,
+    // `partition` (bot access or an open worktree) replaces `filter.workspaceRoot`; absent,
     // the listing is the ordinary unowned one (`''` and omitted = every root).
     const scope = partition ?? ordinaryPartition(filter.workspaceRoot);
     const cacheKey =
@@ -951,8 +956,8 @@ export class MemorySearchService implements IMemoryReader {
     const afterLimit = Math.max(0, Math.min(50, req.after ?? 5));
     const db = this.connection.db;
 
-    // `partition` (bot access only) bounds both the anchor and its
-    // neighbours; absent, the anchor is any unowned memory and the
+    // `partition` bounds the neighbours, and for a bot also the anchor;
+    // otherwise, or when it is absent, the anchor is any unowned memory and the
     // neighbours share the request root (or the anchor's root).
     const anchorScope = partitionPredicate(
       partition ?? ordinaryPartition(undefined),

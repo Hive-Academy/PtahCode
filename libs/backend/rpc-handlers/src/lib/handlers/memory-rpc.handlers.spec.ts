@@ -2176,6 +2176,61 @@ describe('MemoryRpcHandlers — linked worktree partitions', () => {
     });
   });
 
+  it('lists, graphs, counts and purges the old rows of the open worktree, and no row of another one', async () => {
+    const { raw, rpcHandler } = buildRealStoreHandlers([linked]);
+    seedMemory(raw, 'shared', main, false);
+    seedMemory(raw, 'old', linked, false);
+    seedMemory(raw, 'other-worktree', join(scratch, 'linked-2'), false);
+    seedMemory(raw, 'old-subfolder', folder, false);
+
+    const page = (await rpcHandler.call('memory:list', {
+      workspaceRoot: linked,
+      limit: 1,
+    })) as { total: number };
+    expect(page.total).toBe(2);
+    const { memories } = (await rpcHandler.call('memory:list', {
+      workspaceRoot: linked,
+    })) as { memories: { id: string; workspaceRoot: string }[] };
+    expect(memories.map((m) => [m.id, m.workspaceRoot]).sort()).toEqual([
+      ['old', linked],
+      ['shared', main],
+    ]);
+    await expect(
+      rpcHandler.call('memory:graph', { workspaceRoot: linked }),
+    ).resolves.toMatchObject({ totalMatching: 2 });
+    await expect(
+      rpcHandler.call('memory:stats', { workspaceRoot: linked }),
+    ).resolves.toMatchObject({ recall: 2 });
+
+    await expect(
+      rpcHandler.call('memory:purgeBySubjectPattern', {
+        workspaceRoot: linked,
+        pattern: 'subject',
+        mode: 'substring',
+      }),
+    ).resolves.toEqual({ deleted: 2 });
+    expect(raw.prepare('SELECT id FROM memories ORDER BY id').all()).toEqual([
+      { id: 'old-subfolder' },
+      { id: 'other-worktree' },
+    ]);
+  });
+
+  it('does not reach the old rows of a worktree from the main checkout', async () => {
+    const { raw, rpcHandler } = buildRealStoreHandlers([main]);
+    seedMemory(raw, 'shared', main, false);
+    seedMemory(raw, 'old', linked, false);
+    await expect(
+      rpcHandler.call('memory:purgeBySubjectPattern', {
+        workspaceRoot: main,
+        pattern: 'subject',
+        mode: 'substring',
+      }),
+    ).resolves.toEqual({ deleted: 1 });
+    expect(raw.prepare('SELECT id FROM memories').all()).toEqual([
+      { id: 'old' },
+    ]);
+  });
+
   it('maps curated search but leaves the code index at the open folder', async () => {
     const { rpcHandler, search, codeSymbols } = buildHandlers([folder]);
     search.searchRich.mockResolvedValue({ hits: [], bm25Only: true });
@@ -2188,6 +2243,7 @@ describe('MemoryRpcHandlers — linked worktree partitions', () => {
       10,
       key,
       expect.any(Number),
+      { kind: 'unowned', root: key, legacyRoot: folder },
     );
     await rpcHandler.call('memory:stats', { workspaceRoot: folder });
     expect(codeSymbols.count).toHaveBeenCalledWith(folder);
@@ -2206,7 +2262,7 @@ describe('MemoryRpcHandlers — linked worktree partitions', () => {
 
   it('routes the open worktree and its exact memory key to the same purge target', async () => {
     const { rpcHandler, store } = buildHandlers([linked]);
-    for (const workspaceRoot of [linked, main]) {
+    for (const [workspaceRoot, ...legacyRoot] of [[linked, linked], [main]]) {
       await rpcHandler.call('memory:purgeBySubjectPattern', {
         pattern: 'test',
         mode: 'substring',
@@ -2216,6 +2272,7 @@ describe('MemoryRpcHandlers — linked worktree partitions', () => {
         'test',
         'substring',
         main,
+        ...legacyRoot,
       );
     }
   });
@@ -2985,6 +3042,9 @@ function buildMemHandlers() {
     MEMORY_CONTRACT_TOKENS.MEMORY_USAGE_RECORDER,
     usageRecorder,
   );
+  child.registerInstance(PLATFORM_TOKENS.WORKSPACE_PROVIDER, {
+    getWorkspaceFolders: () => [],
+  });
   child.register(MemRpcHandlers, { useClass: MemRpcHandlers });
   child.resolve(MemRpcHandlers).register();
   return { rpcHandler, search, usageRecorder };

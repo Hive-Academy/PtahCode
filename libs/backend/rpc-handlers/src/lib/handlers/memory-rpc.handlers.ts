@@ -37,6 +37,10 @@ import {
   type CodeSymbolIndexer,
 } from '@ptah-extension/workspace-intelligence';
 import { isAuthorizedWorkspace } from '../utils/workspace-authorization';
+import {
+  openMemoryScope,
+  type OpenMemoryScope,
+} from '../utils/open-memory-scope';
 import type {
   MemoryChunkWire,
   MemoryDiagnosticsParams,
@@ -264,16 +268,10 @@ export class MemoryRpcHandlers {
     return this.workspaceProvider.getWorkspaceRoot() ?? null;
   }
 
-  /** Only an open folder represents a checkout. Other explicit keys are literal. */
-  private curatedRoot(root: string | undefined): string | undefined {
-    if (root === undefined) return undefined;
-    if (typeof root !== 'string' || !root.trim()) {
-      throw new RpcUserError('Invalid memory workspaceRoot', 'INVALID_PARAMS');
-    }
-    const folder = this.workspaceProvider
-      .getWorkspaceFolders()
-      ?.find((open) => open === root);
-    return folder === undefined ? root : checkoutMemoryRoot(folder);
+  private openScope<Root extends string | null | undefined>(
+    root: Root,
+  ): OpenMemoryScope<Root | string> {
+    return openMemoryScope(root, this.workspaceProvider);
   }
 
   /**
@@ -329,12 +327,16 @@ export class MemoryRpcHandlers {
       async (
         params: MemoryListParams | undefined,
       ): Promise<MemoryListResult> => {
-        const r = this.store.list({
-          workspaceRoot: this.curatedRoot(params?.workspaceRoot ?? undefined),
-          tier: params?.tier,
-          limit: params?.limit,
-          offset: params?.offset,
-        });
+        const open = this.openScope(params?.workspaceRoot ?? undefined);
+        const r = this.store.list(
+          {
+            workspaceRoot: open.root,
+            tier: params?.tier,
+            limit: params?.limit,
+            offset: params?.offset,
+          },
+          ...open.partition,
+        );
         return {
           memories: r.memories.map(toMemoryWire),
           total: r.total,
@@ -352,14 +354,15 @@ export class MemoryRpcHandlers {
         if (!params || typeof params.query !== 'string') {
           return { hits: [], bm25Only: false };
         }
-        const workspaceRoot = this.curatedRoot(params.workspaceRoot);
+        const open = this.openScope(params.workspaceRoot);
         const r = await this.withSearchDeadline(
           () =>
             this.search.searchRich(
               params.query,
               params.topK ?? 10,
-              workspaceRoot,
+              open.root,
               deadlineMs,
+              ...open.partition,
             ),
           deadlineMs,
           started,
@@ -494,13 +497,14 @@ export class MemoryRpcHandlers {
         const { scope, workspaceRoot: requestedRoot, ...filters } = validated;
         // Below this line `undefined` means "no workspace filter" and `null`
         // means "unscoped rows only"; the two must not be merged.
-        const resolved = this.resolveReadScope(scope, requestedRoot);
-        const workspaceRoot =
-          resolved === null ? null : this.curatedRoot(resolved);
+        const open = this.openScope(
+          this.resolveReadScope(scope, requestedRoot),
+        );
         const started = performance.now();
         const result = await this.store.graphSnapshot(
-          { ...filters, workspaceRoot },
+          { ...filters, workspaceRoot: open.root },
           started + MEMORY_GRAPH_DEADLINE_MS,
+          ...open.partition,
         );
         this.logger.info('[memory] graph', {
           scope,
@@ -540,9 +544,8 @@ export class MemoryRpcHandlers {
           scope: validated.scope,
           workspaceRoot: workspaceRoot ?? null,
         });
-        const curated = this.store.stats(
-          workspaceRoot === null ? null : this.curatedRoot(workspaceRoot),
-        );
+        const open = this.openScope(workspaceRoot);
+        const curated = this.store.stats(open.root, ...open.partition);
         const codeIndex = this.codeSymbols.count(workspaceRoot);
         return {
           core: curated.core,
@@ -626,8 +629,8 @@ export class MemoryRpcHandlers {
           );
         }
         const requested = validated.workspaceRoot;
-        const workspaceRoot = this.curatedRoot(requested ?? undefined);
-        if (!requested || !workspaceRoot) {
+        const open = this.openScope(requested ?? undefined);
+        if (!requested || !open.root) {
           throw new RpcUserError(
             'memory:purgeBySubjectPattern requires an explicit workspaceRoot; cross-workspace purge is not permitted.',
             'INVALID_PARAMS',
@@ -650,7 +653,8 @@ export class MemoryRpcHandlers {
           const deleted = this.store.purgeBySubjectPattern(
             validated.pattern,
             validated.mode,
-            workspaceRoot,
+            open.root,
+            ...open.partition.map((p) => p.legacyRoot),
           );
           this.logger.info('[memory] purgeBySubjectPattern complete', {
             pattern: validated.pattern,

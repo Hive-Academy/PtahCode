@@ -16,6 +16,7 @@ import { KnowledgeAgentService } from './knowledge-agents/knowledge-agent.servic
 import { MemoryCuratorService } from './memory-curator.service';
 import { MemorySearchService } from './memory-search.service';
 import { MemoryStore } from './memory.store';
+import { memoryId } from './memory.types';
 import {
   FIXTURE_BOT_A,
   FIXTURE_BOT_C,
@@ -307,6 +308,71 @@ describe('MemoryCuratorService — the store root of a linked git worktree', () 
         .filter((r) => r.id !== 'old-row')
         .map((r) => r.workspace_root),
     ).toEqual([main]);
+  });
+
+  it('reads the old rows of a worktree together with the main checkout', async () => {
+    const legacyScope = {
+      kind: 'unowned',
+      root: main,
+      legacyRoot: worktree,
+    } as const;
+    [
+      ['main-row', main],
+      ['old-row', worktree],
+      ['other-row', join(main, '.claude-worktrees', 'wt-2')],
+    ].forEach(([id, workspaceRoot], i) => {
+      fixture.seedMemory({ id, workspaceRoot, subject: 'alpha' });
+      fixture.db
+        .prepare('UPDATE memories SET created_at = ? WHERE id = ?')
+        .run(1_000 + i, id);
+      fixture.seedChunk({ id: `${id}-c0`, memoryId: id, text: 'alpha' });
+    });
+    const search = new MemorySearchService(
+      logger,
+      fixture.connection,
+      embedder,
+      store,
+      {} as never,
+      { available: false } as never,
+    );
+    const both = ['main-row', 'old-row'];
+    const ids = (rows: readonly { id: string }[]): string[] =>
+      rows.map((r) => r.id).sort();
+
+    // The main checkout alone stays narrow, and shares no cache entry.
+    const mainOnly = await search.search('alpha', 10, {
+      kind: 'workspace',
+      root: main,
+    });
+    expect(mainOnly.hits.map((h) => h.memoryId)).toEqual(['main-row']);
+
+    const page = await search.search('alpha', 10, {
+      kind: 'workspace',
+      root: main,
+      legacyRoot: worktree,
+    });
+    expect(page.hits.map((h) => h.memoryId).sort()).toEqual(both);
+    for (const query of ['alpha', undefined]) {
+      const index = await search.searchIndex(
+        { query, workspaceRoot: main },
+        legacyScope,
+      );
+      expect(ids(index.rows)).toEqual(both);
+    }
+    const timeline = search.timeline(
+      { anchorId: 'main-row', workspaceRoot: main },
+      legacyScope,
+    );
+    expect(timeline.rows.map((r) => r.id)).toEqual(both);
+    expect(store.listAll(main, undefined, 1, 0, legacyScope).total).toBe(2);
+
+    // A write to an old row makes the cached pages stale.
+    store.forget(memoryId('old-row'));
+    const after = await search.searchIndex(
+      { workspaceRoot: main },
+      legacyScope,
+    );
+    expect(ids(after.rows)).toEqual(['main-row']);
   });
 
   it('stores file paths relative to the worktree folder', async () => {

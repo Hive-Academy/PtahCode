@@ -148,8 +148,14 @@ export class MemoryWriterAdapter implements IMemoryWriter {
     pattern: string,
     mode: 'substring' | 'like',
     workspaceRoot: string,
+    legacyRoot?: string,
   ): number {
-    return this.store.purgeBySubjectPattern(pattern, mode, workspaceRoot);
+    return this.store.purgeBySubjectPattern(
+      pattern,
+      mode,
+      workspaceRoot,
+      legacyRoot,
+    );
   }
 
   private logUnchanged(subject: string): void {

@@ -1,3 +1,5 @@
+import type { UnownedMemoryPartition } from './memory-owner';
+
 /**
  * Reciprocal Rank Fusion smoothing constant used by MemorySearchService's
  * search(). Declared here — the port package both the search implementation
@@ -55,10 +57,16 @@ export interface MemoryListPage {
 
 /**
  * Which memories a read covers. `all-workspaces` is always an explicit choice
- * of the caller; a missing workspace root never stands for it.
+ * of the caller; a missing workspace root never stands for it. `legacyRoot`
+ * adds the rows stored under an open worktree folder (see
+ * `UnownedMemoryPartition`).
  */
 export type MemoryReadScope =
-  | { readonly kind: 'workspace'; readonly root: string }
+  | {
+      readonly kind: 'workspace';
+      readonly root: string;
+      readonly legacyRoot?: string;
+    }
   | { readonly kind: 'all-workspaces' };
 
 /**
@@ -97,5 +105,7 @@ export interface IMemoryLister {
     tier?: string,
     limit?: number,
     offset?: number,
+    /** Replaces `workspaceRoot` when given. */
+    partition?: UnownedMemoryPartition,
   ): MemoryListPage;
 }

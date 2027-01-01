@@ -54,3 +54,20 @@ export function checkoutMemoryRoot(cwd: string): string {
     ? join(linked.mainRoot, offset)
     : cwd;
 }
+
+/** The storage keys of the memories that belong to one open folder. */
+export interface CheckoutMemoryScope {
+  /** The key that new memories get; see {@link checkoutMemoryRoot}. */
+  readonly root: string;
+  /**
+   * The worktree folder itself, when it differs from `root`. Memories stored
+   * before worktrees shared the key of the main checkout still have this key.
+   */
+  readonly legacyRoot?: string;
+}
+
+/** The keys to read and purge for the open folder `cwd`. */
+export function checkoutMemoryScope(cwd: string): CheckoutMemoryScope {
+  const root = checkoutMemoryRoot(cwd);
+  return root === cwd ? { root } : { root, legacyRoot: cwd };
+}

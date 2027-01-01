@@ -286,12 +286,14 @@ describe('buildMemoryNamespace — worktree scope', () => {
         expect(reader.search).toHaveBeenCalledWith('default', 10, {
           kind: 'workspace',
           root: storeRoot,
+          legacyRoot: openRoot,
         });
         expect(lister.listAll).toHaveBeenCalledWith(
           storeRoot,
           undefined,
           50,
           0,
+          { kind: 'unowned', root: storeRoot, legacyRoot: openRoot },
         );
         expect(result).toEqual({ deleted: 1 });
         expect(writer.purgeBySubjectPattern).toHaveBeenCalledTimes(1);
@@ -299,6 +301,7 @@ describe('buildMemoryNamespace — worktree scope', () => {
           'fixture',
           'substring',
           storeRoot,
+          openRoot,
         );
         expect(reader.search).toHaveBeenCalledWith('explicit', 10, {
           kind: 'workspace',

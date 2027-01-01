@@ -1,7 +1,10 @@
 import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from 'fs';
 import { tmpdir } from 'os';
 import { join } from 'path';
-import { checkoutMemoryRoot } from './checkout-memory-root';
+import {
+  checkoutMemoryRoot,
+  checkoutMemoryScope,
+} from './checkout-memory-root';
 
 describe('checkoutMemoryRoot', () => {
   let base: string;
@@ -27,6 +30,14 @@ describe('checkoutMemoryRoot', () => {
 
   it('returns the main checkout for a linked worktree', () => {
     expect(checkoutMemoryRoot(worktree)).toBe(main);
+  });
+
+  it('names the worktree folder as the old key of its scope, and none elsewhere', () => {
+    expect(checkoutMemoryScope(worktree)).toEqual({
+      root: main,
+      legacyRoot: worktree,
+    });
+    expect(checkoutMemoryScope(main)).toEqual({ root: main });
   });
 
   it('maps a sub-folder of a linked worktree to the same sub-folder of the main checkout', () => {

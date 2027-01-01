@@ -28,12 +28,14 @@ export interface IMemoryWriter {
    * Delete all memory entries from `workspaceRoot` whose subject matches `pattern`.
    * - `mode: 'substring'` — escaped LIKE with `%...%` wrapping.
    * - `mode: 'like'` — raw SQL LIKE pattern passed verbatim.
-   * Returns count of deleted rows.
+   * `legacyRoot` also covers the entries stored under an open worktree folder.
+   * Returns count of deleted rows, from both roots.
    */
   purgeBySubjectPattern(
     pattern: string,
     mode: 'substring' | 'like',
     workspaceRoot: string,
+    legacyRoot?: string,
   ): number;
 }
 

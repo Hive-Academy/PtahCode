@@ -421,7 +421,11 @@ export type {
 } from './workspace-watch/workspace-watch-protocol';
 export { normalizeWorkspaceRoot } from './utils/normalize-workspace-root';
 export { worktreeMainRoot } from './utils/worktree-main-root';
-export { checkoutMemoryRoot } from './utils/checkout-memory-root';
+export {
+  checkoutMemoryRoot,
+  checkoutMemoryScope,
+  type CheckoutMemoryScope,
+} from './utils/checkout-memory-root';
 export { maskHomePaths } from './utils/mask-home-paths';
 export { formatSourceHash } from './utils/source-hash';
 export {

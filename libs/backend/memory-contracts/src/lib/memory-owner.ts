@@ -24,9 +24,20 @@ export interface MemoryOwnerContext {
   readonly workspaceRoot: string;
 }
 
+/**
+ * Today's semantics, minus owned rows. `legacyRoot` is the folder of an open
+ * linked git worktree: `root` is then its main checkout, and the rows that were
+ * stored under the worktree folder itself are read too. It only ever adds to a
+ * named `root`.
+ */
+export interface UnownedMemoryPartition {
+  readonly kind: 'unowned';
+  readonly root: string | null | undefined;
+  readonly legacyRoot?: string;
+}
+
 export type MemoryPartition =
-  /** Today's semantics, minus owned rows. */
-  | { readonly kind: 'unowned'; readonly root: string | null | undefined }
+  | UnownedMemoryPartition
   /** A private-memory bot: its own rows at exactly `root`. */
   | {
       readonly kind: 'owned';

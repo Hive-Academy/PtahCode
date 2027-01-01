@@ -22,10 +22,12 @@ import type {
   IMemoryLister,
   IMemoryUsageRecorder,
   MemoryHit,
+  MemoryReadScope,
   MemoryRecord,
 } from '@ptah-extension/memory-contracts';
 import {
-  checkoutMemoryRoot,
+  checkoutMemoryScope,
+  type CheckoutMemoryScope,
   type IMemoryWriter,
 } from '@ptah-extension/platform-core';
 
@@ -154,8 +156,9 @@ function clampMaxResults(options: unknown): unknown {
   };
 }
 
-function openMemoryRoot(root: string): string | undefined {
-  return root?.trim() ? checkoutMemoryRoot(root) : undefined;
+/** The storage keys of the open folder; an open worktree has its old key too. */
+function openMemoryScope(root: string): CheckoutMemoryScope | undefined {
+  return root?.trim() ? checkoutMemoryScope(root) : undefined;
 }
 
 /**
@@ -174,7 +177,7 @@ function openMemoryRoot(root: string): string | undefined {
  * using `safeParse`, after `clampMaxResults`; an invalid value is treated as no opts (the caller's
  * workspace), so it never widens the search and no TypeError escapes.
  *
- * Returns `{ workspaceRoot, scope, noWorkspace, validatedOpts }`.
+ * Returns `{ readScope, scope, noWorkspace, validatedOpts }`.
  * `validatedOpts` carries the parsed `MemorySearchOptions` when an object
  * passed validation (used by the caller to read `maxResults`).
  */
@@ -182,7 +185,7 @@ function resolveSearchScope(
   optionsOrMaxResults: unknown,
   getWorkspaceRoot: () => string,
 ): {
-  workspaceRoot: string | undefined;
+  readScope: MemoryReadScope;
   scope: 'workspace' | 'global';
   noWorkspace: boolean;
   validatedOpts: MemorySearchOptions | undefined;
@@ -196,7 +199,7 @@ function resolveSearchScope(
 
   if (validatedOpts?.workspaceRoot !== undefined) {
     return {
-      workspaceRoot: validatedOpts.workspaceRoot,
+      readScope: { kind: 'workspace', root: validatedOpts.workspaceRoot },
       scope: 'workspace',
       noWorkspace: false,
       validatedOpts,
@@ -205,18 +208,18 @@ function resolveSearchScope(
 
   if (validatedOpts?.global === true) {
     return {
-      workspaceRoot: undefined,
+      readScope: { kind: 'all-workspaces' },
       scope: 'global',
       noWorkspace: false,
       validatedOpts,
     };
   }
 
-  const root = openMemoryRoot(getWorkspaceRoot());
+  const open = openMemoryScope(getWorkspaceRoot());
   return {
-    workspaceRoot: root,
+    readScope: { kind: 'workspace', ...(open ?? { root: '' }) },
     scope: 'workspace',
-    noWorkspace: !root,
+    noWorkspace: !open,
     validatedOpts,
   };
 }
@@ -254,7 +257,7 @@ export function buildMemoryNamespace(
         };
       }
 
-      const { workspaceRoot, scope, noWorkspace, validatedOpts } =
+      const { readScope, scope, noWorkspace, validatedOpts } =
         resolveSearchScope(optionsOrMaxResults, getWorkspaceRoot);
       const maxResults = validatedOpts?.maxResults ?? 10;
 
@@ -271,13 +274,7 @@ export function buildMemoryNamespace(
       }
 
       try {
-        const result = await reader.search(
-          query,
-          maxResults,
-          workspaceRoot === undefined
-            ? { kind: 'all-workspaces' }
-            : { kind: 'workspace', root: workspaceRoot },
-        );
+        const result = await reader.search(query, maxResults, readScope);
         try {
           getMemoryUsageRecorder?.()?.recordUse(
             result.hits.map((hit) => hit.memoryId),
@@ -310,10 +307,10 @@ export function buildMemoryNamespace(
       // The store reads a blank root as "every workspace", so only an explicit
       // `global: true` may reach it without a root.
       const allWorkspaces = options?.global === true;
-      const root = allWorkspaces
+      const open = allWorkspaces
         ? undefined
-        : openMemoryRoot(getWorkspaceRoot());
-      if (!allWorkspaces && !root) {
+        : openMemoryScope(getWorkspaceRoot());
+      if (!allWorkspaces && !open) {
         return {
           memories: [],
           total: 0,
@@ -323,10 +320,13 @@ export function buildMemoryNamespace(
       }
       try {
         return lister.listAll(
-          root,
+          open?.root,
           options?.tier,
           options?.limit ?? 50,
           options?.offset ?? 0,
+          ...(open?.legacyRoot === undefined
+            ? []
+            : [{ kind: 'unowned' as const, ...open }]),
         );
       } catch (err) {
         return {
@@ -351,8 +351,8 @@ export function buildMemoryNamespace(
       if (mode !== 'substring' && mode !== 'like') {
         return { deleted: 0 as const, error: 'Invalid mode' };
       }
-      const workspaceRoot = openMemoryRoot(getWorkspaceRoot());
-      if (!workspaceRoot) {
+      const open = openMemoryScope(getWorkspaceRoot());
+      if (!open) {
         return {
           deleted: 0 as const,
           error:
@@ -363,7 +363,8 @@ export function buildMemoryNamespace(
         const deleted = writer.purgeBySubjectPattern(
           pattern,
           mode,
-          workspaceRoot,
+          open.root,
+          ...(open.legacyRoot === undefined ? [] : [open.legacyRoot]),
         );
         return { deleted };
       } catch (err) {
