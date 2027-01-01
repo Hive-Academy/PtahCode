@@ -938,10 +938,13 @@ export class SdkPermissionHandler implements ISdkPermissionHandler {
       input: Record<string, unknown>,
       options: ToolCallOptions,
       denyWindowMs: number,
+      parentRoutingId: string | undefined,
     ): Promise<PermissionResult> => {
       prompted = true;
-      if (remote)
-        return this.requestRemotePermission(remote, toolName, input, {
+      // The user of a remote parent does not see the windows of this machine.
+      const work = remote ?? this.remotePrompts.find(parentRoutingId);
+      if (work)
+        return this.requestRemotePermission(work, toolName, input, {
           signal: options.signal,
           hookWindow: options.hookWindow,
           routeMs: Math.max(1, denyWindowMs),
@@ -1187,7 +1190,13 @@ export class SdkPermissionHandler implements ISdkPermissionHandler {
           input,
           options.signal,
           (denyWindowMs) =>
-            requestBoundedPermission(toolName, input, options, denyWindowMs),
+            requestBoundedPermission(
+              toolName,
+              input,
+              options,
+              denyWindowMs,
+              unattendedPolicy.parentRoutingId,
+            ),
           { toolUseId: options.toolUseID, sessionId: resolveSessionId() },
         );
       }
@@ -1611,7 +1620,9 @@ export class SdkPermissionHandler implements ISdkPermissionHandler {
    * watching, so no call may wait without bound: a call outside the policy
    * gets a prompt in the child's own tab that is denied after
    * `policy.denyWindowMs`, or at once when that window is `0`. Anything the
-   * policy cannot prove safe is prompted, never allowed.
+   * policy cannot prove safe is prompted, never allowed. When the parent is an
+   * open remote work item, every prompt goes to that work item instead: its
+   * user does not see the child's own tab.
    *
    * `AskUserQuestion` and `ExitPlanMode` (plan approval) are the two
    * exceptions that park waiting for a human. A plan child refuses

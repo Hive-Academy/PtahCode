@@ -813,6 +813,61 @@ describe('remote questions', () => {
     ]);
     expect(h.sendMessage).not.toHaveBeenCalled();
   });
+
+  describe('bounded tool prompts of a child session', () => {
+    const DENY_MS = 90_000;
+    const childOf = (h: ReturnType<typeof setup>, parentRoutingId: string) => {
+      h.policies.register(CHILD, {
+        bashAllowlist: [],
+        writableRoot: '/nonexistent',
+        denyWindowMs: DENY_MS,
+        ownerLabel: 'the parent tab',
+        childLabel: 'child',
+        parentRoutingId,
+      });
+      return h.callbackFor(CHILD);
+    };
+    const command = { command: 'rm -rf build' };
+
+    it('asks through the work of a remote parent', async () => {
+      const h = setup();
+      const result = h.run('Bash', command, {}, childOf(h, TAB));
+      await flush();
+      expect(h.open()).toEqual([
+        expect.objectContaining({
+          tool: 'Bash',
+          cause: 'route',
+          deadline: NOW + DENY_MS,
+          always: false,
+        }),
+      ]);
+      expect(h.sendMessage).not.toHaveBeenCalled();
+      await h.prompts.answer(h.last().requestId, { decision: 'allow' }, by);
+      expect(await result).toMatchObject({ behavior: 'allow' });
+    });
+
+    it('denies after the window when the remote parent does not answer', async () => {
+      const h = setup();
+      const result = h.run('Bash', command, {}, childOf(h, TAB));
+      await jest.advanceTimersByTimeAsync(DENY_MS);
+      expect(await result).toMatchObject({
+        behavior: 'deny',
+        interrupt: false,
+        message: expect.stringContaining('Prompt outcome:'),
+      });
+      expect(h.sendMessage).not.toHaveBeenCalled();
+    });
+
+    it('asks in the local window when the parent is a local tab', async () => {
+      const h = setup();
+      void h.run('Bash', command, {}, childOf(h, LOCAL));
+      await flush();
+      expect(h.open()).toEqual([]);
+      expect(h.sendMessage.mock.calls.map(([, type]) => type)).toContain(
+        MESSAGE_TYPES.PERMISSION_REQUEST,
+      );
+    });
+  });
 });
 
 describe('remote edits', () => {
