@@ -36,3 +36,11 @@ temporary repository), the path length (about 100 characters).
 ## Follow-ups (not in this change)
 - Cache the start time of the own process, and give the PowerShell probe a retry.
 - Return the `cause` text in the add error. Harden the `finally` unlink.
+
+## Second item: the capability matrix store spec depends on the real date
+`capability-matrix.store.spec.ts` dates its fixtures to 2026-10-15, but
+`readMergedView()` reads the real `Date.now()`. Local derivation keeps only runs of the last
+90 days, so the two tests "shows learned cells on a fresh read ..." and "reads a typed merged
+view ..." fail on every run from 2027-01-13. Fix: each describe pins `Date.now()` to its own
+fixture date. Proof: with the clock shifted to 2027-02-01 the file had 2 failures before the
+fix; after the fix it passes with the clock at 2027-02-01, at 2030-01-01 and on the real clock.
