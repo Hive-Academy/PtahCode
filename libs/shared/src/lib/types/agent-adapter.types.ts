@@ -374,6 +374,12 @@ export interface AgentModelInfo {
   readonly description?: string;
 }
 
+/** Held peer messages that were lost because their session ended. */
+export interface HeldPeerMessagesDropped {
+  readonly sessionIds: readonly string[];
+  readonly messages: readonly HeldPeerMessage[];
+}
+
 /**
  * Unified agent adapter contract.
  *
@@ -384,6 +390,14 @@ export interface IAgentAdapter
   extends IAIProvider, FollowUpQueueOperations, ClientMessageLivenessProbe {
   /** Atomically remove undelivered peer turns from this session's queue. */
   claimHeldPeerMessages(sessionId: SessionId): readonly HeldPeerMessage[];
+  /**
+   * Observe held peer messages that are dropped because their session ended.
+   * `sessionIds` lists every id of that session (tab id, SDK session id).
+   * Claimed messages are not reported. Returns the disposer.
+   */
+  onHeldPeerMessagesDropped?(
+    listener: (event: HeldPeerMessagesDropped) => void,
+  ): () => void;
   /** Pre-warm any heavy SDK modules (no-op if nothing to pre-load). */
   preloadSdk(): Promise<void>;
 

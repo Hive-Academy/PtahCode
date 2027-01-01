@@ -830,11 +830,15 @@ export class ProviderSessionChatAdapter implements NativeChatAdapter {
       return;
     }
     if (inboundPeer && held && !requireIdle) {
-      await this.followUps.holdPeer(session, {
-        input,
-        inboundPeer,
-        ...(clientMessageId ? { clientMessageId } : {}),
-      });
+      await this.followUps.holdPeer(
+        session,
+        {
+          input,
+          inboundPeer,
+          ...(clientMessageId ? { clientMessageId } : {}),
+        },
+        options?.onQueued,
+      );
       return;
     }
     if (held) throw new ProviderSessionChatAdapterError('busy', 'turn');

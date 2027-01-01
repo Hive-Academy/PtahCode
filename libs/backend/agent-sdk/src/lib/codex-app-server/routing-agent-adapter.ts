@@ -234,6 +234,16 @@ export class RoutingAgentAdapter implements IAgentAdapter {
   ): ReturnType<IAgentAdapter['claimHeldPeerMessages']> {
     return this.adapter(sessionId).claimHeldPeerMessages(sessionId);
   }
+  /** Only the Claude adapter drops held peer messages; the others reject the send. */
+  onHeldPeerMessagesDropped(
+    listener: Parameters<
+      NonNullable<IAgentAdapter['onHeldPeerMessagesDropped']>
+    >[0],
+  ): () => void {
+    return (
+      this.legacy.onHeldPeerMessagesDropped?.(listener) ?? (() => undefined)
+    );
+  }
   onQueuedFollowUpState(
     listener: Parameters<
       NonNullable<IAgentAdapter['onQueuedFollowUpState']>

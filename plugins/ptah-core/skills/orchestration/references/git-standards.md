@@ -34,8 +34,10 @@ Before any branch operation, inspect the current branch, working tree, and repos
 3. **Commit changes:** Inspect the diff and staged paths, run scoped checks, stage only reviewed files, and commit with a message that follows the repository's rules.
 4. **Create a PR:** Use the repository host CLI when available (for example, `gh pr create` for GitHub). Give the PR a descriptive title and a body with `## Summary` and `## Test plan`, including the checks actually run and their results. Verify the base and branch before submitting.
 
-After the PR opens, set the task carrier to `in_review`. After review and a confirmed merge, the
-host marks it `done` and runs journaled close-out in the background. Close child sessions with
+After the PR opens, set the task carrier to `in_review` only when the task has one pull request.
+A task with a phase table in `context.md` stays `in_progress` until every row is `merged`,
+`cancelled` or `dropped` (see [task tracking](task-tracking.md#phase-table)). After review and a
+confirmed merge, the host marks it `done` and runs journaled close-out in the background. Close child sessions with
 `ptah_session_close` after the PR merges and close-out runs (or enable
 `ptah.agentSessions.autoClearFinished` so close-out closes linked child sessions automatically).
 Worktree and branch removal

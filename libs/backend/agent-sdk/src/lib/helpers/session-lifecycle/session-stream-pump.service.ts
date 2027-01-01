@@ -33,6 +33,7 @@ import type { Logger } from '@ptah-extension/vscode-core';
 import type {
   AIMessageOptions,
   HeldPeerMessage,
+  HeldPeerMessagesDropped,
   SessionId,
   InlineImageAttachment,
   QueuedFollowUpSnapshot,
@@ -108,6 +109,9 @@ export class SessionStreamPump {
   private readonly followUpListeners = new Set<
     (change: QueuedFollowUpStateChange) => void
   >();
+  private readonly heldPeerDropListeners = new Set<
+    (event: HeldPeerMessagesDropped) => void
+  >();
   private readonly botTurnDispatchListeners =
     new Set<BotTurnDispatchListener>();
   constructor(
@@ -134,8 +138,41 @@ export class SessionStreamPump {
           });
         }
       }
+      const dropped = record.messageQueue.flatMap((turn) =>
+        turn.heldPeer ? [turn.heldPeer] : [],
+      );
       record.messageQueue.length = 0;
+      if (dropped.length > 0) {
+        this.emitHeldPeerDrop({
+          sessionIds: record.realSessionId
+            ? [record.tabId, record.realSessionId]
+            : [record.tabId],
+          messages: dropped,
+        });
+      }
     });
+  }
+
+  /** Observe held peer messages lost with their session record. */
+  onHeldPeerMessagesDropped(
+    listener: (event: HeldPeerMessagesDropped) => void,
+  ): () => void {
+    this.heldPeerDropListeners.add(listener);
+    return () => this.heldPeerDropListeners.delete(listener);
+  }
+
+  private emitHeldPeerDrop(event: HeldPeerMessagesDropped): void {
+    for (const listener of this.heldPeerDropListeners) {
+      try {
+        listener(event);
+      } catch (error: unknown) {
+        // degradation-audit: reported - logged; a listener failure must not stop the record removal.
+        this.logger.warn(
+          '[SessionLifecycle] Held peer message drop listener failed',
+          error instanceof Error ? error : new Error(String(error)),
+        );
+      }
+    }
   }
 
   onQueuedFollowUpState(
