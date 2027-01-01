@@ -108,15 +108,15 @@ export class BotTabHistoryService {
         .get(SessionLoaderService)
         .switchSession(sessionId, { targetTabId });
     } catch (error: unknown) {
-      // The tab closed after this load started; a new tab with the same ids
-      // must not get its failure.
-      if (this.requested.get(key) !== request) return;
       // degradation-audit: optional-capability - the bot tab keeps working and
-      // the next activation of the tab tries again.
-      this.failed.set(tabId, key);
-      console.warn('[BotTabHistory] history load failed', {
-        errorName: error instanceof Error ? error.name : typeof error,
-      });
+      // the next activation of the tab tries again. The failure of a tab that
+      // closed after this load started must not reach a new tab with the same ids.
+      if (this.requested.get(key) === request) {
+        this.failed.set(tabId, key);
+        console.warn('[BotTabHistory] history load failed', {
+          errorName: error instanceof Error ? error.name : typeof error,
+        });
+      }
     }
   }
 }
