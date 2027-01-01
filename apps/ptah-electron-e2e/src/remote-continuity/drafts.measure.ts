@@ -143,12 +143,21 @@ test('unsent remote text survives reload and a closed tab, and leaves with sign-
   await expect(notice).toBeVisible({ timeout: 5_000 });
   await expect(notice).toContainText('will not be kept after a reload');
   expect(await storedDrafts(reopened)).toBeNull();
-  // The isolated host shows an unrelated toast over the notice: close it.
-  await reopened
-    .locator('[role="alert"] button')
-    .first()
-    .click({ timeout: 2_000 })
-    .catch(() => undefined);
+  // The isolated host shows an unrelated toast that stays over the notice.
+  // Hide it for the pictures only (the page state is not touched).
+  await reopened.evaluate(() => {
+    const walker = document.createTreeWalker(
+      document.body,
+      NodeFilter.SHOW_TEXT,
+    );
+    for (let node = walker.nextNode(); node; node = walker.nextNode()) {
+      if (!node.textContent?.includes('Embedding model')) continue;
+      let el: HTMLElement | null = node.parentElement;
+      while (el && getComputedStyle(el).position !== 'fixed')
+        el = el.parentElement;
+      (el ?? node.parentElement)?.style.setProperty('display', 'none');
+    }
+  });
   // The phone composer at two widths, in both themes.
   for (const width of [320, 390]) {
     await reopened.setViewportSize({ width, height: 844 });
