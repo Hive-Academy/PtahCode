@@ -253,7 +253,6 @@ export function chatVoiceOrb(
               ptahButton
               variant="ghost"
               size="sm"
-              aria-label="Dismiss the Delegate first hint"
               data-testid="chat-voice-delegate-hint-dismiss"
               (click)="delegateDismiss.emit()"
             >

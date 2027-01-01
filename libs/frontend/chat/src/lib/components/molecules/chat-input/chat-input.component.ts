@@ -1122,6 +1122,9 @@ export class ChatInputComponent implements OnInit, OnDestroy {
         this.saveDraft();
       }
     }
+    if (enabled && this.voiceSession() && this.delegateHintOffer()) {
+      this.delegateHint.dismiss();
+    }
     this.tabManager.setDelegateFirst(tabId, enabled);
   }
 

@@ -66,8 +66,14 @@ describe('ChatInputComponent live voice', () => {
   const activeTabId = signal<string | null>('a');
   const held = signal<string | null>(null);
   const pageActive = signal(true);
-  const setDelegateFirst = jest.fn();
   let tabs: ReturnType<typeof voiceTabs>;
+  const setDelegateFirst = jest.fn((tabId: string, enabled: boolean) => {
+    tabs.tabs.update((items) =>
+      items.map((tab) =>
+        tab.id === tabId ? { ...tab, delegateFirst: enabled } : tab,
+      ),
+    );
+  });
   let rpc: ReturnType<typeof voiceRpc>;
   let devices: ReturnType<typeof stubVoiceDevices>;
   let fixture: ComponentFixture<ChatInputComponent>;
@@ -495,6 +501,12 @@ describe('ChatInputComponent live voice', () => {
     const KEY = 'ptah.voice.delegateFirstHint.dismissed';
     const hint = () => byId('chat-voice-delegate-hint');
 
+    async function clickToolbarToggle(enabled: boolean): Promise<void> {
+      byId('composer-delegate-first-toggle')?.click();
+      await settle();
+      expect(setDelegateFirst).toHaveBeenLastCalledWith('a', enabled);
+    }
+
     beforeEach(() => {
       localStorage.removeItem(KEY);
       setDelegateFirst.mockClear();
@@ -521,6 +533,27 @@ describe('ChatInputComponent live voice', () => {
       await toggle();
       await toggle();
       expect(hint()).toBeNull();
+    });
+
+    it('stays dismissed when the toolbar turns delegation on then off during voice', async () => {
+      configure();
+      await create();
+      await toggle();
+      expect(hint()).not.toBeNull();
+      await clickToolbarToggle(true);
+      expect(localStorage.getItem(KEY)).toBe('true');
+      await clickToolbarToggle(false);
+      expect(hint()).toBeNull();
+    });
+
+    it('still offers delegation after using the toolbar before live voice', async () => {
+      configure();
+      await create();
+      await clickToolbarToggle(true);
+      await clickToolbarToggle(false);
+      expect(localStorage.getItem(KEY)).toBeNull();
+      await toggle();
+      expect(hint()).not.toBeNull();
     });
 
     it('stays away after a dismissal, when voice starts again', async () => {
