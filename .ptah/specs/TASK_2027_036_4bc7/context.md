@@ -1,4 +1,4 @@
-# Hold refused desktop-grant turns in four remaining paths
+# Close the remaining desktop-grant gaps before enablement
 
 Follow-up of the desktop control hardening pull request (#2252, task TASK_2026_2507_79f0).
 
@@ -6,7 +6,7 @@ Follow-up of the desktop control hardening pull request (#2252, task TASK_2026_2
 
 This task BLOCKS every change that lets a user turn desktop control on: the
 `desktopControl:getState` and `desktopControl:revoke` RPCs, the renderer consent prompt and the
-stop control, and the user handoff for typed text. None of them may merge before the four items
+stop control, and the user handoff for typed text. None of them may merge before the six items
 below are done, or each item is shown to be out of reach for the paths that change adds.
 
 ## Why it is safe to merge #2252 first
@@ -33,5 +33,11 @@ No path in #2252 can create a desktop grant. Three places keep it off:
 4. A refused initial turn or cold-resume message is failed (`delivery-refused`), not held
    (`cursor-cli.adapter.ts`, `provider-session-lane-handle.ts`, the manager initial-turn handler
    and the dispatcher cold path). Carry a structured refusal and return the envelope to pending.
+5. Redaction: the result of an unnamed wrapper call can repeat the text that the mask hides. An
+   existing spec keeps that result visible on purpose. Decide the rule for a live grant, then
+   change the spec with the code.
+6. A refusal that reaches the open of the Codex chat adapter is reported as `runtime-failed`, with
+   the refusal only as its cause (`CodexChatAdapter.failure()`). Report the refusal itself. Only a
+   grant that starts during an open can reach this.
 
 Each item needs a spec that fails without the fix.
