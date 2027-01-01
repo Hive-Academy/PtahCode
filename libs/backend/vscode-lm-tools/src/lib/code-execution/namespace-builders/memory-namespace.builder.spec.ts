@@ -5,8 +5,8 @@
  *   - shape: exposes search and list
  *   - search: delegates to IMemoryReader with correct args; error envelope when
  *     reader is absent or throws
- *   - search scope: global default, { workspace: true }, { workspaceRoot }, combos,
- *     no-workspace fallback, backward-compat positional maxResults
+ *   - search scope: workspace default, { workspaceRoot }, { global: true },
+ *     combos, no workspace open, backward-compat positional maxResults
  *   - list: delegates to IMemoryLister with correct args; applies defaults;
  *     error envelope when lister is absent or throws
  *   - purgeBySubjectPattern: delegates to IMemoryWriter; all error envelopes
@@ -106,7 +106,7 @@ describe('buildMemoryNamespace — shape', () => {
 // search
 // ---------------------------------------------------------------------------
 
-describe('buildMemoryNamespace — search (global default)', () => {
+describe('buildMemoryNamespace — search (workspace default)', () => {
   it('records exactly the memory ids returned by search', async () => {
     const usage: IMemoryUsageRecorder = { recordUse: jest.fn() };
     const reader = makeReader([
@@ -153,7 +153,7 @@ describe('buildMemoryNamespace — search (global default)', () => {
     );
   });
 
-  it('plain search(query) → reader called for all workspaces, scope=global', async () => {
+  it('plain search(query) → reader called for the workspace of the caller, scope=workspace', async () => {
     const reader = makeReader([makeHit()]);
     const ns = buildMemoryNamespace(
       makeDeps({ getMemorySearch: () => reader }),
@@ -162,10 +162,11 @@ describe('buildMemoryNamespace — search (global default)', () => {
     const result = await ns.search('TypeScript');
 
     expect(reader.search).toHaveBeenCalledWith('TypeScript', 10, {
-      kind: 'all-workspaces',
+      kind: 'workspace',
+      root: 'D:/ws',
     });
     expect('hits' in result).toBe(true);
-    expect('scope' in result && result.scope).toBe('global');
+    expect('scope' in result && result.scope).toBe('workspace');
   });
 
   it('defaults maxResults to 10', async () => {
@@ -264,6 +265,96 @@ describe('buildMemoryNamespace — search (workspace scope options)', () => {
     expect('message' in result && result.message).toContain('global: true');
   });
 
+  it.each([
+    ['no option', undefined],
+    ['a positional number', 5],
+    ['{ maxResults }', { maxResults: 5 }],
+    ['{ workspace: false }', { workspace: false }],
+    ['{ global: false }', { global: false }],
+    ['an invalid object', { global: 'yes' }],
+  ])(
+    'no workspace open and %s → no search, reason=no_workspace',
+    async (_name, options) => {
+      const reader = makeReader([makeHit()]);
+      const ns = buildMemoryNamespace(
+        makeDeps({
+          getMemorySearch: () => reader,
+          getWorkspaceRoot: () => '',
+        }),
+      );
+
+      const result = await ns.search('query', options);
+
+      expect(reader.search).not.toHaveBeenCalled();
+      expect(result).toEqual({
+        hits: [],
+        bm25Only: true,
+        scope: 'workspace',
+        reason: 'no_workspace',
+        message: expect.stringContaining('global: true'),
+      });
+    },
+  );
+
+  it.each([
+    ['{ workspace: false }', { workspace: false }],
+    ['{ global: false }', { global: false }],
+    ['{ global: "true" }', { global: 'true' }],
+    ['{ global: true } with an invalid field', { global: true, maxResults: 0 }],
+  ])('%s → the workspace of the caller', async (_name, options) => {
+    const reader = makeReader();
+    const ns = buildMemoryNamespace(
+      makeDeps({ getMemorySearch: () => reader }),
+    );
+
+    const result = await ns.search('query', options);
+
+    expect(reader.search).toHaveBeenCalledWith('query', 10, {
+      kind: 'workspace',
+      root: 'D:/ws',
+    });
+    expect('scope' in result && result.scope).toBe('workspace');
+  });
+
+  it.each(['D:/ws', ''])(
+    '{ global: true } → all workspaces, scope=global (open workspace: "%s")',
+    async (root) => {
+      const reader = makeReader([makeHit()]);
+      const ns = buildMemoryNamespace(
+        makeDeps({
+          getMemorySearch: () => reader,
+          getWorkspaceRoot: () => root,
+        }),
+      );
+
+      const result = await ns.search('query', { global: true, maxResults: 7 });
+
+      expect(reader.search).toHaveBeenCalledWith('query', 7, {
+        kind: 'all-workspaces',
+      });
+      expect(result.hits).toHaveLength(1);
+      expect('scope' in result && result.scope).toBe('global');
+    },
+  );
+
+  it('{ global: true, workspaceRoot: "/explicit" } → explicit root wins', async () => {
+    const reader = makeReader();
+    const ns = buildMemoryNamespace(
+      makeDeps({ getMemorySearch: () => reader }),
+    );
+
+    const result = await ns.search('query', {
+      global: true,
+      workspaceRoot: '/explicit',
+    });
+
+    expect(reader.search).toHaveBeenCalledWith('query', 10, {
+      kind: 'workspace',
+      root: '/explicit',
+    });
+    expect('scope' in result && result.scope).toBe('workspace');
+  });
+
   it('{ workspaceRoot: "/explicit" } → service called with /explicit', async () => {
     const reader = makeReader([makeHit()]);
     const ns = buildMemoryNamespace(
@@ -296,7 +387,7 @@ describe('buildMemoryNamespace — search (workspace scope options)', () => {
     });
   });
 
-  it('{ maxResults: 5 } → service called with topK=5, global scope', async () => {
+  it('{ maxResults: 5 } → service called with topK=5, workspace scope', async () => {
     const reader = makeReader();
     const ns = buildMemoryNamespace(
       makeDeps({ getMemorySearch: () => reader }),
@@ -305,9 +396,10 @@ describe('buildMemoryNamespace — search (workspace scope options)', () => {
     const result = await ns.search('query', { maxResults: 5 });
 
     expect(reader.search).toHaveBeenCalledWith('query', 5, {
-      kind: 'all-workspaces',
+      kind: 'workspace',
+      root: 'D:/ws',
     });
-    expect('scope' in result && result.scope).toBe('global');
+    expect('scope' in result && result.scope).toBe('workspace');
   });
 
   it('{ workspace: true, maxResults: 20 } → workspace path and topK=20', async () => {
@@ -327,7 +419,7 @@ describe('buildMemoryNamespace — search (workspace scope options)', () => {
     });
   });
 
-  it('backward-compat: positional search(query, 5) → topK=5, global scope', async () => {
+  it('backward-compat: positional search(query, 5) → topK=5, workspace scope', async () => {
     const reader = makeReader();
     const ns = buildMemoryNamespace(
       makeDeps({
@@ -339,9 +431,10 @@ describe('buildMemoryNamespace — search (workspace scope options)', () => {
     const result = await ns.search('query', 5);
 
     expect(reader.search).toHaveBeenCalledWith('query', 5, {
-      kind: 'all-workspaces',
+      kind: 'workspace',
+      root: 'D:/project',
     });
-    expect('scope' in result && result.scope).toBe('global');
+    expect('scope' in result && result.scope).toBe('workspace');
   });
 });
 
@@ -529,7 +622,7 @@ describe('buildMemoryNamespace — purgeBySubjectPattern', () => {
 // ---------------------------------------------------------------------------
 
 describe('ptah.memory.search input validation', () => {
-  it('{ workspaceRoot: 123 } → does NOT throw; treated as no opts; reader called for all workspaces', async () => {
+  it('{ workspaceRoot: 123 } → does NOT throw; treated as no opts; workspace of the caller', async () => {
     const reader = makeReader([makeHit()]);
     const ns = buildMemoryNamespace(
       makeDeps({ getMemorySearch: () => reader }),
@@ -546,12 +639,13 @@ describe('ptah.memory.search input validation', () => {
 
     expect(threw).toBe(false);
     expect(reader.search).toHaveBeenCalledWith('query', 10, {
-      kind: 'all-workspaces',
+      kind: 'workspace',
+      root: 'D:/ws',
     });
-    expect(result && 'scope' in result && result.scope).toBe('global');
+    expect(result && 'scope' in result && result.scope).toBe('workspace');
   });
 
-  it('{ workspaceRoot: null } → does NOT throw; treated as no opts; global search', async () => {
+  it('{ workspaceRoot: null } → does NOT throw; treated as no opts; workspace of the caller', async () => {
     const reader = makeReader();
     const ns = buildMemoryNamespace(
       makeDeps({ getMemorySearch: () => reader }),
@@ -566,11 +660,12 @@ describe('ptah.memory.search input validation', () => {
 
     expect(threw).toBe(false);
     expect(reader.search).toHaveBeenCalledWith('query', 10, {
-      kind: 'all-workspaces',
+      kind: 'workspace',
+      root: 'D:/ws',
     });
   });
 
-  it('{ workspace: "yes" } → string is not boolean; Zod rejects; treated as no workspace opt-in → global', async () => {
+  it('{ workspace: "yes" } → string is not boolean; Zod rejects; treated as no opts → workspace of the caller', async () => {
     const reader = makeReader();
     const ns = buildMemoryNamespace(
       makeDeps({ getMemorySearch: () => reader }),
@@ -579,9 +674,10 @@ describe('ptah.memory.search input validation', () => {
     const result = await ns.search('query', { workspace: 'yes' } as unknown);
 
     expect(reader.search).toHaveBeenCalledWith('query', 10, {
-      kind: 'all-workspaces',
+      kind: 'workspace',
+      root: 'D:/ws',
     });
-    expect('scope' in result && result.scope).toBe('global');
+    expect('scope' in result && result.scope).toBe('workspace');
   });
 
   it('{ maxResults: -1 } → negative fails .positive(); whole opts bag invalid; falls back to default maxResults=10', async () => {
@@ -606,7 +702,7 @@ describe('ptah.memory.search input validation', () => {
     expect((reader.search as jest.Mock).mock.calls[0][1]).toBe(10);
   });
 
-  it('null opts → treated as no opts; global search', async () => {
+  it('null opts → treated as no opts; workspace of the caller', async () => {
     const reader = makeReader();
     const ns = buildMemoryNamespace(
       makeDeps({ getMemorySearch: () => reader }),
@@ -615,12 +711,13 @@ describe('ptah.memory.search input validation', () => {
     const result = await ns.search('query', null as unknown);
 
     expect(reader.search).toHaveBeenCalledWith('query', 10, {
-      kind: 'all-workspaces',
+      kind: 'workspace',
+      root: 'D:/ws',
     });
-    expect('scope' in result && result.scope).toBe('global');
+    expect('scope' in result && result.scope).toBe('workspace');
   });
 
-  it('"oops" string opts → treated as no opts; global search', async () => {
+  it('"oops" string opts → treated as no opts; workspace of the caller', async () => {
     const reader = makeReader();
     const ns = buildMemoryNamespace(
       makeDeps({ getMemorySearch: () => reader }),
@@ -629,12 +726,13 @@ describe('ptah.memory.search input validation', () => {
     const result = await ns.search('query', 'oops' as unknown);
 
     expect(reader.search).toHaveBeenCalledWith('query', 10, {
-      kind: 'all-workspaces',
+      kind: 'workspace',
+      root: 'D:/ws',
     });
-    expect('scope' in result && result.scope).toBe('global');
+    expect('scope' in result && result.scope).toBe('workspace');
   });
 
-  it('{ workspaceRoot: "" } → empty string rejected by min(1); whole opts bag invalid; treated as no workspaceRoot → global', async () => {
+  it('{ workspaceRoot: "" } → empty string rejected by min(1); whole opts bag invalid; treated as no opts → workspace of the caller', async () => {
     const reader = makeReader();
     const ns = buildMemoryNamespace(
       makeDeps({
@@ -646,8 +744,9 @@ describe('ptah.memory.search input validation', () => {
     const result = await ns.search('query', { workspaceRoot: '' } as unknown);
 
     expect(reader.search).toHaveBeenCalledWith('query', 10, {
-      kind: 'all-workspaces',
+      kind: 'workspace',
+      root: 'D:/ws',
     });
-    expect('scope' in result && result.scope).toBe('global');
+    expect('scope' in result && result.scope).toBe('workspace');
   });
 });

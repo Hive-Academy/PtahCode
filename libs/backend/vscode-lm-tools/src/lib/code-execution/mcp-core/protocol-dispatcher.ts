@@ -3700,7 +3700,7 @@ async function handleIndividualTool(
         const result = await ptahAPI.memory.search(
           query.trim(),
           globalScope === true
-            ? { maxResults }
+            ? { global: true, maxResults }
             : { workspace: true, maxResults },
         );
         return await createToolSuccessResponse(

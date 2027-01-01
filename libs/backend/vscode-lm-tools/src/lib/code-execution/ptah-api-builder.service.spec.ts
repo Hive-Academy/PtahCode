@@ -1084,7 +1084,6 @@ describe('PtahAPIBuilder.build() — help lists every namespace', () => {
     'browser',
     'skill',
     'webSearch',
-    'memory',
     'session',
   ];
 

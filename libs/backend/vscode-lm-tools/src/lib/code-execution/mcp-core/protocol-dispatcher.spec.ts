@@ -127,6 +127,7 @@ import {
   buildIDENamespace,
   type IIDECapabilities,
 } from '../namespace-builders/ide-namespace.builder';
+import { buildMemoryNamespace } from '../namespace-builders/memory-namespace.builder';
 import type { ICodeSymbolReader } from '@ptah-extension/memory-contracts';
 import {
   IncompleteFileSearchError,
@@ -3544,6 +3545,93 @@ describe('protocol-handlers › tools/call individual tool routing', () => {
     expect(result.isError).toBe(true);
     expect(result.content[0].text).toMatch(/"branch" is required/);
     expect(worktreeAdd).not.toHaveBeenCalled();
+  });
+});
+
+describe('protocol-handlers › ptah_memory_search scope', () => {
+  const hit = {
+    memoryId: 'mem-1',
+    subject: 'subject',
+    content: 'content',
+    chunkText: 'content',
+    score: 0.9,
+    tier: 'core',
+  };
+
+  async function searchMemory(
+    workspaceRoot: string,
+    args: Record<string, unknown>,
+  ) {
+    const readerSearch = jest
+      .fn()
+      .mockResolvedValue({ hits: [hit], bm25Only: false });
+    const memory = buildMemoryNamespace({
+      getMemorySearch: () => ({ search: readerSearch }),
+      getMemoryStore: () => undefined,
+      getMemoryWriter: () => undefined,
+      getWorkspaceRoot: () => workspaceRoot,
+    });
+    const namespaceSearch = jest.spyOn(memory, 'search');
+    const res = await handleMCPRequest(
+      makeRequest({
+        method: 'tools/call',
+        params: {
+          name: 'ptah_memory_search',
+          arguments: { query: 'login', ...args },
+        },
+      }),
+      buildDeps({ ptahAPI: buildPtahAPIStub({ memory }) }),
+    );
+    const { content } = res.result as { content: Array<{ text: string }> };
+    return {
+      namespaceSearch,
+      readerSearch,
+      body: JSON.parse(content[0].text) as Record<string, unknown>,
+    };
+  }
+
+  it('searches the workspace of the caller by default', async () => {
+    const { namespaceSearch, readerSearch, body } = await searchMemory(
+      '/work/app',
+      { maxResults: 5 },
+    );
+
+    expect(namespaceSearch).toHaveBeenCalledWith('login', {
+      workspace: true,
+      maxResults: 5,
+    });
+    expect(readerSearch).toHaveBeenCalledWith('login', 5, {
+      kind: 'workspace',
+      root: '/work/app',
+    });
+    expect(body).toMatchObject({ hits: [hit], scope: 'workspace' });
+  });
+
+  it.each(['/work/app', ''])(
+    'searches all workspaces with global: true (open workspace: "%s")',
+    async (root) => {
+      const { namespaceSearch, readerSearch, body } = await searchMemory(root, {
+        global: true,
+        maxResults: 5,
+      });
+
+      expect(namespaceSearch).toHaveBeenCalledWith('login', {
+        global: true,
+        maxResults: 5,
+      });
+      expect(readerSearch).toHaveBeenCalledWith('login', 5, {
+        kind: 'all-workspaces',
+      });
+      expect(body).toMatchObject({ hits: [hit], scope: 'global' });
+    },
+  );
+
+  it('returns no hits and names global: true when no workspace is open', async () => {
+    const { readerSearch, body } = await searchMemory('', {});
+
+    expect(readerSearch).not.toHaveBeenCalled();
+    expect(body).toMatchObject({ hits: [], reason: 'no_workspace' });
+    expect(body['message']).toContain('global: true');
   });
 });
 
