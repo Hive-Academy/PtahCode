@@ -1212,6 +1212,39 @@ describe('SessionSpawnerService held messages during a handoff', () => {
     t.h.spawner.dispose();
   });
 
+  it('accepts a send behind the replayed messages while their turns still wait', async () => {
+    const t = await handingOff(['one', 'two']);
+    const admit: Array<() => void> = [];
+    // A held replay resolves only when its turn is admitted; it is queued at once.
+    t.h.adapter.sendMessageToSession.mockImplementation(
+      (...args: unknown[]) => {
+        const options = args[2] as { onQueued?: () => void } | undefined;
+        return new Promise<void>((resolve) => {
+          admit.push(resolve);
+          options?.onQueued?.();
+        });
+      },
+    );
+    t.succeed();
+    await flush();
+    expect(t.sent()).toEqual([
+      [t.successorId, 'one'],
+      [t.successorId, 'two'],
+    ]);
+    const result = await t.h.spawner.send({
+      callerSessionId: PARENT,
+      childSessionId: t.id,
+      message: 'new',
+      mode: 'queue',
+    });
+    expect(result).toMatchObject({ delivered: true });
+    // Queued behind the older held messages, never ahead of them.
+    expect(t.sent().map(([, text]) => text)).toEqual(['one', 'two', 'new']);
+    admit.forEach((resolve) => resolve());
+    expect((await t.pending).ok).toBe(true);
+    t.h.spawner.dispose();
+  });
+
   it('returns claimed messages to the predecessor when the successor start fails', async () => {
     const t = await handingOff(['one', 'two', 'three']);
     t.h.adapter.sendMessageToSession.mockImplementation(
