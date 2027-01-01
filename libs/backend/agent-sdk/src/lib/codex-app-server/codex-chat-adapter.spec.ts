@@ -521,6 +521,17 @@ describe('CodexChatAdapter', () => {
     expect(h.adapter.listQueuedFollowUps(id)).toEqual([
       expect.objectContaining({ clientMessageId: 'steer-throws' }),
     ]);
+    // A turn too large to write was never sent: it stays queued.
+    h.context.steer.mockRejectedValueOnce(
+      new CodexTurnTooLargeError('images', 24 * 1024 * 1024),
+    );
+    expect(await h.adapter.steerQueuedFollowUp(id, 'steer-throws')).toEqual({
+      ok: false,
+      code: 'TURN_CHANGED',
+    });
+    expect(h.adapter.listQueuedFollowUps(id)).toEqual([
+      expect.objectContaining({ clientMessageId: 'steer-throws' }),
+    ]);
     // An uncertain outcome (transport/timeout) consumes it: never sent twice.
     const failure = new Error('steer transport lost');
     h.context.steer.mockRejectedValueOnce(failure);

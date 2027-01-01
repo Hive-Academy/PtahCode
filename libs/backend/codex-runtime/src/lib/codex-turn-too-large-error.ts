@@ -10,8 +10,8 @@ export class CodexTurnTooLargeError extends Error {
     const megabytes = Math.floor(limitBytes / (1024 * 1024));
     super(
       reason === 'images'
-        ? `The attached images are too large to send in one turn (about ${megabytes} MB in total). Remove an image and send again.`
-        : `The message is too large to send in one turn (about ${megabytes} MB). Shorten it and send again.`,
+        ? `The attached images are too large to send in one turn (about ${megabytes} MB in total). Send fewer or smaller images.`
+        : `The message is too large to send in one turn (about ${megabytes} MB). Send a shorter message.`,
     );
     this.name = 'CodexTurnTooLargeError';
   }

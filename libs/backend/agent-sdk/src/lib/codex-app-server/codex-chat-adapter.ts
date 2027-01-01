@@ -13,6 +13,7 @@ import type { DependencyContainer } from 'tsyringe';
 import {
   CODEX_RUNTIME_TOKENS,
   CodexRequestRejectedError,
+  CodexTurnTooLargeError,
   isCodexResumeProfileChangedError,
   type ApprovalSink,
   type CodexContext,
@@ -370,7 +371,11 @@ export class CodexChatAdapter implements NativeChatAdapter {
     private readonly ports: CodexChatAdapterPorts,
     private readonly turnState: Pick<
       SessionTurnStateRegistry,
-      'markGenerating' | 'settleTurn' | 'recordFailure' | 'forceIdle' | 'openTurn'
+      | 'markGenerating'
+      | 'settleTurn'
+      | 'recordFailure'
+      | 'forceIdle'
+      | 'openTurn'
     >,
     private readonly sessionIdResolvedRegistry?: Pick<
       SessionIdResolvedCallbackRegistry,
@@ -1520,8 +1525,7 @@ export class CodexChatAdapter implements NativeChatAdapter {
         ...(this.turnLifecycle
           ? {
               turnLifecycle: {
-                turnEnded: (event) =>
-                  this.turnLifecycle?.emitTurnEnded(event),
+                turnEnded: (event) => this.turnLifecycle?.emitTurnEnded(event),
                 turnFailed: (event) =>
                   this.turnLifecycle?.emitTurnFailed(event),
               },
@@ -1873,6 +1877,10 @@ export class CodexChatAdapter implements NativeChatAdapter {
           return { ok: true };
         } catch (error: unknown) {
           if (error instanceof CodexRequestRejectedError)
+            return { ok: false, code: 'TURN_CHANGED' };
+          // Nothing was written. Keep it queued: as the next turn it is
+          // refused with the visible reason instead of vanishing here.
+          if (error instanceof CodexTurnTooLargeError)
             return { ok: false, code: 'TURN_CHANGED' };
           this.ports.logger.warn(
             '[CodexChatAdapter] Steer outcome uncertain; consuming follow-up to prevent duplicate delivery.',

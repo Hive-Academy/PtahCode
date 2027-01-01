@@ -14,13 +14,15 @@ live context exists. They go to a second task.
 
 ## Decisions
 
-- Images stay inline (base64) in the turn frame; nothing is written to disk. The outbound frame limit
-  is the composer's bound for the base64 text of one turn (20 MiB) plus 4 MiB for the prompt and the
-  turn fields. The write queue holds one such frame plus 4 MiB of small frames, so an interrupt or an
-  approval reply behind a large turn is still written.
+- Images stay inline (base64) in the turn frame; nothing is written to disk. The composer limits each
+  image to 5 MB but not their number, so the outbound frame fits four such images (base64) plus 4 MiB for
+  the prompt and the turn fields. The write queue holds one such frame plus 4 MiB of small frames, so an
+  interrupt or an approval reply behind a large turn is still written.
 - A turn that does not fit in one frame is refused before any write with a typed error. The chat shows
-  the reason ("Remove an image and send again") and keeps the session open; it no longer shows the
+  the reason ("Send fewer or smaller images") and keeps the session open; it no longer shows the
   generic runtime error and closes the session.
+- A queued follow-up that is too large to steer stays queued; it is refused with the reason when it
+  becomes the next turn.
 - The compaction start callback goes to the native Codex adapter. Provider sessions have no such event.
 - Ptah CLI chats: images are sent only where every model of the provider reads them (the rule that
   lane turn input already uses). For any other provider the send is refused with a visible message,

@@ -1711,7 +1711,7 @@ describe('CodexAppServerProcess', () => {
   it('bounds queued writes when the pipe is blocked', async () => {
     await start();
     child.blockWrites = true;
-    const requests = Array.from({ length: 40 }, () =>
+    const requests = Array.from({ length: 45 }, () =>
       runtime
         .request('turn/steer', {
           threadId: 'thread',
@@ -1728,14 +1728,14 @@ describe('CodexAppServerProcess', () => {
           result.message === 'Codex request write failed',
       ),
     ).toBe(true);
-    expect(child.stdin.writableLength).toBeLessThan(29 * 1024 * 1024);
+    expect(child.stdin.writableLength).toBeLessThan(38 * 1024 * 1024);
   });
 
   it('still writes requests while a large turn waits for the pipe', async () => {
     await start();
     child.blockWrites = true;
     // A turn near the frame limit leaves room for 4 MiB of other frames.
-    const image = `data:image/png;base64,${'A'.repeat(23 * 1024 * 1024)}`;
+    const image = `data:image/png;base64,${'A'.repeat(30 * 1024 * 1024)}`;
     const turn = runtime
       .request('turn/start', {
         threadId: 'thread',
@@ -1753,7 +1753,7 @@ describe('CodexAppServerProcess', () => {
     );
     await flush();
     // The pipe takes one frame at a time; the others wait behind the turn.
-    expect(child.stdin.writableLength).toBeGreaterThan(25 * 1000 * 1000);
+    expect(child.stdin.writableLength).toBeGreaterThan(32_500_000);
     expect(child.stdin.writableEnded).toBe(false);
     expect(child.killed).toBe(false);
     void runtime.close();
@@ -1791,7 +1791,7 @@ describe('CodexAppServerProcess', () => {
         input: [
           {
             type: 'image',
-            url: `data:image/png;base64,${'A'.repeat(25 * 1024 * 1024)}`,
+            url: `data:image/png;base64,${'A'.repeat(33 * 1024 * 1024)}`,
           },
         ],
       }),

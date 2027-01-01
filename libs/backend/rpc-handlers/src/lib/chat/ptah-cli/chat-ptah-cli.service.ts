@@ -76,7 +76,7 @@ function isUsablePathSegment(value: string): boolean {
 
 /** Shown when a turn carries images to a provider that is not known to read them. */
 const PTAH_CLI_IMAGES_UNSUPPORTED =
-  'The message was not sent: this provider does not report which of its models accept images. Remove the images or switch to a provider that reads images.';
+  'The message was not sent: this provider does not report which of its models accept images. Send it without the images, or use a provider that reads images.';
 
 @injectable()
 export class ChatPtahCliService {

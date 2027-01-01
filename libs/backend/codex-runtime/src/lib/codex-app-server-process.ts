@@ -1,5 +1,5 @@
 import { z } from 'zod';
-import { CHAT_TURN_ATTACHMENT_LIMITS } from '@ptah-extension/shared';
+import { MAX_IMAGE_SIZE_BYTES } from '@ptah-extension/shared';
 import { accessSync, constants, realpathSync, statSync } from 'node:fs';
 import { setTimeout as delay } from 'node:timers/promises';
 import { CodexStderrTail, redactCodexDiagnostics } from './codex-stderr-tail';
@@ -39,13 +39,18 @@ import {
 
 /** Cheap starting size of the inbound frame buffer. */
 const INITIAL_FRAME_BUFFER_BYTES = 1024 * 1024;
+/** Images of the largest size the composer accepts that one turn must carry. */
+const TURN_IMAGE_COUNT = 4;
+/** Base64 text of one image at the composer's size limit. */
+const MAX_IMAGE_BASE64_BYTES = 4 * Math.ceil(MAX_IMAGE_SIZE_BYTES / 3);
 /**
- * One outbound frame. A turn carries its images inline as base64. The chat
- * composer bounds the base64 text of one turn (`CHAT_TURN_ATTACHMENT_LIMITS`),
- * so a frame holds that much plus 4 MiB for the prompt and the turn fields.
+ * One outbound frame. A turn carries its images inline as base64. The composer
+ * limits each image (`MAX_IMAGE_SIZE_BYTES`) but not their number, so a frame
+ * fits four such images plus 4 MiB for the prompt and the turn fields. A turn
+ * above that is refused with a message before any write (`CodexTurnTooLargeError`).
  */
 export const CODEX_OUTBOUND_FRAME_BYTES =
-  CHAT_TURN_ATTACHMENT_LIMITS.maxImageDataLength + 4 * 1024 * 1024;
+  TURN_IMAGE_COUNT * MAX_IMAGE_BASE64_BYTES + 4 * 1024 * 1024;
 const OUTBOUND_FRAME_BYTES = CODEX_OUTBOUND_FRAME_BYTES;
 const INBOUND_FRAME_BYTES = 16 * 1024 * 1024;
 /**
