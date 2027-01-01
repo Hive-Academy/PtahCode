@@ -1643,7 +1643,7 @@
     outageTimer = setTimeout(onOutageExpired, SESSION_TIMEOUT_MS);
   }
 
-  /** Reconnect promptly when the tab returns to foreground or the network comes back. */
+  /** Reconnect promptly when the tab returns to foreground, resumes or the network comes back. */
   function reconnectNow(realWake) {
     if (!started || hasActiveSocket()) return;
     const now = Date.now();
@@ -1692,7 +1692,8 @@
     cancelSessionCheck();
     clearTimers();
     showOverlay('reconnecting');
-    connect();
+    // A visible page connects at once; a hidden one asks its peers first.
+    connectOrYield(false);
   }
 
   function clearProbeDeadline() {
@@ -1843,9 +1844,23 @@
     awayFlag = true;
   }
 
+  /**
+   * The freeze ended every connection, ask and retry of this page, and a hidden page gets no
+   * later wake. Start again, but only by asking the other pages first. Without a channel the
+   * page cannot see a live peer, so it waits until it is visible.
+   */
+  function resumeHidden() {
+    openPeerChannel();
+    if (peerChannel) reconnectNow(false);
+  }
+
   function onWake(event) {
-    if (document.visibilityState === 'hidden') markAway();
-    if (!started || document.visibilityState === 'hidden') return;
+    if (document.visibilityState === 'hidden') {
+      markAway();
+      if (started && event && event.type === 'resume') resumeHidden();
+      return;
+    }
+    if (!started) return;
     if (reloadRequestedAt !== null) {
       // The page waits for a reload: never reconnect the old renderer. When the
       // reload is late, say so and offer the button.

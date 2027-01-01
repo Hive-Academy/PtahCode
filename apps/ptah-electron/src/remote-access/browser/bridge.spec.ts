@@ -2949,6 +2949,7 @@ describe('wake probe (A1)', () => {
       expect(tabA.socket.readyState).toBe(3);
 
       const tabB = loadTab();
+      answerPings(tabB.socket);
       hostAuth(tabB.socket);
       const closeB = jest.spyOn(tabB.socket, 'serverClose');
       dispatchResumeEvents(tabA.doc, tabA.win);
@@ -3658,6 +3659,135 @@ describe('wake probe (A1)', () => {
       // A page restored by the back button opens its channel again, once.
       tabB.win.dispatchEvent(new Event('pageshow'));
       expect(FakeChannel.open).toHaveLength(2);
+    });
+
+    describe('a hidden page that was frozen and resumes while it is hidden', () => {
+      /** Tab A is hidden and waits behind the live tab B, then the browser freezes tab A. */
+      function freezeBehindLivePage(): { tabA: TabHandle; tabB: TabHandle } {
+        window.localStorage.setItem(TOKEN_KEY, TOKEN);
+        const tabA = loadTab('hidden');
+        const tabB = loadTab();
+        answerPings(tabB.socket);
+        authOkPing(tabB.socket);
+        jest.advanceTimersByTime(10_000);
+        expect(FakeSocket.instances).toHaveLength(1);
+        tabA.doc.dispatchEvent(new Event('freeze'));
+        return { tabA, tabB };
+      }
+
+      function closeTab(tab: TabHandle): void {
+        tab.win.dispatchEvent(new Event('pagehide'));
+        tab.doc.dispatchEvent(new Event('freeze'));
+      }
+
+      it('connects when the page it waited for closed during the freeze', () => {
+        const { tabA, tabB } = freezeBehindLivePage();
+        closeTab(tabB);
+        jest.advanceTimersByTime(11 * 60_000);
+        expect(FakeSocket.instances).toHaveLength(1);
+
+        tabA.doc.dispatchEvent(new Event('resume'));
+        expect(FakeSocket.instances).toHaveLength(1);
+        jest.advanceTimersByTime(ASK_MS);
+        expect(FakeSocket.instances).toHaveLength(2);
+        authOkPing();
+        expect(tabA.overlayOpen()).toBe(false);
+      });
+
+      it('keeps waiting behind a live page and connects after that page closes', () => {
+        const { tabA, tabB } = freezeBehindLivePage();
+        tabA.doc.dispatchEvent(new Event('resume'));
+        jest.advanceTimersByTime(2 * 60_000);
+        expect(FakeSocket.instances).toHaveLength(1);
+        expect(tabB.socket.readyState).toBe(1);
+        expect(tabB.overlayOpen()).toBe(false);
+        expect(tabA.overlayTitle()).toBe('Reconnecting');
+
+        closeTab(tabB);
+        jest.advanceTimersByTime(30_000 + ASK_MS);
+        expect(FakeSocket.instances).toHaveLength(2);
+      });
+
+      it('ignores a reply from before the freeze that arrives after the resume', () => {
+        const { tabA, tabB } = freezeBehindLivePage();
+        closeTab(tabB);
+        const channel = new FakeChannel('ptah-remote-page');
+        const sentAt = Date.now();
+        jest.advanceTimersByTime(1_000);
+        tabA.doc.dispatchEvent(new Event('resume'));
+        channel.postMessage({ t: 'here', sentAt });
+        jest.advanceTimersByTime(ASK_MS);
+        expect(FakeSocket.instances).toHaveLength(2);
+      });
+
+      it.each<[string, (tab: TabHandle) => void]>([
+        ['its own live connection', () => undefined],
+        ['a retry countdown', (tab) => dropLink(tab.socket)],
+        [
+          'an open peer ask',
+          (tab) => {
+            dropLink(tab.socket);
+            jest.advanceTimersByTime(1_100);
+          },
+        ],
+      ])('connects again when the freeze ended %s', (_label, prepare) => {
+        window.localStorage.setItem(TOKEN_KEY, TOKEN);
+        const tab = loadTab();
+        authOkPing(tab.socket);
+        hide(tab);
+        prepare(tab);
+        tab.doc.dispatchEvent(new Event('freeze'));
+        jest.advanceTimersByTime(60_000);
+        expect(FakeSocket.instances).toHaveLength(1);
+
+        tab.doc.dispatchEvent(new Event('resume'));
+        jest.advanceTimersByTime(ASK_MS);
+        expect(FakeSocket.instances).toHaveLength(2);
+        authOkPing();
+        expect(tab.overlayOpen()).toBe(false);
+      });
+
+      it('connects once, at once, when it becomes visible during its ask', () => {
+        const { tabA } = freezeBehindLivePage();
+        tabA.doc.dispatchEvent(new Event('resume'));
+        jest.advanceTimersByTime(50);
+        setVisibilityState('visible', tabA.doc);
+        tabA.doc.dispatchEvent(new Event('visibilitychange'));
+        expect(FakeSocket.instances).toHaveLength(2);
+        jest.advanceTimersByTime(5_000);
+        expect(FakeSocket.instances).toHaveLength(2);
+      });
+
+      it('stops at the outage limit and gets a wake window only when visible', () => {
+        window.localStorage.setItem(TOKEN_KEY, TOKEN);
+        const tab = loadTab();
+        authOkPing(tab.socket);
+        hide(tab);
+        dropLink(tab.socket);
+        tab.doc.dispatchEvent(new Event('freeze'));
+        jest.advanceTimersByTime(11 * 60_000);
+        tab.doc.dispatchEvent(new Event('resume'));
+        jest.advanceTimersByTime(60_000);
+        expect(FakeSocket.instances).toHaveLength(1);
+        expect(tab.overlayTitle()).toBe('Cannot reach Ptah on the desktop');
+
+        setVisibilityState('visible', tab.doc);
+        tab.doc.dispatchEvent(new Event('visibilitychange'));
+        expect(FakeSocket.instances).toHaveLength(2);
+      });
+
+      it('stays stopped after another page took over', () => {
+        window.localStorage.setItem(TOKEN_KEY, TOKEN);
+        const tab = loadTab();
+        authOkPing(tab.socket);
+        hide(tab);
+        tab.socket.serverClose(4411, 'opened-elsewhere');
+        tab.doc.dispatchEvent(new Event('freeze'));
+        tab.doc.dispatchEvent(new Event('resume'));
+        jest.advanceTimersByTime(60_000);
+        expect(FakeSocket.instances).toHaveLength(1);
+        expect(tab.overlayTitle()).toBe('Opened on another tab or device');
+      });
     });
 
     it('a page that waited 11 minutes behind a live page still connects when that page closes', () => {
