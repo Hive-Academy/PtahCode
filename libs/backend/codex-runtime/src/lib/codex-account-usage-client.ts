@@ -1,6 +1,7 @@
 import { createHash } from 'node:crypto';
 import { z } from 'zod';
 import { normalizeCodexHomeKey } from './codex-home-path';
+import { isCodexSpawnRefusal } from './codex-spawn-gate';
 import {
   codexAccountIdentityDigest,
   codexSignedInDigest,
@@ -153,7 +154,11 @@ const creditsFields = z.object({
   hasCredits: z.unknown(),
   unlimited: z.unknown(),
 });
-const code = z.string().min(1).max(64).regex(/^[a-z][a-z0-9_]*$/);
+const code = z
+  .string()
+  .min(1)
+  .max(64)
+  .regex(/^[a-z][a-z0-9_]*$/);
 const decimal = z.string().regex(/^\d{1,18}(?:\.\d{1,6})?$/);
 const finite = z.number().finite().nonnegative();
 const instant = z.number().int().nonnegative();
@@ -196,17 +201,22 @@ function bucket(
   const spendControlReached = z.boolean().safeParse(raw?.spendControlReached);
   const individual = individualFields.safeParse(raw?.individualLimit);
   const individualLimit = individual.success ? individual.data : undefined;
-  const individualAmount = individualLimit &&
-    decimal.safeParse(individualLimit.limit);
-  const individualUsed = individualLimit && decimal.safeParse(individualLimit.used);
-  const individualPercent = individualLimit &&
-    finite.safeParse(individualLimit.remainingPercent);
-  const individualReset = individualLimit &&
-    instant.safeParse(individualLimit.resetsAt);
+  const individualAmount =
+    individualLimit && decimal.safeParse(individualLimit.limit);
+  const individualUsed =
+    individualLimit && decimal.safeParse(individualLimit.used);
+  const individualPercent =
+    individualLimit && finite.safeParse(individualLimit.remainingPercent);
+  const individualReset =
+    individualLimit && instant.safeParse(individualLimit.resetsAt);
   const credits = creditsFields.safeParse(raw?.credits);
-  const hasCredits = credits.success && z.boolean().safeParse(credits.data.hasCredits);
-  const unlimited = credits.success && z.boolean().safeParse(credits.data.unlimited);
-  const balance = credits.success ? decimal.safeParse(credits.data.balance) : undefined;
+  const hasCredits =
+    credits.success && z.boolean().safeParse(credits.data.hasCredits);
+  const unlimited =
+    credits.success && z.boolean().safeParse(credits.data.unlimited);
+  const balance = credits.success
+    ? decimal.safeParse(credits.data.balance)
+    : undefined;
   return Object.freeze({
     id,
     label,
@@ -218,8 +228,10 @@ function bucket(
     ...(spendControlReached.success && {
       spendControlReached: spendControlReached.data,
     }),
-    ...(individualAmount?.success && individualUsed?.success &&
-      individualPercent?.success && individualReset?.success && {
+    ...(individualAmount?.success &&
+      individualUsed?.success &&
+      individualPercent?.success &&
+      individualReset?.success && {
         individualLimit: Object.freeze({
           limit: individualAmount.data,
           used: individualUsed.data,
@@ -227,17 +239,26 @@ function bucket(
           resetsAt: individualReset.data,
         }),
       }),
-    ...(hasCredits && unlimited && hasCredits.success && unlimited.success && {
-      credits: Object.freeze({
-        hasCredits: hasCredits.data,
-        unlimited: unlimited.data,
-        ...(!unlimited.data && balance?.success && { balance: balance.data }),
+    ...(hasCredits &&
+      unlimited &&
+      hasCredits.success &&
+      unlimited.success && {
+        credits: Object.freeze({
+          hasCredits: hasCredits.data,
+          unlimited: unlimited.data,
+          ...(!unlimited.data && balance?.success && { balance: balance.data }),
+        }),
       }),
-    }),
-    ...(raw?.credits != null && (!hasCredits || !unlimited || !hasCredits.success || !unlimited.success ||
-      (credits.success && credits.data.balance != null && !balance?.success)) && {
-      creditsUnparsed: true as const,
-    }),
+    ...(raw?.credits != null &&
+      (!hasCredits ||
+        !unlimited ||
+        !hasCredits.success ||
+        !unlimited.success ||
+        (credits.success &&
+          credits.data.balance != null &&
+          !balance?.success)) && {
+        creditsUnparsed: true as const,
+      }),
   });
 }
 
@@ -248,30 +269,35 @@ export function usageResult(
 ): CodexAccountUsageResult {
   const parsed = responseFields.safeParse(response);
   const data = parsed.success ? parsed.data : undefined;
-  const ordinaryUsageAllowed = z.boolean().safeParse(data?.ordinaryUsageAllowed);
-  const nativeBuckets = z.record(z.string(), z.unknown()).safeParse(
-    data?.rateLimitsByLimitId,
-  );
+  const ordinaryUsageAllowed = z
+    .boolean()
+    .safeParse(data?.ordinaryUsageAllowed);
+  const nativeBuckets = z
+    .record(z.string(), z.unknown())
+    .safeParse(data?.rateLimitsByLimitId);
   const byId = nativeBuckets.success ? nativeBuckets.data : undefined;
   const orderedIds = byId
     ? Object.keys(byId).sort((a, b) =>
         a === 'codex' ? -1 : b === 'codex' ? 1 : a < b ? -1 : a > b ? 1 : 0,
       )
     : [];
-  const buckets = orderedIds.map((nativeId) => {
-    const id = nativeId === 'codex'
-      ? 'codex'
-      : `bucket-${createHash('sha256')
-          .update(nativeId)
-          .digest('hex')
-          .slice(0, 16)}`;
-    // The hash is stable across bucket insertions and reveals no native ID.
-    return bucket(
-      id,
-      id === 'codex' ? 'Codex' : `Limit ${id.slice(-6)}`,
-      byId?.[nativeId],
-    );
-  }).filter((entry) => Object.keys(entry).length > 2);
+  const buckets = orderedIds
+    .map((nativeId) => {
+      const id =
+        nativeId === 'codex'
+          ? 'codex'
+          : `bucket-${createHash('sha256')
+              .update(nativeId)
+              .digest('hex')
+              .slice(0, 16)}`;
+      // The hash is stable across bucket insertions and reveals no native ID.
+      return bucket(
+        id,
+        id === 'codex' ? 'Codex' : `Limit ${id.slice(-6)}`,
+        byId?.[nativeId],
+      );
+    })
+    .filter((entry) => Object.keys(entry).length > 2);
   const defaultBucket = bucket('codex', 'Codex', data?.rateLimits);
   if (
     !buckets.some((entry) => entry.id === 'codex') &&
@@ -289,7 +315,9 @@ export function usageResult(
   );
   const quotaPlan = planType.success
     ? planType.data
-    : fallbackPlanType.success ? fallbackPlanType.data : undefined;
+    : fallbackPlanType.success
+      ? fallbackPlanType.data
+      : undefined;
   const quota = {
     ...(active?.primary && { primary: active.primary }),
     ...(active?.secondary && { secondary: active.secondary }),
@@ -301,17 +329,16 @@ export function usageResult(
     status: 'available',
     providerId: PROVIDER,
     fetchedAt,
-    ...(ordinaryUsageAllowed.success && { ordinaryUsageAllowed: ordinaryUsageAllowed.data }),
+    ...(ordinaryUsageAllowed.success && {
+      ordinaryUsageAllowed: ordinaryUsageAllowed.data,
+    }),
     ...(buckets.length > 0 && { buckets: Object.freeze(buckets) }),
-    ...(z.record(z.string(), z.unknown()).safeParse(
-      data?.rateLimitResetCredits,
-    ).success && {
+    ...(z.record(z.string(), z.unknown()).safeParse(data?.rateLimitResetCredits)
+      .success && {
       resetCreditsAvailable: true,
     }),
     ...(data?.rateLimitUpsell != null && { upsellAvailable: true }),
-    ...(quotaPlan
-      ? { account: Object.freeze({ planType: quotaPlan }) }
-      : {}),
+    ...(quotaPlan ? { account: Object.freeze({ planType: quotaPlan }) } : {}),
     ...(Object.keys(quota).length > 0 ? { quota: Object.freeze(quota) } : {}),
   });
 }
@@ -556,7 +583,7 @@ export class CodexAccountUsageClient {
       }
       state.miss = undefined;
       return result;
-    } catch {
+    } catch (error: unknown) {
       if (!current()) return unavailable();
       const result: CodexAccountUsageResult = state.cached
         ? Object.freeze({
@@ -565,7 +592,9 @@ export class CodexAccountUsageClient {
             staleSince: this.now(),
           })
         : Object.freeze(unavailable());
-      state.miss = { at: this.now(), result };
+      // A refusal of the spawn gate is not a failed read: it ends with the
+      // grant, so the next call must try again instead of reusing this miss.
+      if (!isCodexSpawnRefusal(error)) state.miss = { at: this.now(), result };
       return result;
     } finally {
       // Shared process close is idempotent and resolves after stdio has closed.
@@ -594,7 +623,8 @@ export class CodexAccountUsageClient {
     const signedInOf = (account: CodexSignedInAccount | null | undefined) =>
       account ? codexSignedInDigest(account) : undefined;
     if (accountId) {
-      const digest = codexAccountIdentityDigest(home, { accountId }) ?? undefined;
+      const digest =
+        codexAccountIdentityDigest(home, { accountId }) ?? undefined;
       // Record the signed-in account once per account-id owner.
       const recorded =
         state.accountDigestFromId && state.accountDigest === digest

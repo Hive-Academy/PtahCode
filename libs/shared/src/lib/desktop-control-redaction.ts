@@ -1,3 +1,4 @@
+import { isDesktopGrantActive } from './desktop-grant-activity';
 import { antigravityMcpToolName } from './tool-guidance/tool-call-classify';
 
 export const DESKTOP_REDACTED_TEXT = '[redacted]';
@@ -591,14 +592,48 @@ export function acpFrameNamesTool(params: AcpToolLabels): boolean {
   }
 }
 
+/** The key that says on a card why values are hidden. */
+export const DESKTOP_WRAPPER_NOTE_KEY = 'redaction_note';
+const DESKTOP_WRAPPER_NOTE =
+  'Values are hidden because an agent controls the desktop and this call has not named its tool.';
+const MAX_MASKED_VALUE_DEPTH = 8;
+
 /**
- * Masks the arguments of an ACP wrapper whose tool is not known yet, because
- * a later frame may name a desktop tool. Returns `undefined` when the input
- * has no wrapper argument key (`Arguments`, `arguments`, `tool_input`, in any
- * spelling), so an ordinary tool input stays as it is. Otherwise returns a
- * copy with each wrapper argument value and each top-level typed field
- * replaced by `DESKTOP_REDACTED_TEXT`; other fields are kept. An input that
- * cannot be read is replaced as a whole. Never throws.
+ * Replaces each value of `value` with `DESKTOP_REDACTED_TEXT` and keeps its
+ * shape: object keys stay, array lengths stay. A value deeper than the depth
+ * limit is replaced as a whole.
+ */
+function maskValuesKeepingKeys(value: unknown, depth = 0): unknown {
+  if (depth >= MAX_MASKED_VALUE_DEPTH) return DESKTOP_REDACTED_TEXT;
+  const decoded = decodeAcpJson(value);
+  if (Array.isArray(decoded))
+    return decoded.map((entry) => maskValuesKeepingKeys(entry, depth + 1));
+  if (isPlainObject(decoded))
+    return Object.fromEntries(
+      Object.keys(decoded).map((key) => {
+        const { threw, value: entry } = safeReadProperty(decoded, key);
+        return [
+          key,
+          threw
+            ? DESKTOP_REDACTED_TEXT
+            : maskValuesKeepingKeys(entry, depth + 1),
+        ];
+      }),
+    );
+  return DESKTOP_REDACTED_TEXT;
+}
+
+/**
+ * Masks the values inside the arguments of an ACP wrapper whose tool is not
+ * known yet, because a later frame may name a desktop tool. Returns
+ * `undefined` when the input has no wrapper argument key (`Arguments`,
+ * `arguments`, `tool_input`, in any spelling), so an ordinary tool input stays
+ * as it is. Otherwise returns a copy where the values inside each wrapper
+ * argument and each top-level typed field are `DESKTOP_REDACTED_TEXT`, with
+ * the keys, the shape and every other field kept, and a
+ * {@link DESKTOP_WRAPPER_NOTE_KEY} field that says why. An input that cannot
+ * be read is replaced as a whole. It does not ask whether a grant is active;
+ * use {@link maskUnresolvedAcpWrapper} for that. Never throws.
  */
 export function maskAcpWrapperArguments(
   input: unknown,
@@ -613,14 +648,19 @@ export function maskAcpWrapperArguments(
     });
     if (!hasArguments) return undefined;
     // `fromEntries` defines own properties, so a `__proto__` key stays a field.
-    return Object.fromEntries(
-      Object.keys(wrapper).map((key) => {
-        if (NORMALIZED_MASK_KEYS.has(normalizeMaskKey(key)))
-          return [key, DESKTOP_REDACTED_TEXT];
+    return Object.fromEntries([
+      ...Object.keys(wrapper).map((key) => {
+        const normalized = normalizeMaskKey(key);
         const { threw, value } = safeReadProperty(wrapper, key);
-        return [key, threw ? DESKTOP_REDACTED_TEXT : value];
+        if (threw) return [key, DESKTOP_REDACTED_TEXT];
+        if (NORMALIZED_ARGUMENT_KEYS.has(normalized))
+          return [key, maskValuesKeepingKeys(value)];
+        if (NORMALIZED_MASK_KEYS.has(normalized))
+          return [key, DESKTOP_REDACTED_TEXT];
+        return [key, value];
       }),
-    );
+      [DESKTOP_WRAPPER_NOTE_KEY, DESKTOP_WRAPPER_NOTE],
+    ]);
   } catch {
     // degradation-audit: optional-capability - an input that throws while it
     // is read is replaced as a whole.
@@ -629,11 +669,25 @@ export function maskAcpWrapperArguments(
 }
 
 /**
+ * {@link maskAcpWrapperArguments}, but only while a desktop control grant is
+ * active. With no grant nothing can be a desktop call, so the input is shown
+ * as it came (`undefined`). Never throws.
+ */
+export function maskUnresolvedAcpWrapper(
+  input: unknown,
+): Record<string, unknown> | undefined {
+  return isDesktopGrantActive() ? maskAcpWrapperArguments(input) : undefined;
+}
+
+/**
  * Whether one ACP frame carries wrapper arguments without naming the tool that
- * takes them, so they may be typed text of a desktop tool. Never throws.
+ * takes them while a desktop control grant is active, so they may be typed
+ * text of a desktop tool. With no grant it is `false`: the call is shown as it
+ * came. Never throws.
  */
 export function isUnresolvedAcpWrapper(params: AcpToolLabels): boolean {
   return (
+    isDesktopGrantActive() &&
     !acpFrameNamesTool(params) &&
     maskAcpWrapperArguments(params.input) !== undefined
   );

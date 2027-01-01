@@ -6,6 +6,7 @@ import type {
   SessionUpdate,
 } from '@agentclientprotocol/sdk';
 import type { CliOutputSegment } from '@ptah-extension/shared';
+import { bindDesktopGrantActivityProbe } from '@ptah-extension/shared';
 import {
   createFlatStreamProjector,
   projectToCliSegments,
@@ -1772,6 +1773,8 @@ describe('ACP chat tool cards', () => {
     });
 
     it('F2: a request that first names the desktop tool masks the card already shown', () => {
+      // An unnamed wrapper is hidden only while a grant is active.
+      const release = bindDesktopGrantActivityProbe(() => true);
       const mapper = createEventMapper();
       const frame = frameOf(mapper);
       const [started] = frame({
@@ -1781,7 +1784,10 @@ describe('ACP chat tool cards', () => {
       });
       expect(started).toMatchObject({
         type: 'toolStarted',
-        input: { Arguments: '[redacted]' },
+        input: {
+          Arguments: { text: '[redacted]' },
+          redaction_note: expect.stringContaining('hidden'),
+        },
       });
       expect(JSON.stringify(started)).not.toContain('SECRET42');
       const asked = mapper.observePermission(
@@ -1810,6 +1816,7 @@ describe('ACP chat tool cards', () => {
       expect(mapper.observePermission({ toolCall: null })).toEqual({
         events: [],
       });
+      release();
     });
 
     it('F3: a later foreign label does not unmask a call that a desktop label named', () => {

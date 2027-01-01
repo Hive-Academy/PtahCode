@@ -7,7 +7,7 @@ import {
   isAgentDispatchTool,
   isTaskToolInput,
   isUnresolvedAcpWrapper,
-  maskAcpWrapperArguments,
+  maskUnresolvedAcpWrapper,
   redactAcpDesktopInput,
 } from '@ptah-extension/shared';
 import {
@@ -20,7 +20,6 @@ const MAX_TOOL_OUTPUT_CHARS = 64 * 1024;
 const TRUNCATION_MARKER = '\n… [output truncated]';
 
 /** Shown for a wrapper call that ended unnamed: its result may repeat typed text. */
-const UNNAMED_TOOL_OUTPUT = '[output hidden: the agent did not name the tool]';
 
 /** Item ids for chunks that carry no message id of their own. */
 const AGENT_MESSAGE_ITEM = 'agent-message';
@@ -455,13 +454,15 @@ export function createAcpSessionUpdateMapper(
       remembered?.isToolNamed === true ||
       acpFrameNamesTool({ title, name, input: candidateInput }) ||
       acpFrameNamesTool({ input: update['rawInput'] });
-    // Wrapper arguments that arrive before the tool name may be typed text of
-    // a desktop tool, and a shown event cannot be recalled. They stay masked
-    // until a frame names the tool; the remembered input stays as it came.
+    // While a desktop grant is active, wrapper arguments that arrive before
+    // the tool name may be typed text of a desktop tool, and a shown event
+    // cannot be recalled. Their values stay hidden (keys, tool name and the
+    // other fields stay visible) until a frame names the tool; the remembered
+    // input stays as it came. With no grant nothing is masked here.
     const maskedArguments =
       isDesktopSecret || isToolNamed
         ? undefined
-        : maskAcpWrapperArguments(candidateInput);
+        : maskUnresolvedAcpWrapper(candidateInput);
     const isUnresolvedWrapper = maskedArguments !== undefined;
     const rawPresentation = presentTool({
       name,
@@ -564,11 +565,9 @@ export function createAcpSessionUpdateMapper(
           : ''
       : status === 'cancelled'
         ? 'Tool cancelled.'
-        : isUnresolvedWrapper
-          ? UNNAMED_TOOL_OUTPUT
-          : commandDiffs
-            ? capOutput(output ? `${output}\n${commandDiffs}` : commandDiffs)
-            : (output ?? '');
+        : commandDiffs
+          ? capOutput(output ? `${output}\n${commandDiffs}` : commandDiffs)
+          : (output ?? '');
     events.push({
       type: 'toolCompleted',
       toolId: toolCallId,

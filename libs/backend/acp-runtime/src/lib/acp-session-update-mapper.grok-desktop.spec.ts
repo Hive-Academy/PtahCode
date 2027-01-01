@@ -7,6 +7,7 @@ import {
   projectToCliSegments,
   type ProviderSessionEventBody,
 } from '@ptah-extension/provider-session-contracts';
+import { bindDesktopGrantActivityProbe } from '@ptah-extension/shared';
 import { toProviderApprovalRequest } from './acp-approval-adapter';
 import { createAcpSessionUpdateMapper } from './acp-session-update-mapper';
 
@@ -18,6 +19,7 @@ import { createAcpSessionUpdateMapper } from './acp-session-update-mapper';
  * `tool_call_update` titled with the `ptah__` tool name, then the completion.
  */
 const SENTINEL = 'SECRET42';
+const anyNote = expect.stringContaining('hidden');
 const CALL_ID = 'call-00000000-0000-7000-8000-000000000009-2';
 const GROK_META = {
   'x.ai/tool': {
@@ -237,7 +239,18 @@ describe('Grok use_tool desktop calls', () => {
 
 describe('wrapper arguments that arrive before the tool name', () => {
   const TYPED = 'FAKE_617';
-  const MASKED = { tool_input: '[redacted]' };
+  // While a grant is active the values go and the keys stay, with a note.
+  const MASKED = expect.objectContaining({
+    tool_input: expect.anything(),
+    redaction_note: expect.stringContaining('hidden'),
+  });
+  const grant = { active: true };
+  let releaseGrant: () => void;
+  beforeEach(() => {
+    grant.active = true;
+    releaseGrant = bindDesktopGrantActivityProbe(() => grant.active);
+  });
+  afterEach(() => releaseGrant());
 
   function session() {
     const mapper = createAcpSessionUpdateMapper();
@@ -281,7 +294,10 @@ describe('wrapper arguments that arrive before the tool name', () => {
     expect(unnamed).toEqual([
       expect.objectContaining({
         type: 'toolUpdated',
-        presentation: { toolName: 'use_tool', input: { ...MASKED, step: 2 } },
+        presentation: {
+          toolName: 'use_tool',
+          input: expect.objectContaining({ step: 2, redaction_note: anyNote }),
+        },
       }),
     ]);
     const named = update({
@@ -304,7 +320,7 @@ describe('wrapper arguments that arrive before the tool name', () => {
     );
   });
 
-  it('hides the result of a wrapper call that ends without a tool name', () => {
+  it('keeps the result of a wrapper call that ends without a tool name', () => {
     for (const status of ['completed', 'failed']) {
       const { start, update } = session();
       start({ tool_input: { text: TYPED } });
@@ -312,10 +328,82 @@ describe('wrapper arguments that arrive before the tool name', () => {
       expect(ended).toEqual([
         expect.objectContaining({
           type: 'toolCompleted',
-          output: '[output hidden: the agent did not name the tool]',
+          output: `typed ${TYPED}`,
         }),
       ]);
     }
+  });
+
+  it('hides the text argument but keeps the keys of an unnamed wrapper call', () => {
+    const { start } = session();
+    expect(start({ tool_input: { text: TYPED, mode: 'fast' } })).toEqual([
+      expect.objectContaining({
+        input: {
+          tool_input: { text: '[redacted]', mode: '[redacted]' },
+          redaction_note: anyNote,
+        },
+      }),
+    ]);
+  });
+
+  describe('with no grant active', () => {
+    beforeEach(() => {
+      grant.active = false;
+    });
+
+    it.each([
+      [
+        'a command with an arguments list',
+        { command: 'npm', arguments: ['test'] },
+      ],
+      ['a skill with arguments', { skill: 'review', arguments: 'the diff' }],
+      ['a wrapper input', { tool_input: { text: TYPED } }],
+    ])(
+      'shows the input and the output of %s as they came',
+      (_label, rawInput) => {
+        const { start, update } = session();
+        expect(start(rawInput, 'Run tests')).toEqual([
+          expect.objectContaining({
+            input: rawInput,
+            presentation: { toolName: 'Run tests', input: rawInput },
+          }),
+        ]);
+        expect(
+          update({ status: 'completed', rawOutput: 'all passed' }),
+        ).toEqual([expect.objectContaining({ output: 'all passed' })]);
+      },
+    );
+
+    it('shows the whole input in the permission request', () => {
+      const rawInput = { command: 'npm', arguments: ['test'] };
+      const call = { toolCallId: 'c', title: 'Run tests', rawInput };
+      const { start, ask } = session();
+      start(rawInput, 'Run tests');
+      const asked = ask(call);
+      expect(asked.identity).toEqual({});
+      expect(
+        toProviderApprovalRequest(
+          {
+            sessionId: 's',
+            toolCall: call,
+            options: [],
+          } as unknown as RequestPermissionRequest,
+          'r',
+          asked.identity,
+        ),
+      ).toMatchObject({ title: 'Run tests', input: rawInput });
+      // A request read alone by the same rule shows the same input.
+      expect(
+        toProviderApprovalRequest(
+          {
+            sessionId: 's',
+            toolCall: call,
+            options: [],
+          } as unknown as RequestPermissionRequest,
+          'r',
+        ),
+      ).toMatchObject({ title: 'Run tests', input: rawInput });
+    });
   });
 
   it('shows the real input once a later frame names another tool', () => {
@@ -426,7 +514,8 @@ describe('wrapper arguments that arrive before the tool name', () => {
       );
     const visible = {
       variant: 'UseTool',
-      tool_input: { text: '[redacted]', entry: 'VISIBLE_617' },
+      tool_input: { text: '[redacted]', entry: '[redacted]' },
+      redaction_note: anyNote,
     };
     const toolInput = { text: TYPED, entry: 'VISIBLE_617' };
 
@@ -440,21 +529,24 @@ describe('wrapper arguments that arrive before the tool name', () => {
         'a JSON text input',
         JSON.stringify({ variant: 'UseTool', tool_input: toolInput }),
       ],
-    ])('masks only the typed fields of %s', (_label, rawInput) => {
-      const call = { toolCallId: 'c', title: 'use_tool', rawInput };
-      const { start, ask } = session();
-      start({ tool_input: toolInput });
-      const asked = ask(call);
-      expect(asked.identity).toEqual({ isUnresolvedWrapper: true });
-      for (const approval of [
-        approvalOf(call, asked.identity),
-        approvalOf({ title: 'use_tool', rawInput }),
-      ]) {
-        expect(approval).toMatchObject({ title: 'use_tool', input: visible });
-        expect(approval).not.toHaveProperty('desktopToolName');
-        expect(JSON.stringify([asked, approval])).not.toContain(TYPED);
-      }
-    });
+    ])(
+      'hides the argument values of %s and keeps the keys',
+      (_label, rawInput) => {
+        const call = { toolCallId: 'c', title: 'use_tool', rawInput };
+        const { start, ask } = session();
+        start({ tool_input: toolInput });
+        const asked = ask(call);
+        expect(asked.identity).toEqual({ isUnresolvedWrapper: true });
+        for (const approval of [
+          approvalOf(call, asked.identity),
+          approvalOf({ title: 'use_tool', rawInput }),
+        ]) {
+          expect(approval).toMatchObject({ title: 'use_tool', input: visible });
+          expect(approval).not.toHaveProperty('desktopToolName');
+          expect(JSON.stringify([asked, approval])).not.toContain(TYPED);
+        }
+      },
+    );
 
     it('shows the arguments of a tool that an earlier frame named', () => {
       const { start, ask } = session();

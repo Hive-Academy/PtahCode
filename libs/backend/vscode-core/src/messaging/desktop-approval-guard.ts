@@ -11,7 +11,10 @@
  * the compiler holds to the full `RpcMethodName` union.
  */
 
-import { MESSAGE_TYPES } from '@ptah-extension/shared';
+import {
+  MESSAGE_TYPES,
+  bindDesktopGrantActivityProbe,
+} from '@ptah-extension/shared';
 import {
   DESKTOP_GRANT_RPC_POLICY,
   type DesktopControlWaitingApproval,
@@ -378,7 +381,10 @@ export class DesktopApprovalGuard {
   ): () => void {
     this.isActive = isActive;
     this.refusalReason = refusalReason;
+    // Code that cannot import the host (the ACP mapper) asks the same state.
+    const releaseProbe = bindDesktopGrantActivityProbe(isActive);
     return () => {
+      releaseProbe();
       if (this.isActive !== isActive) return;
       this.isActive = undefined;
       this.refusalReason = undefined;

@@ -28,6 +28,7 @@ import {
   extractAcpMcpArguments,
   isUnresolvedAcpWrapper,
   maskAcpDesktopFields,
+  maskAcpWrapperArguments,
   redactAcpDesktopInput,
 } from '@ptah-extension/shared';
 import { acpDesktopIdentityOfFrames } from './acp-desktop-call-identities';
@@ -72,8 +73,10 @@ export interface AcpApprovalOutcome {
  * fields (`text`, `keys`) masked, through {@link maskAcpDesktopFields}, which
  * falls back to the full mask for an input it cannot mask field by field;
  * any other desktop call gets the full mask of {@link redactAcpDesktopInput}.
- * Wrapper arguments of a tool that no frame named yet may be typed text too:
- * their typed fields are masked and the rest stays readable.
+ * While a desktop grant is active, wrapper arguments of a tool that no frame
+ * named yet may be typed text too: their values are hidden and the keys, the
+ * tool name and the other fields stay readable, with a note that says why.
+ * With no grant the input is shown as it came.
  */
 export function toProviderApprovalRequest(
   request: RequestPermissionRequest,
@@ -96,10 +99,11 @@ export function toProviderApprovalRequest(
   const hasRawInput = rawInput !== undefined;
   const safeInput = !desktopIdentity
     ? isUnresolvedWrapper
-      ? maskAcpDesktopFields(
+      ? (maskAcpWrapperArguments(rawInput) ??
+        maskAcpDesktopFields(
           TYPED_TEXT_TOOL,
           extractAcpMcpArguments(rawInput) ?? rawInput,
-        )
+        ))
       : rawInput
     : conflictingTool
       ? maskAcpDesktopFields(desktopIdentity, rawInput)

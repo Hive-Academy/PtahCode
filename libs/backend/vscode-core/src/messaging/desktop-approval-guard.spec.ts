@@ -1,6 +1,7 @@
 import {
   MESSAGE_TYPES,
   RPC_METHOD_NAMES,
+  isDesktopGrantActive,
   type RpcMethodName,
 } from '@ptah-extension/shared';
 import {
@@ -125,6 +126,17 @@ describe('desktop grant RPC policy', () => {
     'auth:testConnection',
   ] as const)('allows %s', (name) => {
     expect(DESKTOP_GRANT_RPC_POLICY[name]).toBe('allowed');
+  });
+
+  it('gives the grant state to code that cannot import the host, until released', () => {
+    let active = false;
+    const guard = new DesktopApprovalGuard();
+    const release = guard.bindGrantActivity(() => active);
+    expect(isDesktopGrantActive()).toBe(false);
+    active = true;
+    expect(isDesktopGrantActive()).toBe(true);
+    release();
+    expect(isDesktopGrantActive()).toBe(false);
   });
 
   it('refuses each refused method during a grant and allows it without one', () => {

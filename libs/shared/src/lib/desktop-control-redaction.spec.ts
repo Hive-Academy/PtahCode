@@ -5,12 +5,15 @@ import {
   isDesktopSecretTool,
   isUnresolvedAcpWrapper,
   maskAcpWrapperArguments,
+  maskUnresolvedAcpWrapper,
+  DESKTOP_WRAPPER_NOTE_KEY,
   maskAcpDesktopFields,
   redactAcpDesktopInput,
   redactDesktopToolInput,
   acpDesktopFrameEvidence,
   resolveAcpDesktopSecretTool,
 } from './desktop-control-redaction';
+import { bindDesktopGrantActivityProbe } from './desktop-grant-activity';
 
 const SENTINEL = 'SENTINEL-hunter2-xyz';
 
@@ -873,6 +876,56 @@ describe('maskAcpDesktopFields', () => {
 
 describe('ACP wrappers whose tool is not named yet', () => {
   const args = { text: SENTINEL };
+  const grant = { active: true };
+  let release: () => void;
+  beforeEach(() => {
+    grant.active = true;
+    release = bindDesktopGrantActivityProbe(() => grant.active);
+  });
+  afterEach(() => release());
+
+  it('shows every input as it came when no grant is active', () => {
+    grant.active = false;
+    for (const input of [
+      { command: 'npm', arguments: ['test'] },
+      { skill: 'review', arguments: 'the diff' },
+      { tool_input: args },
+      JSON.stringify({ Arguments: args }),
+    ]) {
+      expect(isUnresolvedAcpWrapper({ title: 'Run tests', input })).toBe(false);
+      expect(maskUnresolvedAcpWrapper(input)).toBeUndefined();
+    }
+  });
+
+  it('hides only the values, and says why, while a grant is active', () => {
+    const masked = maskUnresolvedAcpWrapper({
+      command: 'npm',
+      arguments: { text: SENTINEL, nested: ['a', { key: 'b' }] },
+    });
+    expect(masked).toEqual({
+      command: 'npm',
+      arguments: {
+        text: DESKTOP_REDACTED_TEXT,
+        nested: [DESKTOP_REDACTED_TEXT, { key: DESKTOP_REDACTED_TEXT }],
+      },
+      [DESKTOP_WRAPPER_NOTE_KEY]: expect.stringContaining('hidden'),
+    });
+    expect(JSON.stringify(masked)).not.toContain(SENTINEL);
+  });
+
+  it('hides a plain string argument and keeps the key', () => {
+    expect(
+      maskUnresolvedAcpWrapper({ skill: 'review', arguments: SENTINEL }),
+    ).toMatchObject({ skill: 'review', arguments: DESKTOP_REDACTED_TEXT });
+  });
+
+  it('treats a probe that throws as an active grant', () => {
+    release();
+    release = bindDesktopGrantActivityProbe(() => {
+      throw new Error('unreadable');
+    });
+    expect(maskUnresolvedAcpWrapper({ arguments: args })).toBeDefined();
+  });
 
   it.each([
     ['no name', { title: 'use_tool', input: { tool_input: args } }],
@@ -933,7 +986,8 @@ describe('ACP wrappers whose tool is not named yet', () => {
     ).toEqual({
       variant: 'v',
       Text: DESKTOP_REDACTED_TEXT,
-      arguments: DESKTOP_REDACTED_TEXT,
+      arguments: { text: DESKTOP_REDACTED_TEXT },
+      [DESKTOP_WRAPPER_NOTE_KEY]: expect.any(String),
     });
   });
 
@@ -952,7 +1006,7 @@ describe('ACP wrappers whose tool is not named yet', () => {
         },
       },
     );
-    expect(maskAcpWrapperArguments(throwing)).toEqual({
+    expect(maskAcpWrapperArguments(throwing)).toMatchObject({
       tool_input: DESKTOP_REDACTED_TEXT,
     });
     expect(maskAcpWrapperArguments(unlistable)).toEqual({
