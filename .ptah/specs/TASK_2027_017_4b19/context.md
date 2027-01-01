@@ -7,7 +7,7 @@ failed once on a Windows CI runner with `first.success` false. The assertion pri
 cause could not be read.
 
 ## Change
-Every `addWorktree` result in `git-info.service.worktrees.real-git.spec.ts` now goes
+Every add that must succeed in `git-info.service.worktrees.real-git.spec.ts` now goes
 through `expectAdded`, which compares `success` together with `error`. A failed add now
 prints the error text. No product code changes.
 
@@ -23,3 +23,16 @@ prints the error text. No product code changes.
 Ruled out by reading: the git timeout (30 minutes), the lease wait loop (no deadline, so it
 would hit the 120 s test timeout, and the whole spec file took 22 s), a stale lease (fresh
 temporary repository), the path length (about 100 characters).
+
+## Other paths that return success false with an error text (from review, not checked)
+- The pending-checkout journal write before git starts can fail on Windows (EPERM). The
+  service then returns only "Checkout requires reconciliation", and the `cause` with the
+  real error code is not in the text.
+- `fs` calls after git has created the worktree (`clearPendingWorktreeCheckout`, the
+  `node_modules` link check) report failure for an add that already happened. A path
+  spelling difference on Windows (8.3 name, drive-letter case) would fail the link check.
+- The `finally` unlink of the lease ticket can replace a finished add with a failure.
+
+## Follow-ups (not in this change)
+- Cache the start time of the own process, and give the PowerShell probe a retry.
+- Return the `cause` text in the add error. Harden the `finally` unlink.
