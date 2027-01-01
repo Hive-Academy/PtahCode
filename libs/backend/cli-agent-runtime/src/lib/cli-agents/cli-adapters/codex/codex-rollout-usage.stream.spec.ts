@@ -164,6 +164,16 @@ describe('CodexRolloutUsageCollector', () => {
     });
   });
 
+  it('saves the reported cache reads even when they exceed the input delta', async () => {
+    // Main saves the cached delta as reported and never clamps it to the input delta.
+    const replay = fixture([meta, count(10, 2, 0), count(10, 2, 7)]);
+    const { events } = await collectAll(replay);
+    expect(events.map(({ models }) => models[0])).toMatchObject([
+      { inputTokens: 10, outputTokens: 2, cacheReadTokens: 0 },
+      { inputTokens: 0, outputTokens: 0, cacheReadTokens: 7 },
+    ]);
+  });
+
   it('splits cache writes out of the uncached input', async () => {
     const replay = fixture([
       meta,

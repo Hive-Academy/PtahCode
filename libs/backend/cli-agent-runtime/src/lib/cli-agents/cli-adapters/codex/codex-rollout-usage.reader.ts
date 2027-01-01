@@ -363,17 +363,15 @@ export class CodexRolloutUsageCollector implements UsageCollector {
               const input = current.input_tokens - (totals?.input_tokens ?? 0);
               const output =
                 current.output_tokens - (totals?.output_tokens ?? 0);
-              // Gross input bounds both buckets. Clamp reads first, then writes
-              // to the remainder, keeping the raw totals for the next delta.
-              const cache = Math.min(
-                input,
+              // Reads are saved as reported. Writes are clamped to the gross input left after
+              // the reads, keeping the raw totals for the next delta.
+              const cache =
                 (current.cached_input_tokens ?? 0) -
-                  (totals?.cached_input_tokens ?? 0),
-              );
+                (totals?.cached_input_tokens ?? 0);
               const cacheWrite = Math.max(
                 0,
                 Math.min(
-                  input - cache,
+                  Math.max(0, input - cache),
                   (current.cache_write_input_tokens ?? 0) -
                     (totals?.cache_write_input_tokens ?? 0),
                 ),
@@ -409,7 +407,7 @@ export class CodexRolloutUsageCollector implements UsageCollector {
                   models: [
                     {
                       modelId: model,
-                      inputTokens: input - cache - cacheWrite,
+                      inputTokens: Math.max(0, input - cache - cacheWrite),
                       // A rollout that reports no cache writes means zero, not unknown: the
                       // valuation filter skips a row whose cache-write count is NULL.
                       outputTokens: output,
