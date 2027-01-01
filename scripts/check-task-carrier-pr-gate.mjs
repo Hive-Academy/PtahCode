@@ -19,6 +19,9 @@ const {
   parseTaskFile,
 } = require('../libs/backend/task-specs/src/lib/task-frontmatter.ts');
 
+// The carrier reader, shared with check-task-phase-status.mjs.
+export { parseTaskFile };
+
 function git(cwd, ...args) {
   return execFileSync('git', args, {
     cwd,

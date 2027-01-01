@@ -20,6 +20,8 @@ export interface DisplayWindowOptions {
   readonly tabId: Signal<string | null>;
   /** Main views may route publications from any workspace tab. */
   readonly main: boolean;
+  /** `false` while no view of this dock can show an artifact; read per request. */
+  readonly canShowArtifacts: () => boolean;
 }
 
 /** Must run in an injection context (a component constructor or field). */
@@ -53,12 +55,14 @@ export function connectDisplayWindowSource(
  * Applies each new `ArtifactStore.autoOpenRequest` once. A request made
  * before this view existed is not replayed. The main view opens the record's
  * tab when any workspace holds it; any other view only its own tab. An
- * unknown tab gets no open (the reply card still works).
+ * unknown tab gets no open (the reply card still works), and neither does a
+ * dock that cannot show an artifact: it would replace what the user reads.
  */
 function wireArtifactAutoOpen({
   dock,
   tabId,
   main,
+  canShowArtifacts,
 }: DisplayWindowOptions): void {
   const store = inject(ArtifactStore);
   const tabs = inject(TabManagerService);
@@ -69,6 +73,7 @@ function wireArtifactAutoOpen({
     lastSeq = request.seq;
     const { record } = request;
     untracked(() => {
+      if (!canShowArtifacts()) return;
       const target = main
         ? (tabs.findTabByIdAcrossWorkspaces(record.sessionId)?.tab.id ?? null)
         : record.sessionId === tabId()
