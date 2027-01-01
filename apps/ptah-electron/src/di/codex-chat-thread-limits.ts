@@ -1,7 +1,10 @@
 import type { DependencyContainer } from 'tsyringe';
+import type { Logger } from '@ptah-extension/vscode-core';
 import {
   SDK_TOKENS,
+  type CodexChatAdapterPorts,
   type CompactionConfigProvider,
+  type DelegateFirstService,
   type SessionMetadata,
 } from '@ptah-extension/agent-sdk';
 import {
@@ -70,8 +73,38 @@ async function isChildSession({
     );
     if (ids.some((id) => spawner.isChildSession(id))) return true;
   }
+  // The successor of a child after a chat handoff is in neither of them yet.
+  if (
+    tabId !== undefined &&
+    container.isRegistered(SDK_TOKENS.SDK_DELEGATE_FIRST_SERVICE, true) &&
+    container
+      .resolve<DelegateFirstService>(SDK_TOKENS.SDK_DELEGATE_FIRST_SERVICE)
+      .sessionState({ tabId })?.kind === 'child'
+  )
+    return true;
   if (sessionId === undefined) return false;
   // After a restart only the stored record still says that it is a child.
   const stored = await readMetadata(sessionId);
   return stored?.isChildSession === true || stored?.childLimit !== undefined;
+}
+
+/** Adds the limits to each prepared open of the chat adapter. */
+export function withCodexChatThreadLimits(
+  profile: CodexChatAdapterPorts['profile'],
+  deps: Pick<CodexChatThreadLimitsInput, 'container' | 'readMetadata'> & {
+    readonly logger: Pick<Logger, 'info'>;
+  },
+): CodexChatAdapterPorts['profile'] {
+  const { logger, ...input } = deps;
+  return async (config, sessionId) => {
+    const { tabId } = config;
+    // Before the profile: a failure here must not strand its credential.
+    const threadLimits = await resolveCodexChatThreadLimits({
+      ...input,
+      tabId,
+      sessionId,
+    });
+    logger.info('Codex thread limits', { tabId, sessionId, ...threadLimits });
+    return { ...(await profile(config, sessionId)), threadLimits };
+  };
 }

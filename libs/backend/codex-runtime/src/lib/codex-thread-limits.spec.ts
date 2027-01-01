@@ -1,4 +1,6 @@
+import { CodexUnsupportedMethodError } from './codex-app-server-process';
 import { RuntimeContext, type CodexRuntimeOptions } from './codex-context';
+import { mergeCodexApiProviderConfig } from './codex-mcp-config';
 import { CodexRuntime } from './codex-runtime';
 import type {
   CodexExecutionProfile,
@@ -33,6 +35,21 @@ describe('applyCodexThreadLimits', () => {
       expect(applyCodexThreadLimits(base, 'gateway', limits)).toEqual(base);
     },
   );
+
+  it('keeps the limits next to the provider of a codex-api thread', () => {
+    const { config } = mergeCodexApiProviderConfig(
+      applyCodexThreadLimits(base, 'gateway', { autoCompactTokens: 127_500 }),
+      {
+        id: 'ptah-api',
+        baseUrl: 'https://api.openai.com/v1',
+        envKey: 'PTAH_CODEX_API_KEY',
+      },
+    );
+    expect(config).toMatchObject({
+      model_auto_compact_token_limit: 127_500,
+      model_providers: { 'ptah-api': expect.anything() },
+    });
+  });
 
   it.each<CodexThreadLimits>([
     { autoCompactTokens: 0 },
@@ -154,6 +171,26 @@ describe('CodexRuntime thread limits', () => {
       undefined,
       'turn/start',
     );
+    expect(sent.map(({ config }) => config)).toEqual([limited, limited]);
+  });
+
+  it('keeps the limits when the open itself moves to the bundled executable', async () => {
+    const record = jest.mocked(RuntimeContext.prototype.open);
+    const implementation = record.getMockImplementation();
+    record.mockImplementationOnce(async function (
+      this: RuntimeContext,
+      ...args
+    ) {
+      await implementation?.apply(this, args);
+      throw new CodexUnsupportedMethodError(
+        'thread/start',
+        installed.version,
+        'installed',
+      );
+    });
+    await runtime.open(profile, undefined, undefined, undefined, {
+      threadLimits,
+    });
     expect(sent.map(({ config }) => config)).toEqual([limited, limited]);
   });
 

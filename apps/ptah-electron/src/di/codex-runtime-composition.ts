@@ -91,7 +91,7 @@ import {
   type CodexBackgroundRunnerPorts,
 } from '@ptah-extension/cli-agent-runtime';
 import { electronCodexAccountHome } from './codex-account-probe-composition';
-import { resolveCodexChatThreadLimits } from './codex-chat-thread-limits';
+import { withCodexChatThreadLimits } from './codex-chat-thread-limits';
 import { createElectronBackgroundMcpAttachmentFactory } from './background-mcp-attachment-factory';
 
 import type {
@@ -1176,6 +1176,11 @@ function createElectronCodexAdapterPorts(
         ),
       }),
   });
+  const limitedProfile = withCodexChatThreadLimits(ports.profile, {
+    container,
+    readMetadata: (id) => metadataStore.get(id),
+    logger,
+  });
   return {
     ...ports,
     async resolveBilling(context, home, signal) {
@@ -1208,16 +1213,8 @@ function createElectronCodexAdapterPorts(
       );
     },
     profile: async (...args: Parameters<CodexChatAdapterPorts['profile']>) => {
-      const [config, sessionId] = args;
-      const tab = config.tabId;
-      // Before the profile: a failure here must not strand its credential.
-      const threadLimits = await resolveCodexChatThreadLimits({
-        container,
-        readMetadata: (id) => metadataStore.get(id),
-        tabId: tab,
-        sessionId,
-      });
-      const prepared = { ...(await ports.profile(...args)), threadLimits };
+      const prepared = await limitedProfile(...args);
+      const tab = args[0].tabId;
       if (tab) preparedTabs.set(prepared, tab);
       return prepared;
     },

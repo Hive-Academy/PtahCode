@@ -62,7 +62,7 @@ If there are no scores, the section shows **No capability matrix yet**.
 
 ## Context budgets
 
-**Context budgets** sets the token sizes at which PtahCode cuts down tool output, subagent results, and long chats. These values apply right away.
+**Context budgets** sets the token sizes at which PtahCode cuts down tool output, subagent results, and long chats. These values apply right away, except that an open Codex chat takes **Tool output size** and **Compact a chat at** when it next starts or resumes.
 
 | Field                             | Default                     | Range                       | What it does                                                                                                                                                                                              |
 | --------------------------------- | --------------------------- | --------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
@@ -70,7 +70,7 @@ If there are no scores, the section shows **No capability matrix yet**.
 | **Subagent handoff size**         | `600,000` tokens            | 1,000–2,000,000             | When a subagent's single request reaches this size times the warning ratio, PtahCode advises the subagent to hand off to the main chat at its next milestone. PtahCode never pauses or stops the subagent |
 | **Suggest a new session at**      | `300,000` tokens            | 1,000–5,000,000             | When a chat context reaches this size, PtahCode suggests a new session                                                                                                                                    |
 | **Subagent stop size**            | `3,000,000` weighted tokens | 1,000–100,000,000           | PtahCode stops a subagent when its weighted token total reaches this size                                                                                                                                 |
-| **Compact a chat at**             | Model default (unset)       | 100,000 to 1,000,000 tokens | The model runtime summarizes a chat when its context reaches this size. Clear the field to use the model's own limit (Codex: 127,500 tokens)                                                              |
+| **Compact a chat at**             | Model default (unset)       | 100,000 to 1,000,000 tokens | The model runtime summarizes a chat when its context reaches this size. Clear the field to let Claude use its model's own limit and to compact Codex chats at 127,500 tokens                              |
 | **Compact idle chats**            | On                          | —                           | Before the prompt cache of a long chat expires, PtahCode compacts the chat, so that your next message costs less                                                                                          |
 | **Smallest idle chat to compact** | `750,000` tokens            | 100,000 to 5,000,000        | Idle compaction skips smaller chats. This does not change when an active chat compacts                                                                                                                    |
 

@@ -1448,6 +1448,7 @@ describe('CodexChatAdapter', () => {
       profile: apiProfile,
       apiLaunch,
       resume: apiIdentity,
+      threadLimits: { autoCompactTokens: 127_500 },
     }));
     h.ports.resolveBilling = jest.fn(async () => ({
       billingMode: 'api-key' as const,
@@ -1467,7 +1468,10 @@ describe('CodexChatAdapter', () => {
       apiIdentity,
       undefined,
       apiLaunch.selection,
-      expect.objectContaining({ apiCredential: apiLaunch.apiCredential }),
+      expect.objectContaining({
+        apiCredential: apiLaunch.apiCredential,
+        threadLimits: { autoCompactTokens: 127_500 },
+      }),
     );
     expect(apiLaunch.apiCredential.materializeEnv).not.toHaveBeenCalled();
     expect(persistUsage).toHaveBeenCalledWith(

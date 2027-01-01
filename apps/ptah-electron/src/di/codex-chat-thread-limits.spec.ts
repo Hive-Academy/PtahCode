@@ -1,11 +1,19 @@
 import 'reflect-metadata';
 import { container as root, type DependencyContainer } from 'tsyringe';
-import { SDK_TOKENS, type SessionMetadata } from '@ptah-extension/agent-sdk';
+import {
+  SDK_TOKENS,
+  type CodexChatAdapterPorts,
+  type SessionMetadata,
+} from '@ptah-extension/agent-sdk';
+import { SessionId } from '@ptah-extension/shared';
 import {
   CLI_AGENT_RUNTIME_TOKENS,
   SessionChildRegistry,
 } from '@ptah-extension/cli-agent-runtime';
-import { resolveCodexChatThreadLimits } from './codex-chat-thread-limits';
+import {
+  resolveCodexChatThreadLimits,
+  withCodexChatThreadLimits,
+} from './codex-chat-thread-limits';
 
 type Stored = Pick<SessionMetadata, 'childLimit' | 'isChildSession'>;
 
@@ -90,5 +98,70 @@ describe('resolveCodexChatThreadLimits', () => {
       }),
     ).resolves.toMatchObject({ nativeSubagents: false });
     expect(readMetadata).toHaveBeenCalledWith('session');
+  });
+
+  it.each([
+    ['child', { nativeSubagents: false }],
+    ['chat', {}],
+  ])(
+    'reads a handoff successor of kind %s from delegate-first',
+    async (kind, expected) => {
+      container.register(SDK_TOKENS.SDK_DELEGATE_FIRST_SERVICE, {
+        useValue: {
+          sessionState: (ref: { tabId?: string }) =>
+            ref.tabId === 'tab' ? { kind } : undefined,
+        },
+      });
+      await expect(
+        resolveCodexChatThreadLimits({ container, readMetadata, tabId: 'tab' }),
+      ).resolves.toEqual({
+        autoCompactTokens: 127_500,
+        toolOutputTokens: 2_500,
+        ...expected,
+      });
+    },
+  );
+
+  describe('withCodexChatThreadLimits', () => {
+    const sessionId = SessionId.from('11111111-1111-4111-8111-111111111111');
+    const releasePtahCredential = jest.fn();
+    const inner = jest.fn();
+    const config = { tabId: 'tab' } as Parameters<
+      CodexChatAdapterPorts['profile']
+    >[0];
+    const wrap = () =>
+      withCodexChatThreadLimits(inner as CodexChatAdapterPorts['profile'], {
+        container,
+        readMetadata,
+        logger: { info: jest.fn() },
+      });
+    beforeEach(() =>
+      inner.mockReset().mockResolvedValue({ releasePtahCredential }),
+    );
+
+    it('adds the limits and keeps the prepared open', async () => {
+      await expect(wrap()(config)).resolves.toEqual({
+        releasePtahCredential,
+        threadLimits: { autoCompactTokens: 127_500, toolOutputTokens: 2_500 },
+      });
+      expect(inner).toHaveBeenCalledWith(config, undefined);
+    });
+
+    it('passes the session id, so a stored child is recognized', async () => {
+      readMetadata.mockResolvedValue({
+        childLimit: {} as SessionMetadata['childLimit'],
+      });
+      await expect(wrap()(config, sessionId)).resolves.toMatchObject({
+        threadLimits: { nativeSubagents: false },
+      });
+      expect(readMetadata).toHaveBeenCalledWith(sessionId);
+      expect(inner).toHaveBeenCalledWith(config, sessionId);
+    });
+
+    it('fails before the profile issues a credential', async () => {
+      readMetadata.mockRejectedValue(new Error('unreadable'));
+      await expect(wrap()(config, sessionId)).rejects.toThrow('unreadable');
+      expect(inner).not.toHaveBeenCalled();
+    });
   });
 });

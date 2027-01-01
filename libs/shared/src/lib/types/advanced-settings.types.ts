@@ -231,7 +231,7 @@ export const ADVANCED_SETTINGS: readonly AdvancedSetting[] = [
     group: 'context-budgets',
     kind: 'number',
     label: 'Compact a chat at',
-    help: "When a chat's context reaches this size, the model runtime summarizes it to free space. Leave empty to use the model's own limit (Codex: 127,500 tokens).",
+    help: "When a chat's context reaches this size, the model runtime summarizes it to free space. Leave empty to let Claude use its model's own limit and to compact Codex chats at 127,500 tokens.",
     unit: 'tokens',
     min: 100_000,
     max: 1_000_000,
