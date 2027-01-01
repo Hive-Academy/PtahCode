@@ -32,7 +32,7 @@
  * it. The per-agent burst limits in `AgentReportRouter` exist because a model
  * chooses when to call that tool; nothing chooses when a process exits.
  */
-import { isAbsolute, resolve } from 'path';
+import { isAbsolute, relative, resolve } from 'path';
 import { inject, injectable } from 'tsyringe';
 import { SessionHandoffAckStore } from '../session-children/session-handoff-ack.store';
 import { deliveryTarget } from '../session-children/session-handoff-lineage';
@@ -202,13 +202,31 @@ export async function checkLaneDeliverable(
     path: chosen.path,
     exists: true,
     bytes: chosen.size,
-    // Found only through the working-directory fallback: another lane in the same directory
-    // could have written it, so it is not proof of this lane's work.
-    ...(chosen.path !== candidates[0] ? { foundOutsideTaskFolder: true } : {}),
+    // Found only through the working-directory fallback and not inside the task folder: another
+    // lane in the same directory could have written it, so it is not proof of this lane's work.
+    // A workspace-relative entry that already names the task folder lands inside it.
+    ...(chosen.path !== candidates[0] && !isInsideTaskFolder(target, chosen.path)
+      ? { foundOutsideTaskFolder: true }
+      : {}),
     ...(Number.isFinite(startedMs)
       ? { writtenAfterSpawn: chosen.mtime >= startedMs }
       : {}),
   };
+}
+
+/** The task folder as an absolute path, or `undefined` when none was given. */
+function resolvedTaskFolder(target: DeliverableTarget): string | undefined {
+  const { taskFolder, workingDirectory } = target;
+  if (!taskFolder) return undefined;
+  return isAbsolute(taskFolder) ? resolve(taskFolder) : resolve(workingDirectory, taskFolder);
+}
+
+/** True when `path` is the task folder or lies below it (a relative check, not a string prefix). */
+function isInsideTaskFolder(target: DeliverableTarget, path: string): boolean {
+  const base = resolvedTaskFolder(target);
+  if (!base) return false;
+  const rel = relative(base, path);
+  return rel === '' || (!rel.startsWith('..') && !isAbsolute(rel));
 }
 
 /**
@@ -226,9 +244,7 @@ function deliverableCandidates(
   const { taskFolder, workingDirectory } = target;
   const fromWorkingDirectory = resolve(workingDirectory, entry);
   if (!taskFolder) return [fromWorkingDirectory];
-  const base = isAbsolute(taskFolder)
-    ? taskFolder
-    : resolve(workingDirectory, taskFolder);
+  const base = resolvedTaskFolder(target) as string;
   const fromTaskFolder = resolve(base, entry);
   return fromTaskFolder === fromWorkingDirectory
     ? [fromTaskFolder]

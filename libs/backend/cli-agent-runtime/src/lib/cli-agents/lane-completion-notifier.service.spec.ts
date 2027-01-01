@@ -805,6 +805,33 @@ describe('LaneCompletionNotifier.signal', () => {
       expect(h.envelope()).not.toContain('check by hand');
     });
 
+    it('does not call a file outside when the entry already names the task folder', async () => {
+      // The first candidate is the doubled path under the task folder; the real file sits in the
+      // working directory at the same place, which is inside the task folder.
+      const h = createHarness({ files: { '/ws/.ptah/specs/TASK_1/review.md': 9 } });
+      const result = await h.notifier.signal(
+        createInfo({
+          taskFolder: '.ptah/specs/TASK_1',
+          deliverables: ['.ptah/specs/TASK_1/review.md'],
+        }),
+      );
+      expect(result.signal?.verdict).toBe('delivered');
+      expect(result.signal?.deliverables[0]).not.toHaveProperty('foundOutsideTaskFolder');
+      expect(h.envelope()).not.toContain('check by hand');
+    });
+
+    it('does not let a sibling folder with the same prefix pass for the task folder', async () => {
+      const h = createHarness({ files: { '/ws/.ptah/specs/TASK_10/review.md': 9 } });
+      const result = await h.notifier.signal(
+        createInfo({
+          taskFolder: '.ptah/specs/TASK_1',
+          deliverables: ['.ptah/specs/TASK_10/review.md'],
+        }),
+      );
+      expect(result.signal?.verdict).toBe('unverified');
+      expect(result.signal?.deliverables[0]).toMatchObject({ foundOutsideTaskFolder: true });
+    });
+
     it('does not let a found-outside file hide a missing one', async () => {
       const h = createHarness({ files: { '/ws/.ptah/tmp/a.md': 9 } });
       const result = await h.notifier.signal(
