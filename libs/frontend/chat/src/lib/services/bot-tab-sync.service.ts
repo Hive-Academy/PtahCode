@@ -140,6 +140,15 @@ export class BotTabSyncService {
     this.requestTile(link.tabId);
   }
 
+  /**
+   * Ask the host again about one open bot tab, whatever it asked before. The
+   * reply follows the same stale-reply guard as every other snapshot.
+   */
+  async refreshConversation(conversationId: string): Promise<void> {
+    const tab = this.tabs.findBotTabByConversation(conversationId);
+    if (tab && isBotTab(tab)) await this.refresh(tab);
+  }
+
   /** Follow a change of the bot record in every open tab of that bot. */
   applyBotChange({ botId, state }: BotsBotChangedEvent): void {
     const ofBot = (tab: TabState) => tab.bot?.botId === botId;

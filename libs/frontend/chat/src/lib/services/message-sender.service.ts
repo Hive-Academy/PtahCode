@@ -21,6 +21,7 @@
 import {
   DestroyRef,
   Injectable,
+  Injector,
   effect,
   inject,
   signal,
@@ -81,6 +82,7 @@ import {
 } from './chat-store/background-work';
 import { isTabBusyGenerating } from './chat-store/tab-busy';
 import { PromptDeliveryStore } from './prompt-delivery.store';
+import { BotTabSyncService } from './bot-tab-sync.service';
 import { UltracodeStateService } from './ultracode-state.service';
 import {
   PROJECT_PAGE_HOST_AVAILABLE,
@@ -413,6 +415,7 @@ export class MessageSenderService {
   private readonly authState = inject(AuthStateService);
   private readonly ultracode = inject(UltracodeStateService);
   private readonly narration = inject(VoiceNarrationService);
+  private readonly injector = inject(Injector);
   private readonly delivery = inject(PromptDeliveryStore);
   private readonly sendLock = inject(CommandCenterSendLockService);
   private readonly carryOver = inject(ProviderCarryOverService);
@@ -2497,6 +2500,17 @@ export class MessageSenderService {
         this.tabManager.markLoaded(activeTabId);
         this.tabManager.markTabIdle(activeTabId);
         this.sessionManager.setStatus('loaded');
+        // The rollover push that moves the bot to its new tab can be lost.
+        // A tab that is still here then shows a session that has ended.
+        if (
+          isBotRollover &&
+          bot &&
+          this.tabManager.findTabByIdAcrossWorkspaces(activeTabId)
+        ) {
+          void this.injector
+            .get(BotTabSyncService)
+            .refreshConversation(bot.conversationId);
+        }
         return { success: true, settled: true };
       }
       if (result.data?.enqueued !== true) {

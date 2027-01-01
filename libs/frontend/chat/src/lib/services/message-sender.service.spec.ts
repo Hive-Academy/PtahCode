@@ -76,6 +76,7 @@ import {
   PermissionHandlerService,
 } from '@ptah-extension/chat-streaming';
 import { MessageValidationService } from './message-validation.service';
+import { BotTabSyncService } from './bot-tab-sync.service';
 import type { TabState } from '@ptah-extension/chat-types';
 import {
   CHAT_ADMISSION_RPC_MARGIN_MS,
@@ -169,6 +170,7 @@ describe('MessageSenderService', () => {
     Pick<MessageValidationService, 'validate' | 'sanitize'>
   >;
   let rpcCall: jest.Mock;
+  let refreshConversation: jest.Mock;
   let recordBoundary: jest.Mock;
   let removeBoundary: jest.Mock;
   let retirePendingPrompt: jest.Mock;
@@ -321,6 +323,7 @@ describe('MessageSenderService', () => {
     >;
 
     rpcCall = jest.fn();
+    refreshConversation = jest.fn().mockResolvedValue(undefined);
     recordBoundary = jest.fn();
     removeBoundary = jest.fn();
     retirePendingPrompt = jest.fn();
@@ -369,6 +372,7 @@ describe('MessageSenderService', () => {
         },
         { provide: MessageValidationService, useValue: validator },
         { provide: ClaudeRpcService, useValue: { call: rpcCall } },
+        { provide: BotTabSyncService, useValue: { refreshConversation } },
         {
           provide: VSCodeService,
           useValue: { config: vscodeConfig, postMessage: jest.fn() },
@@ -5011,6 +5015,38 @@ describe('MessageSenderService', () => {
       expect(message[2].timeout).toBeUndefined();
       expect(rollover[1]).toMatchObject({ prompt: '/rollover' });
       expect(rollover[2].timeout).toBe(210_000);
+    });
+
+    describe('/rollover without the push that moves the bot', () => {
+      beforeEach(() => {
+        openBot(SESSION);
+        rpcCall.mockResolvedValue(rpcSuccess({ success: true, settled: true }));
+      });
+
+      it('asks the host about the conversation while the old tab is still open', async () => {
+        await service.send('/rollover', { tabId: TAB });
+
+        expect(refreshConversation).toHaveBeenCalledWith(bot.conversationId);
+      });
+
+      it('does not ask when the push has already replaced the tab', async () => {
+        rpcCall.mockImplementation(async () => {
+          tabsSignal.set([]);
+          return rpcSuccess({ success: true, settled: true });
+        });
+
+        await service.send('/rollover', { tabId: TAB });
+
+        expect(refreshConversation).not.toHaveBeenCalled();
+      });
+
+      it('does not ask after an ordinary message', async () => {
+        rpcCall.mockResolvedValue(rpcSuccess({ success: true }));
+
+        await service.send('hello', { tabId: TAB });
+
+        expect(refreshConversation).not.toHaveBeenCalled();
+      });
     });
 
     it.each([

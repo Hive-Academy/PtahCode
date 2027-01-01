@@ -353,6 +353,43 @@ describe('BotTabSyncService', () => {
     });
   });
 
+  describe('refreshConversation', () => {
+    it('moves a tab to the next session even after the tab was refreshed before', async () => {
+      openTab(SESSION_1);
+      call.mockResolvedValue(success(conversation(TAB_1, SESSION_1)));
+      sync.start();
+      await settle();
+      call.mockClear();
+      call.mockResolvedValue(success(conversation(TAB_2, SESSION_2)));
+
+      await sync.refreshConversation(CONVERSATION_ID);
+
+      expect(call).toHaveBeenCalledTimes(1);
+      expect(tabs.activeTabId()).toBe(TAB_2);
+      expect(tabs.activeTab()?.claudeSessionId).toBe(SESSION_2);
+    });
+
+    it('ignores a reply that is older than a push', async () => {
+      openTab(SESSION_1);
+      let reply: (value: unknown) => void = () => undefined;
+      call.mockReturnValue(new Promise((done) => (reply = done)));
+
+      const refreshing = sync.refreshConversation(CONVERSATION_ID);
+      sync.apply(conversation(TAB_2, SESSION_2, { phase: 'working' }));
+      reply(success(conversation(TAB_1, SESSION_1)));
+      await refreshing;
+
+      expect(tabs.activeTabId()).toBe(TAB_2);
+      expect(snapshot()?.phase).toBe('working');
+    });
+
+    it('does nothing when no tab shows the conversation', async () => {
+      await sync.refreshConversation(CONVERSATION_ID);
+
+      expect(call).not.toHaveBeenCalled();
+    });
+  });
+
   describe('applyBotChange', () => {
     it.each(['deleted', 'archived'] as const)(
       'marks a %s bot in a background workspace and keeps its snapshot',
