@@ -22,6 +22,10 @@ function isHiddenCodePoint(char: string, cp: number): boolean {
   if (cp === 0x09 || cp === 0x0a || cp === 0x20) {
     return false;
   }
+  // Printable ASCII is never hidden.
+  if (cp >= 0x21 && cp <= 0x7e) {
+    return false;
+  }
   // C0 controls (including \r 0x0D).
   if (cp <= 0x1f) {
     return true;
@@ -105,4 +109,28 @@ export function revealHiddenCharacters(
   }
 
   return { text: changed ? out : text, hidden };
+}
+
+/**
+ * What can be hidden, found by the regex engine: anything that is not a
+ * letter, a number or punctuation, or a plain tab, newline or space. The
+ * four Hangul fillers are letters by category but are hidden, so they are
+ * listed on their own.
+ */
+const HIDDEN_CANDIDATE_RE =
+  /[^\p{L}\p{N}\p{P}\t\n ]|[\u115f\u1160\u3164\uffa0]/gu;
+
+/**
+ * How many characters `revealHiddenCharacters` would reveal, without building
+ * the text. The regex engine skips letters, numbers and punctuation, so a
+ * large document costs little; use it where only the count is needed.
+ */
+export function countHiddenCharacters(text: string): number {
+  let count = 0;
+  for (const match of text.matchAll(HIDDEN_CANDIDATE_RE)) {
+    const char = match[0];
+    const cp = char.codePointAt(0);
+    if (cp !== undefined && isHiddenCodePoint(char, cp)) count++;
+  }
+  return count;
 }

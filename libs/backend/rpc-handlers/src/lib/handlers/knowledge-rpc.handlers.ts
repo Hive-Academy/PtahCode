@@ -45,6 +45,7 @@ import {
 import {
   KNOWLEDGE_RPC_METHOD_NAMES,
   REDACTED,
+  countHiddenCharacters,
   revealHiddenCharacters,
   type KnowledgeBaseEntry,
   type KnowledgeCoverageRow,
@@ -80,6 +81,13 @@ function scopeKey({
   sessionId,
 }: KnowledgeGetBindingParams): string {
   return workspaceRoot ?? (sessionId ? 'session:' + sessionId : 'global');
+}
+
+/** The first 400 characters of a text, never ending inside a surrogate pair. */
+function previewOf(text: string): string {
+  const head = text.slice(0, 400);
+  const last = head.charCodeAt(head.length - 1);
+  return last >= 0xd800 && last <= 0xdbff ? head.slice(0, -1) : head;
 }
 
 /** Why storing an imported source failed: redacted first, then cut. */
@@ -600,10 +608,8 @@ export class KnowledgeRpcHandlers {
       decision: this.store.effectiveDecision(sourceId, doc.id),
       // The count covers the whole text; the preview shows its hidden
       // characters as codes, so the user sees what they accept.
-      hiddenCharacterCount: revealHiddenCharacters(
-        doc.extractedText,
-      ).hidden.reduce((sum, { count }) => sum + count, 0),
-      preview: revealHiddenCharacters(display(doc.extractedText.slice(0, 400)))
+      hiddenCharacterCount: countHiddenCharacters(doc.extractedText),
+      preview: revealHiddenCharacters(display(previewOf(doc.extractedText)))
         .text,
     }));
     return {

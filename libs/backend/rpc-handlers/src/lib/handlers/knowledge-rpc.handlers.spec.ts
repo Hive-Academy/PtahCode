@@ -535,6 +535,13 @@ describe('KnowledgeRpcHandlers', () => {
         expect(doc.preview).toBe('ab⟦U+E0041⟧cd');
       });
 
+      it('does not cut a character in two at the end of the preview', async () => {
+        // The emoji is a surrogate pair that starts at position 399.
+        const doc = await reviewOf(`${'a'.repeat(399)}\u{1F680}tail`);
+        expect(doc.preview).toBe('a'.repeat(399));
+        expect(doc.hiddenCharacterCount).toBe(0);
+      });
+
       it('reports none for plain text', async () => {
         const doc = await reviewOf('Every page starts at one.\n\tIndented.');
         expect(doc.hiddenCharacterCount).toBe(0);
