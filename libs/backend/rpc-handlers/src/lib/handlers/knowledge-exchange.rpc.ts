@@ -459,6 +459,7 @@ export class KnowledgeExchangeRpc {
       if (error instanceof RpcUserError) throw error;
       throw unreadable();
     } finally {
+      // degradation-audit: reported - the file was already read or refused; a failed close changes nothing for the caller
       await handle?.close().catch(() => undefined);
     }
   }
