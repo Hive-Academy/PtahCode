@@ -396,7 +396,8 @@ jobs:
             an error and publishes nothing. Start Publish Electron by hand after
             the merge, on the branch \`release/electron\` ("Use workflow from" in
             the GitHub UI, or \`--ref release/electron\`); a run from main would
-            publish main's code. The gate is in main's publish workflow, and
+            publish main's code. Choose the \`bump\` type: \`none\` releases the
+            committed version unchanged, the default \`patch\` raises it. The gate is in main's publish workflow, and
             this pull request carries main's tree, so the merge brings it
             along. A real run has not proven the lookup yet.
 
