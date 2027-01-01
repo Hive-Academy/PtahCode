@@ -76,12 +76,12 @@ const marks = (text: string): string =>
     .toLowerCase();
 const strip = (text: string): string =>
   marks(text.replace(/\[([^\]]*)\]\([^)]*\)/g, '$1'));
-// Over the cap, a leading bracket is dropped so that a link such as `[PR](...)`
+// Over the cap, a leading bracket and the spaces after it are dropped so that a link such as `[PR](...)`
 // still starts with its text (the link regex is the only step that is skipped).
 const plain = (cell: string): string => {
   const trimmed = cell.trim();
   return trimmed.length > MAX_CELL_CHARS
-    ? marks(trimmed).replace(/^\[/, '')
+    ? marks(trimmed).replace(/^\[\s*/, '')
     : strip(trimmed);
 };
 const plainState = (cell: string): string => {

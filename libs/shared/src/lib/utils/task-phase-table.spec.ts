@@ -137,6 +137,9 @@ describe('hostile text', () => {
     headers.push(
       `| Phase | [PR](https://example.test/${long}) | State | Batches |`,
       `| [Phase](https://example.test/${long}) | PR | State | Batches |`,
+      `| Phase | [ PR ](https://example.test/${long}) | State | Batches |`,
+      `| Phase | **[ PR ](https://example.test/${long})** | State | Batches |`,
+      `| Phase | [\u00a0PR](https://example.test/${long}) | State | Batches |`,
     );
     for (const header of headers) {
       const md = `${header}\n|---|---|---|---|\n${row}`;
