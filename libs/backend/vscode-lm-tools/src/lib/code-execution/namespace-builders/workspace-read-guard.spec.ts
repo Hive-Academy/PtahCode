@@ -300,7 +300,7 @@ describe('resolveContainedReadPath', () => {
       });
       await expect(
         resolveContainedReadPath('src/a.ts', provider(root), { realpath }),
-      ).rejects.toThrow('could not be resolved');
+      ).rejects.toThrow('resolves outside the workspace');
     });
   });
 
@@ -311,7 +311,7 @@ describe('resolveContainedReadPath', () => {
     );
     await expect(
       resolveContainedReadPath('src/dangling.txt', provider(root)),
-    ).rejects.toThrow('could not be resolved');
+    ).rejects.toThrow('resolves outside the workspace');
   });
 
   it('names no other path in its refusal', async () => {

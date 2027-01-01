@@ -1352,8 +1352,9 @@ export class ElectronIDECapabilities implements IIDECapabilities {
 
   /**
    * Whether `filePath` has no real path while its nearest existing directory
-   * lies in one of `roots`. False for every path that leads outside them, so
-   * the answer never tells whether a file outside the workspace exists.
+   * lies in one of `roots`. False for every path that leads outside them, and
+   * for an entry that exists without a real path (a link whose target is
+   * missing), so the answer never tells whether a file outside exists.
    */
   private async isMissingInside(
     filePath: string,
@@ -1366,15 +1367,32 @@ export class ElectronIDECapabilities implements IIDECapabilities {
     if (candidates.length === 0 || (await this.canonicalPath(target))) {
       return false;
     }
-    let dir = parentDirectory(target);
-    while (dir !== '' && !(await this.canonicalPath(dir))) {
+    let dir = target;
+    do {
+      if (await this.entryExists(dir)) return false;
       dir = parentDirectory(dir);
-    }
+    } while (dir !== '' && !(await this.canonicalPath(dir)));
     if (dir === '') return false;
     for (const root of candidates) {
       if (await this.directoryResolvesInside(dir, root)) return true;
     }
     return false;
+  }
+
+  /** Whether an entry may exist at `target` itself, without following a link. */
+  private async entryExists(target: string): Promise<boolean> {
+    try {
+      await nodeFs.lstat(target);
+      return true;
+    } catch (error: unknown) {
+      // degradation-audit: reported — only a missing entry counts as missing;
+      // any other failure makes the caller answer "outside the workspace".
+      const code =
+        typeof error === 'object' && error !== null && 'code' in error
+          ? error.code
+          : undefined;
+      return code !== 'ENOENT' && code !== 'ENOTDIR';
+    }
   }
 
   /** Whether the real path of `dir` is the real path of `root` or inside it. */

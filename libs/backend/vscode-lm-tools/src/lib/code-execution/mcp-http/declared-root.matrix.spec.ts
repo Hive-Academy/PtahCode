@@ -273,6 +273,10 @@ describe('declared workspace root per credential kind', () => {
           status: 200,
           isError: false,
         });
+        // The answer comes from the tree the credential was issued for.
+        if (tool === 'ptah_grep') {
+          expect(own.text).toContain(`"tree": "${bound}"`);
+        }
       }
       expect(memorySearch).toHaveBeenCalledWith('probe', 10, roots[bound]);
 
@@ -296,9 +300,15 @@ describe('declared workspace root per credential kind', () => {
     'a %s credential without a bound root is refused on every declared one',
     async (kind) => {
       const token = issue(kind);
-      for (const declared of ROOT_NAMES) {
+      // A blank root is declared too: it must not pass as an absent one.
+      for (const declared of [...ROOT_NAMES, '  ' as const]) {
         for (const tool of TOOL_NAMES) {
-          const reply = await call(token, kind, roots[declared], tool);
+          const reply = await call(
+            token,
+            kind,
+            declared === '  ' ? declared : roots[declared],
+            tool,
+          );
           expect({ declared, tool, status: reply.status }).toEqual({
             declared,
             tool,

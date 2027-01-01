@@ -479,6 +479,23 @@ describe('buildSearchNamespace', () => {
     },
   );
 
+  it.each(['../*', '/elsewhere/**'])(
+    'findFiles() refuses %s instead of answering that nothing matched',
+    async (pattern) => {
+      const fsProvider = createFileSystemProviderMock(['/elsewhere/a.ts']);
+      const ns = buildSearchNamespace(
+        createDeps(
+          createWorkspaceAnalyzerMock(),
+          createContextOrchestrationMock(),
+          createWorkspaceProviderMock('/ws'),
+          fsProvider,
+        ),
+      );
+
+      await expect(ns.findFiles(pattern)).rejects.toThrow(/pattern must/);
+    },
+  );
+
   it('findFiles() drops a provider result that is not under the root', async () => {
     const fsProvider = createFileSystemProviderMock([
       'D:/workspace/src/a.ts',

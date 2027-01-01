@@ -1172,6 +1172,31 @@ describe('ElectronIDECapabilities', () => {
         }
       });
 
+      it.each(['missing', 'existing'])(
+        'gives one answer for a link that leads to a %s outside target',
+        async (kind) => {
+          const links = `${root}/links-${kind}`;
+          const target = `${tmp}/link-target-${kind}`;
+          await nodeFs.mkdir(links);
+          if (kind === 'existing') {
+            await nodeFs.mkdir(`${target}/dir`, { recursive: true });
+            await nodeFs.writeFile(`${target}/a.ts`, '');
+            await nodeFs.writeFile(`${target}/dir/x.ts`, '');
+          }
+          await nodeFs.symlink(`${target}/a.ts`, `${links}/file.ts`, 'file');
+          await nodeFs.symlink(`${target}/dir`, `${links}/out`, 'junction');
+          const { cap } = buildOnDisk(emptyReader());
+          const lookup = cap.lsp.getDefinitionReport;
+          if (!lookup) throw new Error('getDefinitionReport is missing');
+
+          for (const named of ['file.ts', 'out/x.ts', 'out/deep/x.ts']) {
+            await expect(lookup(`${links}/${named}`, 0, 0)).rejects.toThrow(
+              /is outside the workspace/,
+            );
+          }
+        },
+      );
+
       it('names the refusal in the definition report', async () => {
         const { cap } = buildOnDisk(emptyReader());
 

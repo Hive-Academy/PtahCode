@@ -34,6 +34,7 @@ import {
   NO_WORKSPACE_MESSAGE,
   rootContainmentCheck,
 } from './workspace-read-guard';
+import { validateWorkspaceGlob } from '../mcp-core/glob-pattern-validation';
 
 /**
  * Dependencies required for core namespaces
@@ -243,7 +244,18 @@ export function buildSearchNamespace(
           `${NO_WORKSPACE_MESSAGE}, so no file was searched. Open a workspace folder and search again.`,
         );
       }
-      return findFilesInsideRoot(pattern, limit, root, fileSystemProvider);
+      const files = await findFilesInsideRoot(
+        pattern,
+        limit,
+        root,
+        fileSystemProvider,
+      );
+      // Files outside the root are dropped, so an empty answer to a pattern
+      // that leads there does not mean that nothing matched.
+      const { error } =
+        files.length === 0 ? validateWorkspaceGlob(pattern, root) : {};
+      if (error !== undefined) throw new Error(error);
+      return files;
     },
     getRelevantFiles: async (query: string, maxFiles = 10) => {
       const result = await contextOrchestration.getFileSuggestions({

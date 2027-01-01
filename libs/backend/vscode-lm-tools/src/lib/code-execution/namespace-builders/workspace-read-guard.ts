@@ -79,11 +79,6 @@ export function isAbsoluteFileArg(filePath: string): boolean {
   );
 }
 
-/** A path that cannot be resolved, so it cannot be shown to be inside. */
-export function unresolvablePathMessage(target: string): string {
-  return `"${target}" could not be resolved, so it was not read; only paths inside an open workspace folder can be read.`;
-}
-
 /** `lstat`, as a seam beside {@link RealpathFn}. */
 export type LstatFn = (target: string) => Promise<unknown>;
 
@@ -365,7 +360,9 @@ export async function resolveContainedReadPath(
   const lstat = options.lstat ?? nodeLstat;
   const canonicalTarget = await canonicalize(candidate, realpath, lstat);
   if (canonicalTarget === undefined) {
-    throw new Error(unresolvablePathMessage(target));
+    // The same answer as for a target outside: a different one would tell
+    // whether the outside target of a link exists.
+    throw new Error(outsideWorkspaceMessage(target));
   }
   for (const root of roots) {
     const canonicalRoot = await canonicalize(root, realpath, lstat);
