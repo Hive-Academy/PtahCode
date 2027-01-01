@@ -32,10 +32,10 @@ No product code changes until the user approves the plan and the design.
 | Phase | PR | State | Batches |
 | --- | --- | --- | --- |
 | Plan and design | - | approved (plan revision 3, mockup approved, three plan reviews) | - |
-| G25-1 router and admission | merged | merged (send admission, router) | - |
-| G25-2 attachments and channel | merged | merged | - |
-| G25-3 bot tab (tab model, composer rules, banner, launcher, push feed) | this branch | in review; five fix rounds done | tab model, composer, banner, launcher, push feed, fix rounds 1-4 |
-| G25-6 old panel removed, Talk opens the chat tab | this branch | in review | panel removal, Talk button |
+| G25-1 router and admission (send admission, router) | #2212 | merged | - |
+| G25-2 attachments and channel | #2216 | merged | - |
+| G25-3 bot tab (tab model, composer rules, banner, launcher, push feed) | - | in review; five fix rounds done | tab model, composer, banner, launcher, push feed, fix rounds 1-4 |
+| G25-6 old panel removed, Talk opens the chat tab | - | in review | panel removal, Talk button |
 | G25-4 start points (picker group "Bots", `@bot`, voice phrase with confirm chip, voice commands "stop" and "send now") | - | not started; owner: the coordinator of this task, after the merge | - |
 | G25-5 phone and second host (remote registry, "another window" state) | - | not started; owner: the coordinator of this task, after the merge | - |
 
