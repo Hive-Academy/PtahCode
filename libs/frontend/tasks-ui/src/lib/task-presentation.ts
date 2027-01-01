@@ -11,6 +11,7 @@
 import {
   BATCHES_FILE,
   CARRIER_FILE,
+  CONTEXT_FILE,
   DOC_FILES,
   LEGACY_BATCHES_FILE,
   isLegacyDocFile,
@@ -480,12 +481,11 @@ export const TASK_PR_SKIP_REASON_COPY: Record<
   'open-phases': {
     label: 'Open phases',
     sentence:
-      'A phase of the task is not merged, cancelled or dropped, so a merged pull request does not close it.',
+      'A phase is still open, so a merged pull request does not close the task.',
   },
   'phases-unreadable': {
     label: 'Phase table unreadable',
-    sentence:
-      'The phase table in context.md is malformed or could not be read, so a merged pull request does not close the task. Fix the table.',
+    sentence: `The phase table in ${CONTEXT_FILE} cannot be read, so a merged pull request does not close the task.`,
   },
 };
 
