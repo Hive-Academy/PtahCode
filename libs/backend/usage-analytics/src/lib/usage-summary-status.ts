@@ -409,6 +409,16 @@ export function validContribution(
   );
 }
 
+/**
+ * The rollout collector stores a cache-write count and leaves out the model only when that turn
+ * has none, so the model at the head of the file is not evidence for such a row.
+ */
+export function hasWithdrawnModel(
+  row: Pick<ValuationRows[number], 'producer' | 'cacheWriteTokens'>,
+): boolean {
+  return row.producer === 'transcript-replay' && row.cacheWriteTokens !== null;
+}
+
 export async function valueLedgerRows(
   rows: ValuationRows,
   models: ReadonlyMap<string, string | null>,
@@ -429,10 +439,7 @@ export async function valueLedgerRows(
       timedOut = true;
       break;
     }
-    // The rollout collector stores a cache-write count and leaves out the model only when that turn
-    // has none, so the model at the head of the file is not evidence for its rows.
-    const modelWithdrawn =
-      row.producer === 'transcript-replay' && row.cacheWriteTokens !== null;
+    const modelWithdrawn = hasWithdrawnModel(row);
     const observedModel =
       row.providerId === 'openai-codex' &&
       row.modelId === UNATTRIBUTED_MODEL_ID &&

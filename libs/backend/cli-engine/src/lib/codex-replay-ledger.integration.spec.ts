@@ -3,7 +3,14 @@
  * real file and the real cursor repository commits its events to a temporary database.
  */
 import 'reflect-metadata';
-import { appendFile, mkdtemp, rename, rm, writeFile } from 'node:fs/promises';
+import {
+  appendFile,
+  mkdtemp,
+  rename,
+  rm,
+  stat,
+  writeFile,
+} from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { CodexRolloutUsageCollector } from '@ptah-extension/cli-agent-runtime';
@@ -13,6 +20,7 @@ import {
   SqliteUsageCursorRepository,
 } from '@ptah-extension/persistence-sqlite';
 import { CliFileSystemProvider } from '@ptah-extension/platform-cli';
+import { UNATTRIBUTED_MODEL_ID } from '@ptah-extension/shared';
 import { createMockLogger } from '@ptah-extension/shared/testing';
 
 const thread = '11111111-1111-4111-8111-111111111111';
@@ -59,11 +67,10 @@ describe('Codex replay ledger totals', () => {
   });
 
   /** One import and its commit, as the reconciliation service does it. */
-  async function importOnce(): Promise<boolean> {
+  async function importOnce(): Promise<void> {
     const cursor = await cursors.load(collector.sourceId, file);
     const chunk = await collector.collect(file, cursor, 256 * 1024);
     await cursors.commit(chunk.next, chunk.events);
-    return chunk.incomplete ?? false;
   }
 
   async function replace(lines: string[]): Promise<void> {
@@ -83,6 +90,22 @@ describe('Codex replay ledger totals', () => {
       .map((row) => (row as { input: number }).input);
   }
 
+  /** A new collector remembers nothing, as after a restart. */
+  function restart(): void {
+    collector = new CodexRolloutUsageCollector(new CliFileSystemProvider());
+  }
+
+  async function billedModels(): Promise<unknown[]> {
+    const db = await database.ready();
+    return db
+      .prepare(
+        `SELECT model_id AS model FROM session_usage_turns
+         WHERE billable = 1 ORDER BY revision`,
+      )
+      .all()
+      .map((row) => (row as { model: string }).model);
+  }
+
   const unrelated = JSON.stringify({ type: 'response_item', payload: {} });
 
   it('does not count moved history again', async () => {
@@ -90,7 +113,7 @@ describe('Codex replay ledger totals', () => {
     await importOnce();
     // The same bytes up to the cursor in another order, so the count has another offset.
     await replace([meta, context, count(10), unrelated, count(20)]);
-    expect(await importOnce()).toBe(false);
+    await importOnce();
     expect(await billedInputs()).toEqual([10, 10]);
   });
 
@@ -110,8 +133,73 @@ describe('Codex replay ledger totals', () => {
     await writeFile(file, text([meta, context, count(100)]));
     await importOnce();
     await replace([meta, context, count(500), count(510)]);
-    expect(await importOnce()).toBe(false);
+    await importOnce();
     expect(await billedInputs()).toEqual([100, 10]);
+  });
+
+  it.each([false, true])(
+    'bills 20 after a swap of records before the cursor (restarted: %p)',
+    async (restarted) => {
+      await writeFile(file, text([meta, unrelated, count(10)]));
+      await importOnce();
+      if (restarted) restart();
+      await writeFile(file, text([meta, count(10), unrelated, count(20)]));
+      await importOnce();
+      expect(await billedInputs()).toEqual([10, 10]);
+    },
+  );
+
+  it.each([false, true])(
+    'bills the growth over a count that was rewritten far before the cursor (restarted: %p)',
+    async (restarted) => {
+      const long = JSON.stringify({
+        type: 'response_item',
+        payload: { text: 'x'.repeat(8192) },
+      });
+      await writeFile(file, text([meta, context, count(500), long]));
+      const { ino } = await stat(file);
+      await importOnce();
+      if (restarted) restart();
+      await writeFile(file, text([meta, context, count(100), long]));
+      await appendFile(file, text([count(110)]));
+      expect((await stat(file)).ino).toBe(ino);
+      await importOnce();
+      expect(await billedInputs()).toEqual([500, 10]);
+    },
+  );
+
+  it.each([false, true])(
+    'saves a count at once when its model is beyond the search bound (restarted: %p)',
+    async (restarted) => {
+      const long = JSON.stringify({
+        type: 'response_item',
+        payload: { text: 'x'.repeat(300_000) },
+      });
+      const history = [meta, context, ...Array<string>(5).fill(long)];
+      await writeFile(file, text([...history, count(10)]));
+      // The budget of one call is smaller than this history.
+      for (let call = 0; call < 10; call++) await importOnce();
+      if (restarted) restart();
+      await appendFile(file, text([count(20)]));
+      await importOnce();
+      expect(await billedInputs()).toEqual([10, 10]);
+      expect(await billedModels()).toEqual([
+        'gpt-5',
+        restarted ? UNATTRIBUTED_MODEL_ID : 'gpt-5',
+      ]);
+    },
+  );
+
+  it('commits a count whose model is not a string', async () => {
+    const numeric = JSON.parse(count(20));
+    numeric.payload.model = 5;
+    await writeFile(
+      file,
+      text([meta, context, count(10), JSON.stringify(numeric)]),
+    );
+    await importOnce();
+    expect(await billedInputs()).toEqual([10, 10]);
+    expect(await billedModels()).toEqual(['gpt-5', 'gpt-5']);
   });
 
   it.each([[null], [0.5]])(

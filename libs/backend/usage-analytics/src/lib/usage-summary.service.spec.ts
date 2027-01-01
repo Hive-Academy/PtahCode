@@ -4067,6 +4067,43 @@ describe('UsageAnalyticsService ledger valuation', () => {
     ).not.toContain('Stored usage valuation is partial');
   });
 
+  it.each([
+    ['makes no model lookup for withdrawn rows alone', false],
+    ['looks up only the legacy thread beside withdrawn rows', true],
+  ])('%s', async (_name, withLegacy) => {
+    const row = {
+      ...usage,
+      providerId: 'codex',
+      modelId: UNATTRIBUTED_MODEL_ID,
+    };
+    await repository.recordUsage({
+      ...row,
+      sessionId: 'withdrawn',
+      nativeThreadId: 'withdrawn',
+      producer: 'transcript-replay',
+      source: 'replay',
+      cacheWriteTokens: 0,
+    });
+    if (withLegacy)
+      await repository.recordUsage({
+        ...row,
+        sessionId: 'legacy',
+        nativeThreadId: 'legacy',
+      });
+    const lookup = jest
+      .spyOn(CodexSource.prototype, 'readAccountModels')
+      .mockResolvedValue(new Map());
+    await new UsageAnalyticsService(
+      { read: async () => empty },
+      { price: jest.fn() },
+      { warn: jest.fn() },
+      repository,
+    ).summarize({ range: 7 }, workspace);
+    expect(lookup.mock.calls.map(([threads]) => threads)).toEqual(
+      withLegacy ? [new Map([['ambient', new Set(['legacy'])]])] : [],
+    );
+  });
+
   it('reports a model lookup deadline and keeps completed known-model pricing', async () => {
     await repository.recordUsage(usage);
     await repository.recordUsage({
