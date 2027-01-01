@@ -1,12 +1,14 @@
 ---
 id: TASK_2026_2721_8e9a
-status: backlog
+status: in_progress
 type: FEATURE
 title: Knowledge base export and import file
 depends_on: []
-created: "2026-12-31T17:54:09.220Z"
-updated: "2026-12-31T17:54:09.220Z"
-description: "Export a knowledge base to one versioned file and import it as a new base, with Export and Import actions in the Knowledge library."
+created: '2026-12-31T17:54:09.220Z'
+updated: '2027-01-01T00:01:37.781Z'
+description: >-
+  Export a knowledge base to one versioned file and import it as a new base,
+  with Export and Import actions in the Knowledge library.
 estimate: L
 ---
 
