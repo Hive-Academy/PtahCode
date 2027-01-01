@@ -109,7 +109,10 @@ export interface LaneTurnSettingsResult {
 
 /** A provider rejected the turn input before delivery. */
 export class LaneTurnInputRefusal extends Error {
-  constructor(readonly reason: string, options?: ErrorOptions) {
+  constructor(
+    readonly reason: string,
+    options?: ErrorOptions,
+  ) {
     super(reason, options);
     this.name = 'LaneTurnInputRefusal';
   }
@@ -223,6 +226,12 @@ export interface CliCommandOptions extends LaneAccountBindingFields {
   readonly cliVersion?: string;
   /** Port of the running Ptah HTTP MCP server. When provided, adapters that support it will configure a direct MCP connection (bypassing VS Code's IDE bridge which blocks headless permissions). */
   readonly mcpPort?: number;
+  /**
+   * False when the request asked for an isolated lane (no MCP servers, no saved workspace
+   * memory). Not the same as an absent `mcpPort`, which also means that the MCP server is
+   * not running.
+   */
+  readonly attachMcp?: boolean;
   /** Privileged in-memory credential for this agent and working directory. */
   readonly mcpToken?: string;
   /** Revoke this lane's MCP credential once a spawn-time config is restored. */
@@ -432,9 +441,10 @@ export interface AgentMessagingCapabilities {
 export function bestMessagingCapability(
   capabilities: CliAdapterManifest | AgentMessagingCapabilities,
 ): AgentMessagingCapability {
-  const messaging = 'messaging' in capabilities
-    ? legacyMessagingCapabilities(capabilities)
-    : capabilities;
+  const messaging =
+    'messaging' in capabilities
+      ? legacyMessagingCapabilities(capabilities)
+      : capabilities;
   if (messaging.steer) {
     return 'steer';
   }
