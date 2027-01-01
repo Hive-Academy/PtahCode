@@ -63,6 +63,7 @@ describe('CompactTopBarComponent', () => {
   function setup(opts?: {
     title?: string;
     subtitle?: string | null;
+    subtitleShort?: string | null;
     showBack?: boolean;
     titleOpensDrawer?: boolean;
   }) {
@@ -102,6 +103,9 @@ describe('CompactTopBarComponent', () => {
     }
     if (opts?.subtitle !== undefined) {
       fixture.componentRef.setInput('subtitle', opts.subtitle);
+    }
+    if (opts?.subtitleShort !== undefined) {
+      fixture.componentRef.setInput('subtitleShort', opts.subtitleShort);
     }
     if (opts?.showBack !== undefined) {
       fixture.componentRef.setInput('showBack', opts.showBack);
@@ -155,6 +159,65 @@ describe('CompactTopBarComponent', () => {
     expect(menuBtn?.getAttribute('aria-controls')).toBe(
       'ptah-navigation-drawer',
     );
+  });
+
+  it('carries a phone-size row and the short subtitle the caller gives', () => {
+    const { el } = setup({
+      title: 'Front desk 4',
+      subtitle: 'PtahCode - Claude (subscription)',
+      subtitleShort: 'PtahCode - Claude',
+      titleOpensDrawer: true,
+    });
+
+    const bar = el.querySelector('[data-testid="compact-top-bar"]');
+    expect(bar?.classList.contains('max-[479.98px]:min-h-10')).toBe(true);
+    const menuBtn = el.querySelector('[data-testid="compact-nav-menu-button"]');
+    expect(menuBtn?.classList.contains('max-[479.98px]:!min-h-10')).toBe(true);
+
+    const full = el.querySelector('.max-\\[479\\.98px\\]\\:hidden');
+    expect(full?.textContent).toBe('PtahCode - Claude (subscription)');
+    const short = el.querySelector(
+      '[aria-hidden="true"] > .hidden.max-\\[479\\.98px\\]\\:inline',
+    );
+    expect(short?.textContent).toBe('PtahCode - Claude');
+  });
+
+  it('shows the full subtitle on a phone when no short form is given', () => {
+    const { el } = setup({
+      title: 'Front desk 4',
+      subtitle: 'client (production) - Claude (subscription)',
+      titleOpensDrawer: true,
+    });
+
+    const short = el.querySelector(
+      '[aria-hidden="true"] > .hidden.max-\\[479\\.98px\\]\\:inline',
+    );
+    expect(short?.textContent).toBe(
+      'client (production) - Claude (subscription)',
+    );
+  });
+
+  it('keeps the full subtitle for screen readers on the plain heading', () => {
+    const { el } = setup({
+      title: 'Front desk 4',
+      subtitle: 'PtahCode - Claude (subscription)',
+      titleOpensDrawer: false,
+    });
+
+    const heading = el.querySelector('h1')!;
+    const readable = heading.querySelector<HTMLElement>(
+      '[data-testid="compact-top-bar-subtitle"]',
+    );
+    expect(readable?.classList.contains('sr-only')).toBe(true);
+    expect(readable?.textContent).toBe('PtahCode - Claude (subscription)');
+    // Every other copy of the subtitle is hidden from the accessibility tree.
+    const exposed = [...heading.querySelectorAll('span')].filter(
+      (span) =>
+        span !== readable &&
+        span.textContent?.includes('PtahCode') &&
+        !span.closest('[aria-hidden="true"]'),
+    );
+    expect(exposed).toHaveLength(0);
   });
 
   it('opens the drawer when tapping the Chat title', () => {

@@ -24,6 +24,7 @@ import {
   CommandDiscoveryFacade,
   LayoutBreakpointService,
   PeerSessionFacade,
+  PhoneWidthService,
   SURFACE_ACTIVE,
   VSCodeService,
 } from '@ptah-extension/core';
@@ -63,6 +64,7 @@ import { ComposerRestoreService } from '../../../services/composer-restore.servi
 import { ComposerInputController } from '../../../services/composer-input.controller';
 import { FilePickerService } from '../../../services/file-picker.service';
 import { SESSION_CONTEXT } from '../../../tokens/session-context.token';
+import { AudioLines, Mic } from 'lucide-angular';
 import { ChatInputComponent } from './chat-input.component';
 import { ChatVoiceStageComponent } from './chat-voice-stage.component';
 import { ComposerTypeToExpandDirective } from './composer-type-to-expand.directive';
@@ -76,6 +78,8 @@ describe('ChatInputComponent live voice', () => {
   let devices: ReturnType<typeof stubVoiceDevices>;
   let fixture: ComponentFixture<ChatInputComponent>;
   const micMode = signal<'tap' | 'ptt' | 'hands-free'>('tap');
+  /** Viewport below 480 px; off unless a spec turns it on. */
+  const phone = signal(false);
   const appState = {
     setCurrentView: jest.fn(),
     chatMicMode: micMode.asReadonly(),
@@ -164,6 +168,7 @@ describe('ChatInputComponent live voice', () => {
         },
         { provide: AppStateManager, useValue: appState },
         { provide: PeerSessionFacade, useValue: peerFacade },
+        { provide: PhoneWidthService, useValue: { isPhone: phone } },
       ],
     }).overrideComponent(ChatInputComponent, {
       set: {
@@ -200,6 +205,7 @@ describe('ChatInputComponent live voice', () => {
     vscode.isElectron = true;
     vscode.isRemoteClient = false;
     micMode.set('tap');
+    phone.set(false);
     appState.setCurrentView.mockClear();
     appState.setChatMicMode.mockClear();
     chat.handleQuestionResponse.mockClear();
@@ -257,6 +263,75 @@ describe('ChatInputComponent live voice', () => {
     configure();
     await create();
     expect(byId('chat-live-voice-toggle')).toBeNull();
+  });
+
+  it('marks the phone toolbar while voice is on, so its off switch stays on the first row', async () => {
+    configure();
+    phone.set(true);
+    await create();
+    const bar = () => query('.ptah-composer-toolbar');
+    expect(bar()?.hasAttribute('data-voice-on')).toBe(false);
+
+    await toggle();
+    expect(bar()?.hasAttribute('data-voice-on')).toBe(true);
+    // The switch is the same control, in the tray's wrapper that the CSS
+    // dissolves; it is not in the start or model group.
+    const off = byId('chat-live-voice-toggle');
+    expect(off?.closest('.ptah-composer-extras')).not.toBeNull();
+    expect(off?.closest('.ptah-composer-toolbar-start')).toBeNull();
+    expect(off?.closest('.ptah-composer-model-group')).toBeNull();
+    // A user can see that voice is on: the icon is the audio-lines icon (not
+    // a mic), the state colour is set, the button is pressed and its label
+    // offers the off switch.
+    const icon = () =>
+      (
+        fixture.componentInstance as unknown as {
+          voiceToggleIcon(): unknown;
+        }
+      ).voiceToggleIcon();
+    expect(icon()).toBe(AudioLines);
+    expect(off?.getAttribute('aria-pressed')).toBe('true');
+    expect(off?.style.color).toContain('--ptah-state-you');
+    expect(off?.getAttribute('aria-label')).toBe('Turn off live voice');
+
+    await toggle();
+    expect(bar()?.hasAttribute('data-voice-on')).toBe(false);
+    expect(icon()).toBe(Mic);
+    expect(byId('chat-live-voice-toggle')?.getAttribute('aria-pressed')).toBe(
+      'false',
+    );
+  });
+
+  it('moves focus to the options button when the phone mic is used to turn voice off with the tray closed', async () => {
+    configure();
+    phone.set(true);
+    await create();
+    await toggle();
+    const mic = byId<HTMLButtonElement>('chat-live-voice-toggle')!;
+    mic.focus();
+    expect(document.activeElement).toBe(mic);
+
+    await toggle();
+
+    expect(query('.ptah-composer-toolbar')?.hasAttribute('data-voice-on')).toBe(
+      false,
+    );
+    expect(document.activeElement).toBe(byId('composer-options-toggle'));
+  });
+
+  it('keeps focus on the mic when it turns voice off with the tray open', async () => {
+    configure();
+    phone.set(true);
+    await create();
+    byId('composer-options-toggle')?.click();
+    await settle();
+    await toggle();
+    const mic = byId<HTMLButtonElement>('chat-live-voice-toggle')!;
+    mic.focus();
+
+    await toggle();
+
+    expect(document.activeElement).toBe(mic);
   });
 
   it('shows the plain composer while off and the voice stage while on', async () => {
@@ -2040,7 +2115,7 @@ describe('ChatInputComponent live voice', () => {
         byId<HTMLTextAreaElement>('peer-session-message-input');
 
       async function foldAndOpenPeerDialog(
-        how: 'plain' | 'keyboard' | 'pointer' = 'plain',
+        how: 'plain' | 'keyboard' | 'pointer' | 'none' = 'plain',
       ): Promise<void> {
         layoutCompact.set(true);
         configure({ realPeer: true });
@@ -2073,7 +2148,9 @@ describe('ChatInputComponent live voice', () => {
           '[data-testid="peer-session-send-trigger"]',
         );
         expect(trigger).toBeTruthy();
-        if (how === 'keyboard') {
+        if (how === 'none') {
+          // Folded and closed: nothing to open.
+        } else if (how === 'keyboard') {
           // Enter on a focused button is a click with no pointer detail.
           trigger?.focus();
           expect(document.activeElement).toBe(trigger);
@@ -2158,6 +2235,70 @@ describe('ChatInputComponent live voice', () => {
             document.activeElement,
           ),
         ).toBe(false);
+      });
+
+      describe('in a phone viewport (below 480 px)', () => {
+        const toolbarEl = () => query('.ptah-composer-toolbar');
+        const peerControls = () =>
+          (fixture.nativeElement as HTMLElement).querySelectorAll(
+            'ptah-peer-session-send',
+          );
+
+        /** One dialog, inside the open tray, with no second peer control. */
+        function expectDialogInOpenTray(): void {
+          expect(toolbarEl()?.hasAttribute('data-options-open')).toBe(true);
+          expect(dialogs().length).toBe(1);
+          expect(
+            byId('composer-options-extras')?.querySelector(
+              '[data-testid="peer-session-send-dialog"]',
+            ),
+          ).toBeTruthy();
+          expect(peerControls().length).toBe(1);
+        }
+
+        it('keeps one peer control, in the bar, while folded', async () => {
+          phone.set(true);
+          await foldAndOpenPeerDialog('none');
+          expect(peerControls().length).toBe(1);
+          expect(
+            byId('composer-compact-bar')?.querySelector(
+              'ptah-peer-session-send',
+            ),
+          ).toBeTruthy();
+        });
+
+        it('opens the tray with a dialog opened by pointer from the folded bar', async () => {
+          phone.set(true);
+          await foldAndOpenPeerDialog('pointer');
+          expectDialogInOpenTray();
+        });
+
+        it('opens the tray with a dialog opened by keyboard from the folded bar', async () => {
+          phone.set(true);
+          await foldAndOpenPeerDialog('keyboard');
+          expectDialogInOpenTray();
+        });
+
+        it('keeps one dialog and opens the tray when the viewport crosses 480 px with the dialog open', async () => {
+          // Above the line the dialog is in the top strip and there is no tray.
+          await foldAndOpenPeerDialog('pointer');
+          expect(dialogs().length).toBe(1);
+          expect(toolbarEl()?.hasAttribute('data-options-open')).toBe(false);
+
+          phone.set(true);
+          await settle();
+          expectDialogInOpenTray();
+
+          phone.set(false);
+          await settle();
+          expect(dialogs().length).toBe(1);
+          expect(
+            byId('composer-top-strip')?.querySelector(
+              '[data-testid="peer-session-send-dialog"]',
+            ),
+          ).toBeTruthy();
+          expect(toolbarEl()?.hasAttribute('data-options-open')).toBe(false);
+        });
       });
 
       it('folds the composer again once the dialog closes', async () => {

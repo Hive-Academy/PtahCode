@@ -24,7 +24,7 @@ import {
   isRunningAgentWord,
   type AgentKind,
 } from '@ptah-extension/chat-ui';
-import { injectWallClock } from '@ptah-extension/core';
+import { PhoneWidthService, injectWallClock } from '@ptah-extension/core';
 import { FloatingUIService, PtahButtonDirective } from '@ptah-extension/ui';
 import { Activity, CircleCheckBig, LucideAngularModule } from 'lucide-angular';
 import { AgentDockCardComponent } from './agent-dock-card.component';
@@ -37,6 +37,8 @@ import {
   dockMarkerCount,
   dockGroup,
   GROUP_MARKER_PX,
+  isNarrowDock,
+  narrowDockCapacity,
   NAMED_CHIP_STEP_PX,
   PILL_RESERVE_PX,
   planDockOverflow,
@@ -78,6 +80,8 @@ interface DockLayout {
   readonly cardId: string;
   /** Every visible chip shows its name in a small roster. */
   readonly named: boolean;
+  /** Phone width: smaller type, no run time, one "+N" menu for the rest. */
+  readonly narrow: boolean;
 }
 
 /**
@@ -200,7 +204,7 @@ interface DockLayout {
             type="button"
             role="tab"
             [id]="chip.tabDomId"
-            class="inline-flex h-8 max-w-[190px] shrink-0 items-center gap-1.5 rounded-full border border-secondary pl-0.5 pr-2 text-xs text-base-content compact:min-h-11 compact:min-w-11 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[oklch(var(--s))]"
+            class="inline-flex h-8 max-w-[190px] max-[359.98px]:max-w-[160px] shrink-0 items-center gap-1.5 rounded-full border border-secondary pl-0.5 pr-2 text-xs text-base-content compact:min-h-11 compact:min-w-11 max-[479.98px]:!min-h-9 max-[479.98px]:gap-1 max-[479.98px]:text-[11px] focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[oklch(var(--s))]"
             [attr.aria-selected]="chip.selected"
             [attr.aria-controls]="panelId()"
             [attr.aria-label]="chip.label"
@@ -218,7 +222,7 @@ interface DockLayout {
             <ptah-agent-avatar
               [kind]="chip.agent.kind"
               [status]="chip.agent.status"
-              [size]="28"
+              [size]="view.narrow ? 24 : 28"
               [cliId]="chip.agent.cliId"
               [providerId]="chip.agent.providerId ?? null"
               [agentType]="chip.agent.agentType"
@@ -234,9 +238,10 @@ interface DockLayout {
               >
             }
             @if (chip.durationText; as duration) {
-              <span class="shrink-0 tabular-nums text-base-content-muted">{{
-                duration
-              }}</span>
+              <span
+                class="shrink-0 tabular-nums text-base-content-muted max-[479.98px]:hidden"
+                >{{ duration }}</span
+              >
             }
           </button>
         } @else {
@@ -245,7 +250,7 @@ interface DockLayout {
             role="tab"
             [id]="chip.tabDomId"
             [class]="
-              'inline-flex shrink-0 items-center rounded-full compact:min-h-11 compact:min-w-11 hover:bg-base-200 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[oklch(var(--s))] ' +
+              'inline-flex shrink-0 items-center rounded-full compact:min-h-11 compact:min-w-11 max-[479.98px]:!min-h-9 max-[479.98px]:!min-w-9 hover:bg-base-200 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[oklch(var(--s))] ' +
               (rail()
                 ? railChipClass
                 : view.named
@@ -271,7 +276,7 @@ interface DockLayout {
             <ptah-agent-avatar
               [kind]="chip.agent.kind"
               [status]="chip.agent.status"
-              [size]="28"
+              [size]="view.narrow ? 24 : 28"
               [cliId]="chip.agent.cliId"
               [providerId]="chip.agent.providerId ?? null"
               [agentType]="chip.agent.agentType"
@@ -326,6 +331,8 @@ export class CanvasLaneTabsComponent {
   private readonly injector = inject(Injector);
   private readonly destroyRef = inject(DestroyRef);
   private readonly host = inject<ElementRef<HTMLElement>>(ElementRef);
+  /** Viewport below 480 px: the same line as the top bar and the composer. */
+  private readonly phoneViewport = inject(PhoneWidthService).isPhone;
   private readonly dock = viewChild.required<ElementRef<HTMLElement>>('dock');
 
   readonly tabId = input<string | null>(null);
@@ -406,10 +413,15 @@ export class CanvasLaneTabsComponent {
             ),
         )
       : undefined;
+    // A phone dock narrower than 480 px keeps the agent in view and folds the
+    // rest into one "+N" menu, with no group markers.
+    const narrow = !this.rail() && isNarrowDock(width, this.phoneViewport());
     let { visible, hidden } = planDockOverflow(
       this.agents(),
       selected,
-      dockCapacity(width, frozenMarkers),
+      narrow
+        ? narrowDockCapacity(this.agents(), selected)
+        : dockCapacity(width, frozenMarkers),
       frozenKeys,
       this.focusedChipKey(),
     );
@@ -441,7 +453,10 @@ export class CanvasLaneTabsComponent {
       // A marker at every transition stays truthful while a keyboard freeze
       // keeps an agent that just finished in its old place.
       const groupStart =
-        !this.rail() && group !== 'orchestrator' && group !== previousGroup
+        !this.rail() &&
+        !narrow &&
+        group !== 'orchestrator' &&
+        group !== previousGroup
           ? group
           : null;
       previousGroup = group;
@@ -473,6 +488,7 @@ export class CanvasLaneTabsComponent {
       chips,
       hidden,
       compact: Number.isFinite(width) && width < 480,
+      narrow,
       cardId: `${idPrefix}-agent-card`,
       named:
         !this.rail() &&
