@@ -45,9 +45,12 @@ Follow-up to TASK_2026_858_f7b9 (remote workers).
 
 ## Phases
 
-| Phase                                                | Task ID             | Pull request | State                                                                                                                   |
-| ---------------------------------------------------- | ------------------- | ------------ | ----------------------------------------------------------------------------------------------------------------------- |
-| PR 1: foundation, dormant (13 batches)               | TASK_2026_2589_2d61 | #2003        | merged                                                                                                                  |
-| PR 2: host contracts through C1, dormant (7 batches) | TASK_2026_2589_2d61 | not opened   | local branch `feat/remote-chat-pr2`; Claude and Codex reviews done, fixes reviewed; preflight, then ready; no push word |
-| PR 3: picker and remote chat UI (16 batches)         | TASK_2026_2589_2d61 | not opened   | not started; blockers in `batches/C1.md` open items 7 and 9                                                             |
-| PR 4: cleanup and upgrade notes (1 batch)            | TASK_2026_2589_2d61 | not opened   | not started                                                                                                             |
+The task is `in_progress` while any row is not merged. It becomes `in_review` only when every row is merged.
+Source of the batch counts: `implementation-plan.md`, "Schedule and validation windows" (37 implementation batches).
+
+| Phase | PR | State | Batches |
+|---|---|---|---|
+| PR 1 | #2003 | merged | 13 |
+| PR 2: host contracts | - | in progress (branch `feat/remote-chat-pr2`, not pushed) | 7 (T1, D1, S1, B1, M2, S2, C1) |
+| PR 3: Run on machine picker in new chats | - | not started | 16 |
+| PR 4: remove approved parity items (LAST) | - | not started | 1 |
