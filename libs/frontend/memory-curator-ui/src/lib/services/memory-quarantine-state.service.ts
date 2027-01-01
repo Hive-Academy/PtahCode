@@ -76,6 +76,8 @@ export class MemoryQuarantineStateService {
   private readonly _rereading = signal(false);
   /** A read of the new context is pending while a change ended: re-read once after it. */
   private rereadAfterLoad = false;
+  /** True while a restore reads the list again, after its calls have answered. */
+  private restoreReading = false;
   /**
    * Bumped by every read that owns the list (a new context, or an in-place
    * re-read). An answer that carries an older number is dropped.
@@ -230,12 +232,16 @@ export class MemoryQuarantineStateService {
 
   /**
    * Re-read after a change from outside the list (for example a purge), and
-   * show a failed read. A running restore re-reads when it ends (in place for
+   * show a failed read. A running restore re-reads when its calls end (in place for
    * the same context, in the background after the newer load for a changed one), and a
-   * pending load is followed by one re-read.
+   * pending load is followed by one re-read. While the restore already reads the
+   * list, this read goes ahead and takes the list over from it.
    */
   public async reread(): Promise<void> {
-    if (this._restoring()) return;
+    // A restore whose calls are still running re-reads when they end and covers
+    // this change. Once it reads the list, its pages may have passed the rows
+    // that were just deleted, so this read goes ahead and takes over the list.
+    if (this._restoring() && !this.restoreReading) return;
     const outcome = await this.refreshInPlace();
     if (outcome === 'failed') this._error.set(QUARANTINE_MESSAGES.loadFailed);
   }
@@ -399,7 +405,10 @@ export class MemoryQuarantineStateService {
         // (after that read, when it is still pending).
         void this.rereadInBackground();
       } else {
-        const outcome = await this.refreshInPlace();
+        this.restoreReading = true;
+        const outcome = await this.refreshInPlace().finally(() => {
+          this.restoreReading = false;
+        });
         if (epoch === this.contextEpoch) {
           const unchanged = rows.length - restored - failed;
           if (failed > 0 && restored === 0 && unchanged === 0) {

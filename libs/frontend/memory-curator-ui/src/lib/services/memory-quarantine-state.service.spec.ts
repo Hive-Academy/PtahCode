@@ -775,6 +775,37 @@ describe('MemoryQuarantineStateService', () => {
     expect(service.items().map((i) => i.id)).toEqual(['b']);
   });
 
+  it('lets a purge read take over while the restore reads the list', async () => {
+    listQuarantined.mockResolvedValueOnce({
+      items: [row('a', '/ws'), row('b', '/ws')],
+      total: 2,
+    });
+    restoreQuarantined.mockResolvedValueOnce({ restored: 1 });
+    await service.load();
+    // The restore's own read is pending and would publish rows that were read
+    // before the purge.
+    let finishStale: (v: unknown) => void = () => undefined;
+    listQuarantined.mockImplementationOnce(
+      () => new Promise((resolve) => (finishStale = resolve)),
+    );
+    const restoring = service.restoreOne('a');
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    expect(listQuarantined).toHaveBeenCalledTimes(2);
+    // The purge ends now and deletes row b; its read runs at once.
+    listQuarantined.mockResolvedValueOnce({
+      items: [row('c', '/ws')],
+      total: 1,
+    });
+    await service.reread();
+    expect(service.items().map((i) => i.id)).toEqual(['c']);
+    // The restore's older read answers late and is dropped.
+    finishStale({ items: [row('b', '/ws'), row('c', '/ws')], total: 2 });
+    await restoring;
+    expect(service.items().map((i) => i.id)).toEqual(['c']);
+    expect(service.notice()).toBe(quarantineRestoredMessage(1, 1, 0));
+    expect(service.error()).toBeNull();
+  });
+
   it('leaves the re-read to a running restore', async () => {
     listQuarantined.mockResolvedValue({ items: [row('a', '/ws')], total: 1 });
     let finishRestore: (v: unknown) => void = () => undefined;
