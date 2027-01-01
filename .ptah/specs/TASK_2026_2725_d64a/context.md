@@ -18,7 +18,11 @@ searches only the scope that the caller is allowed to see.
    folders before they read it.
 4. `ptah_memory_search` accepts `maxResults` only as an integer from 1 to 50. A caller that may
    not search all workspaces gets results from the active workspace, and the result says so.
-5. Each check has a spec that fails without it.
+5. `ptah.files` reads (`read`, `readJson`, `list`, and `ptah_count_tokens` through them) may
+   follow a linked `node_modules` directory only when the requested path has a `node_modules`
+   segment, the target is inside the `node_modules` of an open folder, and the caller runs inside
+   the app. `ptah_json_validate` and the other tools get no such exception.
+6. Each check has a spec that fails without it.
 
 ## Approach
 

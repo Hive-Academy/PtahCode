@@ -764,8 +764,10 @@ function stripJsonComments(jsonString: string): string {
 
 /**
  * Resolve a file path relative to workspace root.
- * SECURITY: Rejects absolute paths and path traversal to confine
- * all file operations to the workspace directory.
+ * Rejects absolute paths and `..` segments, and requires the path to resolve
+ * inside the workspace root. One exception: a read through a linked
+ * `node_modules` directory may resolve into the `node_modules` of another open
+ * folder (`linkedNodeModulesReadAllowed`).
  */
 async function resolveWorkspacePath(
   filePath: string,

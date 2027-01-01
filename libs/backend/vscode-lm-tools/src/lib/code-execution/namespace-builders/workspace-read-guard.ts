@@ -1,16 +1,20 @@
 /**
- * Workspace containment for the path-taking read namespaces (`ptah.context`
- * and `ptah.ast`), which the MCP tools `ptah_context_enrich_file` and
- * `ptah_ast_analyze` reach. Reads stay inside the workspace folders; the
- * navigation tools follow the same rule through
+ * Workspace containment for the path-taking reads: the `ptah.context` and
+ * `ptah.ast` namespaces (`ptah_context_enrich_file`, `ptah_ast_analyze`) and
+ * the VS Code LSP file check through `resolveContainedReadPath`, and the
+ * `ptah.files`, `ptah.json` and `ptah.search` namespaces through the root
+ * checks below. The navigation tools follow the same rule through
  * `mcp-core/nav/nav-workspace-path.ts`.
  *
  * Three rules, in this order:
  *
- *  1. The allowed roots are the ones the HOST recorded: its open folders, plus
- *     the session root when that root lies inside one of them. The session root
- *     can come from the `/workspace/{root}` segment of the caller's MCP URL, so
- *     it never widens the set on its own. With no open folder there is no root
+ *  1. The allowed roots are the ones the HOST recorded. With a host-roots
+ *     reader (`getHostWorkspaceRoots`) they are its open folders and the
+ *     session root it recorded, even when no open folder holds that root.
+ *     Without one, they are the open folders, plus the session root when that
+ *     root lies inside one of them. The session root can come from the
+ *     `/workspace/{root}` segment of the caller's MCP URL, so it never widens
+ *     the set on its own. With no open folder there is no root
  *     and every path is refused, as `resolveNavCallerRoot` and
  *     `McpCallerWorkspaceResolver` do. A single-root host keeps working because
  *     its provider reports that root as an open folder.
