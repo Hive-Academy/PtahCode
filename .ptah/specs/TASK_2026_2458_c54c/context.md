@@ -40,15 +40,21 @@ completion.
 
 ## Program phases
 
-| Phase | Task ID | Pull request | State |
-| --- | --- | --- | --- |
-| P1 transport + WS host + pairing | TASK_2026_2458_c54c | #1792 | merged |
-| P2 capability registry + fallbacks (ships as 3 PRs; see `TASK_2026_2466_f5f4/batches.md`) | TASK_2026_2466_f5f4 | - | in_progress |
-| &nbsp;&nbsp;PR A (Phase A, Batches 1-11) | | #1810 | merged |
-| &nbsp;&nbsp;PR B (Phase B, Batch 4 + Batches 12-16) | | #1812 | merged |
-| &nbsp;&nbsp;PR C (Phase C, Batches 17-24, conditional 25) | TASK_2026_2467_97e9 | - | in_progress |
-| P3 multi-client fan-out + resync | - | - | backlog |
-| P4 settings page + docs | - | - | backlog |
+| Phase | PR | State | Batches |
+|---|---|---|---|
+| P1 transport, WS host and pairing (TASK_2026_2458_c54c) | #1792 | merged | - |
+| P2 PR A capability registry (TASK_2026_2466_f5f4) | #1810 | merged | 11 |
+| P2 PR B capability snapshot and UI fallbacks (TASK_2026_2466_f5f4) | #1812 | merged | 6 |
+| P2 PR C uploads and retention (TASK_2026_2467_97e9) | #1818 | merged | 8 |
+| P4 minimal: single-client safety and a docs page | #1830 | merged | - |
+| Release: integration branch into main | #1918 | merged | - |
+| Remote parity: chat, settings, permissions on a paired device | #2231, #2233, #2234, #2236 | merged | - |
+| P1 settings section in Settings > Advanced | #1792 | merged | - |
+| Own settings page | - | not started | - |
+| Revoke per device | - | not started | - |
+| Activity list | - | not started | - |
+| QR code | - | not started | - |
+| Several devices at once (P3) | - | not started | - |
 
 PR #1814 (`fix/remote-access-pairing-exchange`, merged `852f8f50e6`) was a P1 pairing-exchange bug
 fix discovered while verifying Phase B, not one of the three P2 phase PRs above; it landed on the
