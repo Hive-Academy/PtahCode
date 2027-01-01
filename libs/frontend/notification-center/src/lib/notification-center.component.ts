@@ -65,7 +65,7 @@ import {
       <lucide-angular [img]="BellIcon" class="size-3.5" />
       @if (store.badgeCount() > 0) {
         <span
-          class="absolute -right-1 -top-1 min-w-4 h-4 px-1 rounded-full bg-warning text-warning-content text-[10px] leading-4 text-center font-semibold"
+          class="absolute -right-1 -top-1 compact:right-0.5 compact:top-0.5 min-w-4 h-4 px-1 rounded-full bg-warning text-warning-content text-[10px] leading-4 text-center font-semibold"
           aria-hidden="true"
           data-testid="notification-count-badge"
           >{{ visualCount() }}</span

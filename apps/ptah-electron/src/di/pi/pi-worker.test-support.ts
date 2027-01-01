@@ -12,13 +12,13 @@ import {
   mkdirSync,
   readdirSync,
   mkdtempSync,
-  rmSync,
   writeFileSync,
 } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { bindPiModel } from '@ptah-extension/auth-providers';
 import { preparePiRequest } from './pi-inference';
+import { removeWhenReleased } from './pi-test-cleanup';
 import {
   PI_SHELL_PREFIX,
   PiChannel,
@@ -356,12 +356,21 @@ export function harness(
       child.kill();
       await exited;
     }
+    // A failed check stays the reported error. A cleanup error must not hide it.
+    let failure: unknown;
     try {
       check();
-    } finally {
-      rmSync(scratch, { recursive: true, force: true });
-      if (bundle) rmSync(bundle, { recursive: true, force: true });
+    } catch (error) {
+      failure = error;
     }
+    try {
+      // On Windows a killed command can still hold the directory for a moment.
+      await removeWhenReleased(scratch);
+      if (bundle) await removeWhenReleased(bundle);
+    } catch (error) {
+      failure ??= error;
+    }
+    if (failure !== undefined) throw failure;
   };
   return {
     project,
