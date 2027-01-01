@@ -23,16 +23,32 @@
  * host uses; the tab then shows them as it shows a real push. The snapshot is
  * the one the real backend returned for `bots:open`, changed only in the field
  * under review (checked against the shared schema before it is sent).
+ *
+ * Scenarios with a live session, each in both themes, at 1280 px and at 390 px
+ * (shot names end in `-phone`): (i) a running bot with an active run, a queued
+ * run and a streamed reply, (j) an AskUserQuestion card that waits in the bot
+ * tab, (k) a lane completion card between two bot messages. The snapshot gives
+ * the tab an invented session id; the turn then arrives as the `chat:chunk` and
+ * `ask-user-question:request` pushes that the host sends for a real turn.
+ *
+ * Not covered: the "Ptah needs you" row of the remote display sheet. The sheet
+ * renders only in a paired browser, never in the Electron window.
  */
 import { randomUUID } from 'node:crypto';
 import { mkdirSync, writeFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
-import type { Locator, Page } from '@playwright/test';
+import type { Locator, Page, TestInfo } from '@playwright/test';
 import {
   BotConversationSchema,
   BotsOpenResultSchema,
   BotsWriteResultSchema,
+  MESSAGE_TYPES,
+  laneEnvelopePeerLabel,
+  parseAskUserQuestionRequest,
+  parseLaneEnvelope,
+  type AskUserQuestionRequest,
   type BotConversation,
+  type FlatStreamEventUnion,
 } from '@ptah-extension/shared';
 import { z } from 'zod';
 import type { RpcBridge } from '../support/rpc-bridge';
@@ -292,6 +308,154 @@ async function pushConversation(
     type: 'bots:conversation-changed',
     payload: { conversation: BotConversationSchema.parse(conversation) },
   });
+}
+
+/** An invented run of `conversation`, as the host lists it in a snapshot. */
+function botRun(
+  conversation: BotConversation,
+  state: 'running' | 'queued',
+  sequence: number,
+): BotConversation['queued'][number] {
+  const now = Date.now();
+  return {
+    id: randomUUID(),
+    sequence,
+    kind: 'message',
+    source: 'ui',
+    channel: 'tab',
+    state,
+    prompt: 'Summarise the changes of this week.',
+    botName: conversation.botName,
+    revision: conversation.currentRevision,
+    config: {
+      schemaVersion: 1,
+      runtime: 'claude-sdk',
+      providerId: 'anthropic',
+      model: 'claude-sonnet-4-5-20250929',
+      skills: [],
+      memoryScope: { kind: 'private' },
+      policy: {
+        mode: 'ask',
+        initialLevel: 'ask',
+        allow: [],
+        deny: [],
+        hostDeny: [],
+      },
+    },
+    steersRunId: null,
+    sessionId: null,
+    error: null,
+    queuedAt: now,
+    startedAt: state === 'running' ? now : null,
+    endedAt: null,
+  };
+}
+
+/** Pushes the events of one live session into its tab, in wire order. */
+function liveSession(ui: UiDriver, tabId: string, sessionId: string) {
+  let clock = Date.now();
+  let revision = 0;
+  const base = () => ({ id: randomUUID(), timestamp: ++clock, sessionId });
+  const push = (event: FlatStreamEventUnion): Promise<void> =>
+    ui.pushEvent({
+      type: MESSAGE_TYPES.CHAT_CHUNK,
+      payload: { tabId, sessionId, event },
+    });
+  const phase = (next: 'generating' | 'idle'): Promise<void> =>
+    push({
+      ...base(),
+      eventType: 'turn_state',
+      messageId: `turn-state-${sessionId}`,
+      phase: next,
+      revision: ++revision,
+      backgroundTasks: [],
+      sessionCrons: [],
+      terminalReason: next === 'idle' ? 'completed' : null,
+    });
+  /** A bot reply; without `complete` it stays open, as in a running turn. */
+  const reply = async (
+    deltas: readonly string[],
+    { complete }: { readonly complete: boolean },
+  ): Promise<void> => {
+    const messageId = `msg_${randomUUID()}`;
+    const source = 'stream' as const;
+    await push({
+      ...base(),
+      eventType: 'message_start',
+      source,
+      messageId,
+      role: 'assistant',
+    });
+    for (const delta of deltas) {
+      await push({
+        ...base(),
+        eventType: 'text_delta',
+        source,
+        messageId,
+        delta,
+        blockIndex: 0,
+      });
+    }
+    if (!complete) return;
+    await push({
+      ...base(),
+      eventType: 'message_complete',
+      source,
+      messageId,
+      stopReason: 'end_turn',
+      tokenUsage: { input: 900, output: 200 },
+    });
+  };
+  /** A lane envelope, which reaches the session as the turn of a peer. */
+  const laneEnvelope = async (text: string): Promise<void> => {
+    const envelope = parseLaneEnvelope(text);
+    if (!envelope) throw new Error('Invalid lane envelope in the fixture');
+    const messageId = randomUUID();
+    const source = 'complete' as const;
+    await push({
+      ...base(),
+      eventType: 'message_start',
+      source,
+      messageId,
+      role: 'user',
+      inboundPeer: { label: laneEnvelopePeerLabel(envelope) },
+    });
+    await push({
+      ...base(),
+      eventType: 'text_delta',
+      source,
+      messageId,
+      delta: text,
+      blockIndex: 0,
+    });
+    await push({
+      ...base(),
+      eventType: 'message_complete',
+      source,
+      messageId,
+    });
+  };
+  const question = async (
+    questions: AskUserQuestionRequest['questions'],
+  ): Promise<string> => {
+    const id = randomUUID();
+    const payload = parseAskUserQuestionRequest({
+      id,
+      toolName: 'AskUserQuestion',
+      questions,
+      timestamp: Date.now(),
+      timeoutAt: 0,
+      sessionId,
+      tabId,
+    });
+    if (!payload) throw new Error('Invalid question request in the fixture');
+    await ui.pushEvent({
+      type: MESSAGE_TYPES.ASK_USER_QUESTION_REQUEST,
+      payload,
+    });
+    return id;
+  };
+  return { phase, reply, laneEnvelope, question };
 }
 
 interface Contrast {
@@ -754,44 +918,11 @@ for (const [appearance, label] of THEMES) {
         bot.id,
         botsWorkspace,
       );
-      const now = Date.now();
-      const run = (state: 'running' | 'queued', sequence: number) => ({
-        id: randomUUID(),
-        sequence,
-        kind: 'message' as const,
-        source: 'ui' as const,
-        channel: 'tab' as const,
-        state,
-        prompt: 'Summarise the changes of this week.',
-        botName: conversation.botName,
-        revision: conversation.currentRevision,
-        config: {
-          schemaVersion: 1 as const,
-          runtime: 'claude-sdk' as const,
-          providerId: 'anthropic',
-          model: 'claude-sonnet-4-5-20250929',
-          skills: [],
-          memoryScope: { kind: 'private' as const },
-          policy: {
-            mode: 'ask' as const,
-            initialLevel: 'ask' as const,
-            allow: [],
-            deny: [],
-            hostDeny: [],
-          },
-        },
-        steersRunId: null,
-        sessionId: null,
-        error: null,
-        queuedAt: now,
-        startedAt: state === 'running' ? now : null,
-        endedAt: null,
-      });
       await pushConversation(ui, {
         ...conversation,
         phase: 'working',
-        activeRun: run('running', 1),
-        queued: [run('queued', 2)],
+        activeRun: botRun(conversation, 'running', 1),
+        queued: [botRun(conversation, 'queued', 2)],
         rolloverPrompt: { usedTokens: 182_340, limitTokens: 200_000 },
         lastRolloverFailure:
           'The summary of this session could not be written.',
@@ -837,4 +968,250 @@ for (const [appearance, label] of THEMES) {
       await cdp.detach().catch(() => undefined);
     }
   });
+}
+
+interface LiveBotFixtures {
+  readonly ui: UiDriver;
+  readonly page: Page;
+  readonly rpcBridge: RpcBridge;
+  readonly workspace: string;
+  readonly errors: TestInfo['errors'];
+}
+
+interface LiveBot {
+  readonly r: ReturnType<typeof review>;
+  /** The opened snapshot, with the session id of `session`. */
+  readonly conversation: BotConversation;
+  readonly session: ReturnType<typeof liveSession>;
+  /** The transcript of the bot tab. Other open tabs keep their own. */
+  readonly transcriptSelector: string;
+  readonly transcript: Locator;
+}
+
+const WIDTHS = [
+  { suffix: '', width: 1280, height: 900 },
+  { suffix: '-phone', width: 390, height: 844 },
+] as const;
+
+const LANE_COMPLETED = [
+  '<agent-lane-completed agent-id="lane-release-check" agent="Changelog checker" cli="codex" status="completed" verdict="delivered">',
+  'Lane Changelog checker finished: completed (exit code 0) after 2m 5s.',
+  'Task: Check the draft release notes against the change list.',
+  'Deliverables:',
+  '- changelog-check.md — 812 bytes',
+  'Reports sent by this lane before it ended: 0.',
+  '</agent-lane-completed>',
+].join('\n');
+
+for (const [appearance, label] of THEMES) {
+  for (const { suffix, width, height } of WIDTHS) {
+    const at = suffix ? `${label} ${width} px` : label;
+
+    /** Opens the tab of a new bot and gives it a live, invented session. */
+    const withLiveBot = async (
+      name: string,
+      { ui, page, rpcBridge, workspace, errors }: LiveBotFixtures,
+      run: (live: LiveBot) => Promise<void>,
+    ): Promise<void> => {
+      const r = review(`${name}${suffix}`, label, page, rpcBridge);
+      const cdp = await page.context().newCDPSession(page);
+      const resize = async (w: number, h: number): Promise<void> => {
+        await cdp.send('Emulation.setDeviceMetricsOverride', {
+          width: w,
+          height: h,
+          deviceScaleFactor: 1,
+          mobile: false,
+        });
+        await expect.poll(() => page.evaluate(() => window.innerWidth)).toBe(w);
+      };
+      try {
+        await ui.getObservedCalls('workspace:getInfo');
+        await resize(1280, 900);
+        await theme(page, appearance);
+        const bot = await r.create(
+          ACTIVE,
+          'Write clear release notes from completed work. Ask before publishing.',
+        );
+        if (width !== 1280) await resize(width, height);
+        await r.talkFromRow(ACTIVE);
+        const opened = await openConversation(rpcBridge, bot.id, workspace);
+        const link = opened.activeLink;
+        if (!link) throw new Error('The bot conversation has no active link');
+        const sessionId = randomUUID();
+        const conversation: BotConversation = {
+          ...opened,
+          activeLink: { ...link, sessionId },
+        };
+        const transcriptSelector = `ptah-chat-transcript[data-tab-id="${link.tabId}"]`;
+        await run({
+          r,
+          conversation,
+          session: liveSession(ui, link.tabId, sessionId),
+          transcriptSelector,
+          transcript: page.locator(transcriptSelector),
+        });
+      } finally {
+        r.evidence['softErrors'] = errors.map((error) => error.message);
+        r.flush();
+        await cdp
+          .send('Emulation.clearDeviceMetricsOverride')
+          .catch(() => undefined);
+        await cdp.detach().catch(() => undefined);
+      }
+    };
+
+    // (i) A running bot: an active run, a queued run and a reply that streams.
+    test(`Bot tab running design review ${at}`, async ({
+      ui,
+      mainWindow: page,
+      rpcBridge,
+      botsWorkspace: workspace,
+    }, { errors }) => {
+      test.setTimeout(280_000);
+      await withLiveBot(
+        'running',
+        { ui, page, rpcBridge, workspace, errors },
+        async ({
+          r,
+          conversation,
+          session,
+          transcript,
+          transcriptSelector,
+        }) => {
+          await pushConversation(ui, {
+            ...conversation,
+            phase: 'working',
+            activeRun: botRun(conversation, 'running', 1),
+            queued: [botRun(conversation, 'queued', 2)],
+          });
+          await session.phase('generating');
+          await session.reply(
+            [
+              'I read the changes of this week. ',
+              'Here is the first part of the draft:\n\n',
+              '- **Search** finds a document by its heading.\n',
+              '- **Export** keeps the column order of the table.\n\n',
+              'I now check the remaining changes',
+            ],
+            { complete: false },
+          );
+          await expect(r.state).toContainText('Working');
+          await expect(transcript).toContainText(
+            'I now check the remaining changes',
+          );
+          await r.shoot(`i-running${suffix}`);
+          r.evidence['i-banner'] = await r.banner.innerText();
+          r.evidence['i-bannerBox'] = await r.banner.boundingBox();
+          r.evidence['i-transcript-clipping'] = await clippingIn(
+            page,
+            transcriptSelector,
+          );
+        },
+      );
+    });
+
+    // (j) A question of the bot that waits for the user.
+    test(`Bot tab question design review ${at}`, async ({
+      ui,
+      mainWindow: page,
+      rpcBridge,
+      botsWorkspace: workspace,
+    }, { errors }) => {
+      test.setTimeout(280_000);
+      await withLiveBot(
+        'question',
+        { ui, page, rpcBridge, workspace, errors },
+        async ({ r, conversation, session, transcript }) => {
+          await pushConversation(ui, {
+            ...conversation,
+            phase: 'working',
+            activeRun: botRun(conversation, 'running', 1),
+          });
+          await session.phase('generating');
+          await session.reply(
+            ['The draft is ready. I need one decision before I finish it.'],
+            { complete: true },
+          );
+          const id = await session.question([
+            {
+              question: 'Which release channel are these notes for?',
+              header: 'Channel',
+              multiSelect: false,
+              options: [
+                {
+                  label: 'Stable',
+                  description: 'Short notes for all users.',
+                },
+                {
+                  label: 'Beta',
+                  description: 'Longer notes with the known limits.',
+                },
+              ],
+            },
+          ]);
+          const card = page.locator(
+            `ptah-question-card[data-request-id="${id}"]`,
+          );
+          await expect(card).toBeVisible();
+          await expect(card).toContainText('Which release channel');
+          await expect(transcript).toContainText('The draft is ready.');
+          await card.scrollIntoViewIfNeeded();
+          await r.shoot(`j-question${suffix}`);
+          r.evidence['j-banner'] = await r.banner.innerText();
+          r.evidence['j-cardBox'] = await card.boundingBox();
+          r.evidence['j-card-clipping'] = await clippingIn(
+            page,
+            'ptah-question-card',
+          );
+        },
+      );
+    });
+
+    // (k) A lane completion between two bot messages.
+    test(`Bot tab lane design review ${at}`, async ({
+      ui,
+      mainWindow: page,
+      rpcBridge,
+      botsWorkspace: workspace,
+    }, { errors }) => {
+      test.setTimeout(280_000);
+      await withLiveBot(
+        'lane',
+        { ui, page, rpcBridge, workspace, errors },
+        async ({ r, conversation, session, transcript }) => {
+          await pushConversation(ui, conversation);
+          await session.phase('generating');
+          await session.reply(
+            [
+              'The draft is ready. I started a lane that checks it against the change list.',
+            ],
+            { complete: true },
+          );
+          await session.phase('idle');
+          // The completion of the lane starts the next turn of the session.
+          await session.phase('generating');
+          await session.laneEnvelope(LANE_COMPLETED);
+          await session.reply(
+            ['The check found no missing change. The notes are complete.'],
+            { complete: true },
+          );
+          await session.phase('idle');
+
+          const card = transcript.locator('[data-testid="lane-event"]');
+          await expect(card).toHaveCount(1);
+          await expect(card).toContainText('Changelog checker');
+          await expect(transcript).toContainText('I started a lane');
+          await expect(transcript).toContainText('The notes are complete.');
+          await card.evaluate((el) => el.scrollIntoView({ block: 'center' }));
+          await r.shoot(`k-lane${suffix}`);
+          r.evidence['k-card'] = await card.innerText();
+          r.evidence['k-cardBox'] = await card.boundingBox();
+          r.evidence['k-card-clipping'] = await clippingIn(
+            page,
+            '[data-testid="lane-event"]',
+          );
+        },
+      );
+    });
+  }
 }
