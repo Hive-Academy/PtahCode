@@ -1442,6 +1442,58 @@ test('both overdue pools select one deterministic oldest ticket, including ties'
   }
 });
 
+test('an overdue ticket its own pool cannot start does not pause the other pool', () => {
+  const overdue = (name, extra = {}) => ({
+    ...ticket(name),
+    startedAt: 1,
+    maxWait: 10_000,
+    minFree: 32 * GB,
+    ...extra,
+  });
+  for (const light of [false, true]) {
+    const otherCap = light ? 3 : 2;
+    const request = {
+      ...pooled,
+      light,
+      holders: [holder(0)],
+      // Above this pool's own gate, below the overdue ticket's 32 GB floor.
+      freeBytes: 30 * GB,
+    };
+    const blockedByOwnLimit = {
+      otherHolders: [holder(0)],
+      otherQueue: [overdue('limit-one', { slots: 1 })],
+    };
+    const blockedByCap = {
+      otherHolders: Array.from({ length: otherCap }, (_, i) => holder(i)),
+      otherQueue: [overdue('full', { slots: 99 })],
+    };
+    const blockedByDrain = {
+      otherHolders: [holder(0)],
+      otherQueue: [
+        overdue('drains', { slots: 1, passed: true }),
+        overdue('behind-drain', { slots: 2 }),
+      ],
+    };
+    for (const other of [blockedByOwnLimit, blockedByCap, blockedByDrain]) {
+      assert.deepEqual(admission({ ...request, ...other }), { take: 1 });
+    }
+  }
+});
+
+test('a blocked older ticket does not hide an overdue memory waiter', () => {
+  const blocked = { ...ticket('blocked'), startedAt: 1, maxWait: 0, slots: 1 };
+  const waiter = { ...ticket('waiter'), startedAt: 2, maxWait: 0, slots: 2 };
+  const result = admission({
+    ...pooled,
+    queue: [blocked, { ...ticket('new'), startedAt: 3 }],
+    holders: [holder(0)],
+    otherHolders: [holder(0)],
+    otherQueue: [waiter],
+    freeBytes: 18 * GB,
+  });
+  assert.match(result.wait, /drains for overdue .*\[waiter\]/);
+});
+
 test('unreadable and not-yet-overdue opposite tickets do not trigger a drain', () => {
   for (const other of [
     { name: 'old', unreadable: true },

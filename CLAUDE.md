@@ -24,8 +24,9 @@ agent, every subagent and every CLI lane. Repeat them in any task prompt you han
   Both pools default to a 12 GiB free-memory floor, reserving 4 GiB per heavy holder and
   2 GiB per light holder younger than 30 s, plus startup reserves for vacant opposite-pool
   slots that could start concurrently. Under pressure, the oldest overdue ticket across
-  both pools pauses newer opposite starts using its recorded floor (the caller's floor
-  for legacy tickets). An empty lock can still start a check.
+  both pools that its own pool can start (only memory holds it) pauses newer opposite
+  starts using its recorded floor (the caller's floor for legacy tickets). An empty lock
+  can still start a check.
   `node scripts/verify.mjs --status` shows both pools, queues and free memory;
   `--check-token` recognizes heavy holders only. Dead or 120-minute-old slots are reclaimed.
   Do not message other sessions about a "slot". `PTAH_VERIFY_SLOTS` caps heavy concurrency

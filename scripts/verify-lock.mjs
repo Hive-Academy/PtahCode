@@ -66,7 +66,8 @@
 // yet. Explicit PTAH_VERIFY_SETTLE_SEC applies only to heavy holders/admissions;
 // the default is zero. When both pools are empty, the oldest eligible ticket
 // starts even without free memory. Under pressure, the oldest overdue ticket
-// across both pools stops newer opposite-pool starts until it can progress.
+// across both pools that its own pool can start (so only memory holds it) stops
+// newer opposite-pool starts until it can progress.
 // Old clients ignore these gates, but retain their existing paths and format.
 //
 // Limit of the mixed-version period: an old client checks a nested call's
@@ -709,6 +710,29 @@ function ticketOrder(a, b) {
 }
 
 /**
+ * Whether only memory (or settle) can hold back the queued `ticket`: its own
+ * pool has a slot it may take and no drain stops it. FIFO order is ignored: a
+ * ticket behind a memory waiter waits for memory too.
+ */
+function fitsOwnPool({ ticket, queue, holders, light, maxWait, now }) {
+  const cap = poolCap(light);
+  if (holders.length >= cap) return false;
+  const occupied = new Set(holders.map((h) => h.slot));
+  const free = [...Array(cap).keys()].filter((slot) => !occupied.has(slot));
+  const index = queue.findIndex((t) => t.name === ticket.name);
+  return (
+    canTakeNow(ticket, index, free, holders.length) &&
+    !drainingTicket({
+      tickets: queue.slice(0, index),
+      holders,
+      slots: Math.min(ticket.slots ?? cap, cap),
+      maxWait: ticket.maxWait ?? maxWait,
+      now,
+    })
+  );
+}
+
+/**
  * One admission decision for the ticket `ticketName`. Pure apart from its
  * inputs, so tests can drive it. Returns `{ take: slot }` or `{ wait: why }`.
  */
@@ -799,10 +823,21 @@ export function admission({
     minFree +
     reserve +
     Math.max(0, poolCap(!light) - otherHolders.length) * startReserve(!light);
+  // A ticket that its own pool stops must not pause the other pool.
   const oldestOverdue = allTickets.find(
     (t) =>
       now - t.startedAt >=
-      (Number.isFinite(t.maxWait) ? t.maxWait : DEFAULT_MAX_WAIT_SEC * 1000),
+        (Number.isFinite(t.maxWait)
+          ? t.maxWait
+          : DEFAULT_MAX_WAIT_SEC * 1000) &&
+      fitsOwnPool({
+        ticket: t,
+        queue: t.light === light ? queue : otherQueue,
+        holders: t.light === light ? holders : otherHolders,
+        light: t.light,
+        maxWait,
+        now,
+      }),
   );
   // Use the overdue waiter's floor: callers can have different environment
   // overrides. Legacy tickets lack this field, so retain our floor as fallback.
