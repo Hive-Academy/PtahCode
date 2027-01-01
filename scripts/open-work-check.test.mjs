@@ -25,9 +25,9 @@ import {
   formatAge,
   headerPath,
   liveWorktrees,
+  notes,
   output,
   parseArgs,
-  parseFrontmatter,
   parseStatus,
   parseWorktrees,
   prForBranch,
@@ -35,6 +35,7 @@ import {
   render,
   replacementFor,
   replacementInComment,
+  taskFromCarrier,
   taskIdOf,
   toJson,
 } from './open-work-check.mjs';
@@ -145,16 +146,80 @@ test('parseStatus splits tracked and untracked files and skips rename sources', 
   assert.deepEqual(parseStatus('MM x.ts\0AD y.ts\0').staged, ['x.ts', 'y.ts']);
 });
 
-test('parseFrontmatter reads scalars and ignores folded blocks', () => {
-  const fm = parseFrontmatter(
-    "---\nid: TASK_1\nstatus: in_progress\nupdated: '2026-12-01T00:00:00.000Z'\ndescription: >-\n  long\n---\nbody",
+// The board's own carrier reader: the samples below are read by the same rules as the board.
+const { parseTaskFile } = await import('./check-task-carrier-pr-gate.mjs');
+const carrier = (status, extra = '') =>
+  `---\nid: TASK_1\nstatus: ${status}\ntitle: T one\nupdated: '2026-12-01T00:00:00.000Z'\n${extra}---\nbody`;
+
+test('taskFromCarrier reads a carrier like the board: BOM, case, comment, quotes', () => {
+  for (const [name, text] of Object.entries({
+    plain: carrier('in_progress'),
+    bom: '\uFEFF' + carrier('in_progress'),
+    'other case': carrier('In_Progress'),
+    comment: carrier('in_progress # waiting'),
+    quoted: carrier('"in_progress"'),
+    crlf: carrier('in_progress').replace(/\n/g, '\r\n'),
+  })) {
+    assert.deepEqual(
+      taskFromCarrier('TASK_1', text, parseTaskFile),
+      {
+        id: 'TASK_1',
+        status: 'in_progress',
+        updated: '2026-12-01T00:00:00.000Z',
+        title: 'T one',
+      },
+      name,
+    );
+  }
+});
+
+test('taskFromCarrier keeps a carrier that cannot be read, as unknown with the reason', () => {
+  const unknown = (text) => taskFromCarrier('TASK_9', text, parseTaskFile);
+  const bad = {
+    'no frontmatter': 'just text',
+    'empty file': '',
+    'missing file': undefined,
+    'unknown status': carrier('waiting'),
+    'bad yaml': '---\nstatus: [in_progress\n---\n',
+  };
+  for (const [name, text] of Object.entries(bad)) {
+    const t = unknown(text);
+    assert.equal(t.id, 'TASK_9', name);
+    assert.equal(t.status, 'unknown', name);
+    assert.ok(t.reason, name);
+  }
+  // A reader that throws is also "unknown", not a missing task.
+  assert.equal(
+    taskFromCarrier('TASK_9', 'x', () => {
+      throw new Error('boom');
+    }).status,
+    'unknown',
   );
-  assert.deepEqual(fm, {
-    id: 'TASK_1',
-    status: 'in_progress',
-    updated: '2026-12-01T00:00:00.000Z',
-  });
-  assert.deepEqual(parseFrontmatter('no frontmatter'), {});
+});
+
+test('notes and render name unreadable carriers: a count in public text, the ids in private', () => {
+  const report = {
+    checkedAt: '2027-01-01T00:00:00.000Z',
+    ms: 1,
+    prs: 'ok',
+    stashes: 0,
+    shallow: false,
+    commentsSkipped: 0,
+    commentsFailed: 0,
+    live: 'ok',
+    items: [],
+    staleTasks: [],
+    unreadableTasks: [
+      { id: 'TASK_SECRET_1', status: 'unknown', reason: 'invalid_status' },
+    ],
+  };
+  const opts = { staleDays: 14, showPaths: false, all: false, json: false };
+  const pub = output(report, { ...opts, public: true });
+  assert.match(pub, /1 task carriers on the base cannot be read/);
+  assert.doesNotMatch(pub, /TASK_SECRET_1/);
+  const priv = output(report, opts);
+  assert.match(priv, /TASK_SECRET_1: invalid_status/);
+  assert.equal(notes({ ...report, unreadableTasks: [] }).length, 0);
 });
 
 test('liveWorktrees maps a cwd to the deepest worktree and reports unknown', () => {

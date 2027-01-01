@@ -149,19 +149,6 @@ export function parseStatus(text) {
   return { tracked, untracked, staged };
 }
 
-/** Reads `key: value` scalars from a YAML frontmatter block. */
-export function parseFrontmatter(text) {
-  const m = /^---\r?\n([\s\S]*?)\r?\n---/.exec(text);
-  const out = {};
-  if (!m) return out;
-  for (const line of m[1].split(/\r?\n/)) {
-    const kv = /^([a-z_]+):\s*(.*)$/.exec(line);
-    if (kv && kv[2] !== '' && !kv[2].startsWith('>'))
-      out[kv[1]] = kv[2].replace(/^['"]|['"]$/g, '');
-  }
-  return out;
-}
-
 /** Maps every process cwd to the deepest worktree that holds it. Returns null when unknown. */
 export function liveWorktrees(worktreePaths, cwds) {
   if (cwds === null) return null;
@@ -619,7 +606,12 @@ export function notes(report) {
     );
   if (report.staleTasks === 'unknown')
     out.push(
-      'Task list: unknown (git could not read the task carriers on the base).',
+      'Task list: unknown (git or the carrier reader could not read the task carriers on the base).',
+    );
+  const unreadable = report.unreadableTasks?.length ?? 0;
+  if (unreadable)
+    out.push(
+      `${unreadable} task carriers on the base cannot be read: their status is unknown and they are not in the task count.`,
     );
   return out;
 }
@@ -690,6 +682,12 @@ export function render(report, opts) {
     lines.push('Tasks in progress with no change and no live worktree:');
     for (const t of tasks)
       lines.push(`- ${t.id}: updated ${t.updated ?? 'unknown'}; ${t.title}`);
+    lines.push('');
+  }
+  if (report.unreadableTasks?.length) {
+    lines.push('Task carriers that cannot be read (status unknown):');
+    for (const t of report.unreadableTasks)
+      lines.push(`- ${t.id}: ${t.reason}`);
     lines.push('');
   }
   const counts = stateCounts(report);
@@ -1368,6 +1366,7 @@ export async function collect(opts, cwd = process.cwd()) {
     live: live === null ? null : 'ok',
     items,
     staleTasks: staleTasks ?? 'unknown',
+    unreadableTasks: (tasksOnBase ?? []).filter((t) => t.status === 'unknown'),
   };
 }
 
@@ -1393,6 +1392,47 @@ export function taskIdOf(file) {
   return m ? m[1] : null;
 }
 
+/**
+ * The carrier reader of the task board and the carrier checks, loaded on first use (it loads
+ * ts-node). Null when it cannot load: the task list is then unknown, never empty.
+ */
+async function loadCarrierReader() {
+  try {
+    return (await import('./check-task-carrier-pr-gate.mjs')).parseTaskFile;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * One task carrier as { id, status, updated, title }, read by the same rules as the board: a
+ * leading BOM, the case of the status and a comment after it do not matter. A carrier that the
+ * reader refuses (or a missing or empty file) keeps its place with the status 'unknown' and the
+ * reason, so it is never left out.
+ */
+export function taskFromCarrier(folder, text, parseTaskFile) {
+  let result = null;
+  try {
+    result = parseTaskFile(folder, text ?? '');
+  } catch {
+    // The board reader never throws; a failure here is reported as unreadable below.
+  }
+  if (result?.kind === 'task')
+    return {
+      id: folder,
+      status: result.task.status,
+      updated: result.task.updated ?? null,
+      title: result.task.title ?? '',
+    };
+  return {
+    id: folder,
+    status: 'unknown',
+    updated: null,
+    title: '',
+    reason: result?.excluded?.reason ?? 'unreadable',
+  };
+}
+
 /** Task carriers as committed on the base branch; null when git cannot read them. */
 async function readTasks(root, base) {
   const ls = await run(
@@ -1410,19 +1450,11 @@ async function readTasks(root, base) {
     files.map((f) => `${base}:${f}`),
   );
   if (!blobs) return null;
-  const out = [];
-  for (const f of files) {
-    const text = blobs.get(`${base}:${f}`);
-    if (!text) continue;
-    const fm = parseFrontmatter(text);
-    out.push({
-      id: fm.id ?? taskIdOf(f),
-      status: fm.status,
-      updated: fm.updated ?? null,
-      title: fm.title ?? '',
-    });
-  }
-  return out;
+  const parseTaskFile = await loadCarrierReader();
+  if (!parseTaskFile) return null;
+  return files.map((f) =>
+    taskFromCarrier(taskIdOf(f), blobs.get(`${base}:${f}`), parseTaskFile),
+  );
 }
 
 /** Counts and limits only, as JSON: no branch, task, folder or path. */
