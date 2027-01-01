@@ -110,6 +110,28 @@ const VerificationSchema = z.array(
     ]),
   }),
 );
+/**
+ * What the verifier did not judge: findings it could not check (publication withholds them) and findings
+ * its lane budget never reached (publication posts them as unverified). Only non-empty gaps are returned.
+ */
+function verificationGapCoverage(
+  verdicts: readonly z.infer<typeof VerificationSchema>[number][],
+): Pick<ReviewStatusCoverage, 'withheldFindings' | 'unverifiedSeverities'> {
+  let withheld = 0;
+  const unverified: ReviewSeverity[] = [];
+  for (const entry of verdicts) {
+    if (entry.result.status === 'partial') {
+      // The reason the lane admission gives when the lane cap is reached; publication posts such findings unverified.
+      if (entry.result.reason === 'budget')
+        unverified.push(entry.finding.severity);
+      else withheld += 1;
+    } else if (entry.verification === 'unavailable') withheld += 1;
+  }
+  return {
+    ...(withheld > 0 && { withheldFindings: withheld }),
+    ...(unverified.length > 0 && { unverifiedSeverities: unverified }),
+  };
+}
 const CompletedTriageSchema = z.object({
   status: z.enum(['completed', 'partial']),
   family: z.string().min(1).max(64),
@@ -933,6 +955,7 @@ export class ReviewOrchestratorService {
         )
           status = 'partial';
         if (verifierSalvaged) coverage = { ...coverage, verifierSalvaged };
+        coverage = { ...coverage, ...verificationGapCoverage(verdicts) };
         acceptedSeverities = verdicts
           .filter(
             (entry) =>

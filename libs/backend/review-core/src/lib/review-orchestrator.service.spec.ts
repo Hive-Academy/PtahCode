@@ -1791,6 +1791,95 @@ describe('ReviewOrchestratorService', () => {
       }),
     );
   });
+  it('names withheld and unverified findings of a partial verification in the coverage and status', async () => {
+    const publish = jest
+      .spyOn(ReviewPolicyService.prototype, 'publication')
+      .mockReturnValue({ allowed: true, reason: 'allowed' });
+    const f = fixture(true);
+    const make = (severity: 'Critical' | 'Major' | 'Minor') =>
+      CandidateFindingSchema.parse({
+        schemaVersion: 1,
+        lens: 'security-privacy',
+        title: `Unsafe output ${severity}`,
+        failureMode: 'Leaks a token',
+        affectedBehavior: 'Preview contains token',
+        scenario: 'Open preview',
+        path: 'src/a.ts',
+        line: 1,
+        evidence: [{ path: 'src/a.ts', line: 1, excerpt: 'token' }],
+        affectedCaller: null,
+        severity,
+        category: 'security',
+        confidence: 0.9,
+        suggestedDiff: null,
+        fixPrompt: 'Remove token',
+      });
+    f.triageRun.mockResolvedValue({
+      status: 'completed',
+      family: 'codex',
+      output: { schemaVersion: 1, headSha: sha, findings: [], coverage: [] },
+    });
+    f.lensRun.mockResolvedValue([
+      {
+        lens: 'security-privacy',
+        result: {
+          status: 'completed',
+          family: 'claude',
+          output: {
+            schemaVersion: 1,
+            headSha: sha,
+            findings: [],
+            coverage: [],
+          },
+        },
+      },
+    ]);
+    f.verificationRun.mockResolvedValue([
+      {
+        lens: 'security-privacy',
+        finding: make('Major'),
+        verification: 'cross-family',
+        result: {
+          status: 'completed',
+          family: 'codex',
+          output: { verdict: 'accepted', reason: 'confirmed' },
+        },
+      },
+      {
+        lens: 'security-privacy',
+        finding: make('Critical'),
+        verification: 'unavailable',
+        result: { status: 'partial', reason: 'budget' },
+      },
+      {
+        lens: 'security-privacy',
+        finding: make('Minor'),
+        verification: 'unavailable',
+        result: { status: 'partial', reason: 'lane-failed' },
+      },
+    ] as never);
+    try {
+      await f.coordinator.drain('worker', Date.now() + 10_000);
+    } finally {
+      publish.mockRestore();
+    }
+    expect(f.finished).toHaveBeenCalledWith(
+      claim,
+      'partial',
+      ['Major'],
+      expect.objectContaining({
+        withheldFindings: 1,
+        unverifiedSeverities: ['Critical'],
+      }),
+    );
+    const coverage = f.finished.mock.calls[0]?.[3];
+    expect(reviewStatusConclusion('partial', ['Major'], coverage)).toEqual({
+      state: 'failure',
+      description: expect.stringMatching(
+        /^Major finding; review partial: 1 of 1 lenses ran; 1 withheld; unverified: Critical/,
+      ),
+    });
+  });
   it('skips the lens stages for a docs-only diff and reports the skip', async () => {
     const f = fixture(true);
     f.contextRun.mockResolvedValue({

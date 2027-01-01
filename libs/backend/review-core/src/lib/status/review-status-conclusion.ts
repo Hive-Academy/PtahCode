@@ -25,6 +25,10 @@ export interface ReviewStatusCoverage {
    * lease. The status names the stage that did not finish, so a stage that did not run never reads as a pass.
    */
   readonly interruption?: ReviewStatusInterruption;
+  /** Findings that no verifier could judge, so publication held them back. Named in a partial status. */
+  readonly withheldFindings?: number;
+  /** Severities of findings that the verifier lane budget never reached. Named in a partial status. */
+  readonly unverifiedSeverities?: readonly ReviewSeverity[];
 }
 
 export interface ReviewStatusInterruption {
@@ -40,8 +44,21 @@ export function reviewStatusConclusion(
 ): { state: 'success' | 'failure' | 'error'; description: string } {
   if (outcome === 'failed')
     return { state: 'failure', description: 'Review failed before completion' };
-  if (outcome === 'partial' && coverage)
-    return { state: 'error', description: partialDescription(coverage) };
+  if (outcome === 'partial' && coverage) {
+    const description = partialDescription(coverage);
+    // A Critical or Major finding is a result even when the review is partial: the check must block.
+    const level = severities.includes('Critical')
+      ? 'Critical'
+      : severities.includes('Major')
+        ? 'Major'
+        : null;
+    return level
+      ? {
+          state: 'failure',
+          description: `${level} finding; ${description.charAt(0).toLowerCase()}${description.slice(1)}`,
+        }
+      : { state: 'error', description };
+  }
   if (outcome !== 'complete')
     return {
       state: 'error',
@@ -85,7 +102,7 @@ function partialDescription(coverage: ReviewStatusCoverage): string {
     Math.max(0, Math.floor(coverage.salvagedLenses ?? 0)),
   );
   if (completed === 0 && salvaged > 0)
-    return `${stopped ?? 'Review partial'}: no lens finished; partial output of ${salvaged} ${salvaged === 1 ? 'lens' : 'lenses'} was reviewed${coverage.published ? '; accepted findings are posted' : '; public result unavailable'}`;
+    return `${stopped ?? 'Review partial'}: no lens finished; partial output of ${salvaged} ${salvaged === 1 ? 'lens' : 'lenses'} was reviewed${verificationGaps(coverage)}${coverage.published ? '; accepted findings are posted' : '; public result unavailable'}`;
   if (completed === 0)
     return stopped
       ? `${stopped}: no lens ran`
@@ -93,8 +110,27 @@ function partialDescription(coverage: ReviewStatusCoverage): string {
   const verifier = coverage.verifierSalvaged
     ? '; verification was cut short'
     : '';
-  const ran = `${stopped ?? 'Review partial'}: ${completed} of ${total} lenses ran${verifier}`;
+  const ran = `${stopped ?? 'Review partial'}: ${completed} of ${total} lenses ran${verifier}${verificationGaps(coverage)}`;
   return coverage.published
     ? `${ran}; their findings are posted`
     : `${ran}; public result unavailable`;
+}
+
+const SEVERITY_ORDER: readonly ReviewSeverity[] = [
+  'Critical',
+  'Major',
+  'Minor',
+  'Nitpick',
+];
+
+/** Names findings that the verifier did not judge, so a partial status never reads as a full check. */
+function verificationGaps(coverage: ReviewStatusCoverage): string {
+  const withheld = Math.max(0, Math.floor(coverage.withheldFindings ?? 0));
+  const unverified = SEVERITY_ORDER.filter((severity) =>
+    coverage.unverifiedSeverities?.includes(severity),
+  );
+  return (
+    (withheld ? `; ${withheld} withheld` : '') +
+    (unverified.length ? `; unverified: ${unverified.join(', ')}` : '')
+  );
 }
