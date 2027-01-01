@@ -10,7 +10,9 @@
  *
  * ptah.memory.search searches the caller's workspace unless the options bag asks
  * for another scope, like the MCP tool ptah_memory_search. ptah.memory.list
- * follows the same rule.
+ * follows the same rule. Purge always uses the open workspace. All three
+ * operations share the checkout mapping for that workspace, while an explicit
+ * search root stays literal.
  * Zod validation is applied at the MCP boundary for MemorySearchOptions.
  */
 
@@ -349,7 +351,7 @@ export function buildMemoryNamespace(
       if (mode !== 'substring' && mode !== 'like') {
         return { deleted: 0 as const, error: 'Invalid mode' };
       }
-      const workspaceRoot = getWorkspaceRoot();
+      const workspaceRoot = openMemoryRoot(getWorkspaceRoot());
       if (!workspaceRoot) {
         return {
           deleted: 0 as const,

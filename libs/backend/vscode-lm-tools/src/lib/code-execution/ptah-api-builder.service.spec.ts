@@ -1219,9 +1219,11 @@ describe('PtahAPIBuilder.build() — session-aware root resolution (criterion 6)
     const builder = buildTestBuilder(provider, manager);
     const search = jest.fn().mockResolvedValue({ hits: [], bm25Only: true });
     const listAll = jest.fn().mockReturnValue({ memories: [], total: 0 });
+    const purge = jest.fn().mockReturnValue(1);
     Object.assign(builder, {
       memorySearch: { search },
       memoryStore: { listAll },
+      memoryWriter: { purgeBySubjectPattern: purge },
     });
     jest
       .mocked(namespaceBuilders.buildMemoryNamespace)
@@ -1232,7 +1234,7 @@ describe('PtahAPIBuilder.build() — session-aware root resolution (criterion 6)
     const { memory, code } = builder.build();
     if (!memory || !code)
       throw new Error('Expected memory and code namespaces');
-    return { memory, code, search, listAll };
+    return { memory, code, search, listAll, purge };
   }
 
   it('does not use home for memory reads or the symbol fallback', async () => {
@@ -1267,34 +1269,41 @@ describe('PtahAPIBuilder.build() — session-aware root resolution (criterion 6)
     expect(listAll).not.toHaveBeenCalled();
   });
 
-  it.each(['', 'packages/a'])(
-    'reads the corresponding open checkout folder for a sibling worktree lane (%s)',
-    async (offset) => {
-      const base = fs.mkdtempSync(path.join(tmpdir(), 'memory-lane-'));
+  function registerWorktree(main: string, worktree: string): void {
+    const admin = path.join(main, '.git', 'worktrees', 'lane');
+    fs.mkdirSync(admin, { recursive: true });
+    fs.mkdirSync(worktree, { recursive: true });
+    fs.writeFileSync(path.join(admin, 'commondir'), '../..\n');
+    fs.writeFileSync(path.join(admin, 'gitdir'), path.join(worktree, '.git'));
+    fs.writeFileSync(path.join(worktree, '.git'), `gitdir: ${admin}\n`);
+  }
+
+  function memoryApiForRoot(root: string) {
+    const provider = makeRawWorkspaceProvider();
+    (provider.getWorkspaceRoot as jest.Mock).mockReturnValue(root);
+    (provider.getWorkspaceFolders as jest.Mock).mockReturnValue([root]);
+    return buildMemoryApi(provider);
+  }
+
+  it.each(['plain', 'linked'])(
+    'scopes all memory operations to the declared child of a %s open folder',
+    async (kind) => {
+      const base = fs.mkdtempSync(path.join(tmpdir(), 'memory-child-'));
       try {
         const main = path.join(base, 'repo');
-        const worktree = path.join(base, 'lane');
-        const admin = path.join(main, '.git', 'worktrees', 'lane');
-        const declared = path.join(worktree, offset);
-        const stored = path.join(main, offset);
-        fs.mkdirSync(admin, { recursive: true });
-        fs.mkdirSync(declared, { recursive: true });
-        fs.mkdirSync(stored, { recursive: true });
-        fs.writeFileSync(path.join(admin, 'commondir'), '../..\n');
-        fs.writeFileSync(
-          path.join(admin, 'gitdir'),
-          path.join(worktree, '.git'),
-        );
-        fs.writeFileSync(path.join(worktree, '.git'), `gitdir: ${admin}\n`);
-        const provider = makeRawWorkspaceProvider();
-        (provider.getWorkspaceRoot as jest.Mock).mockReturnValue(main);
-        (provider.getWorkspaceFolders as jest.Mock).mockReturnValue([main]);
-        const { memory, search, listAll } = buildMemoryApi(provider);
+        const open = kind === 'linked' ? path.join(base, 'lane') : main;
+        if (kind === 'linked') registerWorktree(main, open);
+        else fs.mkdirSync(path.join(main, '.git'), { recursive: true });
+        const child = path.join(open, 'packages', 'a');
+        const stored = path.join(main, 'packages', 'a');
+        fs.mkdirSync(child, { recursive: true });
+        const { memory, search, listAll, purge } = memoryApiForRoot(open);
         await runWithMcpRequestContext(
-          { callerWorkspaceRoot: declared },
+          { callerWorkspaceRoot: child },
           async () => {
             await memory.search('query');
             await memory.list();
+            await memory.purgeBySubjectPattern('test', 'substring');
           },
         );
         expect(search).toHaveBeenCalledWith('query', 10, {
@@ -1302,18 +1311,86 @@ describe('PtahAPIBuilder.build() — session-aware root resolution (criterion 6)
           root: stored,
         });
         expect(listAll).toHaveBeenCalledWith(stored, undefined, 50, 0);
+        expect(purge).toHaveBeenCalledWith('test', 'substring', stored);
+      } finally {
+        fs.rmSync(base, { recursive: true, force: true });
+      }
+    },
+  );
 
-        for (const root of [
-          'lane',
-          path.join(main, 'packages'),
-          `${worktree}/other/..`,
-        ]) {
-          const result = await runWithMcpRequestContext(
-            { callerWorkspaceRoot: root },
-            () => memory.list(),
-          );
-          expect(result).toMatchObject({ reason: 'no_workspace' });
-        }
+  it('refuses sibling prefixes, symlink escapes and unrelated nested worktrees', async () => {
+    const base = fs.mkdtempSync(path.join(tmpdir(), 'memory-outside-'));
+    try {
+      const open = path.join(base, 'repo');
+      const other = path.join(base, 'repo-other');
+      const nested = path.join(open, 'nested');
+      fs.mkdirSync(path.join(open, '.git'), { recursive: true });
+      registerWorktree(other, nested);
+      const link = path.join(open, 'link');
+      fs.symlinkSync(other, link, 'junction');
+      const { memory, search, listAll, purge } = memoryApiForRoot(open);
+      for (const root of [other, link, nested, `${nested}/..`, 'relative']) {
+        await runWithMcpRequestContext(
+          { callerWorkspaceRoot: root },
+          async () => {
+            expect(await memory.search('query')).toMatchObject({
+              reason: 'no_workspace',
+            });
+            expect(await memory.list()).toMatchObject({
+              reason: 'no_workspace',
+            });
+            const result = await memory.purgeBySubjectPattern(
+              'test',
+              'substring',
+            );
+            expect(result).toMatchObject({
+              deleted: 0,
+              error: expect.any(String),
+            });
+          },
+        );
+      }
+      expect(search).not.toHaveBeenCalled();
+      expect(listAll).not.toHaveBeenCalled();
+      expect(purge).not.toHaveBeenCalled();
+    } finally {
+      fs.rmSync(base, { recursive: true, force: true });
+    }
+  });
+
+  it.each(['', 'packages/a'])(
+    'reads the corresponding open checkout folder for a sibling worktree lane (%s)',
+    async (offset) => {
+      const base = fs.mkdtempSync(path.join(tmpdir(), 'memory-lane-'));
+      try {
+        const main = path.join(base, 'repo');
+        const worktree = path.join(base, 'lane');
+        registerWorktree(main, worktree);
+        const declared = path.join(worktree, offset);
+        const stored = path.join(main, offset);
+        fs.mkdirSync(declared, { recursive: true });
+        fs.mkdirSync(stored, { recursive: true });
+        const { memory, search, listAll, purge } = memoryApiForRoot(main);
+        await runWithMcpRequestContext(
+          { callerWorkspaceRoot: declared },
+          async () => {
+            await memory.search('query');
+            await memory.list();
+            await memory.purgeBySubjectPattern('test', 'substring');
+          },
+        );
+        expect(search).toHaveBeenCalledWith('query', 10, {
+          kind: 'workspace',
+          root: stored,
+        });
+        expect(listAll).toHaveBeenCalledWith(stored, undefined, 50, 0);
+        expect(purge).toHaveBeenCalledWith('test', 'substring', stored);
+
+        const result = await runWithMcpRequestContext(
+          { callerWorkspaceRoot: `${worktree}/other/..` },
+          () => memory.list(),
+        );
+        expect(result).toMatchObject({ reason: 'no_workspace' });
         expect(listAll).toHaveBeenCalledTimes(1);
       } finally {
         fs.rmSync(base, { recursive: true, force: true });

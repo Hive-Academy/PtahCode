@@ -9,7 +9,8 @@
  *     combos, no workspace open, backward-compat positional maxResults
  *   - list: delegates to IMemoryLister with correct args; applies defaults;
  *     error envelope when lister is absent or throws
- *   - purgeBySubjectPattern: delegates to IMemoryWriter; all error envelopes
+ *   - purgeBySubjectPattern: shares the default search and list scope, delegates
+ *     to IMemoryWriter, and rejects a missing workspace
  *   - input validation: Zod boundary guard at MCP boundary
  */
 
@@ -249,7 +250,7 @@ describe('buildMemoryNamespace — worktree scope', () => {
   });
 
   it.each(['', 'packages/a'])(
-    'searches and lists the matching checkout folder for "%s" unless a root is explicit',
+    'shares the checkout folder for "%s" across search, list and purge but keeps explicit search roots literal',
     async (folder) => {
       const base = mkdtempSync(join(tmpdir(), 'memory-namespace-'));
       try {
@@ -267,16 +268,19 @@ describe('buildMemoryNamespace — worktree scope', () => {
 
         const reader = makeReader();
         const lister = makeLister();
+        const writer = makeWriter(1);
         const ns = buildMemoryNamespace(
           makeDeps({
             getMemorySearch: () => reader,
             getMemoryStore: () => lister,
+            getMemoryWriter: () => writer,
             getWorkspaceRoot: () => openRoot,
           }),
         );
 
         await ns.search('default');
         await ns.list();
+        const result = await ns.purgeBySubjectPattern('fixture', 'substring');
         await ns.search('explicit', { workspaceRoot: openRoot });
 
         expect(reader.search).toHaveBeenCalledWith('default', 10, {
@@ -288,6 +292,13 @@ describe('buildMemoryNamespace — worktree scope', () => {
           undefined,
           50,
           0,
+        );
+        expect(result).toEqual({ deleted: 1 });
+        expect(writer.purgeBySubjectPattern).toHaveBeenCalledTimes(1);
+        expect(writer.purgeBySubjectPattern).toHaveBeenCalledWith(
+          'fixture',
+          'substring',
+          storeRoot,
         );
         expect(reader.search).toHaveBeenCalledWith('explicit', 10, {
           kind: 'workspace',
@@ -725,20 +736,24 @@ describe('buildMemoryNamespace — purgeBySubjectPattern', () => {
     expect(result).toEqual({ deleted: 0, error: 'Pattern must not be empty' });
   });
 
-  it('empty workspace root → { deleted: 0, error: /No active workspace/ }', async () => {
-    const writer = makeWriter();
-    const ns = buildMemoryNamespace(
-      makeDeps({
-        getMemoryWriter: () => writer,
-        getWorkspaceRoot: () => '',
-      }),
-    );
+  it.each(['', '  \t'])(
+    'rejects workspace root %j without calling the writer',
+    async (root) => {
+      const writer = makeWriter();
+      const ns = buildMemoryNamespace(
+        makeDeps({
+          getMemoryWriter: () => writer,
+          getWorkspaceRoot: () => root,
+        }),
+      );
 
-    const result = await ns.purgeBySubjectPattern('agent:', 'substring');
+      const result = await ns.purgeBySubjectPattern('agent:', 'substring');
 
-    expect('error' in result && result.error).toMatch(/No active workspace/);
-    expect(result.deleted).toBe(0);
-  });
+      expect('error' in result && result.error).toMatch(/No active workspace/);
+      expect(result.deleted).toBe(0);
+      expect(writer.purgeBySubjectPattern).not.toHaveBeenCalled();
+    },
+  );
 
   it('invalid mode → { deleted: 0, error: "Invalid mode" }', async () => {
     const writer = makeWriter();

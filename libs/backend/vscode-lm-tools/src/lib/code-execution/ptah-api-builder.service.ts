@@ -1375,22 +1375,53 @@ export class PtahAPIBuilder {
     return this.resolveSessionWorkspaceRoot() ?? os.homedir();
   }
 
-  /** Memory has no home fallback. A lane may declare a linked checkout. */
+  /** A lane can declare its working folder, including a linked checkout. */
   private getMemoryWorkspaceRoot(): string {
     const declared = getCallerWorkspaceRoot();
     if (declared === undefined) return this.resolveSessionWorkspaceRoot() ?? '';
     if (!path.isAbsolute(declared) || declared.split(/[\\/]/).includes('..')) {
       return '';
     }
-    const roots = this.getHostWorkspaceRoots();
+    const roots = this.getHostWorkspaceRoots().filter(path.isAbsolute);
     if (roots.includes(declared)) return declared;
-    // A plain descendant is not a workspace declaration. Only a registered
-    // worktree can qualify via its corresponding folder in the open checkout.
-    // Preserve the literal root for writes. Reads map it at the namespace.
+    const parents = roots.filter((root) => isPathWithinRoots(declared, [root]));
+    if (
+      parents.length &&
+      !parents.some((root) => this.isMemoryFolderUnder(declared, root))
+    ) {
+      return '';
+    }
+    // A nested worktree can belong to an unrelated repository. Authorize
+    // its storage key independently, including when the open root is linked.
     const mapped = checkoutMemoryRoot(declared);
-    return mapped !== declared && isPathWithinRoots(mapped, roots)
-      ? declared
-      : '';
+    if (mapped === declared) return parents.length ? declared : '';
+    const authorized = roots.some((root) =>
+      this.isMemoryFolderUnder(mapped, checkoutMemoryRoot(root), true),
+    );
+    return authorized ? declared : '';
+  }
+
+  /** Lexical containment alone allows a symlink or junction to leave the root. */
+  private isMemoryFolderUnder(
+    folder: string,
+    root: string,
+    allowMissing = false,
+  ): boolean {
+    if (!isPathWithinRoots(folder, [root])) return false;
+    let current = root;
+    try {
+      for (const part of path.relative(root, folder).split(path.sep)) {
+        current = path.join(current, part);
+        const stat = fs.lstatSync(current, { throwIfNoEntry: false });
+        // The corresponding folder may exist only on the lane's branch.
+        if (!stat) return allowMissing;
+        if (!stat.isDirectory()) return false;
+      }
+      return true;
+    } catch {
+      // degradation-audit: optional-capability - refuse an unverifiable root.
+      return false;
+    }
   }
 
   /**
