@@ -1,57 +1,60 @@
 # L1 plan: saved memory reaches every session and lane
 
-Checked against main `fa346229bc`. Replaces the earlier plan where they differ.
+Checked against main `fa346229bc` and revised after an independent critique.
 
 ## What each session kind gets
 
 | Session kind | Block | Where it enters | Cap |
 | --- | --- | --- | --- |
-| Main chat, local or from a paired device | Snapshot: up to 5 titles, each with a one-line fact. First turn: up to 5 recalled facts for the task text | `SdkQueryOptionsBuilder.buildSystemPrompt` and `buildInitialQueryContext` (already wired; the block gets the new renderer) | 4096 bytes snapshot, 5 x 400 chars recall |
-| Claude lane and Ptah CLI lane | Snapshot only | System prompt from `assembleSpawnOptions` | 4096 bytes |
-| System CLI lane (codex, copilot, cursor, antigravity, opencode, pi, grok, kimi) | Snapshot only | Appended to `projectGuidance` in `doSpawnSdk`, where the vendor is final | 4096 bytes; only when the vendor switch is on |
-| SDK subagent (Agent tool) | Titles and top 3 facts | `SubagentStart` hook `additionalContext` (SDK type supports it) | 2048 bytes |
-| Bot runs | Unchanged (own partition) | Existing bot entries | unchanged |
+| Main chat, local or from a paired device | Snapshot (existing count setting, default 3 titles, each with a one-line fact). First turn: up to 5 recalled facts | `SdkQueryOptionsBuilder` (already wired; new renderer) | 4096 bytes snapshot, 5 x 400 chars recall |
+| Claude lane and Ptah CLI lane | Snapshot | System prompt from `assembleSpawnOptions` | 4096 bytes |
+| System CLI lane | Snapshot | Appended to `projectGuidance` in `doSpawnSdk`; skipped on resume | 4096 bytes, 1024 for the argv path (opencode) |
+| SDK subagent | Titles and top 3 facts | `SubagentStart` `additionalContext`; the handler gets the injector; never for bot sessions | 2048 bytes |
+| Bot runs | Unchanged | Existing bot entries | unchanged |
 
-A chat from a paired device uses the same builder as a local chat, so it gets the same block.
-The Claude lane and the Ptah CLI lane run on the user's own provider, like the main chat,
-so they have no vendor switch.
+- The one-line fact is the first sentence of the memory `content` (no contract change),
+  after the seed prefix comment is stripped.
+- The existing switch `memory.triggers.sessionStart.injectionEnabled` turns every audience off.
+- A spec per vendor proves what reaches its prompt (codex, copilot, cursor, opencode, pi, grok,
+  kimi, antigravity). Antigravity, grok, copilot and kimi get it on the first turn only. Pi
+  writes guidance into a lane file: the spec checks the file is removed with the lane.
+- Claude and Ptah CLI lanes have no vendor switch: they run on the user's own provider,
+  like the main chat.
 
-## Privacy, at render time
+## Privacy, at render time (one function, the only code that turns rows into prompt text)
 
-- One function `renderMemoryBlock` is the only code that turns memory rows into prompt text.
-  Every field goes through: secret redaction (`redactSecrets` plus a PEM block scan), home path
-  masking (the current home folder and the generic `/home/<name>`, `/Users/<name>`,
-  `C:\Users\<name>` forms), and line-break collapse (a memory cannot add a heading or an
-  instruction line). Today redaction runs only when a memory is stored.
-- Workspace: the root is `worktreeMainRoot(cwd) ?? cwd`. The mapping helper moves from
-  `cli-agent-runtime` to `platform-core` (the injector is in `agent-sdk`, which cannot import
-  `cli-agent-runtime`); `maskHomeDirectory` moves there too.
-- Recall reads the memories of the open workspace only: without a root it returns an empty
-  block. The recall result is also filtered to memories whose stored root equals the mapped
-  root.
-- Stored memories of a worktree child: the `workspace_root` written for a memory is mapped to
-  the main checkout at the single insert point (not in the trigger payload, because the
-  payload root also finds the session file on disk). Rows already stored under a deleted
-  worktree path stay where they are (not migrated).
+Order per field: strip seed prefix, redact secrets (whole field, also PEM blocks, which move
+into the shared redactor), mask home paths, collapse line breaks, escape `<`, `>` and
+backticks, then cut to the cap. The block is framed as untrusted recalled notes, so memory
+text cannot close the `system-reminder` wrapper or add a heading.
+Home paths: the current home plus `/home/x`, `/Users/x`, `/root`, `/var/home/x`,
+`/mnt/c/Users/x`, `C:\Users\x`, `C:/Users/x`, UNC and `file://` forms. Not covered (stated in
+the spec): e-mail addresses, host names, secrets written in prose without `key=value`.
+
+- Recall reads the memories of the open workspace only (commit 1, with an explicit scope type).
+- Root mapping: `checkoutMemoryRoot(cwd)` = main checkout of a linked worktree, else the
+  nearest ancestor with `.git`, else cwd. It moves to `platform-core`.
+- Writes: the curator maps the root once at its boundary (before merge lookup, append and
+  insert) and keeps the original path for finding the session file. Never for bot rows.
+  Rows already stored under a removed worktree path are not migrated.
 
 ## Per-vendor switch (Settings, Electron)
 
-- Setting `memory.vendorSharing`: a map vendor -> boolean, default on for every vendor.
-  A "Memory" column in the CLI matrix of Settings.
-- First lane to a vendor that has no "notice shown" flag: sends no memory, sets the flag, and
-  shows a one-time notice with the switch. From the next lane on, the switch decides.
-  The flag is stored per vendor (`memory.vendorSharingNoticed`).
-- The switch is read at spawn time in `doSpawnSdk`, once per lane. A resumed lane does not
-  add the block again.
+- `memory.vendorSharing` (map vendor to boolean, default on) and `memory.vendorSharingNoticed`,
+  both registered as object settings with defaults in `platform-core` file settings.
+- A "Memory" column in the CLI matrix. First lane to a vendor with no notice flag sends no
+  memory. The flag is set only after the notice was delivered; the spawn does not wait for it.
+  A host with no UI never sets the flag, so it never sends. Read once in `doSpawnSdk`.
 
-## Proof (specs that fail without the protection)
+## Proof (each spec fails without its protection)
 
-1. A memory with a key, a PEM block and a home path renders without them.
-2. A memory of another workspace never appears, including `buildBlock` without a root.
-3. A worktree cwd reads and writes under the main checkout root; a forged `.git` file does not.
-4. A vendor with the switch off, and the first lane to a new vendor, get no block.
-5. Size caps hold with long and many memories; a memory cannot inject a heading.
+1. Key, PEM block, home paths, seed prefix, and `</system-reminder>` in a memory do not
+   reach the block. 2. No root, or a blank root, gives no recall. 3. A worktree cwd reads and
+   writes under the main root; a forged `.git` does not. 4. Switch off, first lane, resume and
+   bot subagent get no block. 5. Caps hold for long and many memories.
 
-## Not in L1
+## Order of commits
 
-Changes to memory RPCs and to tool access (handled elsewhere), L2 to R1.
+1 explicit read scope (privacy). 2 shared helpers (root mapping, path masks, PEM).
+3 renderer and main chat. 4 curator write root. 5 Claude, Ptah CLI and subagent. 6 system CLI
+lanes and switch. 7 Settings column with the Electron check in both themes.
