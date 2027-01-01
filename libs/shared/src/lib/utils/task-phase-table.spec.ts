@@ -128,10 +128,27 @@ describe('hostile text', () => {
 
   it('still reads a table whose Phase or PR column name is longer than the cap', () => {
     const row = '| a | #1 | merged | - |\n| b | - | in progress | - |\n';
-    const longPhase = `| Phase${' '.repeat(250)}x | PR | State | Batches |\n|---|---|---|---|\n${row}`;
-    const longPr = `| Phase | PR${' '.repeat(250)}x | State | Batches |\n|---|---|---|---|\n${row}`;
-    expect(['open', 'unreadable']).toContain(phaseTableState(longPhase));
-    expect(['open', 'unreadable']).toContain(phaseTableState(longPr));
+    const long = 'x'.repeat(250);
+    const headers = [
+      `| Phase${' '.repeat(250)}x | PR | State | Batches |`,
+      `| ${long} Phase | PR | State | Batches |`,
+      `| Phase | PR ${long} | State | Batches |`,
+    ];
+    for (const header of headers) {
+      const md = `${header}\n|---|---|---|---|\n${row}`;
+      expect(['open', 'unreadable']).toContain(phaseTableState(md));
+    }
+    // 201 letters before the word: the table is seen and is not the canonical
+    // header, so it is held as unreadable even when every row is merged.
+    const merged = `| ${'x'.repeat(201)} phase | PR | State | Batches |\n|---|---|---|---|\n| a | #1 | merged | - |\n`;
+    expect(phaseTableState(merged)).toBe('unreadable');
+  });
+
+  it('reads a long header with a link and markers in linear time', () => {
+    const started = Date.now();
+    const md = `| ${'[a]('.repeat(50_000)} Phase | PR | State | Batches |\n|---|---|---|---|\n| a | #1 | merged | - |\n`;
+    expect(phaseTableState(md)).toBe('unreadable');
+    expect(Date.now() - started).toBeLessThan(1500);
   });
 
   it('keeps the open-row message short for a long state cell', () => {

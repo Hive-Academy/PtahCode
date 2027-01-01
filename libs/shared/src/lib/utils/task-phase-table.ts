@@ -62,20 +62,24 @@ const cells = (line: string): string[] =>
     .map((cell) => cell.trim());
 
 // Emphasis marks, links and case do not matter.
-// A cell longer than any state or column name cannot match one. The cap keeps
-// the link regex below linear on hostile text. A state cell over the cap reads as
-// an empty name (an open state), never as a cut-off word. A header cell over the
-// cap keeps its first 200 characters, so a long Phase or PR column name is still
-// found and the table is still read (and held), not skipped.
+// A cell longer than any state or column name cannot be one. The cap keeps the
+// link regex below linear on hostile text. A state cell over the cap reads as an
+// empty name (an open state), never as a cut-off word. A header cell over the
+// cap skips only the link step, so its words are still found anywhere in the
+// cell: a long Phase or PR column name cannot hide its table, and the
+// table is then held as unreadable (it is not the canonical header).
 const MAX_CELL_CHARS = 200;
-const strip = (text: string): string =>
+const marks = (text: string): string =>
   text
-    .replace(/\[([^\]]*)\]\([^)]*\)/g, '$1')
     .replace(/[*_`~]/g, '')
     .trim()
     .toLowerCase();
-const plain = (cell: string): string =>
-  strip(cell.trim().slice(0, MAX_CELL_CHARS));
+const strip = (text: string): string =>
+  marks(text.replace(/\[([^\]]*)\]\([^)]*\)/g, '$1'));
+const plain = (cell: string): string => {
+  const trimmed = cell.trim();
+  return trimmed.length > MAX_CELL_CHARS ? marks(trimmed) : strip(trimmed);
+};
 const plainState = (cell: string): string => {
   const trimmed = cell.trim();
   return trimmed.length > MAX_CELL_CHARS ? '' : strip(trimmed);
@@ -167,7 +171,7 @@ export function readPhaseTables(contextMd: string): PhaseTableReading {
         add(
           j + 1,
           'open',
-          `"${plain(row[0])}" is ${row[2].slice(0, 40) || 'empty'}`,
+          `"${plain(row[0]).slice(0, 40)}" is ${row[2].slice(0, 40) || 'empty'}`,
         );
       }
     }
