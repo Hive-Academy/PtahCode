@@ -5911,6 +5911,63 @@ describe('VoiceSessionLoop', () => {
         expect(synthesizedTexts(h)).not.toContain(WRITTEN);
       });
 
+      it('stays silent when a sentence failed and the listener then spoke over the block', async () => {
+        const h = createHarness('hands-free');
+        await h.loop.start();
+        const token = armUserTurn(h);
+        h.rpc.call.mockImplementationOnce(async () => ({
+          success: true,
+          data: { ok: true, audioBase64: 'AAAA', mimeType: 'audio/mpeg' },
+        }));
+        h.rpc.call.mockImplementationOnce(async () => ({
+          success: true,
+          data: { ok: true, audioBase64: '', mimeType: 'audio/mpeg' },
+        }));
+        h.loop.speakStreamChunk(
+          'm1:0',
+          'The deployment succeeded. All checks passed.',
+          false,
+          token,
+        );
+        await flush();
+        await flush();
+        h.frame('start');
+        endUtteranceClip = clip('over');
+        h.frame('end');
+        await h.transcribe('over', 'Wait, run the lint first');
+        h.loop.onTurnBoundary(
+          `${WRITTEN}\n\n<!-- spoken: The deployment succeeded. All checks passed. More details follow.`,
+          token,
+          true,
+          { blocks: [], heardAny: true },
+        );
+        await flush();
+        await flush();
+        expect(synthesizedTexts(h)).not.toContain(WRITTEN);
+      });
+
+      it('speaks the rest of a later message block after the listener skipped an earlier one', async () => {
+        const h = createHarness('hands-free');
+        await h.loop.start();
+        const token = armUserTurn(h);
+        h.loop.speakStreamChunk('m1:0', 'The first one.', false, token);
+        h.loop.interruptSpeech();
+        await flush();
+        h.loop.speakStreamChunk('m2:0', 'The build passed.', false, token);
+        await flush();
+        await flush();
+        h.loop.onTurnBoundary(
+          `${WRITTEN}\n\n<!-- spoken: The build passed. Two tests need a look`,
+          token,
+          true,
+          { blocks: [], heardAny: true },
+        );
+        await flush();
+        await flush();
+        expect(synthesizedTexts(h)).toContain('Two tests need a look');
+        expect(synthesizedTexts(h)).not.toContain(WRITTEN);
+      });
+
       it('reads the block itself when a reply holds only a block that never closed', async () => {
         const h = createHarness('hands-free');
         await h.loop.start();
@@ -6749,6 +6806,54 @@ describe('VoiceSessionLoop', () => {
         'Before barge-in.',
         'Second block.',
       ]);
+    });
+
+    describe('a closed block the listener cut before it played', () => {
+      const actions: ReadonlyArray<
+        readonly [string, (h: Harness) => Promise<void>]
+      > = [
+        ['Stop', async (h) => h.loop.silenceSpeech()],
+        ['Skip', async (h) => h.loop.interruptSpeech()],
+        [
+          'mute',
+          async (h) => {
+            h.loop.toggleOutputMute();
+            h.loop.toggleOutputMute();
+          },
+        ],
+        [
+          'a spoken Stop',
+          async (h) => {
+            h.frame('start');
+            endUtteranceClip = clip('a');
+            h.frame('end');
+            await h.transcribe('a', 'Stop');
+          },
+        ],
+      ];
+      it.each(actions)('stays silent after %s', async (_name, act) => {
+        const h = createHarness('hands-free');
+        await h.loop.start();
+        const token = armUserTurn(h);
+        h.loop.speakStreamChunk('m1:0', 'Sentence one.', false, token);
+        await act(h);
+        await flush();
+        h.loop.onTurnBoundary(
+          'Visible text.\n\n<!-- spoken: Sentence one. Held tail. -->',
+          token,
+          true,
+          {
+            blocks: ['Held tail.'],
+            heardAny: true,
+            entries: [{ blockKey: 'm1:0', text: 'Held tail.' }],
+          },
+        );
+        await flush();
+        await flush();
+        const spoken = synthesizedTexts(h);
+        expect(spoken).not.toContain('Held tail.');
+        expect(spoken).not.toContain('Visible text.');
+      });
     });
 
     it('retains only unplayed sentences for Retry when a later streamed sentence fails TTS', async () => {

@@ -1804,25 +1804,29 @@ export class VoiceSessionLoop {
   /**
    * The unclosed block of `text` that the streamed sentences of one block
    * lead, with the part of it that no sentence covers yet (none after a cut:
-   * the listener stopped it). Null when that block did not play, and also when
+   * the listener stopped it). A block the listener cut is silent whether or
+   * not it was heard. Null when that block did not play, and also when
    * the played text does not lead the block: the rest cannot be told safely,
    * so the visible text is read, not lost.
    */
   private heardUnclosedBlock(text: string): { rest: string } | null {
-    // The listener cut a block of this turn: the turn stays silent, heard or not.
-    for (const entry of this.streamBlocks.values())
-      if (entry.userCut) return { rest: '' };
     const blocks = this.unclosedBlocks(text);
     for (const entry of this.streamBlocks.values()) {
       if (entry.closed) continue;
       const offered = entry.sentences
         .map((sentence) => sentence.text)
         .join(' ');
-      if (!offered) continue;
+      // Muted before a sentence was queued: nothing to match, the listener chose silence.
+      if (!offered) {
+        if (entry.userCut) return { rest: '' };
+        continue;
+      }
       const rest = blocks
         .map((block) => textAfter(block, offered))
         .find((after) => after !== null);
       if (rest === undefined || rest === null) continue;
+      // The listener cut this block: it stays silent, heard or not.
+      if (entry.userCut) return { rest: '' };
       if (!this.streamBlockPlayed(entry)) continue;
       return { rest: entry.cut ? '' : rest };
     }
