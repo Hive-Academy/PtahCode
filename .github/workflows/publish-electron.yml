@@ -144,6 +144,8 @@ jobs:
   gate:
     runs-on: ubuntu-latest
     # A hung lookup must fail the gate, not hold the publish concurrency group.
+    # A timeout is a failed gate (prepare and every later job are skipped); the
+    # run then has no step summary, so read the job log.
     timeout-minutes: 5
     if: >-
       github.event_name == 'workflow_dispatch' ||

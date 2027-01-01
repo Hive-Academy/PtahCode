@@ -266,7 +266,11 @@ N=$(cat "${dir}/calls"); echo $((N + 1)) > "${dir}/calls"
 LAST=$(( ${responses.length} - 1 ))
 I=$(( N > LAST ? LAST : N ))
 [ "$(cat "${dir}/resp-$I")" = "ERROR" ] && exit 1
-cat "${dir}/resp-$I"
+# Like gh: without --paginate only the first page comes back.
+case "$*" in
+  *--paginate*) cat "${dir}/resp-$I" ;;
+  *) head -n 1 "${dir}/resp-$I" ;;
+esac
 `,
         { mode: 0o755 },
       );
