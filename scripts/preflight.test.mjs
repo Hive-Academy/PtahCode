@@ -119,7 +119,9 @@ test('each allowed-skip file is a whole-tree spec and exists', () => {
 
 // On Node 23.5 or later nothing skips, so only this test sees a new skip site.
 test('each allowed-skip file has as many skip sites as its maximum', () => {
-  for (const [file, { max, ci }] of Object.entries(ALLOWED_SKIPS)) {
+  for (const [file, { max, sites: expected = max, ci }] of Object.entries(
+    ALLOWED_SKIPS,
+  )) {
     const source = readFileSync(new URL(file, root), 'utf8');
     // Also `x` forms, `.concurrent.skip`, and `.only` or `f` forms, which
     // skip the rest.
@@ -127,7 +129,7 @@ test('each allowed-skip file has as many skip sites as its maximum', () => {
       source.match(
         /\b(?:[xf](?:it|test|describe)\s*\(|(?:it|test|describe)(?:\.concurrent)?\.(?:skip|only)\b)/g,
       ) ?? [];
-    assert.equal(sites.length, max, file);
+    assert.equal(sites.length, expected, file);
     assert.ok(Number.isInteger(max) && max > 0 && ci, file);
   }
 });
@@ -170,6 +172,19 @@ test('an allowed skip passes and gives a line with the count and file', () => {
     skipLine(result.skips[0]),
     `2 tests skipped on this machine in ${ALLOWED}; ${ALLOWED_SKIPS[ALLOWED].ci}`,
   );
+});
+
+test('a shell-step spec may skip its 18 jq tests or all 27, not one more', () => {
+  const file = 'apps/ptah-electron/src/config/sync-release-branch.spec.ts';
+  const run = (pending) =>
+    jestRunResult(
+      report({ [file]: ['passed', ...Array(pending).fill('pending')] }),
+      '',
+      [file],
+    );
+  assert.equal(run(18).problem, null);
+  assert.equal(run(27).problem, null);
+  assert.match(run(28).problem, /ALLOWED_SKIPS allows 27/);
 });
 
 test('spec guards pass Jest a relative report path', () => {
