@@ -274,6 +274,79 @@ describe('startTaskEndHook', () => {
     }
   });
 
+  it('lets a 5-minute lookup retry replace the pending 30-minute held recheck', async () => {
+    jest.useFakeTimers();
+    try {
+      const { scope, logger, list, reconcile, notify } = scopeWithPrScan();
+      jest
+        .mocked(readTaskPhaseReading)
+        .mockResolvedValueOnce({ state: 'open', unprotected: false });
+      const handle = await startTaskEndHook(
+        scope,
+        new AbortController().signal,
+        logger,
+      );
+      await flushScans();
+      expect(list).toHaveBeenCalledTimes(1);
+      expect(jest.getTimerCount()).toBe(1);
+
+      // The next scan cannot reach GitHub: it asks for a retry in 5 minutes.
+      reconcile.mockResolvedValue({ kind: 'unknown', lookupFailed: true });
+      notify('/repo');
+      await flushScans();
+      expect(list).toHaveBeenCalledTimes(2);
+      expect(jest.getTimerCount()).toBe(1);
+
+      await jest.advanceTimersByTimeAsync(5 * 60_000);
+      expect(list).toHaveBeenCalledTimes(3);
+
+      handle?.dispose();
+      expect(jest.getTimerCount()).toBe(0);
+    } finally {
+      jest.useRealTimers();
+    }
+  });
+
+  it('keeps the 5-minute retry when the same scan also holds a task for 30 minutes', async () => {
+    jest.useFakeTimers();
+    try {
+      const { scope, logger, list, reconcile, listTaskLinks } =
+        scopeWithPrScan();
+      const heldId = 'TASK_2026_899_aaaa';
+      list.mockResolvedValue({
+        tasks: [
+          { id: heldId, status: 'in_progress', frontmatterValid: true },
+          { id: taskId, status: 'in_progress', frontmatterValid: true },
+        ],
+      });
+      listTaskLinks.mockReturnValue([{ sessionId: 's1' }]);
+      jest
+        .mocked(readTaskPhaseReading)
+        .mockImplementation(async (_root, id) => ({
+          state: id === heldId ? 'open' : 'none',
+          unprotected: false,
+        }));
+      reconcile.mockResolvedValue({ kind: 'unknown', lookupFailed: true });
+      const handle = await startTaskEndHook(
+        scope,
+        new AbortController().signal,
+        logger,
+      );
+      await flushScans();
+      expect(list).toHaveBeenCalledTimes(1);
+      expect(jest.getTimerCount()).toBe(1);
+      await jest.advanceTimersByTimeAsync(5 * 60_000);
+      expect(list).toHaveBeenCalledTimes(2);
+      handle?.dispose();
+    } finally {
+      jest.useRealTimers();
+      jest.mocked(readTaskPhaseReading).mockImplementation(async () => ({
+        state: 'none',
+        unprotected: false,
+      }));
+    }
+  });
+
   it('scans each startup root once, scans the changed root, and ignores events after disposal', async () => {
     const {
       scope,
