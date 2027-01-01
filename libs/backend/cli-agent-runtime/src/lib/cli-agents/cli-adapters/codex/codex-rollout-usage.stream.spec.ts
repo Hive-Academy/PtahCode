@@ -77,21 +77,26 @@ function fixture(lines: string[], weakInode?: { ino: number | undefined }) {
     modified++;
     if (newFile && !weakInode) ino = (ino ?? 0) + 1;
   };
+  const append = (linesToAdd: string[]) => {
+    const next = new TextEncoder().encode(`${linesToAdd.join('\n')}\n`);
+    const joined = new Uint8Array(bytes.length + next.length);
+    joined.set(bytes);
+    joined.set(next, bytes.length);
+    bytes = joined;
+    modified++;
+  };
   return {
     collector: new CodexRolloutUsageCollector(files),
     files,
-    append(linesToAdd: string[]) {
-      const next = new TextEncoder().encode(`${linesToAdd.join('\n')}\n`);
-      const joined = new Uint8Array(bytes.length + next.length);
-      joined.set(bytes);
-      joined.set(next, bytes.length);
-      bytes = joined;
-      modified++;
-    },
+    append,
     rewrite,
     /** Another file takes the path once `afterReads` more ranges were read. */
     swapAfter(afterReads: number, lines: string[]) {
       swap = { afterReads, apply: () => rewrite(lines, { newFile: true }) };
+    },
+    /** The writer appends while a collection is reading. */
+    appendAfter(afterReads: number, linesToAdd: string[]) {
+      swap = { afterReads, apply: () => append(linesToAdd) };
     },
   };
 }
@@ -500,6 +505,35 @@ describe('CodexRolloutUsageCollector', () => {
       ]);
     },
   );
+
+  it('accepts a writer that appends while a collection is reading', async () => {
+    const replay = fixture([
+      JSON.stringify({ type: 'session_meta', payload: { id: thread } }),
+      turnContext('gpt-5'),
+      JSON.stringify({ type: 'response_item', text: 'x'.repeat(300_000) }),
+      count(20, 4),
+    ]);
+    replay.appendAfter(1, [count(30, 6)]);
+    const first = await replay.collector.collect(file, null, 1024 * 1024);
+    const totals = (
+      events: readonly {
+        models: readonly {
+          modelId: string | null;
+          inputTokens: number | null;
+          outputTokens: number | null;
+        }[];
+      }[],
+    ) =>
+      events.map(({ models }) => [
+        models[0].modelId,
+        models[0].inputTokens,
+        models[0].outputTokens,
+      ]);
+    expect(totals(first.events)).toEqual([['gpt-5', 20, 4]]);
+    expect(totals((await collectAll(replay, first.next)).events)).toEqual([
+      ['gpt-5', 10, 2],
+    ]);
+  });
 
   it('emits nothing until a budgeted recovery of the prior state finishes', async () => {
     const budget = 4096;
