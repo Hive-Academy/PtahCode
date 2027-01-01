@@ -115,6 +115,28 @@ function isSubpathOrEqual(candidate: string, root: string): boolean {
   return !outside;
 }
 
+/**
+ * The path with its links resolved. A part that does not exist yet keeps its
+ * name under the nearest part that does, so a log folder that is not created
+ * yet is still placed. A path that cannot be resolved stays as it is.
+ */
+function resolvedPath(target: string): string {
+  const rest: string[] = [];
+  let head = target;
+  for (;;) {
+    try {
+      return path.join(nodeFs.realpathSync(head), ...rest.reverse());
+    } catch {
+      // degradation-audit: optional-capability - an unresolvable part falls
+      // back to the lexical path, which the check above already covers.
+      const parent = path.dirname(head);
+      if (parent === head) return target;
+      rest.push(path.basename(head));
+      head = parent;
+    }
+  }
+}
+
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value);
 }
@@ -149,7 +171,12 @@ function validateLogsDir(
       throw new Error('Forbidden root must be an absolute path.');
     }
     const normalizedRoot = path.normalize(root);
-    if (isSubpathOrEqual(normalized, normalizedRoot)) {
+    // A link can place either path inside the other: compare the resolved
+    // paths as well as the written ones.
+    if (
+      isSubpathOrEqual(normalized, normalizedRoot) ||
+      isSubpathOrEqual(resolvedPath(normalized), resolvedPath(normalizedRoot))
+    ) {
       throw new Error(
         'Desktop audit logs directory must be outside workspaces.',
       );

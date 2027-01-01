@@ -1534,6 +1534,58 @@ describe('DesktopControlService', () => {
       };
     }
 
+    it('keeps an operation valid when another one renewed the grant while it waited', async () => {
+      let nowMs = 1_000_000;
+      const session = toSessionHandle('sess-renew');
+      const clicks: string[] = [];
+      const backend = createFakeBackend({
+        async click() {
+          clicks.push('click');
+          return { ok: true, value: undefined };
+        },
+      });
+      const grantService = new DesktopGrantService({
+        backend,
+        approvalGuardProbe: READY_PROBE,
+        auditLog: createNoopAuditLog(),
+        now: () => nowMs,
+        idleTimeoutMs: 1_000,
+      });
+      grantSession(grantService, session, ['input']);
+      // The audit write of the first operation waits; the second one does not.
+      let releaseFirstAudit: () => void = () => undefined;
+      let audits = 0;
+      const service = new DesktopControlService(
+        backend,
+        'linux',
+        grantService.asGate(),
+        {
+          getSessionGeneration: (s) => grantService.getSessionGeneration(s),
+          auditLog: {
+            async append() {
+              if (audits++ > 0) return;
+              await new Promise<void>((resolve) => {
+                releaseFirstAudit = resolve;
+              });
+            },
+          },
+          now: () => nowMs,
+        },
+      );
+      const first = service.click(session, { button: 'left', clickCount: 1 });
+      await Promise.resolve();
+      nowMs += 500;
+      // The second operation renews the idle deadline to nowMs + 1000.
+      await expect(
+        service.click(session, { button: 'left', clickCount: 1 }),
+      ).resolves.toMatchObject({ ok: true });
+      // Past the deadline that the first operation saw, inside the renewed one.
+      nowMs += 700;
+      releaseFirstAudit();
+      await expect(first).resolves.toMatchObject({ ok: true });
+      await grantService.revoke('user-stop');
+    });
+
     it('throws if constructed without a DesktopGrantGate, with a full port, or with a structural/mutable substitute (type and runtime)', () => {
       const backend = createFakeBackend();
       expect(

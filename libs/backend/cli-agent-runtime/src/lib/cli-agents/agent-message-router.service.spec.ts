@@ -1685,6 +1685,69 @@ describe('AgentMessageRouter turn input and raw body', () => {
         } as unknown as SdkHandle,
       });
 
+    it('reports a message the manager held after accepting it as queued, without an echo', async () => {
+      const router = new AgentMessageRouter(createLogger(), createDetection());
+      const tracked = idleRecord();
+      tracked.info = { ...tracked.info, cliSessionId: 's1' };
+      // The manager accepted the turn, a grant refused it after the start,
+      // and the router put the message back in the queue.
+      const dispatcher = echoDispatcher(async () => {
+        expect(router.holdRefusedTurn(AGENT_ID, tracked, 'env-9')).toBe(true);
+      });
+      const outcome = await router.route(
+        AGENT_ID,
+        tracked,
+        'hello',
+        dispatcher,
+        'queue',
+        'env-9',
+        false,
+        { rawBody: 'hello', echo: 'hello' },
+      );
+      expect(outcome).toMatchObject({
+        mode: 'queue-next-turn',
+        messageId: 'env-9',
+      });
+      expect(tracked.pendingMessages.map((entry) => entry.messageId)).toEqual([
+        'env-9',
+      ]);
+      expect(dispatcher.recordAgentNote).not.toHaveBeenCalled();
+    });
+
+    it('keeps an earlier direct send refusable when a later one is refused as busy', async () => {
+      const router = new AgentMessageRouter(createLogger(), createDetection());
+      const tracked = idleRecord();
+      tracked.info = { ...tracked.info, cliSessionId: 's1' };
+      let acceptFirst: () => void = () => undefined;
+      const dispatcher = echoDispatcher();
+      dispatcher.continueConversation
+        .mockImplementationOnce(
+          () => new Promise<void>((resolve) => (acceptFirst = resolve)),
+        )
+        .mockImplementationOnce(() => Promise.reject(new Error('busy')));
+      const first = router.route(
+        AGENT_ID,
+        tracked,
+        'one',
+        dispatcher,
+        'queue',
+        'env-1',
+      );
+      const second = await router.route(
+        AGENT_ID,
+        tracked,
+        'two',
+        dispatcher,
+        'queue',
+        'env-2',
+      );
+      expect(second.mode).toBe('unsupported');
+      // The grant refuses the first turn after its start.
+      expect(router.holdRefusedTurn(AGENT_ID, tracked, 'env-1')).toBe(true);
+      acceptFirst();
+      await first;
+    });
+
     it('echoes the body of a delivered new turn as a user segment', async () => {
       const router = new AgentMessageRouter(createLogger(), createDetection());
       const dispatcher = echoDispatcher();

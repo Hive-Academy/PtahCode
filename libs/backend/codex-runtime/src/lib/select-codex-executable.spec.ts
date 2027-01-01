@@ -91,7 +91,9 @@ describe('Codex executable selection', () => {
     const fallback = await snapshot.activateFallback(first.selected, 'model/list');
     expect(snapshot.current()).toBe(fallback);
     expect(fallback.reason).toBe('Installed Codex 0.165.0 lacks required method model/list; using bundled Codex 0.165.0.');
-    await expect(snapshot.activateFallback(first.selected)).rejects.toBeInstanceOf(CodexExecutableUnavailableError);
+    // A repeated call (a reopen that a grant held) gets the fallback that is already active.
+    await expect(snapshot.activateFallback(first.selected)).resolves.toBe(fallback);
+    expect(snapshot.current()).toBe(fallback);
     const next = await snapshot.selectForOpen();
     expect(probe.readVersion).toHaveBeenCalledTimes(4);
     expect(next.selected.source).toBe('bundled');

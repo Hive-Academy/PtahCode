@@ -370,6 +370,11 @@ export function createAcpSessionUpdateMapper(
   options: AcpSessionUpdateMapperOptions = {},
 ): AcpSessionUpdateMapper {
   const tools = new Map<string, ToolCallDetails>();
+  /**
+   * Calls whose approval request was masked before any tool card existed. A
+   * grant that ends later does not lift the mask of that call.
+   */
+  const maskedPermissionCalls = new Set<string>();
   /** Shared by updates and permission requests of this session only. */
   const desktopCalls = createAcpDesktopCallIdentities();
   /**
@@ -464,7 +469,8 @@ export function createAcpSessionUpdateMapper(
     const maskedArguments =
       isDesktopSecret || isToolNamed
         ? undefined
-        : remembered?.isUnresolvedWrapper
+        : remembered?.isUnresolvedWrapper ||
+            maskedPermissionCalls.has(toolCallId)
           ? maskAcpWrapperArguments(candidateInput)
           : maskUnresolvedAcpWrapper(candidateInput);
     const isUnresolvedWrapper = maskedArguments !== undefined;
@@ -549,6 +555,7 @@ export function createAcpSessionUpdateMapper(
     }
     // The final update: its metadata has no further use.
     tools.delete(toolCallId);
+    maskedPermissionCalls.delete(toolCallId);
     desktopCalls.release(toolCallId);
     const isCommand = status === 'completed' && kind === 'execute';
     // A shell card reads only the command in its input. Put a reported patch
@@ -721,8 +728,11 @@ export function createAcpSessionUpdateMapper(
         const isUnresolvedWrapper =
           identity.desktopToolName === undefined &&
           !current?.isToolNamed &&
+          !acpFrameNamesTool(labels) &&
           (current?.isUnresolvedWrapper === true ||
+            maskedPermissionCalls.has(toolCallId) ||
             isUnresolvedAcpWrapper(labels));
+        if (isUnresolvedWrapper) maskedPermissionCalls.add(toolCallId);
         return {
           identity: isUnresolvedWrapper
             ? { ...identity, isUnresolvedWrapper }
@@ -744,6 +754,7 @@ export function createAcpSessionUpdateMapper(
     },
     releaseTools() {
       tools.clear();
+      maskedPermissionCalls.clear();
       desktopCalls.clear();
     },
   };

@@ -386,6 +386,25 @@ describe('wrapper arguments that arrive before the tool name', () => {
     expect(JSON.stringify(request)).not.toContain(TYPED);
   });
 
+  it('keeps a call masked that a request masked first, when the grant ends before its card', () => {
+    const { start, ask } = session();
+    const request = {
+      title: 'use_tool',
+      rawInput: { tool_input: { text: TYPED } },
+    };
+    expect(ask(request).identity).toEqual(
+      expect.objectContaining({ isUnresolvedWrapper: true }),
+    );
+    grant.active = false;
+    // A second request and the card of the same call stay masked.
+    expect(ask(request).identity).toEqual(
+      expect.objectContaining({ isUnresolvedWrapper: true }),
+    );
+    const started = start({ tool_input: { text: TYPED } });
+    expect(started).not.toEqual([]);
+    expect(JSON.stringify(started)).not.toContain(TYPED);
+  });
+
   describe('with no grant active', () => {
     beforeEach(() => {
       grant.active = false;

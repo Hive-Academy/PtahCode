@@ -673,7 +673,14 @@ export class DesktopControlService implements DesktopControlPort {
     if (r !== undefined) {
       return r;
     }
-    if (auth.idleExpiresAt !== undefined && this.now() >= auth.idleExpiresAt) {
+    // The live check above already reads the current deadline. The deadline
+    // of the ticket is only a snapshot: another operation may have renewed the
+    // grant since, so it counts only when no live check exists.
+    if (
+      !auth.revalidate &&
+      auth.idleExpiresAt !== undefined &&
+      this.now() >= auth.idleExpiresAt
+    ) {
       return 'expired';
     }
     if (

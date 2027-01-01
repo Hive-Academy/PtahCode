@@ -143,6 +143,32 @@ describe('DesktopAuditLog', () => {
     ]);
   });
 
+  posixIt('refuses a log folder that a link places inside a workspace', () => {
+    fs.mkdirSync(workspaceDir);
+    const link = path.join(root, 'link-to-ws');
+    fs.symlinkSync(workspaceDir, link, 'dir');
+    // The written path is outside, the resolved one is inside.
+    expect(
+      () =>
+        new DesktopAuditLog({
+          logsDir: path.join(link, 'logs'),
+          forbiddenRoots: [workspaceDir],
+        }),
+    ).toThrow(/outside workspaces/);
+    // The workspace root is written as a link, the log folder as its target.
+    expect(
+      () =>
+        new DesktopAuditLog({
+          logsDir: path.join(workspaceDir, 'logs'),
+          forbiddenRoots: [link],
+        }),
+    ).toThrow(/outside workspaces/);
+    // A folder beside the workspace is still accepted.
+    expect(
+      () => new DesktopAuditLog({ logsDir, forbiddenRoots: [link] }),
+    ).not.toThrow();
+  });
+
   it('requires forbiddenRoots, blocks ..logs prefix escapes, rejects invalid entries/paths/retention/clocks', async () => {
     expect(
       () =>

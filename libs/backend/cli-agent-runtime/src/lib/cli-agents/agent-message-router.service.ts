@@ -613,6 +613,9 @@ export class AgentMessageRouter {
       );
       await continueWith(dispatcher, agentId, message, sentId, input);
       resubmitted = true;
+      // The manager held the message after it accepted it: not delivered.
+      if (tracked.pendingMessages.some((entry) => entry.messageId === sentId))
+        return this.heldByManager(tracked, sentId);
       echoDelivered(dispatcher, agentId, input, sentAt);
     } catch (error: unknown) {
       if (error instanceof AgentLanePausedError)
@@ -797,6 +800,22 @@ export class AgentMessageRouter {
     };
   }
 
+  /** The outcome of a message that the manager put back in the queue after a grant refused its turn. */
+  private heldByManager(
+    tracked: MessageRoutableAgent,
+    messageId: string,
+  ): AgentMessageOutcome {
+    const position =
+      tracked.pendingMessages.findIndex(
+        (entry) => entry.messageId === messageId,
+      ) + 1;
+    return {
+      mode: 'queue-next-turn',
+      messageId,
+      detail: `A desktop grant refused the turn. Message ${messageId} is pending at position ${position} and dispatches once the agent stops controlling the desktop.`,
+    };
+  }
+
   /** The agent finished its turn but is still alive — start a new one now. */
   private async startNewTurn(
     agentId: string,
@@ -807,44 +826,55 @@ export class AgentMessageRouter {
     input: RouteTurnInput = {},
   ): Promise<AgentMessageOutcome> {
     const sentAt = Date.now();
+    const previous = this.lastDelivered.get(agentId);
+    let sentId = '';
     try {
-      const sentId = this.rememberDirect(
-        agentId,
-        tracked,
-        message,
-        messageId,
-        input,
-      );
+      sentId = this.rememberDirect(agentId, tracked, message, messageId, input);
       await continueWith(dispatcher, agentId, message, sentId, input);
     } catch (error: unknown) {
-      if (error instanceof AgentLanePausedError)
-        return this.hold(agentId, tracked, message, messageId, input);
-      // A grant that began after the routing check refused the turn before the
-      // lane ran anything: the message waits in the queue, with the refusal text.
-      if (isDesktopGrantRefusal(error))
-        return this.holdForGrant(
-          agentId,
-          tracked,
-          message,
-          messageId,
-          input,
-          error,
-        );
-      // A settings refusal carries fixed text from the adapter, safe to show.
-      const refused = classifyContinuationFailureDetail(error);
-      if (refused.reasonCode && refused.lastError)
+      try {
+        if (error instanceof AgentLanePausedError)
+          return this.hold(agentId, tracked, message, messageId, input);
+        // A grant that began after the routing check refused the turn before
+        // the lane ran anything: the message waits in the queue, with the
+        // refusal text.
+        if (isDesktopGrantRefusal(error))
+          return this.holdForGrant(
+            agentId,
+            tracked,
+            message,
+            messageId,
+            input,
+            error,
+          );
+        // A settings refusal carries fixed text from the adapter, safe to show.
+        const refused = classifyContinuationFailureDetail(error);
+        if (refused.reasonCode && refused.lastError)
+          return {
+            mode: 'unsupported',
+            reasonCode: refused.reasonCode,
+            detail: refused.lastError,
+          };
         return {
           mode: 'unsupported',
-          reasonCode: refused.reasonCode,
-          detail: refused.lastError,
+          reasonCode: 'start-turn-failed',
+          detail: `Starting a new turn failed: ${describeError(error)}. Nothing was delivered.`,
         };
-      return {
-        mode: 'unsupported',
-        reasonCode: 'start-turn-failed',
-        detail: `Starting a new turn failed: ${describeError(error)}. Nothing was delivered.`,
-      };
+      } finally {
+        // A send that failed is not the last accepted continuation: the
+        // earlier one, still in its pre-flight, stays the one a grant may refuse.
+        if (previous) {
+          const current = this.lastDelivered.get(agentId);
+          if (current === undefined || current.messageId === sentId)
+            this.lastDelivered.set(agentId, previous);
+        }
+      }
     }
 
+    // The manager held the message after it accepted it (a grant refused the
+    // turn): it is pending again, so it is not delivered and not echoed.
+    if (tracked.pendingMessages.some((entry) => entry.messageId === sentId))
+      return this.heldByManager(tracked, sentId);
     echoDelivered(dispatcher, agentId, input, sentAt);
     return {
       mode: 'start-turn',

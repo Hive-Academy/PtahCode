@@ -4801,7 +4801,12 @@ export class AgentProcessManager {
     clearTimeout(tracked.budgetTimer);
     this.flushDelta(agentId);
     this.clearInactivityTimers(tracked);
-    tracked.info = { ...before };
+    // The turn ran nothing, but its owner may have changed since: a session
+    // that adopted the lane, or a resolved tab id, stays.
+    tracked.info = {
+      ...before,
+      parentSessionId: tracked.info.parentSessionId,
+    };
     tracked.turnAdapterStdoutTail = undefined;
     this.events.emit('agent:spawned', tracked.info);
     clearLaneAdmission(tracked, 'inactivity');

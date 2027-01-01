@@ -607,6 +607,30 @@ describe('AgentProcessManager desktop grant check at launch', () => {
     expect(lane.manager.isTurnHeld(lane.ticket.agentId, id)).toBe(true);
   });
 
+  it('keeps the new owner of a lane that a session adopted while its turn was held', async () => {
+    const lane = idleLane();
+    lane.tracked.info['parentSessionId'] = 'old-tab';
+    lane.next.mockImplementationOnce(async () => {
+      grantActive = true;
+      // The lane is running here, so a session can adopt it.
+      expect(lane.manager.adoptLanes(['old-tab'], 'new-tab')).toEqual([
+        lane.ticket.agentId,
+      ]);
+      throw lane.refusal;
+    });
+    await lane.internals.messageRouter.route(
+      lane.ticket.agentId,
+      lane.tracked as never,
+      'hello',
+      lane.manager,
+      'queue',
+    );
+    await lane.microtasks();
+
+    expect(lane.tracked.info['status']).toBe('completed');
+    expect(lane.tracked.info['parentSessionId']).toBe('new-tab');
+  });
+
   it('keeps a held message alive past the idle release and delivers it when the grant ends', async () => {
     const lane = idleLane();
     lane.tracked.sdkAbortController = new AbortController();
