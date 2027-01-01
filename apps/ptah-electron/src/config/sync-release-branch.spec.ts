@@ -17,22 +17,31 @@ import { parse as parseYaml } from 'yaml';
  * steps would fail for a change that has nothing to do with them. There they
  * are skipped, with the reason in their name. In CI (`CI` is set) they are
  * never skipped: a runner that lacks the tool fails them with a clear message.
+ *
+ * A describe that runs shell steps shadows `it` with `shellIt(...)`: its tests
+ * that run a step use `it`, its text-only tests use `test`, which is never
+ * skipped. Shadowing keeps the test titles in the form that prettier formats
+ * as test calls, so the diff stays small. The wrapper takes a name, a body
+ * and a timeout only: no `.only`, `.skip` or `.each` in those describes.
  */
+type ShellTest = (name: string, fn: () => void, timeout?: number) => void;
 const hasTool = (command: string): boolean =>
-  spawnSync('bash', ['-c', command], { stdio: 'ignore' }).status === 0;
+  spawnSync('bash', ['-c', command], { stdio: 'ignore', timeout: 10_000 })
+    .status === 0;
 const HAS_BASH = hasTool('true');
 const HAS_JQ = HAS_BASH && hasTool('command -v jq');
 const IN_CI = !!process.env['CI'] && process.env['CI'] !== 'false';
-const shellIt = (tools: { jq: boolean }): typeof it => {
+const shellIt = (tools: { jq: boolean }): ShellTest => {
   const missing = !HAS_BASH ? 'bash' : tools.jq && !HAS_JQ ? 'jq' : '';
   if (!missing) return it;
-  return ((name: string, _fn?: unknown, timeout?: number) =>
+  return (name, _fn, timeout) =>
     IN_CI
       ? it(
           name,
           () => {
             throw new Error(
-              `${missing} is not installed on this CI runner, but this test runs a workflow shell step that needs it. CI never skips this test: install ${missing} on the runner.`,
+              `${missing} is missing on this CI runner, and this test runs a ` +
+                `shell step that needs it. Install ${missing} on the runner.`,
             );
           },
           timeout,
@@ -41,7 +50,7 @@ const shellIt = (tools: { jq: boolean }): typeof it => {
           `${name} [skipped: ${missing} not found on this computer; CI runs it]`,
           () => undefined,
           timeout,
-        )) as unknown as typeof it;
+        );
 };
 
 /**
@@ -237,7 +246,6 @@ describe('sync-release-branch workflow: what it may do', () => {
 });
 
 describe('publish-electron gate: a merged sync pull request publishes nothing', () => {
-  // Skipped, with the reason in the name, when the shell step's tools are missing (never in CI).
   const it = shellIt({ jq: true });
 
   const SHA = '0123456789abcdef0123456789abcdef01234567';
@@ -584,7 +592,6 @@ esac
 });
 
 describe('sync-release-branch workflow: opening the pull request', () => {
-  // Skipped, with the reason in the name, when the shell step's tools are missing (never in CI).
   const it = shellIt({ jq: false });
 
   const run = (nodeBody = '') => {
@@ -668,7 +675,6 @@ echo "https://github.com/Hive-Academy/PtahCode/pull/4242"
 });
 
 describe('sync-release-branch workflow: closing superseded pull requests', () => {
-  // Skipped, with the reason in the name, when the shell step's tools are missing (never in CI).
   const it = shellIt({ jq: true });
 
   interface Pull {
@@ -795,7 +801,6 @@ exit 2
 });
 
 describe('sync-release-branch workflow: the sync step on real git', () => {
-  // Skipped, with the reason in the name, when the shell step's tools are missing (never in CI).
   const it = shellIt({ jq: false });
 
   let dir: string;

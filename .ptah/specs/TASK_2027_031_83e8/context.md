@@ -19,8 +19,8 @@ fails for a change that has nothing to do with the workflow.
 - `CI` set (not empty, not `false`): never skipped. Each such test fails with a
   message that names the missing tool, so a runner without `jq` is a red check.
 
-## Proof
+## Proof (author-run; "no jq" = a PATH folder of symlinks to the needed tools without jq)
 
-- Normal computer (jq and bash present): 50/50 with `publish-release-rerun.spec.ts`.
-- PATH without jq, `CI` unset: 18 skipped, 23 passed, 0 failed.
-- PATH without jq, `CI=true`: the same 18 tests fail with the clear message.
+- Normal computer (jq and bash present): `jest --runTestsByPath` of the spec and `publish-release-rerun.spec.ts`: 50/50.
+- `env -u CI PATH=<folder> node node_modules/jest/bin/jest.js ... <spec>`: 18 skipped, 23 passed, 0 failed.
+- `CI=true PATH=<folder> ...`: the same 18 tests fail with the clear message.
