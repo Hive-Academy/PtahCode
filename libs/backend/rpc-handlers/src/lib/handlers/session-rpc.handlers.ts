@@ -21,6 +21,9 @@ import {
 import { SessionHandoffCloser } from './session-handoff-closer';
 import {
   claudeProjectDir,
+  getAnthropicProvider,
+  isClaudeConnectionProviderId,
+  providerRuntimeFor,
   CHILD_TAB_CLOSE_SKIP_REASONS,
   HANDOFF_CLOSE_BLOCKER_CODES,
   type HandoffCloseBlockerCode,
@@ -269,6 +272,26 @@ const RewindActivationSchema = ChatResumeParamsSchema.pick({
   sessionRole: true,
   systemPrompt: true,
 });
+
+/** Only Claude SDK history can be checked against the Claude projects directory. */
+function usesClaudeTranscript(row: SessionMetadata): boolean {
+  if (
+    row.codexExecution ||
+    row.codexThread ||
+    row.providerSessionExecution ||
+    row.providerSessionThread
+  ) {
+    return false;
+  }
+  // Legacy SDK rows predate provider IDs. An unrecognized provider, however,
+  // cannot be classified by providerRuntimeFor's default Claude fallback.
+  return (
+    row.providerId === undefined ||
+    isClaudeConnectionProviderId(row.providerId) ||
+    (getAnthropicProvider(row.providerId) !== undefined &&
+      providerRuntimeFor(row.providerId) === 'claude-sdk')
+  );
+}
 
 /** A native Codex row's stored count; a missing or invalid value lists as 0. */
 function storedCodexMessageCount(value: number | undefined): number {
@@ -784,24 +807,26 @@ export class SessionRpcHandlers {
       // ~/.claude/projects after `cleanupPeriodDays` (default 30) while
       // this store is never pruned. Index the surviving transcripts once
       // so the sidebar can mark the rows that will open empty.
+      const claudeSessions = paginated.filter(usesClaudeTranscript);
       const transcriptDirectories = await this.resolveTranscriptDirectories(
-        paginated,
+        claudeSessions,
         workspacePath,
       );
       const transcriptIdsByDirectory = await this.listTranscriptIdsByDirectory(
         transcriptDirectories,
       );
-      const transcriptIndexOf = (sessionId: string) =>
-        transcriptIdsByDirectory.get(
-          transcriptDirectories.get(sessionId) ?? workspacePath,
-        );
+      const transcriptIndexOf = (sessionId: string) => {
+        const directory = transcriptDirectories.get(sessionId);
+        return directory === undefined
+          ? undefined
+          : transcriptIdsByDirectory.get(directory);
+      };
       // Counts come from the counter's cache with no I/O; this page's
       // surviving transcripts are warmed in the background, and one push
       // per page refreshes the open list when a count changed. A row
       // without a count keeps 0, which hides "N msgs".
       const messageCounts = this.messageCounter.peekAndWarm(
-        paginated.flatMap((s): SessionTranscriptRef[] => {
-          if (nativeExecutionOf(s)) return [];
+        claudeSessions.flatMap((s): SessionTranscriptRef[] => {
           const index = transcriptIndexOf(s.sessionId);
           return index && index.ids.has(s.sessionId)
             ? [
@@ -849,7 +874,11 @@ export class SessionRpcHandlers {
           return [];
         }
         const livePhase = this.turnState.get(s.sessionId)?.phase;
-        const transcriptIndex = transcriptIndexOf(s.sessionId);
+        const hasTranscript = transcriptIndexOf(s.sessionId)?.ids.has(
+          s.sessionId,
+        );
+        // The first turn may still be writing its initial transcript.
+        const awaitingTranscript = !hasTranscript && livePhase === 'generating';
         return [
           {
             id,
@@ -861,8 +890,8 @@ export class SessionRpcHandlers {
               ? storedNativeMessageCount(s)
               : (messageCounts.get(s.sessionId) ?? 0),
             isActive: false, // Listed sessions are not currently active
-            ...(transcriptIndex
-              ? { hasTranscript: transcriptIndex.ids.has(s.sessionId) }
+            ...(hasTranscript !== undefined && !awaitingTranscript
+              ? { hasTranscript }
               : {}),
             ...(s.totalTokens &&
             (s.totalTokens.input > 0 || s.totalTokens.output > 0)
