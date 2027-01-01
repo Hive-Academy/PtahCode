@@ -56,11 +56,12 @@ const OUTBOUND_FRAME_BYTES = CODEX_OUTBOUND_FRAME_BYTES;
  * One inbound frame. Codex keeps user images inline (as data URLs) and returns
  * a user message item with the same image parts (`ThreadItem.userMessage.content`
  * is `UserInput[]`), so an accepted turn can come back at about its own size in
- * `item/started`, `item/completed` and a history read. The limit is the outbound
- * frame plus 8 MiB for the item fields and other text, so a turn that we accept
- * never ends the process on its way back. The read buffer starts small, grows
- * only for a frame that needs it, and returns to its start size.
- * Not covered: a history read of many image turns in one frame.
+ * `item/started` and `item/completed`. The limit is the outbound frame plus
+ * 8 MiB for the item fields and other text, so the echo of one accepted turn
+ * fits. The read buffer starts small, grows only for a frame that needs it, and
+ * returns to its start size.
+ * Not covered: a resume or history read that holds several image turns in one
+ * frame. That frame can still exceed the limit and ends the process.
  */
 export const CODEX_INBOUND_FRAME_BYTES = OUTBOUND_FRAME_BYTES + 8 * 1024 * 1024;
 const INBOUND_FRAME_BYTES = CODEX_INBOUND_FRAME_BYTES;
