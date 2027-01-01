@@ -228,19 +228,24 @@ export function buildTaskCloseOutNamespace(
           };
         }
         // A merged PR does not end a task with an open or unreadable phase table.
-        const phases = await readPhaseState(workspaceRoot, taskId);
-        if (phases === 'open')
-          return {
-            status: 'refused',
-            reason: 'open-phases',
-            message: `The phase table in context.md of ${taskId} has a row that is not merged, cancelled or dropped. Mark each row merged, cancelled or dropped in the change that merges its PR, then call close-out again. There is no override.`,
-          };
-        if (phases === 'unreadable')
-          return {
-            status: 'refused',
-            reason: 'phases-unreadable',
-            message: `The phase table in context.md of ${taskId} is malformed or context.md could not be read. Fix the table (form: | Phase | PR | State | Batches |). There is no override.`,
-          };
+        const phaseRefusal = async (): Promise<object | null> => {
+          const phases = await readPhaseState(workspaceRoot, taskId);
+          if (phases === 'open')
+            return {
+              status: 'refused',
+              reason: 'open-phases',
+              message: `The phase table in context.md of ${taskId} has a row that is not merged, cancelled or dropped. Mark each row merged, cancelled or dropped in the change that merges its PR, then call close-out again. There is no override.`,
+            };
+          if (phases === 'unreadable')
+            return {
+              status: 'refused',
+              reason: 'phases-unreadable',
+              message: `The phase table in context.md of ${taskId} is malformed or context.md could not be read. Fix the table (form: | Phase | PR | State | Batches |). There is no override.`,
+            };
+          return null;
+        };
+        const heldBefore = await phaseRefusal();
+        if (heldBefore) return heldBefore;
         const repoId = deps.getRepoId?.();
         if (!repoId)
           return {
@@ -301,6 +306,9 @@ export function buildTaskCloseOutNamespace(
           )?.worktreePath;
         const linked = Boolean(worktreePath);
         const autoCloseSessions = deps.autoCloseSessions?.() === true;
+        // The PR lookup above awaits; read the table once more before the run starts.
+        const heldAfter = await phaseRefusal();
+        if (heldAfter) return heldAfter;
         const result = service.start(
           {
             repoId,

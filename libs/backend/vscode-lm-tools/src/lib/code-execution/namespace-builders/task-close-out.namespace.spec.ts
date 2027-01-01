@@ -129,6 +129,22 @@ describe('task close-out namespace', () => {
     },
   );
 
+  it('reads the phase state again before the run starts and refuses a row opened meanwhile', async () => {
+    const readPhaseState = jest
+      .fn()
+      .mockResolvedValueOnce('closed')
+      .mockResolvedValueOnce('open');
+    const { namespace, start } = setup('in_progress', { readPhaseState });
+    start.mockReturnValue({ kind: 'run', record: run });
+
+    await expect(namespace.closeOut(input)).resolves.toMatchObject({
+      status: 'refused',
+      reason: 'open-phases',
+    });
+    expect(readPhaseState).toHaveBeenCalledTimes(2);
+    expect(start).not.toHaveBeenCalled();
+  });
+
   it.each([
     ['open', 'open-phases', 'not merged, cancelled or dropped'],
     ['unreadable', 'phases-unreadable', '| Phase | PR | State | Batches |'],

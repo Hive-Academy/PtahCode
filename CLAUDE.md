@@ -190,8 +190,9 @@ main agent, every subagent and every CLI lane. Repeat them in any task prompt yo
   removes its session link before any PR from a linked branch merges (the skill's
   `references/task-tracking.md` says why);
   each PR is delivered by its own child task (`parent:` the program task), which links to the
-  program table and does not copy it; a commit subject or PR title cites the child task ID, never the program ID (the
-  board reads a cited ID in an implementation subject or PR title as the end of that task); the
+  program table and does not copy it; a commit subject or PR title cites the child task ID,
+  never the program ID (the board reads a cited ID in an implementation subject or PR title as
+  the end of that task); the
   session that merges a PR marks its row `merged` in the next change to the program task. After
   the last phase PR merges, a small bookkeeping docs PR (subject `docs(task-specs): ...`, not a
   phase row) marks the last row and sets the program task to `in_review`. After that PR merges,

@@ -459,7 +459,7 @@ test('two commits with no common history end with exit 1', (t) => {
 });
 
 test('the script runs as its own Node process and uses the shared phase rule', (t) => {
-  // A later move of libs/shared/src/lib/task-phase/task-phase-table.ts, or a
+  // A later move of libs/shared/src/lib/utils/task-phase-table.ts, or a
   // change that Node 24 cannot load, breaks this test and not only the CI step.
   const script = fileURLToPath(
     new URL('./check-task-phase-status.mjs', import.meta.url),

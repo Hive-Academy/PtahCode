@@ -17,7 +17,7 @@
  * the table. Anything else is unreadable and counts as open.
  *
  * One rule for every reader: the PR check (`scripts/check-task-phase-status.mjs`),
- * the close-out scan, `ptah_task_close_out` and the task board. This file is pure
+ * the close-out scan and `ptah_task_close_out` (the task board follows). This file is pure
  * (a string in, a result out) and has no import, because the script loads it by
  * compiling it with TypeScript when it starts (see the script's header).
  */
@@ -62,8 +62,12 @@ const cells = (line: string): string[] =>
     .map((cell) => cell.trim());
 
 // Emphasis marks, links and case do not matter.
+// A cell longer than any state or column name cannot match one; the cap keeps the
+// link regex below linear on hostile text.
+const MAX_CELL_CHARS = 200;
 const plain = (cell: string): string =>
   cell
+    .slice(0, MAX_CELL_CHARS)
     .replace(/\[([^\]]*)\]\([^)]*\)/g, '$1')
     .replace(/[*_`~]/g, '')
     .trim()
@@ -73,8 +77,12 @@ const plain = (cell: string): string =>
 // a table separator row (a quote or list prefix is ignored on both), and it has
 // a column with the word phase and a column that starts with PR or pull request.
 const PREFIX = /^(?:\s*>)*\s*(?:(?:[-*+]|\d{1,9}[.)])\s+)?/;
-const isSeparatorRow = (line: string): boolean =>
-  line.includes('|') && /^[\s|:-]*-[\s|:-]*$/.test(line.replace(PREFIX, ''));
+// Two linear tests, not one regex with a literal dash between two classes that
+// both hold a dash: that form backtracks quadratically on a long line of dashes.
+const isSeparatorRow = (line: string): boolean => {
+  const bare = line.replace(PREFIX, '');
+  return line.includes('|') && bare.includes('-') && /^[\s|:-]*$/.test(bare);
+};
 
 // The column names when the line is the header of a table, else an empty list.
 function headerNames(line: string, next: string | undefined): string[] {

@@ -102,17 +102,35 @@ export interface TasksGetArtifactResult {
   content: string | null;
 }
 
-export interface TasksReadFolderMarkdownParams extends TasksReadScopedParams { taskId: string; file: string; }
+export interface TasksReadFolderMarkdownParams extends TasksReadScopedParams {
+  taskId: string;
+  file: string;
+}
 export interface TasksReadFolderMarkdownResult {
-  taskId: string; file: string;
-  state: 'ready' | 'missing' | 'unreadable' | 'binary' | 'directory' | 'too_large' | 'rejected';
+  taskId: string;
+  file: string;
+  state:
+    | 'ready'
+    | 'missing'
+    | 'unreadable'
+    | 'binary'
+    | 'directory'
+    | 'too_large'
+    | 'rejected';
   content: string | null;
 }
-export interface TasksListFolderEntriesParams extends TasksReadScopedParams { taskId: string; directory: string; }
+export interface TasksListFolderEntriesParams extends TasksReadScopedParams {
+  taskId: string;
+  directory: string;
+}
 export interface TasksListFolderEntriesResult {
-  taskId: string; directory: string;
+  taskId: string;
+  directory: string;
   state: 'ready' | 'missing' | 'unreadable' | 'rejected' | 'too_many';
-  entries: Array<{ name: string; kind: 'file' | 'directory' | 'symlink' | 'other' }>;
+  entries: Array<{
+    name: string;
+    kind: 'file' | 'directory' | 'symlink' | 'other';
+  }>;
 }
 
 /**
@@ -522,6 +540,8 @@ export const TASK_PR_SKIP_REASONS = [
   'no-branch',
   'invalid-frontmatter',
   'ineligible-status',
+  'open-phases',
+  'phases-unreadable',
 ] as const;
 export type TaskPrSkipReason = (typeof TASK_PR_SKIP_REASONS)[number];
 
@@ -582,10 +602,7 @@ export interface TasksAdoptResult {
      * `.ptah/**` is gitignored, so an overwrite has no undo.
      */
     code:
-      | 'FOLDER_NOT_FOUND'
-      | 'CARRIER_EXISTS'
-      | 'WRITE_FAILED'
-      | 'INVALID_PARAMS';
+      'FOLDER_NOT_FOUND' | 'CARRIER_EXISTS' | 'WRITE_FAILED' | 'INVALID_PARAMS';
     message: string;
   };
 }
@@ -620,8 +637,7 @@ export interface TasksDoctorRenameBatchesAction {
 }
 
 export type TasksDoctorAction =
-  | TasksDoctorAdoptAction
-  | TasksDoctorRenameBatchesAction;
+  TasksDoctorAdoptAction | TasksDoctorRenameBatchesAction;
 
 /**
  * Something worth SAYING that the doctor will not change on its own.

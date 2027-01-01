@@ -3,6 +3,7 @@ import type { CloseOutRunRecord } from '../persistence/task-end-store.interface'
 import {
   reconcileScanPass,
   type ReconcileScanDeps,
+  resetScanLogMemory,
 } from './task-pr-reconcile-scan';
 
 const taskId = 'TASK_2026_2385_27d7';
@@ -57,6 +58,8 @@ function setup(
 }
 
 describe('reconcileScanPass', () => {
+  beforeEach(() => resetScanLogMemory());
+
   it('resumes both incomplete runs and deduplicates the carrier by PR number', async () => {
     const second = {
       ...run,
@@ -305,6 +308,59 @@ describe('reconcileScanPass', () => {
   });
 
   describe('phase table', () => {
+    it('logs an unchanged held list once, and again when the list changes', async () => {
+      const held = { id: taskId, frontmatterValid: true, status: 'in_review' };
+      const deps = setup([held]);
+      deps.readPhaseState.mockResolvedValue({
+        state: 'open',
+        unprotected: false,
+      });
+      await reconcileScanPass(deps, root);
+      await reconcileScanPass(deps, root);
+      expect(deps.logger.warn).toHaveBeenCalledTimes(1);
+      deps.readPhaseState.mockResolvedValue({
+        state: 'unreadable',
+        unprotected: false,
+      });
+      await reconcileScanPass(deps, root);
+      expect(deps.logger.warn).toHaveBeenCalledTimes(2);
+      deps.readPhaseState.mockResolvedValue({
+        state: 'closed',
+        unprotected: false,
+      });
+      await reconcileScanPass(deps, root);
+      expect(deps.reconcile).toHaveBeenCalledTimes(1);
+    });
+
+    it('schedules a recheck while a task is held, and none otherwise', async () => {
+      const held = setup([
+        { id: taskId, frontmatterValid: true, status: 'in_progress' },
+      ]);
+      held.readPhaseState.mockResolvedValue({
+        state: 'open',
+        unprotected: false,
+      });
+      await reconcileScanPass(held, root);
+      expect(held.scheduleContinuation).toHaveBeenCalledWith(30 * 60_000);
+      const free = setup([
+        { id: taskId, frontmatterValid: true, status: 'in_progress' },
+      ]);
+      await reconcileScanPass(free, root);
+      expect(free.scheduleContinuation).not.toHaveBeenCalled();
+    });
+
+    it('holds back a done task with an open row too (fail safe)', async () => {
+      const deps = setup([
+        { id: taskId, frontmatterValid: true, status: 'done' },
+      ]);
+      deps.readPhaseState.mockResolvedValue({
+        state: 'open',
+        unprotected: false,
+      });
+      await reconcileScanPass(deps, root);
+      expect(deps.reconcile).not.toHaveBeenCalled();
+    });
+
     const HELD = '[task-pr-reconciler] tasks held back by phase rows';
     const carrier = { id: taskId, frontmatterValid: true, status: 'in_review' };
 

@@ -3,23 +3,11 @@
 // the task folders whose task.md or context.md changed between the merge base
 // and the head are checked.
 //
-// The phase table has one canonical form, written in context.md at column 0:
-//
-//   | Phase | PR | State | Batches |
-//   |---|---|---|---|
-//   | PR 1 | #12 | merged | 3 |
-//
-// A row is closed when its State is `merged`, `cancelled` or `dropped`
-// (emphasis marks, links and case are ignored). This is not a Markdown parser
-// and it does not know code fences. A phase table is a line with pipes whose
-// next line is a table separator row, with a column that has the word phase and
-// a column that starts with PR or pull request. Prose has no separator row, so
-// it cannot match. The header of a phase table must be the canonical one, at
-// column 0 (not in a quote or a list), with its separator, and every row needs
-// four cells, a blank line must follow the table. Anything else fails closed.
+// The phase table rule (canonical form, closed states, what counts as a phase table
+// and what is malformed) lives in libs/shared/src/lib/utils/task-phase-table.ts and
+// is the same rule that the close-out scan reads. This script only asks it.
 // A phase table inside a code fence counts too, so do not put an example phase
-// table in context.md: link to the skill instead. A PR and State table with no
-// phase column is not a phase table.
+// table in context.md: link to the skill instead.
 //
 // `status:` is read with parseTaskFile, the reader of the task carrier gate.
 // A gated task with no context.md gives a warning (a one-PR task needs none).
@@ -32,12 +20,12 @@ import { createRequire } from 'node:module';
 import { fileURLToPath } from 'node:url';
 import { parseTaskFile } from './check-task-carrier-pr-gate.mjs';
 // One implementation of the phase table rule, shared with the close-out scan and
-// the task board: libs/shared/src/lib/task-phase/task-phase-table.ts. Node 24
+// the task board: libs/shared/src/lib/utils/task-phase-table.ts. Node 24
 // cannot load that file directly (libs/shared is a CommonJS package and the file
 // uses `export`), so the script compiles it with the repository's own TypeScript
 // when it starts. The file has no import, so nothing else is needed.
 const { phaseTableProblems } = loadTypeScript(
-  '../libs/shared/src/lib/task-phase/task-phase-table.ts',
+  '../libs/shared/src/lib/utils/task-phase-table.ts',
 );
 
 /** Compile one import-free TypeScript file to CommonJS and return its exports. */

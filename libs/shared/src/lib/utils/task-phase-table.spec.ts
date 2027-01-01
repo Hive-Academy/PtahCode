@@ -108,3 +108,14 @@ describe('readPhaseTables', () => {
     ]);
   });
 });
+
+describe('hostile text', () => {
+  it('reads long lines in linear time', () => {
+    const started = Date.now();
+    const dashes = `| a |\n|${'-'.repeat(200_000)}x\n`;
+    const brackets = `| Phase | PR | State | Batches |\n|---|---|---|---|\n| ${'['.repeat(100_000)} | - | merged | - |\n`;
+    expect(phaseTableState(dashes)).toBe('none');
+    expect(phaseTableState(brackets)).toBe('closed');
+    expect(Date.now() - started).toBeLessThan(1500);
+  });
+});

@@ -65,6 +65,37 @@ export interface ReconcileScanSummary {
 const MAX_FAILURE_PAIRS = 20;
 const MAX_LOGGED_TASKS = 20;
 const CONTINUATION_DELAY_MS = 5 * 60_000;
+/**
+ * A held task is read again after this delay, so a table fixed by a `context.md`
+ * edit alone (which may not raise an index change) releases it without a restart.
+ */
+const HELD_RECHECK_DELAY_MS = 30 * 60_000;
+/** The last logged list per root, so an unchanged list is logged once, not at every scan. */
+const lastLogged = new Map<string, string>();
+
+/** Forget what was logged. For specs only. */
+export function resetScanLogMemory(): void {
+  lastLogged.clear();
+}
+
+function logWhenChanged(
+  deps: ReconcileScanDeps,
+  root: string,
+  kind: string,
+  message: string,
+  list: readonly unknown[],
+  meta: Record<string, unknown>,
+): void {
+  const key = `${root}\0${kind}`;
+  const text = JSON.stringify(list);
+  if (!list.length) {
+    lastLogged.delete(key);
+    return;
+  }
+  if (lastLogged.get(key) === text) return;
+  lastLogged.set(key, text);
+  deps.logger.warn(message, meta);
+}
 
 function count(counts: Record<string, number>, key: string): void {
   counts[key] = (counts[key] ?? 0) + 1;
@@ -126,6 +157,8 @@ export async function reconcileScanPass(
     );
   };
 
+  // A run that already started is finished whatever its table says: the hold
+  // applies where a run would start, not where one was stored.
   for (const stored of incomplete) {
     const { taskId } = stored;
     try {
@@ -233,15 +266,23 @@ export async function reconcileScanPass(
   }
 
   if (lookupFailed) deps.scheduleContinuation(CONTINUATION_DELAY_MS);
-  if (held.length)
-    deps.logger.warn('[task-pr-reconciler] tasks held back by phase rows', {
-      held,
-    });
-  if (unprotected.length)
-    deps.logger.warn(
-      '[task-pr-reconciler] phase table not in the phase form and not protected',
-      { taskIds: unprotected },
-    );
+  if (held.length) deps.scheduleContinuation(HELD_RECHECK_DELAY_MS);
+  logWhenChanged(
+    deps,
+    root,
+    'held',
+    '[task-pr-reconciler] tasks held back by phase rows',
+    held,
+    { held },
+  );
+  logWhenChanged(
+    deps,
+    root,
+    'unprotected',
+    '[task-pr-reconciler] phase table not in the phase form and not protected',
+    unprotected,
+    { taskIds: unprotected },
+  );
   const summary = { scanned: taskIds.size, resumed, merged, skipped, failed };
   if (Object.keys(failed).length)
     deps.logger.warn('[task-pr-reconciler] scan failures', summary);
