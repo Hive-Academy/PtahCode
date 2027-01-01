@@ -19,7 +19,11 @@
 
 import 'reflect-metadata';
 
-import type { Logger, RpcHandler } from '@ptah-extension/vscode-core';
+import {
+  RpcUserError,
+  type Logger,
+  type RpcHandler,
+} from '@ptah-extension/vscode-core';
 import {
   createMockRpcHandler,
   type MockRpcHandler,
@@ -32,6 +36,7 @@ interface Suite {
   handlers: GatewayRpcHandlers;
   rpc: MockRpcHandler;
   gateway: jest.Mocked<GatewayService>;
+  botOwnershipGuard: { assertNotBotOwned: jest.Mock };
 }
 
 function buildSuite(): Suite {
@@ -63,14 +68,19 @@ function buildSuite(): Suite {
     broadcastMessage: jest.fn().mockResolvedValue(undefined),
   };
 
+  const botOwnershipGuard = {
+    assertNotBotOwned: jest.fn().mockResolvedValue(undefined),
+  };
+
   const handlers = new GatewayRpcHandlers(
     logger,
     rpc as unknown as RpcHandler,
     gateway,
     webviewManager,
+    botOwnershipGuard,
   );
   handlers.register();
-  return { handlers, rpc, gateway };
+  return { handlers, rpc, gateway, botOwnershipGuard };
 }
 
 describe('GatewayRpcHandlers', () => {
@@ -140,6 +150,7 @@ describe('GatewayRpcHandlers', () => {
         rpc as unknown as RpcHandler,
         gateway,
         webviewManager,
+        { assertNotBotOwned: jest.fn().mockResolvedValue(undefined) },
       );
       handlers.register();
       return { handlers, rpc, gateway, webviewManager };
@@ -237,6 +248,7 @@ describe('GatewayRpcHandlers', () => {
         rpc as unknown as import('@ptah-extension/vscode-core').RpcHandler,
         gateway,
         webviewManager,
+        { assertNotBotOwned: jest.fn().mockResolvedValue(undefined) },
       );
       handlers.register();
 
@@ -375,6 +387,32 @@ describe('GatewayRpcHandlers', () => {
       ).toBeNull();
     });
 
+    it.each(['BOT_SESSION_OWNED', 'BOT_POLICY_UNAVAILABLE'] as const)(
+      'refuses the attach when the ownership guard throws %s',
+      async (code) => {
+        const { rpc, gateway, botOwnershipGuard } = buildSuite();
+        botOwnershipGuard.assertNotBotOwned.mockRejectedValue(
+          new RpcUserError('refused by the guard', code),
+        );
+
+        const response = await rpc.handleMessage({
+          method: 'gateway:attachSession',
+          params: {
+            bindingId: 'b1',
+            sessionUuid: 'uuid-bot',
+            workspaceRoot: '/repo',
+          },
+          correlationId: 'att-bot',
+        });
+
+        expect(botOwnershipGuard.assertNotBotOwned).toHaveBeenCalledWith({
+          sessionId: 'uuid-bot',
+        });
+        expect(gateway.attachSession).not.toHaveBeenCalled();
+        expect(response.success).toBe(false);
+      },
+    );
+
     it('forwards a service error result without throwing', async () => {
       const { rpc, gateway } = buildSuite();
       (gateway.attachSession as jest.Mock).mockResolvedValue({
@@ -501,6 +539,7 @@ describe('GatewayRpcHandlers', () => {
         rpc as unknown as RpcHandler,
         gateway,
         webviewManager,
+        { assertNotBotOwned: jest.fn().mockResolvedValue(undefined) },
       );
       handlers.register();
 
@@ -571,6 +610,7 @@ describe('GatewayRpcHandlers', () => {
         rpc as unknown as RpcHandler,
         gateway,
         webviewManager,
+        { assertNotBotOwned: jest.fn().mockResolvedValue(undefined) },
       );
       handlers.register();
 

@@ -20,6 +20,16 @@ export function botDisplayName(
 /** Why the composer's model, effort and approval pickers are read-only. */
 export const BOT_MANAGED_SETTING_REASON = 'Set in the bot editor';
 
+/*
+ * Why a session control is off in a bot tab. The host refuses each of these
+ * calls for a session that a bot owns (`BOT_SESSION_OWNED`).
+ */
+export const BOT_RENAME_REASON = 'A bot chat has the name of its bot.';
+export const BOT_PEER_SEND_REASON =
+  'A bot chat cannot send messages to other sessions.';
+/** Follows "Hand off unavailable — ", so it starts in lower case. */
+export const BOT_HANDOFF_REASON = 'bot chats stay in Ptah';
+
 type BotApprovalMode = BotResolvedConfig['policy']['mode'];
 
 const APPROVAL_LABELS: Record<BotApprovalMode, string> = {

@@ -16,6 +16,7 @@ import { TabManagerService } from '@ptah-extension/chat-state';
 import { ClaudeRpcService, VSCodeService } from '@ptah-extension/core';
 import { NativePopoverComponent } from '@ptah-extension/ui';
 
+import { BOT_HANDOFF_REASON } from '../bot-tab-banner/bot-tab-labels';
 import {
   HandoffBindingPickerComponent,
   type HandoffBindingRow,
@@ -80,13 +81,22 @@ const RESULT_BASE_CLASS =
           >
             <span class="inline-flex items-center gap-1">
               @if (detaching()) {
-                <span class="loading loading-spinner loading-xs" aria-hidden="true"></span>
+                <span
+                  class="loading loading-spinner loading-xs"
+                  aria-hidden="true"
+                ></span>
               } @else {
-                <lucide-angular [img]="UnlinkIcon" class="size-3.5 text-info" aria-hidden="true" />
+                <lucide-angular
+                  [img]="UnlinkIcon"
+                  class="size-3.5 text-info"
+                  aria-hidden="true"
+                />
               }
               Resolve back to webview
             </span>
-            <span class="text-xs text-base-content-muted">Driven from {{ attachedPlatformLabel() }} · read-only here</span>
+            <span class="text-xs text-base-content-muted"
+              >Driven from {{ attachedPlatformLabel() }} · read-only here</span
+            >
           </button>
         } @else {
           <!-- Detached: hand this session off to a messaging platform -->
@@ -113,7 +123,10 @@ const RESULT_BASE_CLASS =
             >
               <span>{{ HANDOFF_LABEL }}</span>
               @if (unavailableReason(); as reason) {
-                <span class="max-w-full truncate text-xs text-base-content-muted">{{ reason }}</span>
+                <span
+                  class="max-w-full truncate text-xs text-base-content-muted"
+                  >{{ reason }}</span
+                >
               }
             </button>
 
@@ -246,6 +259,7 @@ export class SendToMessagingComponent {
     if (tab.attachedBinding != null) {
       return 'this session is already handed off';
     }
+    if (tab.bot) return BOT_HANDOFF_REASON;
     if (!tab.claudeSessionId) {
       return 'no session yet — send a message first';
     }

@@ -14,8 +14,15 @@ import {
 import { TabManagerService } from '@ptah-extension/chat-state';
 import { LoggingService } from '@ptah-extension/core';
 import type { SessionId } from '@ptah-extension/shared';
-import { LucideAngularModule, Ellipsis, FolderOpen, Pencil, Square } from 'lucide-angular';
+import {
+  LucideAngularModule,
+  Ellipsis,
+  FolderOpen,
+  Pencil,
+  Square,
+} from 'lucide-angular';
 import { ChatStore } from '../../../services/chat.store';
+import { sessionKeyForTab } from '../../../services/message-sender.service';
 import { SessionOrganizerService } from '../../../services/session-list/session-organizer.service';
 import { SessionRowActionsService } from '../../../services/session-list/session-row-actions.service';
 
@@ -26,7 +33,10 @@ import {
   PtahInputDirective,
 } from '@ptah-extension/ui';
 type Action = 'rename' | 'organize' | 'stop';
-interface SessionTarget { readonly id: SessionId; readonly title: string }
+interface SessionTarget {
+  readonly id: SessionId;
+  readonly title: string;
+}
 
 @Component({
   selector: 'ptah-inspector-session-actions',
@@ -54,7 +64,8 @@ export class InspectorSessionActionsComponent {
   private readonly host = inject<ElementRef<HTMLElement>>(ElementRef);
   private readonly injector = inject(Injector);
   private readonly destroyRef = inject(DestroyRef);
-  private readonly renameField = viewChild<ElementRef<HTMLInputElement>>('renameField');
+  private readonly renameField =
+    viewChild<ElementRef<HTMLInputElement>>('renameField');
 
   readonly tabId = input.required<string>();
   readonly running = input(false);
@@ -68,8 +79,24 @@ export class InspectorSessionActionsComponent {
     this.tabs.tabs();
     return this.tabs.findTabByIdAcrossWorkspaces(this.tabId())?.tab ?? null;
   });
-  protected readonly sessionId = computed(() => this.tab()?.claudeSessionId ?? null);
-  protected readonly hasActions = computed(() => !!this.sessionId() || this.running());
+  protected readonly sessionId = computed(
+    () => this.tab()?.claudeSessionId ?? null,
+  );
+  /** The host refuses to rename a bot session: the bot names its tab. */
+  protected readonly canRename = computed(
+    () => !!this.sessionId() && !this.tab()?.bot,
+  );
+  protected readonly canOrganize = computed(
+    () => !!this.sessionId() && this.organizer.available(),
+  );
+  /** A bot tab can stop its first turn before it has a session. */
+  protected readonly stopKey = computed(() => {
+    const tab = this.tab();
+    return tab ? sessionKeyForTab(tab) : null;
+  });
+  protected readonly hasActions = computed(
+    () => this.canRename() || this.canOrganize() || this.running(),
+  );
   protected readonly moreOpen = signal(false);
   protected readonly renameOpen = signal(false);
   protected readonly renameDraft = signal('');
@@ -104,14 +131,21 @@ export class InspectorSessionActionsComponent {
 
   private openMore(last = false): void {
     this.moreOpen.set(true);
-    afterNextRender(() => {
-      const items = this.menuItems();
-      items[last ? items.length - 1 : 0]?.focus();
-    }, { injector: this.injector });
+    afterNextRender(
+      () => {
+        const items = this.menuItems();
+        items[last ? items.length - 1 : 0]?.focus();
+      },
+      { injector: this.injector },
+    );
   }
 
   private menuItems(): HTMLButtonElement[] {
-    return [...this.host.nativeElement.querySelectorAll<HTMLButtonElement>('[data-inspector-menu-action]:not(:disabled)')];
+    return [
+      ...this.host.nativeElement.querySelectorAll<HTMLButtonElement>(
+        '[data-inspector-menu-action]:not(:disabled)',
+      ),
+    ];
   }
 
   protected closeMore(restoreFocus = true): void {
@@ -135,20 +169,35 @@ export class InspectorSessionActionsComponent {
     const items = this.menuItems();
     if (!items.length) return;
     event.preventDefault();
-    const current = items.indexOf(this.host.nativeElement.ownerDocument.activeElement as HTMLButtonElement);
-    const next = event.key === 'Home' ? 0 : event.key === 'End' ? items.length - 1
-      : event.key === 'ArrowDown' ? (current + 1) % items.length
-        : (current + items.length - 1) % items.length;
+    const current = items.indexOf(
+      this.host.nativeElement.ownerDocument.activeElement as HTMLButtonElement,
+    );
+    const next =
+      event.key === 'Home'
+        ? 0
+        : event.key === 'End'
+          ? items.length - 1
+          : event.key === 'ArrowDown'
+            ? (current + 1) % items.length
+            : (current + items.length - 1) % items.length;
     items[next].focus();
   }
 
   protected onDocumentPointerDown(event: PointerEvent): void {
-    if (this.moreOpen() && event.target instanceof Node && !this.host.nativeElement.contains(event.target))
+    if (
+      this.moreOpen() &&
+      event.target instanceof Node &&
+      !this.host.nativeElement.contains(event.target)
+    )
       this.closeMore(false);
   }
 
   protected onFocusOut(event: FocusEvent): void {
-    if (this.moreOpen() && event.relatedTarget instanceof Node && !this.host.nativeElement.contains(event.relatedTarget))
+    if (
+      this.moreOpen() &&
+      event.relatedTarget instanceof Node &&
+      !this.host.nativeElement.contains(event.relatedTarget)
+    )
       this.closeMore(false);
   }
 
@@ -159,13 +208,23 @@ export class InspectorSessionActionsComponent {
       this.cancelRename();
     } else if (event.key === 'Tab') {
       const form = event.currentTarget as HTMLFormElement;
-      const controls = [...form.querySelectorAll<HTMLElement>('input:not(:disabled), button:not(:disabled)')];
+      const controls = [
+        ...form.querySelectorAll<HTMLElement>(
+          'input:not(:disabled), button:not(:disabled)',
+        ),
+      ];
       const first = controls[0];
       const last = controls[controls.length - 1];
-      if (event.shiftKey && this.host.nativeElement.ownerDocument.activeElement === first) {
+      if (
+        event.shiftKey &&
+        this.host.nativeElement.ownerDocument.activeElement === first
+      ) {
         event.preventDefault();
         last?.focus();
-      } else if (!event.shiftKey && this.host.nativeElement.ownerDocument.activeElement === last) {
+      } else if (
+        !event.shiftKey &&
+        this.host.nativeElement.ownerDocument.activeElement === last
+      ) {
         event.preventDefault();
         first?.focus();
       }
@@ -173,14 +232,18 @@ export class InspectorSessionActionsComponent {
   }
 
   private focusTrigger(action: Action | 'more'): void {
-    queueMicrotask(() => this.host.nativeElement.querySelector<HTMLButtonElement>(
-      `[data-inspector-action="${action}"]`,
-    )?.focus());
+    queueMicrotask(() =>
+      this.host.nativeElement
+        .querySelector<HTMLButtonElement>(`[data-inspector-action="${action}"]`)
+        ?.focus(),
+    );
   }
 
   private currentTarget(): SessionTarget | null {
     const tab = this.tab();
-    return tab?.claudeSessionId ? { id: tab.claudeSessionId, title: tab.title } : null;
+    return tab?.claudeSessionId
+      ? { id: tab.claudeSessionId, title: tab.title }
+      : null;
   }
 
   protected select(action: Action, fromMenu = false): void {
@@ -192,13 +255,15 @@ export class InspectorSessionActionsComponent {
 
   private startRename(): void {
     const target = this.currentTarget();
-    if (!target) return;
+    if (!target || !this.canRename()) return;
     this.renameTarget = target;
     this.renameDraft.set(target.title);
     this.renameError.set('');
     this.renameOpen.set(true);
     this.renameSequence++;
-    afterNextRender(() => this.renameField()?.nativeElement.focus(), { injector: this.injector });
+    afterNextRender(() => this.renameField()?.nativeElement.focus(), {
+      injector: this.injector,
+    });
   }
 
   protected cancelRename(): void {
@@ -214,37 +279,57 @@ export class InspectorSessionActionsComponent {
     const sequence = this.renameSequence;
     this.renaming.set(true);
     try {
-      const result = await this.rowActions.rename(target.id, target.title, this.renameDraft());
+      const result = await this.rowActions.rename(
+        target.id,
+        target.title,
+        this.renameDraft(),
+      );
       if (this.renameOpen() && this.renameSequence === sequence) {
         if (result === 'failed') {
           this.renameError.set("Couldn't rename. Try again.");
           this.renameField()?.nativeElement.focus();
         } else this.cancelRename();
       }
-    } finally { this.renaming.set(false); }
+    } finally {
+      this.renaming.set(false);
+    }
   }
 
   private async startOrganize(): Promise<void> {
     const target = this.currentTarget();
     if (!target || !this.organizer.available()) return;
-    const restore = () => this.focusTrigger(this.narrow() ? 'more' : 'organize');
+    const restore = () =>
+      this.focusTrigger(this.narrow() ? 'more' : 'organize');
     try {
-      const result = await this.organizer.openForSession(target.id, target.title, restore);
-      if (result === 'failed') this.announcement.set("Could not load this session's organization.");
+      const result = await this.organizer.openForSession(
+        target.id,
+        target.title,
+        restore,
+      );
+      if (result === 'failed')
+        this.announcement.set("Could not load this session's organization.");
     } catch (error) {
-      this.logger.error('InspectorSessionActions', 'Could not organize session', error);
+      this.logger.error(
+        'InspectorSessionActions',
+        'Could not organize session',
+        error,
+      );
       this.announcement.set("Could not load this session's organization.");
     }
   }
 
   private async stop(): Promise<void> {
     if (!this.running()) return;
-    const target = this.currentTarget();
-    if (!target) return;
+    const sessionId = this.stopKey();
+    if (!sessionId) return;
     try {
-      await this.chat.abortWithConfirmationFor(this.tabId(), target.id);
+      await this.chat.abortWithConfirmationFor(this.tabId(), sessionId);
     } catch (error) {
-      this.logger.error('InspectorSessionActions', 'Could not stop session', error);
+      this.logger.error(
+        'InspectorSessionActions',
+        'Could not stop session',
+        error,
+      );
       this.announcement.set('Could not stop this session.');
     }
   }

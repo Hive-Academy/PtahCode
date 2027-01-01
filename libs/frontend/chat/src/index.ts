@@ -25,6 +25,7 @@ export {
   type BotTabOpenRequest,
   type BotTabOpenResult,
 } from './lib/services/bot-tab-launcher.service';
+export { BOT_RENAME_REASON } from './lib/components/molecules/bot-tab-banner/bot-tab-labels';
 export { BotConversationFeed } from './lib/services/bot-conversation-feed.service';
 export { BotTabHistoryService } from './lib/services/bot-tab-history.service';
 export { BotTabSyncService } from './lib/services/bot-tab-sync.service';

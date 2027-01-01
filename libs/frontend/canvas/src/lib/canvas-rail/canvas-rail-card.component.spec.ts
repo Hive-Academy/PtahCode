@@ -239,7 +239,7 @@ describe('CanvasRailCardComponent', () => {
   const organization = signal<SessionOrganizationSummary | null>(null);
   const organizationFor = jest.fn(() => organization);
   const marker = { workspaceId: '/local', createdAt: 1, version: 1 } as const;
-  let tabOrigins: Pick<TabState, 'agentOrigin' | 'commandCenterOrigin'>;
+  let tabOrigins: Pick<TabState, 'agentOrigin' | 'commandCenterOrigin' | 'bot'>;
   let loaded = false;
   const rowFor = jest.fn(() => (loaded ? { id: sessionId } : null));
   const organizeOpen = jest.fn(
@@ -1148,6 +1148,36 @@ describe('CanvasRailCardComponent', () => {
     expect(organizeOpen).not.toHaveBeenCalled();
     expect(openForSession).not.toHaveBeenCalled();
   });
+
+  it.each([true, false])(
+    'disables Rename on a bot card and names the reason (session saved: %s)',
+    async (saved) => {
+      persisted = saved;
+      available.set(true);
+      tabOrigins = {
+        bot: {
+          botId: 'bot-1',
+          botName: 'Alpha',
+          workspaceRoot: '/repo',
+          conversationId: 'conversation-1',
+        },
+      };
+      const fixture = mount();
+      const host = await openMenu(fixture);
+      const action = item(host, 'rename');
+      expect(action.getAttribute('aria-disabled')).toBe('true');
+      expect(action.textContent).toContain(
+        'A bot chat has the name of its bot.',
+      );
+      action.click();
+      fixture.detectChanges();
+      expect(query(host, '[role="menu"]')).not.toBeNull();
+      expect(query(host, 'input[aria-label="Session name"]')).toBeNull();
+      expect(item(host, 'organize').getAttribute('aria-disabled')).toBe(
+        saved ? null : 'true',
+      );
+    },
+  );
 
   it('opens Rename after the menu closes, saves on Enter, and restores trigger focus', async () => {
     const fixture = mount();
