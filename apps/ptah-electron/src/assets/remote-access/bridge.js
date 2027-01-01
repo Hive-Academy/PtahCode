@@ -100,6 +100,12 @@
   const OUTAGE_LIMIT_MS = 10 * 60 * 1000;
   /** Least time between the starts of two wake windows after the outage limit. */
   const WAKE_WINDOW_MIN_GAP_MS = 15000;
+  // Hidden pages ask the other pages of this origin before they connect (connectOrYield).
+  const PEER_CHANNEL = 'ptah-remote-page';
+  const PEER_ASK_MS = 300;
+  const PEER_SPREAD_MS = 250;
+  const PEER_RECHECK_MS = 100;
+  const PEER_YIELD_MS = 30000;
   const SESSION_TIMEOUT_MS = 10000;
   const TOO_BIG_RELOAD_DELAY_MS = 2000;
   /** A requested reload that has not replaced the page after this long needs a Reload button. */
@@ -511,6 +517,8 @@
   let first403At = null;
   let retryTimer = null;
   let retryDueAt = null;
+  let peerChannel = null;
+  let peerAskOpen = false;
   let reloadTimer = null;
   /** Time of the last reload request and the timer that checks it (see reloadPage). */
   let reloadRequestedAt = null;
@@ -633,6 +641,7 @@
 
   function clearTimers(preserveRetryDueAt) {
     if (!preserveRetryDueAt) retryDueAt = null;
+    peerAskOpen = false;
     if (retryTimer !== null) {
       clearTimeout(retryTimer);
       retryTimer = null;
@@ -1334,12 +1343,67 @@
     return undefined;
   }
 
+  function openPeerChannel() {
+    if (peerChannel || typeof BroadcastChannel === 'undefined') return;
+    try {
+      peerChannel = new BroadcastChannel(PEER_CHANNEL);
+      peerChannel.onmessage = onPeerMessage;
+    } catch {
+      peerChannel = null;
+    }
+  }
+
+  function closePeerChannel() {
+    if (peerChannel) peerChannel.close();
+    peerChannel = null;
+  }
+
+  function onPeerMessage(event) {
+    const kind = event.data && event.data.t;
+    const hidden = document.visibilityState === 'hidden';
+    if (kind === 'ask') {
+      const live = authed && socket !== null && socket.readyState === 1;
+      if (peerChannel && started && !stopped && (!hidden || live)) {
+        peerChannel.postMessage({ t: 'here' });
+      }
+    } else if (kind === 'here' && peerAskOpen && hidden) {
+      // Waiting behind a live page is no outage: the next ask starts a new clock.
+      outageStartedAt = null;
+      wakeWindowDeadline = null;
+      clearOutageTimer();
+      armRetry(Date.now() + PEER_YIELD_MS);
+      // No backoff: a wake inside the probe cooldown must still connect at once.
+      retryDueAt = null;
+    }
+  }
+
   /**
-   * The host keeps one connection per device: a hidden page that reconnects closes the tab in
-   * use. It waits with no socket and no retry timer, and onWake connects at once.
+   * The host keeps one connection per device, so a hidden page that connects closes the tab in
+   * use. It first asks the other pages, twice, so that two hidden pages do not both connect.
+   * The channel and the pairing store are both per origin: an answer means that a live page of
+   * this pairing is here. The messages carry no token, id or text.
    */
-  function connectUnlessHidden() {
-    if (document.visibilityState !== 'hidden') connect();
+  function connectOrYield(isRecheck) {
+    openPeerChannel();
+    if (document.visibilityState !== 'hidden' || !peerChannel) {
+      connect();
+      return;
+    }
+    clearTimers();
+    peerAskOpen = true;
+    retryTimer = setTimeout(
+      function () {
+        retryTimer = null;
+        peerAskOpen = false;
+        if (stopped || hasActiveSocket()) return;
+        if (isRecheck) connect();
+        else connectOrYield(true);
+      },
+      isRecheck
+        ? PEER_RECHECK_MS
+        : PEER_ASK_MS + Math.round(Math.random() * PEER_SPREAD_MS),
+    );
+    peerChannel.postMessage({ t: 'ask' });
   }
 
   function scheduleReconnect() {
@@ -1379,7 +1443,7 @@
           expireOutage();
           return;
         }
-        connectUnlessHidden();
+        connectOrYield(false);
       },
       Math.max(0, fireAt - Date.now()),
     );
@@ -1399,7 +1463,7 @@
     clearTimers();
     resetRetryState();
     showOverlay('reconnecting');
-    connectUnlessHidden();
+    connectOrYield(false);
   }
 
   function hasActiveSocket() {
@@ -1602,7 +1666,7 @@
     cancelSessionCheck();
     clearTimers();
     showOverlay('reconnecting');
-    connectUnlessHidden();
+    connectOrYield(false);
   }
 
   function sendProbe() {
@@ -1897,12 +1961,14 @@
     document.addEventListener('visibilitychange', onWake);
     document.addEventListener('resume', onWake);
     document.addEventListener('freeze', onFreeze);
+    window.addEventListener('pagehide', closePeerChannel);
+    window.addEventListener('pageshow', openPeerChannel);
     window.addEventListener('pageshow', onWake);
     window.addEventListener('online', onWake);
     window.addEventListener('focus', onWake);
     window.addEventListener('blur', markAway);
     showOverlay('connecting');
-    connect();
+    connectOrYield(false);
   }
 
   if (document.body) {
