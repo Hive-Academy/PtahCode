@@ -222,35 +222,56 @@ export class ComposerDraftStore {
   }
 
   private discardStored(tabId: string): void {
-    if (!this.stored.delete(tabId)) return;
-    localStorage.removeItem(PROTECTED_DRAFT_PREFIX + tabId);
+    if (!this.stored.has(tabId)) return;
+    try {
+      localStorage.removeItem(PROTECTED_DRAFT_PREFIX + tabId);
+      this.stored.delete(tabId);
+    } catch (error: unknown) {
+      // degradation-audit: reported - logged at warn; the tab stays tracked, so
+      // the next discard tries again.
+      console.warn('[ComposerDraftStore] Failed to discard a protected draft', {
+        errorName: error instanceof Error ? error.name : typeof error,
+      });
+    }
   }
 
   private recover(): void {
     const recovered = new Map<string, ComposerDraft>();
-    for (let index = 0; index < localStorage.length; index++) {
-      const key = localStorage.key(index);
-      if (!key?.startsWith(PROTECTED_DRAFT_PREFIX)) continue;
-      try {
-        const draft = parseProtectedDraft(key, localStorage.getItem(key));
-        if (!draft) continue;
-        this.stored.add(draft.tabId);
-        this.revisions.set(draft.tabId, draft.revision);
-        if (draft.text) {
-          recovered.set(draft.tabId, {
-            text: draft.text,
-            files: [],
-            images: [],
-          });
+    try {
+      for (let index = 0; index < localStorage.length; index++) {
+        const key = localStorage.key(index);
+        if (key?.startsWith(PROTECTED_DRAFT_PREFIX)) {
+          this.recoverDraft(key, recovered);
         }
-      } catch (error: unknown) {
-        // degradation-audit: reported - logged at warn; the unreadable record
-        // stays in storage and the other drafts still load.
-        console.warn('[ComposerDraftStore] Failed to read a protected draft', {
-          errorName: error instanceof Error ? error.name : typeof error,
-        });
       }
+    } catch (error: unknown) {
+      // degradation-audit: reported - logged at warn; drafts read before the
+      // failure are kept and the composer continues in memory.
+      console.warn('[ComposerDraftStore] Failed to list protected drafts', {
+        errorName: error instanceof Error ? error.name : typeof error,
+      });
     }
     if (recovered.size > 0) this.drafts.set(recovered);
+  }
+
+  private recoverDraft(
+    key: string,
+    recovered: Map<string, ComposerDraft>,
+  ): void {
+    try {
+      const draft = parseProtectedDraft(key, localStorage.getItem(key));
+      if (!draft) return;
+      this.stored.add(draft.tabId);
+      this.revisions.set(draft.tabId, draft.revision);
+      if (draft.text) {
+        recovered.set(draft.tabId, { text: draft.text, files: [], images: [] });
+      }
+    } catch (error: unknown) {
+      // degradation-audit: reported - logged at warn; the unreadable record
+      // stays in storage and the other drafts still load.
+      console.warn('[ComposerDraftStore] Failed to read a protected draft', {
+        errorName: error instanceof Error ? error.name : typeof error,
+      });
+    }
   }
 }
