@@ -601,6 +601,8 @@ const systemdUserScopes: ScopeManager = {
         '--quiet',
         '--collect',
         `--unit=${unit}`,
+        // The default is the whole command line, which also reaches the journal.
+        '--description=Ptah remote chat',
         ...keepArguments,
         '--',
         options.command,

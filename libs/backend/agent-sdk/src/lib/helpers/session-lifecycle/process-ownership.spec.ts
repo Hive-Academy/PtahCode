@@ -324,6 +324,14 @@ describe('systemd scope launch', () => {
     },
   );
 
+  it('gives the unit a description without the command line', async () => {
+    const { args } = await launchOn('systemd 253 (253.5-1)');
+    const options = args.slice(0, args.indexOf('--'));
+    expect(
+      options.filter((option) => option.startsWith('--description=')),
+    ).toEqual(['--description=Ptah remote chat']);
+  });
+
   it('omits the option on a version that refuses it', async () => {
     const { command, args } = await launchOn('systemd 253 (253.5-1)');
     expect(command).toBe('systemd-run');
