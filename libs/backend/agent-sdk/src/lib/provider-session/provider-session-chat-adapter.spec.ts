@@ -437,6 +437,45 @@ describe('ProviderSessionChatAdapter', () => {
     await h.adapter.dispose();
   });
 
+  it('does not record activity for a refused request and still drains the queue', async () => {
+    const h = setup();
+    const record = h.ports.identity.recordActivity as jest.Mock;
+    const { id, live } = await startCompleted(h);
+    await h.adapter.sendMessageToSession(id, 'running');
+    live.caps = { ...live.caps, images: true };
+    await h.adapter.sendMessageToSession(id, 'unsupported image', {
+      images: [{ data: 'aGVsbG8=', mediaType: 'image/png' }],
+      clientMessageId: 'refused-image',
+      queueIntent: 'next-turn',
+    });
+    await h.adapter.sendMessageToSession(id, 'next valid request', {
+      clientMessageId: 'valid-next',
+      queueIntent: 'next-turn',
+    });
+    // Capabilities can change before a held request reaches dispatch.
+    live.caps = { ...live.caps, images: false };
+    live.emit({
+      type: 'terminal',
+      status: 'completed',
+      disposition: 'reusable',
+    });
+    await promptedTurn(live, 3);
+    expect(live.prompt).toHaveBeenLastCalledWith({
+      text: 'next valid request',
+      clientMessageId: 'valid-next',
+    });
+    expect(h.adapter.listQueuedFollowUps(id)).toEqual([]);
+    expect(record.mock.calls).toEqual([[id], [id]]);
+    live.emit({
+      type: 'terminal',
+      status: 'completed',
+      disposition: 'reusable',
+    });
+    await flush();
+    expect(record.mock.calls).toEqual([[id], [id], [id]]);
+    await h.adapter.dispose();
+  });
+
   it('never runs the ACP snapshot callback on open, busy or attachment refusal', async () => {
     const h = setup();
     const checkBeforeDispatch = jest.fn();

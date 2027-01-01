@@ -228,7 +228,7 @@ export interface ProviderSessionTurnDependencies {
   /** Give the host route back to the session's own tab. */
   restoreTab(session: ProviderSessionChatSession): void;
   /** The turn released the session; start the next queued turn. */
-  onIdle(session: ProviderSessionChatSession): void;
+  onIdle(session: ProviderSessionChatSession, admitted: boolean): void;
 }
 
 /** Shown in the projector's failure row when the events end without a terminal. */
@@ -599,7 +599,7 @@ export async function* streamProviderSessionTurn(
     session.turnId = undefined;
     session.pendingInterrupt = false;
     session.stopRequested = false;
-    deps.onIdle(session);
+    deps.onIdle(session, admitted);
   }
 }
 
