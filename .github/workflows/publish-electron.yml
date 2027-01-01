@@ -18,8 +18,8 @@
 #      main) OR trigger manually with a bump type. A push that is the merge of
 #      a pull request made by the Sync Release Branch workflow publishes
 #      nothing (see the `gate` job); start Publish Electron by hand after it,
-#      on the branch release/electron (a manual release from another branch
-#      stops at the gate; a dry run may use any branch).
+#      on the branch release/electron (a run from another branch publishes
+#      that branch's code).
 #   2. Auto-bumps the version (computed in prepare, patched locally in build jobs)
 #   3. Checks if the version tag already exists (prevents duplicate releases)
 #   4. Builds for all 3 platforms in parallel
@@ -136,10 +136,7 @@ jobs:
   #   * a failed lookup, no pull request or several, even after five tries 5 s apart (about 20 s):
   #     the job fails. Nothing is published. Start Publish Electron by hand on
   #     the branch release/electron if the push is a release. Never publish on doubt.
-  # A manual start and the weekly schedule skip the lookup, as before. A manual
-  # start that publishes (dry-run off) must run from release/electron: the
-  # gate fails on any other ref, because the build publishes the code of the
-  # ref it runs on. A dry run and the schedule may use any ref. A commit
+  # A manual start and the weekly schedule skip the lookup, as before. A commit
   # that starts with `chore(release):` (the version bump) is skipped as before.
   # Any other event fails the job. Note: GitHub counts an open pull request as
   # merged when its head becomes part of the base, so while a sync pull request
@@ -169,11 +166,6 @@ jobs:
           EVENT_NAME: ${{ github.event_name }}
           REPO: ${{ github.repository }}
           SHA: ${{ github.sha }}
-          # A manual start that publishes must run from the release branch.
-          # Keep the dry-run predicate in step with Resolve release mode.
-          REF: ${{ github.ref }}
-          DRY_RUN: ${{ github.event.inputs.dry-run }}
-          RELEASE_REF: refs/heads/release/electron
           # The sync workflow names its branch
           # sync/release-<target>-<run_id>-<run_attempt>; keep both in step.
           SYNC_HEAD_PATTERN: '^sync/release-electron-[0-9]+-[0-9]+$'
@@ -194,24 +186,7 @@ jobs:
 
           case "$EVENT_NAME" in
             push) ;;
-            workflow_dispatch)
-              # The build checks out the ref of the run, so a manual release
-              # from another branch would publish that branch's code. A dry run
-              # changes nothing outside the run and may use any branch.
-              if [ "$DRY_RUN" != "true" ] && [ "$REF" != "$RELEASE_REF" ]; then
-                MSG="A manual release must run from the branch release/electron, but this run is on '$REF'. Nothing was published. Start Publish Electron again and choose release/electron under \"Use workflow from\" (gh workflow run publish-electron.yml --ref release/electron)."
-                echo "::error::$MSG"
-                {
-                  echo "### :x: Publish Electron stopped before any build"
-                  echo
-                  echo "$MSG"
-                } >> "$GITHUB_STEP_SUMMARY"
-                exit 1
-              fi
-              echo "proceed=true" >> "$GITHUB_OUTPUT"
-              exit 0
-              ;;
-            schedule)
+            workflow_dispatch | schedule)
               echo "proceed=true" >> "$GITHUB_OUTPUT"
               exit 0
               ;;

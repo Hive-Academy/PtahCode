@@ -241,7 +241,6 @@ describe('publish-electron gate: a merged sync pull request publishes nothing', 
     responses: Array<Pull[] | { pages: Pull[][] } | 'error'>,
     event = 'push',
     attempts = '3',
-    manual: { ref?: string; dryRun?: string } = {},
   ) => {
     const dir = mkdtempSync(join(tmpdir(), 'publish-gate-spec-'));
     try {
@@ -288,9 +287,6 @@ esac
           EVENT_NAME: event,
           REPO,
           SHA,
-          REF: manual.ref ?? 'refs/heads/release/electron',
-          DRY_RUN: manual.dryRun ?? '',
-          RELEASE_REF: lookup.env?.['RELEASE_REF'] ?? '',
           SYNC_HEAD_PATTERN: lookup.env?.['SYNC_HEAD_PATTERN'] ?? '',
           BASE_BRANCH: lookup.env?.['BASE_BRANCH'] ?? '',
           LOOKUP_ATTEMPTS: attempts,
@@ -432,57 +428,7 @@ esac
     }
   });
 
-  it('stops a manual release from any ref but release/electron, with a clear message', () => {
-    for (const ref of [
-      'refs/heads/main',
-      'refs/heads/release/docs',
-      'refs/tags/v1',
-    ]) {
-      const result = run(['error'], 'workflow_dispatch', '3', {
-        ref,
-        dryRun: 'false',
-      });
-      expect(result.status).not.toBe(0);
-      expect(result.output).not.toContain('proceed');
-      expect(result.out).toContain(`this run is on '${ref}'`);
-      expect(result.out).toContain('--ref release/electron');
-      expect(result.summary).toContain('Nothing was published');
-      expect(result.calls).toBe(0);
-    }
-    // An empty dry-run input (an older client) counts as a release, not a dry run.
-    const blank = run(['error'], 'workflow_dispatch', '3', {
-      ref: 'refs/heads/main',
-      dryRun: '',
-    });
-    expect(blank.status).not.toBe(0);
-  });
-
-  it('lets a manual release on release/electron and a dry run on any ref go on', () => {
-    const release = run(['error'], 'workflow_dispatch', '3', {
-      ref: 'refs/heads/release/electron',
-      dryRun: 'false',
-    });
-    expect(release.status).toBe(0);
-    expect(release.output).toContain('proceed=true');
-    const dry = run(['error'], 'workflow_dispatch', '3', {
-      ref: 'refs/heads/main',
-      dryRun: 'true',
-    });
-    expect(dry.status).toBe(0);
-    expect(dry.output).toContain('proceed=true');
-    // The weekly schedule runs on main and never publishes.
-    const weekly = run(['error'], 'schedule', '3', { ref: 'refs/heads/main' });
-    expect(weekly.status).toBe(0);
-    expect(weekly.output).toContain('proceed=true');
-  });
-
   it('takes its inputs from the event: the exact expressions', () => {
-    expect(lookup.env?.['REF']).toBe('${{ github.ref }}');
-    expect(lookup.env?.['DRY_RUN']).toBe('${{ github.event.inputs.dry-run }}');
-    expect(lookup.env?.['RELEASE_REF']).toBe('refs/heads/release/electron');
-    expect(lookup.env?.['RELEASE_REF']).toBe(
-      `refs/heads/${lookup.env?.['BASE_BRANCH']}`,
-    );
     expect(lookup.env?.['EVENT_NAME']).toBe('${{ github.event_name }}');
     expect(lookup.env?.['SHA']).toBe('${{ github.sha }}');
     expect(lookup.env?.['REPO']).toBe('${{ github.repository }}');
