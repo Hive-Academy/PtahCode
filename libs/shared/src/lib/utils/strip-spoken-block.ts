@@ -1,4 +1,7 @@
-import { scanSpokenDirectives } from './spoken-directive-scanner';
+import {
+  scanSpokenDirectives,
+  type SpokenDirectiveMatch,
+} from './spoken-directive-scanner';
 
 /**
  * Hide voice metadata, including the unfinished tail of a streamed reply.
@@ -13,24 +16,25 @@ export function stripSpokenBlock(text: string): string {
   if (matches.length === 0) return text;
 
   const hasUnfenced = matches.some((match) => !match.fenced);
+  return removeSpokenMatches(
+    text,
+    hasUnfenced ? matches.filter((match) => !match.fenced) : matches,
+  );
+}
 
+/** Remove the caller's selected, ordered directives and normalize their joins. */
+export function removeSpokenMatches(
+  text: string,
+  matches: readonly SpokenDirectiveMatch[],
+): string {
+  if (matches.length === 0) return text;
   const parts: string[] = [];
   let cursor = 0;
-  let current = '';
   for (const match of matches) {
-    current += text.slice(cursor, match.start);
+    parts.push(text.slice(cursor, match.start));
     cursor = match.end;
-    const strip = hasUnfenced ? !match.fenced : true;
-    if (strip) {
-      parts.push(current);
-      current = '';
-    } else {
-      current += text.slice(match.start, match.end);
-    }
   }
-  current += text.slice(cursor);
-  parts.push(current);
-  if (parts.length === 1) return text;
+  parts.push(text.slice(cursor));
 
   let result = parts[0];
   for (const part of parts.slice(1)) {
