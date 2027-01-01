@@ -682,6 +682,23 @@ describe('page kit rendering', () => {
     expect(texts(document, '.tile .chip')).toEqual(['estimate']);
   });
 
+  it.each(['sources', 'notChecked'])(
+    'shows a fault for an unsafe number in %s',
+    (key) => {
+      const { document, text } = render('page-kit.html', {
+        ...base,
+        [key]: ['Kept', 7, 1e300, -(2 ** 53), 9007199254740991],
+      });
+      expect(text).toContain('Kept; 7; 9007199254740991');
+      expect(text).not.toContain('e+300');
+      expect(text).not.toContain('9007199254740992');
+      const faults = texts(document, '#kit-footer .fault');
+      expect(faults).toHaveLength(2);
+      expect(faults[0]).toContain(`DATA.${key}[2]`);
+      expect(faults[1]).toContain(`DATA.${key}[3]`);
+    },
+  );
+
   it.each(['sources', 'notChecked'])('shows a bad item of %s', (key) => {
     const { document, text } = render('page-kit.html', {
       ...base,
@@ -1036,6 +1053,40 @@ describe('page kit rendering', () => {
     ]);
     expect(texts(visual, 'h3')).toHaveLength(5);
     expect(errors).toHaveLength(1);
+  });
+
+  it('never prints 100% for a step that is below 100', () => {
+    const { visual } = view({
+      type: 'steps',
+      steps: [99.999, 99.996, '99.999 (estimate)', 100, 99.5].map(
+        (percent, i) => ({ label: `s${i}`, state: 'running', percent }),
+      ),
+    });
+    expect(texts(visual, 'h3 + .st')).toEqual([
+      'Running, 99.99%',
+      'Running, 99.99%',
+      'Running, 99.99% estimate',
+      'Running, 100%',
+      'Running, 99.5%',
+    ]);
+  });
+
+  it('shows no estimate chip next to a percent it rejects', () => {
+    const { visual } = view({
+      type: 'steps',
+      steps: [
+        { label: 'a', state: 'running', percent: '150 (estimate)' },
+        { label: 'b', state: 'running', percent: '40 (estimate)' },
+      ],
+    });
+    expect(texts(visual, 'h3 + .st')).toEqual([
+      'Running',
+      'Running, 40% estimate',
+    ]);
+    expect(texts(visual, '.chip')).toEqual(['estimate']);
+    expect(texts(visual, '.fault')).toEqual([
+      expect.stringContaining('DATA.visual.steps[0].percent'),
+    ]);
   });
 
   /** Checks that the axis labels are evenly spaced, as their positions are. */

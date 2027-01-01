@@ -684,11 +684,13 @@ const DATA = {
       const current = good.findIndex((step) => step.state === 'running');
       const nodes = build(good, faults, (step, k) => {
         const [glyph, word, tone] = stateOf(step.state);
+        // A value below 100 never reads 100: a step that is not done must not look done.
+        const shown = (p) => (p < 100 && fmt(p) === '100' ? '99.99' : fmt(p));
         const { n, est } = read(typeof step.percent === 'string' ? step.percent.replace(/%(?=\s*(?:\(\s*estimate\s*\))?\s*$)/i, '') : step.percent);
         const percent = n === null || n < 0 || n > 100 ? null : n;
         const item = el('li', '', attrs(el('div', 'mark t-' + tone, el('i', '', glyph)), { 'aria-hidden': 'true' }),
           el('div', '', el('h3', '', str(step.label)),
-            el('p', 'st t-' + tone, word + (percent === null ? '' : `, ${fmt(percent)}%`), est ? [' ', el('span', 'chip', 'estimate')] : null),
+            el('p', 'st t-' + tone, word + (percent === null ? '' : `, ${shown(percent)}%`), est && percent !== null ? [' ', el('span', 'chip', 'estimate')] : null),
             percent === null && !isMissing(step.percent) ? fault(new Error('It must be a number from 0 to 100'), `${step.where}.percent`) : null,
             percent === null ? null : track(percent, tone),
             step.note ? el('p', 'more muted', honest(step.note)) : null));
@@ -841,8 +843,8 @@ const DATA = {
     const texts = (key, label, none) => draw(`DATA.${key}`, footer, () => {
       const faults = [];
       const good = list(report[key], `DATA.${key}`).filter((item, i) => {
-        const fits = typeof item === 'string' ? item.trim() : Number.isFinite(item);
-        if (!fits) faults.push(fault(new Error('It must be a text'), `DATA.${key}[${i}]`));
+        const fits = typeof item === 'string' ? item.trim() : Number.isFinite(item) && Math.abs(item) <= Number.MAX_SAFE_INTEGER;
+        if (!fits) faults.push(fault(new Error('It must be a text or a number that fits exactly'), `DATA.${key}[${i}]`));
         return fits;
       });
       return [el('p', '', el('b', '', `${label}: `), good.join('; ') || (faults.length ? 'not readable' : none)), ...faults];
