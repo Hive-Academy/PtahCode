@@ -12,5 +12,8 @@ Comes from PR #2253 (task TASK_2027_008_481d). Not part of that PR.
    that the check can compare.
 3. **Lane text for a file found outside the task folder.** The generic `unverified` Next line of a
    lane envelope does not mention it; only the deliverable line says "check by hand".
-4. **Windows real-git spec.** `git-info.service.worktrees.real-git.spec.ts:130` fails
-   intermittently on `windows-latest` on several branches; PR #2259 makes it show the git error.
+Not in this task: the intermittent Windows real-git spec
+(`git-info.service.worktrees.real-git.spec.ts:130`) is owned by session ac4cedff.
+
+Status stays `backlog` until PR #2253 is merged. Do this work in a new session and branch, not on
+`fix/lane-report-stale-cards`.
