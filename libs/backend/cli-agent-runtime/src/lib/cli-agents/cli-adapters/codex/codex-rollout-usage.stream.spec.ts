@@ -101,6 +101,15 @@ function fixture(lines: string[], weakInode?: { ino: number | undefined }) {
   };
 }
 
+async function bytesRead(replay: ReturnType<typeof fixture>): Promise<number> {
+  let total = 0;
+  for (const result of replay.files.readFileRangeNoFollow.mock.results) {
+    if (result.type !== 'return') throw new Error('Incomplete range read');
+    total += (await result.value).bytes.length;
+  }
+  return total;
+}
+
 describe('CodexRolloutUsageCollector', () => {
   it('attributes a standalone rollout to session metadata cwd', async () => {
     const cwd = join(tmpdir(), 'codex-worktree');
@@ -421,6 +430,24 @@ describe('CodexRolloutUsageCollector', () => {
     },
   );
 
+  it.each<[string, number, string]>([
+    ['past the head', 4096, turnContext('gpt-4')],
+    ['across the first discarded MiB', 1024 * 1024 - 10, meta],
+    ['in a second discarded MiB', 1_200_000, turnContext('gpt-4')],
+    ['in the tail before the newline', 2_100_000, meta],
+  ])(
+    'withdraws the model when a torn response hides a model record %s',
+    async (_name, at, marker) => {
+      const replay = fixture([meta, turnContext('gpt-5'), count(10, 2)]);
+      const { cursor } = await collectAll(replay);
+      const torn = '{"type":"response_item","text":"'.padEnd(at, 'x') + marker;
+      replay.append([torn.padEnd(2_200_000, 'x'), count(20, 4)]);
+      expect((await collectAll(replay, cursor)).events).toMatchObject([
+        billed(null),
+      ]);
+    },
+  );
+
   it('keeps the model across an unreadable record that cannot name one', async () => {
     const lines = [
       meta,
@@ -462,12 +489,14 @@ describe('CodexRolloutUsageCollector', () => {
       const { cursor } = await collectAll(replay);
       replay.append([count(20, 4)]);
       const restarted = new CodexRolloutUsageCollector(replay.files);
+      replay.files.readFileRangeNoFollow.mockClear();
       const result = await restarted.collect(file, cursor, 4096);
       expect(result.events).toMatchObject([billed(null)]);
       expect(result.more).toBe(false);
       // The search stops at its bound and never reaches the start of the file.
-      expect(result.consumedBytes).toBeGreaterThan(1024 * 1024);
-      expect(result.consumedBytes).toBeLessThan(1024 * 1024 + 4096);
+      const forward = Buffer.byteLength(count(20, 4)) + 1;
+      expect(result.consumedBytes).toBe(forward + 1024 * 1024 + 68 * 1024);
+      expect(result.consumedBytes).toBe(await bytesRead(replay));
     },
   );
 
@@ -490,7 +519,8 @@ describe('CodexRolloutUsageCollector', () => {
       expect(result.more).toBe(false);
       const forward = Buffer.byteLength(filler) + 1;
       const modelSearch = restarted ? 1024 * 1024 : 0;
-      expect(result.consumedBytes).toBe(forward + modelSearch);
+      expect(result.consumedBytes).toBe(forward + modelSearch + 68 * 1024);
+      expect(result.consumedBytes).toBe(await bytesRead(replay));
       // Allow the 64 KiB first-line identity check and 4 KiB cursor tail.
       const requested = replay.files.readFileRangeNoFollow.mock.calls.reduce(
         (sum, [, , length]) => sum + length,
@@ -766,6 +796,22 @@ describe('CodexRolloutUsageCollector', () => {
     });
   });
 
+  it('counts the full identity reads on an unchanged file with a long first line', async () => {
+    const replay = fixture([
+      JSON.stringify({
+        type: 'session_meta',
+        payload: { id: thread, text: 'x'.repeat(90_000) },
+      }),
+      count(10, 2),
+    ]);
+    const { cursor } = await collectAll(replay);
+    replay.files.readFileRangeNoFollow.mockClear();
+    const result = await replay.collector.collect(file, cursor, 4096);
+    expect(result.events).toEqual([]);
+    expect(result.consumedBytes).toBe(result.next.byteOffset + 4096);
+    expect(result.consumedBytes).toBe(await bytesRead(replay));
+  });
+
   it('reports the bytes of the backward search as consumed', async () => {
     const replay = fixture([
       meta,
@@ -777,25 +823,30 @@ describe('CodexRolloutUsageCollector', () => {
     replay.append([count(20, 4)]);
     const appended = Buffer.byteLength(`${count(20, 4)}\n`);
     const restarted = new CodexRolloutUsageCollector(replay.files);
+    replay.files.readFileRangeNoFollow.mockClear();
     const result = await restarted.collect(file, cursor, 4096);
     expect(result.events).toMatchObject([billed('gpt-5')]);
-    expect(result.consumedBytes).toBe((cursor?.byteOffset ?? 0) - 1 + appended);
+    const identity = result.next.byteOffset + 4096;
+    expect(result.consumedBytes).toBe(
+      identity + (cursor?.byteOffset ?? 0) - 1 + appended,
+    );
+    expect(result.consumedBytes).toBe(await bytesRead(replay));
   });
 
   it.each([
-    ['within', 20, 5, 35],
-    // Beyond the bound the baseline is zero, so the write total counts once more.
-    ['beyond', 1200, 25, 15],
+    ['within the model bound', 20, 100, 5, 35],
+    ['beyond the model bound', 1200, 100, 5, 35],
+    ['beyond a cumulative reset', 1200, 300, 25, 15],
   ])(
-    'searches an omitted cache-write baseline %s the bound in the same call',
-    async (_name, fillers, writes, input) => {
+    'recovers an omitted cache-write baseline %s in the same call',
+    async (_name, fillers, previousInput, writes, input) => {
       const filler = JSON.stringify({
         type: 'response_item',
         payload: { text: 'x'.repeat(1000) },
       });
       const replay = fixture([
         meta,
-        count(100, 2, 0, 20),
+        count(previousInput, 2, 0, 20),
         ...Array<string>(fillers).fill(filler),
         turnContext('gpt-5'),
         count(150, 4),

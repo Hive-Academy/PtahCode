@@ -121,9 +121,8 @@ const MODEL_RECORD_RE = /"type"\s*:\s*"(?:turn_context|session_meta)"/;
 /** Resume models kept in memory. Only files that grow while the process runs need one. */
 const MAX_RESUME_MODELS = 256;
 /**
- * How far back from the cursor the model in force and an omitted cache-write baseline are searched.
- * Four ranges: most turns are shorter, and a longer one costs a fixed read. The cumulative totals
- * have no such bound, because a missing baseline would count the history again.
+ * Search four ranges for the model in force. Cumulative counters, including cache writes,
+ * have no such bound because a missing baseline would count the history again.
  */
 const EVIDENCE_SEARCH_BYTES = 4 * MAX_RANGE;
 
@@ -280,7 +279,8 @@ export class CodexRolloutUsageCollector implements UsageCollector {
     const originalOffset = offset;
     /** The cursor is inside a record, so the bytes up to the next newline are only its tail. */
     const cutsRecord = offset > 0 && hasUnread && tail.at(-1) !== 10;
-    let recoveredBytes = 0;
+    // Include the identity reads before the forward scan replaces the cursor tail.
+    let recoveredBytes = firstLine.readBytes + tail.length;
     let totals: Totals | null = null;
     // Undefined needs recovery. Null is a decision, including a model withdrawn on this pass.
     let model = offset === 0 ? null : resume?.model;
@@ -289,7 +289,14 @@ export class CodexRolloutUsageCollector implements UsageCollector {
     const started = Date.now();
     let readOffset = offset;
     let pending = new Uint8Array(0);
-    let discardLine = false;
+    let discardLine = cutsRecord;
+    // The cursor tail also covers a marker split across a discarded chunk or pass boundary.
+    // Stop at the last newline so a previous record cannot invalidate this one.
+    const hidesModel = (part: Uint8Array) =>
+      MODEL_RECORD_RE.test(
+        decoder.decode(tail.subarray(tail.lastIndexOf(10) + 1)) +
+          decoder.decode(part),
+      );
     let readBytes = 0;
     // The budget and the time slice end a call only after the cursor advanced, so a record
     // longer than the budget is still read; MAX_PARTIAL_LINE bounds that overrun.
@@ -315,16 +322,13 @@ export class CodexRolloutUsageCollector implements UsageCollector {
       for (let i = 0; i < joined.length; i++) {
         if (joined[i] !== 10) continue;
         const lineOffset = baseOffset + i + 1;
-        if (!discardLine) {
+        if (discardLine) {
+          if (hidesModel(joined.subarray(start, i))) model = null;
+        } else {
           const line = decoder.decode(joined.subarray(start, i));
           const record = parseReplayLine(line);
-          // The model before the cursor already accounts for a record that the cursor cuts.
-          if (!cutsRecord || offset !== originalOffset) {
-            const change = record
-              ? modelChange(record)
-              : unreadableChange(line);
-            if (change !== undefined) model = change;
-          }
+          const change = record ? modelChange(record) : unreadableChange(line);
+          if (change !== undefined) model = change;
           if (
             record?.type === 'event_msg' &&
             record.payload?.type === 'token_count'
@@ -448,10 +452,12 @@ export class CodexRolloutUsageCollector implements UsageCollector {
       tail = lastBytes(tail, joined.subarray(0, start));
       if (pending.length >= MAX_PARTIAL_LINE) {
         // An oversized JSONL line has no trustworthy usage.
-        if (!discardLine && !(cutsRecord && offset === originalOffset)) {
-          const head = decoder.decode(pending.subarray(0, RECORD_HEAD_BYTES));
-          if (unreadableChange(head) === null) model = null;
-        }
+        if (
+          discardLine
+            ? hidesModel(pending)
+            : unreadableChange(decoder.decode(pending)) === null
+        )
+          model = null;
         tail = lastBytes(tail, pending);
         pending = new Uint8Array(0);
         discardLine = true;
@@ -529,12 +535,13 @@ export class CodexRolloutUsageCollector implements UsageCollector {
   private async firstLine(
     file: string,
     size: number,
-  ): Promise<{ bytes: Uint8Array; complete: boolean }> {
+  ): Promise<{ bytes: Uint8Array; complete: boolean; readBytes: number }> {
     if (!this.files.readFileRangeNoFollow)
       throw new Error('Bounded range read is unavailable');
     const cap = Math.min(size, MAX_PARTIAL_LINE);
     const parts: Uint8Array[] = [];
     let length = 0;
+    let readBytes = 0;
     let complete = false;
     while (!complete && length < cap) {
       const { bytes } = await this.files.readFileRangeNoFollow(
@@ -543,19 +550,19 @@ export class CodexRolloutUsageCollector implements UsageCollector {
         Math.min(FIRST_LINE_CHUNK, cap - length),
       );
       if (bytes.length === 0) break;
+      readBytes += bytes.length;
       const end = bytes.indexOf(10);
       complete = end >= 0;
       const part = complete ? bytes.subarray(0, end) : bytes;
       parts.push(part);
       length += part.length;
     }
-    return { bytes: Buffer.concat(parts, length), complete };
+    return { bytes: Buffer.concat(parts, length), complete, readBytes };
   }
 
   /**
-   * Search backwards from `offset` for the last cumulative totals and, within
-   * `EVIDENCE_SEARCH_BYTES`, for the wanted evidence: the model in force or the last reported
-   * cache writes. Undecided evidence never holds back the totals.
+   * Search backwards from `offset` for the requested cumulative totals or cache writes.
+   * Only the model search is bounded by `EVIDENCE_SEARCH_BYTES`.
    */
   private async scanBack(
     file: string,
@@ -579,15 +586,10 @@ export class CodexRolloutUsageCollector implements UsageCollector {
     let end = offset - 1;
     const evidenceStart = end - EVIDENCE_SEARCH_BYTES;
     const isDone = () => {
-      if (wanted === 'model')
-        return model !== undefined || end <= evidenceStart;
-      return (
-        totals !== null &&
-        ((model !== undefined &&
-          (wanted !== 'writes' ||
-            totals.cache_write_input_tokens !== undefined)) ||
-          end <= evidenceStart)
-      );
+      if (wanted === 'writes')
+        return totals?.cache_write_input_tokens !== undefined;
+      const modelDone = model !== undefined || end <= evidenceStart;
+      return modelDone && (wanted === 'model' || totals !== null);
     };
     while (end > 0 && !isDone()) {
       const start = Math.max(0, end - MAX_RANGE);
@@ -635,9 +637,11 @@ export class CodexRolloutUsageCollector implements UsageCollector {
               RECORD_HEAD_BYTES,
             );
             readBytes += head.bytes.length;
-            model = unreadableChange(
-              new TextDecoder().decode(head.bytes).split('\n', 1)[0],
-            );
+            model = MODEL_RECORD_RE.test(line)
+              ? null
+              : unreadableChange(
+                  new TextDecoder().decode(head.bytes).split('\n', 1)[0],
+                );
           } else {
             model = record ? modelChange(record) : unreadableChange(line);
           }
