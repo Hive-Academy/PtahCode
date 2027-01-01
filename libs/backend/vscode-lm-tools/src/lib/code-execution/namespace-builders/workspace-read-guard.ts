@@ -130,10 +130,10 @@ async function canonicalize(
         ? real
         : path.join(real, ...[...pending].reverse());
     } catch (error: unknown) {
+      // degradation-audit: reported — an error other than a missing segment
+      // makes the caller refuse the path, so nothing is read.
       const code = errorCode(error);
       if (code !== 'ENOENT' && code !== 'ENOTDIR') {
-        // degradation-audit: reported — the caller refuses the path with
-        // `unresolvablePathMessage`, so nothing is read.
         return undefined;
       }
       if (await entryExists(current, lstat)) {
