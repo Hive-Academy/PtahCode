@@ -525,6 +525,8 @@
   let retryDueAt = null;
   let peerChannel = null;
   let peerAskOpen = false;
+  /** Replies and announcements older than this ask cannot delay its retry. */
+  let peerAskStartedAt = 0;
   /** Random number of this page load, drawn at the first last ask (see onPeerAsk). */
   let pageId = null;
   /** The number of this page while its last ask window is open, otherwise null. */
@@ -909,6 +911,9 @@
       return;
     }
     authed = true;
+    if (peerChannel) {
+      peerChannel.postMessage({ t: 'authed', sentAt: Date.now() });
+    }
     supportsPing =
       Array.isArray(frame.features) &&
       frame.features.indexOf(REMOTE_PING.feature) !== -1;
@@ -1376,20 +1381,47 @@
     const kind = event.data && event.data.t;
     const hidden = document.visibilityState === 'hidden';
     if (kind === 'ask') {
-      onPeerAsk(event.data.id, hidden);
-    } else if (kind === 'here' && peerAskOpen && hidden) {
+      onPeerAsk(event.data.id, event.data.sentAt, hidden);
+    } else if (
+      kind === 'here' &&
+      peerAskOpen &&
+      hidden &&
+      (typeof event.data.sentAt !== 'number' ||
+        event.data.sentAt >= peerAskStartedAt)
+    ) {
+      yieldToPeer();
+    } else if (
+      kind === 'authed' &&
+      hidden &&
+      !stopped &&
+      socket &&
+      socket.readyState === 0 &&
+      event.data.sentAt >= linkStartedAt
+    ) {
+      // A newer peer signed in while this hidden connection was delayed. Detach
+      // before closing so late open/message/close events cannot authenticate or retry it.
+      // Once open, auth is in flight and the host may already have accepted it.
+      const pending = socket;
+      socket = null;
+      clearProbeState();
+      try {
+        pending.close();
+      } catch {
+        // The socket may already be closing.
+      }
       yieldToPeer();
     }
   }
 
-  function onPeerAsk(otherId, hidden) {
+  function onPeerAsk(otherId, askedAt, hidden) {
     // Connecting counts too: a page that starts to connect answers from the start.
     const linked =
       socket !== null &&
       socket.readyState <= 1 &&
       (authed || Date.now() - linkStartedAt < PEER_LINK_BOUND_MS);
     if (peerChannel && started && !stopped && (!hidden || linked)) {
-      peerChannel.postMessage({ t: 'here' });
+      // Echo the ask time: a delayed reply must not look newer than its request.
+      peerChannel.postMessage({ t: 'here', sentAt: askedAt });
       // Nothing else checks the link of a hidden page: a dead one must stop answering.
       // This ask still gets an answer and only starts the probe, so the waiting page connects
       // at its next ask, 30 s later: after about 61 s at most, not 30 s (34-59 s measured in
@@ -1404,7 +1436,13 @@
     } else if (otherId === goId) {
       pageId = drawPageId();
       goId = pageId;
-      if (peerChannel) peerChannel.postMessage({ t: 'ask', id: goId });
+      if (peerChannel) {
+        peerChannel.postMessage({
+          t: 'ask',
+          id: goId,
+          sentAt: peerAskStartedAt,
+        });
+      }
     }
   }
 
@@ -1438,6 +1476,8 @@
     }
     clearTimers();
     peerAskOpen = true;
+    // A reply to the first ask is still valid during the final recheck.
+    if (!isRecheck) peerAskStartedAt = Date.now();
     retryTimer = setTimeout(
       function () {
         retryTimer = null;
@@ -1449,7 +1489,9 @@
           return;
         }
         // Tell a page that still waits: it yields instead of connecting a moment later.
-        if (peerChannel) peerChannel.postMessage({ t: 'here' });
+        if (peerChannel) {
+          peerChannel.postMessage({ t: 'here', sentAt: Date.now() });
+        }
         connect();
       },
       isRecheck
@@ -1457,12 +1499,12 @@
         : PEER_ASK_MS + Math.round(Math.random() * PEER_SPREAD_MS),
     );
     if (!isRecheck) {
-      peerChannel.postMessage({ t: 'ask' });
+      peerChannel.postMessage({ t: 'ask', sentAt: peerAskStartedAt });
       return;
     }
     if (pageId === null) pageId = drawPageId();
     goId = pageId;
-    peerChannel.postMessage({ t: 'ask', id: goId });
+    peerChannel.postMessage({ t: 'ask', id: goId, sentAt: peerAskStartedAt });
   }
 
   function scheduleReconnect() {

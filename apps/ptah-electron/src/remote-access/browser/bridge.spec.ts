@@ -3305,6 +3305,98 @@ describe('wake probe (A1)', () => {
       expect(tabB.overlayOpen()).toBe(false);
     });
 
+    it.each<[DocumentVisibilityState, number]>([
+      ['visible', 0],
+      ['hidden', 16_000],
+    ])(
+      'a newer %s peer cancels a delayed hidden socket (age: %s)',
+      (visibility, ageMs) => {
+        window.localStorage.setItem(TOKEN_KEY, TOKEN);
+        const hostAuth = hostAuthFactory();
+        const waiting = loadTab('hidden');
+        jest.advanceTimersByTime(ASK_MS);
+        const pending = lastSocket();
+        const sentBefore = [...pending.sent];
+        jest.advanceTimersByTime(ageMs);
+
+        const newer = loadTab(visibility);
+        if (visibility === 'hidden') jest.advanceTimersByTime(ASK_MS);
+        const winner = lastSocket();
+        const closeWinner = jest.spyOn(winner, 'serverClose');
+        hostAuth(winner);
+        jest.advanceTimersByTime(1);
+        expect(pending.readyState).toBe(3);
+
+        // Queued events from the detached socket cannot send auth, accept auth,
+        // or turn the waiting page into a terminal "opened elsewhere" state.
+        pending.dispatchEvent(new Event('open'));
+        pending.receive({ type: 'auth:ok', v: 1, config: CONFIG });
+        pending.serverClose(4411, 'opened-elsewhere');
+        expect(pending.sent).toEqual(sentBefore);
+        expect(waiting.overlayTitle()).toBe('Reconnecting');
+        expect(winner.readyState).toBe(1);
+        expect(newer.overlayOpen()).toBe(false);
+        expect(closeWinner).not.toHaveBeenCalled();
+        expect(FakeSocket.instances).toHaveLength(2);
+
+        // Yield uses the existing 30 s retry; once the newer page leaves, recover.
+        newer.win.dispatchEvent(new Event('pagehide'));
+        newer.doc.dispatchEvent(new Event('freeze'));
+        jest.advanceTimersByTime(29_999);
+        expect(FakeSocket.instances).toHaveLength(2);
+        jest.advanceTimersByTime(1 + ASK_MS);
+        expect(FakeSocket.instances).toHaveLength(3);
+        hostAuth(lastSocket());
+        expect(waiting.overlayOpen()).toBe(false);
+      },
+    );
+
+    it('leaves an in-flight authentication for the host to settle', () => {
+      window.localStorage.setItem(TOKEN_KEY, TOKEN);
+      const waiting = loadTab('hidden');
+      jest.advanceTimersByTime(ASK_MS);
+      const pending = lastSocket();
+      pending.open();
+      const { channel } = listenOnChannel();
+      channel.postMessage({ t: 'authed', sentAt: Date.now() });
+      jest.advanceTimersByTime(10);
+      expect(pending.readyState).toBe(1);
+      pending.receive({ type: 'auth:ok', v: 1, config: CONFIG });
+      expect(waiting.overlayOpen()).toBe(false);
+    });
+
+    it('auth announcements leave authenticated and visible pending sockets alone', () => {
+      window.localStorage.setItem(TOKEN_KEY, TOKEN);
+      const signedIn = loadTab();
+      authOkPing(signedIn.socket);
+      hide(signedIn);
+      const visible = loadTab();
+      const { channel } = listenOnChannel();
+      channel.postMessage({ t: 'authed', sentAt: Date.now() });
+      jest.advanceTimersByTime(10);
+      expect(signedIn.socket.readyState).toBe(1);
+      expect(signedIn.overlayOpen()).toBe(false);
+      expect(visible.socket.readyState).toBe(0);
+      visible.socket.open();
+      expect(JSON.parse(visible.socket.sent[0])).toMatchObject({
+        type: 'auth',
+      });
+    });
+
+    it('ignores an auth announcement older than the hidden pending socket', () => {
+      window.localStorage.setItem(TOKEN_KEY, TOKEN);
+      const oldAuthAt = Date.now();
+      loadTab('hidden');
+      jest.advanceTimersByTime(ASK_MS);
+      const pending = lastSocket();
+      const { channel } = listenOnChannel();
+      channel.postMessage({ t: 'authed', sentAt: oldAuthAt });
+      jest.advanceTimersByTime(10);
+      expect(pending.readyState).toBe(0);
+      authOkPing(pending);
+      expect(pending.readyState).toBe(1);
+    });
+
     /** Records what the pages say on the channel, and can speak as another page. */
     function listenOnChannel(): { channel: FakeChannel; heard: string[] } {
       const channel = new FakeChannel('ptah-remote-page');
@@ -3365,9 +3457,10 @@ describe('wake probe (A1)', () => {
         window.localStorage.setItem(TOKEN_KEY, TOKEN);
         loadTab('hidden');
         const { channel } = listenOnChannel();
-        jest.advanceTimersByTime(ASK_MS - 50);
+        // 450 ms: inside the last ask window (425-525 ms with Math.random = 0.5).
+        jest.advanceTimersByTime(450);
         channel.postMessage(ask);
-        jest.advanceTimersByTime(50);
+        jest.advanceTimersByTime(ASK_MS - 450);
         expect(FakeSocket.instances).toHaveLength(1);
       },
     );
@@ -3545,6 +3638,48 @@ describe('wake probe (A1)', () => {
       expect(resumedA.readyState).toBe(1);
       expect(tabA.overlayOpen()).toBe(false);
     });
+
+    it('accepts the first reply during the final recheck', () => {
+      window.localStorage.setItem(TOKEN_KEY, TOKEN);
+      const visible = loadTab();
+      authOkPing(visible.socket);
+      FakeChannel.latencyMs = 225;
+      const waiting = loadTab('hidden');
+      // The first round trip takes 450 ms. The second finishes after 525 ms.
+      jest.advanceTimersByTime(ASK_MS);
+      expect(FakeSocket.instances).toHaveLength(1);
+      expect(waiting.overlayTitle()).toBe('Reconnecting');
+    });
+
+    it.each([0, 450])(
+      'ignores an earlier reply and announcement during a later ask at %s ms',
+      async (laterAskMs) => {
+        window.localStorage.setItem(TOKEN_KEY, TOKEN);
+        const post = jest.spyOn(FakeChannel.prototype, 'postMessage');
+        const waiting = loadTab('hidden');
+        waiting.fetch.mockImplementation(() =>
+          sessionReply(200, { status: 'valid' }),
+        );
+        const firstAsk = post.mock.calls[0][0] as { sentAt: number };
+        jest.advanceTimersByTime(ASK_MS);
+        const announcement = post.mock.calls
+          .map(([data]) => data as { t: string; sentAt: number })
+          .find((data) => data.t === 'here');
+        expect(announcement).toBeDefined();
+        lastSocket().serverClose(1006);
+        await flush();
+
+        // A reply queued in the first round arrives during a later first/final ask.
+        jest.advanceTimersByTime(1_000 + laterAskMs);
+        const { channel } = listenOnChannel();
+        channel.postMessage({ t: 'here', sentAt: firstAsk.sentAt });
+        channel.postMessage(announcement);
+        jest.advanceTimersByTime(ASK_MS - laterAskMs);
+        expect(FakeSocket.instances).toHaveLength(2);
+        authOkPing(lastSocket());
+        expect(waiting.overlayOpen()).toBe(false);
+      },
+    );
 
     it('a hidden page with a dead link that reports no close is replaced within one ask cycle', () => {
       window.localStorage.setItem(TOKEN_KEY, TOKEN);

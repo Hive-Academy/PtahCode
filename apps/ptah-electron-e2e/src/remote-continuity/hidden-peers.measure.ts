@@ -70,8 +70,10 @@ let context: BrowserContext | undefined;
 function probeInit(options: {
   hidden: boolean;
   releaseAt: number | null;
+  failFirst: boolean;
 }): void {
   const events: ProbeEvent[] = [];
+  let awaitingFirstFailure = options.failFirst;
   let isLive = (): boolean => false;
   const log = (type: string, data: Partial<ProbeEvent> = {}): void => {
     events.push({ t: Date.now(), type, ...data });
@@ -107,7 +109,10 @@ function probeInit(options: {
         .__blockSockets;
       super(blocked ? 'ws://127.0.0.1:9/' : url, protocols);
       log('ws-new');
-      this.addEventListener('close', (e) => log('ws-close', { code: e.code }));
+      this.addEventListener('close', (e) => {
+        awaitingFirstFailure = false;
+        log('ws-close', { code: e.code });
+      });
       this.addEventListener('message', (e) => {
         if (typeof e.data !== 'string' || e.data.length > 200_000) return;
         if (!e.data.includes('"auth:ok"')) return;
@@ -138,6 +143,9 @@ function probeInit(options: {
       log('channel', { waitedMs: Date.now() - arrivedAt });
     }
     override postMessage(message: unknown): void {
+      // In 4b both pages must attempt a socket before either can yield. Restore
+      // normal peer traffic on the first close, before the bridge retries.
+      if (this.name === 'ptah-remote-page' && awaitingFirstFailure) return;
       log(`sent-${String((message as { t?: unknown }).t)}`);
       super.postMessage(message);
     }
@@ -184,10 +192,11 @@ async function watch(
 async function openPage(
   hidden: boolean,
   releaseAt: number | null = null,
+  failFirst = false,
 ): Promise<Page> {
   if (!context || !proxy) throw new Error('browser not started');
   const page = await context.newPage();
-  await page.addInitScript(probeInit, { hidden, releaseAt });
+  await page.addInitScript(probeInit, { hidden, releaseAt, failFirst });
   await page.goto(`${proxy.origin}/`, { waitUntil: 'commit' });
   return page;
 }
@@ -355,18 +364,24 @@ test('case 3: a hidden page alone reconnects after a dropped link', async () => 
 });
 
 /** Two hidden pages start together; `failFirst` also makes both first connections fail. */
-async function race(run: number, failFirst: boolean): Promise<void> {
+async function race(run: number, failFirst: boolean): Promise<boolean> {
   const releaseAt = Date.now() + BARRIER_LEAD_MS;
   const pages = await Promise.all([
-    openPage(true, releaseAt),
-    openPage(true, releaseAt),
+    openPage(true, releaseAt, failFirst),
+    openPage(true, releaseAt, failFirst),
   ]);
   let startAt = releaseAt;
+  let initialCloses: number[] = [];
   if (failFirst) {
     // Both pages have loaded and ask; the first connection comes 400 ms or more later.
     await sleep(releaseAt + 150 - Date.now());
     proxy?.setMode('down');
-    await watch(pages, 10_000, (s) => s.every((p) => count(p, 'ws-close') > 0));
+    const failed = await watch(pages, 10_000, (s) =>
+      s.every((p) => count(p, 'ws-close') > 0),
+    );
+    initialCloses = failed.map((p) => count(p, 'ws-close'));
+    expect(initialCloses).toEqual([1, 1]);
+    expect(failed.map((p) => count(p, 'ws-auth'))).toEqual([0, 0]);
     startAt = Date.now();
     proxy?.setMode('normal');
   }
@@ -380,25 +395,45 @@ async function race(run: number, failFirst: boolean): Promise<void> {
   const channels = end.map((s) => s.events.find((e) => e.type === 'channel'));
   const liveCount = end.filter((s) => s.live).length;
   const stoppedCount = end.filter((s) => s.overlay === ELSEWHERE_TITLE).length;
+  const bothConnected = connects.length === 2;
   record({
     case: failFirst ? '4b both fail, retry' : '4a both load',
     run,
+    initialCloses: initialCloses.join('/'),
     startSkewMs: Math.abs((channels[0]?.t ?? NaN) - (channels[1]?.t ?? NaN)),
     heldAtBarrier: channels.every((c) => (c?.waitedMs ?? 0) > 0),
     firstLiveMs: connects.length ? Math.min(...connects) - startAt : null,
-    bothConnected: connects.length === 2,
+    bothConnected,
     live: liveCount,
     stopped: stoppedCount,
     sockets: end.map((s) => count(s, 'ws-new')).join('/'),
     answers: end.map((s) => count(s, 'got-here')).join('/'),
   });
   await Promise.all(pages.map((page) => page.close()));
-  expect(liveCount, `no single live page: ${JSON.stringify(end)}`).toBe(1);
+  expect(channels.every((c) => (c?.waitedMs ?? 0) > 0)).toBe(true);
+  const label = `case 4${failFirst ? 'b' : 'a'} run ${run}`;
+  expect(stoppedCount, `${label}: both pages stopped`).toBeLessThan(2);
+  expect(
+    connects.length,
+    `${label}: neither page authenticated`,
+  ).toBeGreaterThan(0);
+  expect(
+    liveCount,
+    `${label}: expected one live page: ${JSON.stringify(end)}`,
+  ).toBe(1);
+  return bothConnected;
 }
 
 for (const failFirst of [false, true]) {
   test(`case 4${failFirst ? 'b' : 'a'}: two hidden pages connect together`, async () => {
-    for (let run = 1; run <= RACE_RUNS; run++) await race(run, failFirst);
+    const bothConnectedRuns: number[] = [];
+    for (let run = 1; run <= RACE_RUNS; run++) {
+      if (await race(run, failFirst)) bothConnectedRuns.push(run);
+    }
+    expect(
+      bothConnectedRuns.length,
+      `case 4${failFirst ? 'b' : 'a'}: both pages authenticated in runs ${bothConnectedRuns.join(', ')} (allowed once in ${RACE_RUNS})`,
+    ).toBeLessThanOrEqual(1);
   });
 }
 
