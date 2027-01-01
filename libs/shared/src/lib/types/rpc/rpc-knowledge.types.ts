@@ -542,8 +542,10 @@ export interface KnowledgeImportBaseResult {
    * listed and not searched until the user accepts them.
    */
   readonly memoriesImported: number;
-  /** Memories in the file that this machine already had. */
+  /** Duplicates identified before the import finished or stopped. */
   readonly memoryDuplicateCount: number;
+  /** The base was saved, but memory processing stopped before completion. */
+  readonly memoryImportIncomplete?: boolean;
 }
 
 /**

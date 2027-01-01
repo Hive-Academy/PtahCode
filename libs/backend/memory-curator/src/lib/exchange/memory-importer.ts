@@ -171,7 +171,14 @@ export function assertMemoriesHaveWorkspace(
 export async function importMemoryExportSection(
   store: MemoryStore,
   section: PreparedMemorySection,
-  options: { readonly workspaceRoot?: string | null } = {},
+  options: {
+    readonly workspaceRoot?: string | null;
+    /** Completed items only, so a caller can report progress after a failure. */
+    readonly onProgress?: (
+      importedCount: number,
+      duplicateCount: number,
+    ) => void;
+  } = {},
 ): Promise<{ importedCount: number; duplicateCount: number }> {
   const workspaceRoot = options.workspaceRoot || null;
   assertMemoriesHaveWorkspace(section, workspaceRoot);
@@ -190,11 +197,12 @@ export async function importMemoryExportSection(
     const key = duplicateKey(item);
     if (known.has(key)) {
       duplicateCount += 1;
-      continue;
+    } else {
+      await insertForReview(store, item, workspaceRoot);
+      known.add(key);
+      importedCount += 1;
     }
-    await insertForReview(store, item, workspaceRoot);
-    known.add(key);
-    importedCount += 1;
+    options.onProgress?.(importedCount, duplicateCount);
   }
   return { importedCount, duplicateCount };
 }

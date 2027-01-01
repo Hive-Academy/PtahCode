@@ -1399,6 +1399,7 @@ describe('KnowledgeRpcHandlers', () => {
           memoriesImported: 2,
           memoryDuplicateCount: 0,
         });
+        expect(result.memoryImportIncomplete).toBeUndefined();
         const [source] = receiver.store.listSources(result.base?.id ?? '');
         expect(source.syncState).toBe('review');
 
@@ -1530,23 +1531,90 @@ describe('KnowledgeRpcHandlers', () => {
         expect(receiverMemories.all()).toEqual([]);
       });
 
-      it('says that the base is there when storing its memories fails', async () => {
-        await chooseFileWithMemories();
+      it.each(['duplicate lookup', 'first insert'])(
+        'returns the committed base when the %s fails',
+        async (stage) => {
+          await chooseFileWithMemories();
+          const error = new Error(`disk full at ${dir}/receiver.db`);
+          if (stage === 'duplicate lookup') {
+            jest
+              .spyOn(receiverMemories, 'listForDuplicateCheck')
+              .mockImplementationOnce(() => {
+                throw error;
+              });
+          } else {
+            jest
+              .spyOn(receiverMemories, 'insertMemoryWithChunks')
+              .mockRejectedValueOnce(error);
+          }
+          const result = await importInto();
+          expect(result).toMatchObject({
+            imported: true,
+            base: { name: 'Team Handbook' },
+            memoryImportIncomplete: true,
+            memoriesImported: 0,
+            memoryDuplicateCount: 0,
+          });
+          expect(JSON.stringify(result)).not.toContain(dir);
+          expect(receiver.store.listBases().map((base) => base.id)).toEqual([
+            result.base?.id,
+          ]);
+          expect(receiverMemories.all()).toEqual([]);
+          expect(logger.error.mock.calls).toEqual([
+            ['[knowledge] Storing imported memories failed'],
+          ]);
+          // The import guard was released. Cancelling must leave one base.
+          openFiles.mockResolvedValue([]);
+          expect(await importInto()).toMatchObject({ imported: false });
+          expect(receiver.store.listBases()).toHaveLength(1);
+        },
+      );
+
+      it('counts only completed writes and duplicates on a partial import', async () => {
+        chooseFile(
+          buildKnowledgeExport(store, seedStoredBase(), {
+            memoriesSection: {
+              scope: 'workspace',
+              items: [
+                FULL_ITEM,
+                { ...FULL_ITEM, ref: 'm2' },
+                { ...FULL_ITEM, ref: 'm3', content: 'Second memory.' },
+                { ...FULL_ITEM, ref: 'm4', content: 'Unreached memory.' },
+              ],
+            },
+          }).json,
+        );
         const insert =
           receiverMemories.insertMemoryWithChunks.bind(receiverMemories);
-        jest
+        const writes = jest
           .spyOn(receiverMemories, 'insertMemoryWithChunks')
           .mockImplementationOnce(insert)
           .mockRejectedValueOnce(new Error(`disk full at ${dir}/receiver.db`));
-        expect(await failure(importInto())).toMatchObject({
-          name: 'RpcUserError',
-          errorCode: 'PERSISTENCE_UNAVAILABLE',
-          message:
-            'The base was imported, but its memories could not be stored. Memories already stored stay held for review.',
+        const result = await importInto();
+        expect(result).toMatchObject({
+          imported: true,
+          base: { name: 'Team Handbook' },
+          sourceCount: 1,
+          documentCount: 2,
+          memoriesImported: 1,
+          memoryDuplicateCount: 1,
+          memoryImportIncomplete: true,
         });
+        expect(writes).toHaveBeenCalledTimes(2);
         expect(receiver.store.listBases()).toHaveLength(1);
+        expect(receiver.store.listSources(result.base?.id ?? '')).toMatchObject(
+          [{ syncState: 'review' }],
+        );
         expect(receiverMemories.list({}).memories).toEqual([]);
         expect(receiverMemories.listQuarantined(PENDING).total).toBe(1);
+        expect(await listImported()).toMatchObject({
+          total: 1,
+          items: [{ content: FULL_ITEM.content }],
+        });
+        expect(await listImported(receiving, { workspaceRoot: null })).toEqual({
+          items: [],
+          total: 0,
+        });
         expect(logger.error.mock.calls).toEqual([
           ['[knowledge] Storing imported memories failed'],
         ]);

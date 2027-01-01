@@ -790,6 +790,7 @@ describe('KnowledgeLibraryPaneComponent', () => {
         renamed: false,
         memoriesImported: 0,
         memoryDuplicateCount: 0,
+        memoryImportIncomplete: false,
       });
       render();
 
@@ -800,6 +801,36 @@ describe('KnowledgeLibraryPaneComponent', () => {
       expect(text).toContain('Nothing is searchable until you do.');
       expect(text).not.toContain('already in use');
       expect(text).not.toContain('left out');
+      expect(text).not.toContain('incomplete');
+      expect(
+        query('knowledge-import-receipt')?.closest('.alert-success'),
+      ).toBeTruthy();
+    });
+
+    it('warns that retrying an incomplete memory import creates another base', () => {
+      state.importReceipt.set({
+        baseName: 'Handbook',
+        sourceCount: 1,
+        documentCount: 2,
+        droppedLinkCount: 0,
+        renamed: false,
+        memoriesImported: 1,
+        memoryDuplicateCount: 2,
+        memoryImportIncomplete: true,
+      });
+      render();
+
+      const receipt = text('knowledge-import-receipt');
+      expect(
+        query('knowledge-import-receipt')?.closest('.alert-warning'),
+      ).toBeTruthy();
+      expect(receipt).toContain('Imported Handbook: 1 source, 2 documents.');
+      expect(receipt).toContain('The memory import is incomplete.');
+      expect(receipt).toContain(
+        'Importing this file again creates another base.',
+      );
+      expect(receipt).toContain('1 memory is held for review');
+      expect(receipt).toContain('2 already existed.');
     });
 
     it('adds the rename and the dropped links to the import receipt', () => {
@@ -811,6 +842,7 @@ describe('KnowledgeLibraryPaneComponent', () => {
         renamed: true,
         memoriesImported: 0,
         memoryDuplicateCount: 0,
+        memoryImportIncomplete: false,
       });
       render();
 
@@ -882,6 +914,7 @@ describe('KnowledgeLibraryPaneComponent', () => {
         renamed: false,
         memoriesImported: count,
         memoryDuplicateCount: 2,
+        memoryImportIncomplete: false,
       });
       render();
 

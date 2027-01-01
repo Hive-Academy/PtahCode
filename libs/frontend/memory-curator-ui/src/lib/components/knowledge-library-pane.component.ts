@@ -140,11 +140,19 @@ const SOURCE_KINDS: readonly {
       }
 
       @if (state.importReceipt(); as receipt) {
-        <ptah-alert tone="success" live="polite">
+        <ptah-alert
+          [tone]="receipt.memoryImportIncomplete ? 'warning' : 'success'"
+          live="polite"
+        >
           <span data-testid="knowledge-import-receipt">
             Imported {{ receipt.baseName }}: {{ sourcesLabel(receipt) }},
-            {{ documentsLabel(receipt) }}. Review each source, then store it.
-            Nothing is searchable until you do.
+            {{ documentsLabel(receipt) }}.
+            @if (receipt.memoryImportIncomplete) {
+              The memory import is incomplete. Importing this file again creates
+              another base.
+            }
+            Review each source, then store it. Nothing is searchable until you
+            do.
             @if (receipt.renamed) {
               The name was already in use, so this base has a new one.
             }

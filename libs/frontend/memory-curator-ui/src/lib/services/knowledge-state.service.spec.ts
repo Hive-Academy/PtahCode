@@ -1927,6 +1927,7 @@ describe('KnowledgeStateService', () => {
         renamed: true,
         memoriesImported: 0,
         memoryDuplicateCount: 0,
+        memoryImportIncomplete: false,
       });
       expect(rpc.listImportedMemories).not.toHaveBeenCalled();
       expect(service.importBusy()).toBe(false);
@@ -1989,6 +1990,41 @@ describe('KnowledgeStateService', () => {
       expect(service.importedMemoriesTotal()).toBe(2);
       expect(rpc.acceptImportedMemories).not.toHaveBeenCalled();
     });
+
+    it.each([0, 1])(
+      'keeps the new base and refreshes review when memory import stops after %i writes',
+      async (count) => {
+        rpc.importBase.mockResolvedValue({
+          ...imported,
+          memoriesImported: count,
+          memoryDuplicateCount: 2,
+          memoryImportIncomplete: true,
+        });
+        rpc.listBases.mockResolvedValue({ bases: [base('b1'), imported.base] });
+        rpc.listImportedMemories.mockResolvedValue({
+          items: count ? [memory('m1')] : [],
+          total: count,
+        });
+
+        await service.importBase();
+
+        expect(rpc.importBase).toHaveBeenCalledTimes(1);
+        expect(service.selectedBaseId()).toBe('b2');
+        expect(service.importReceipt()).toMatchObject({
+          baseName: 'Handbook (2)',
+          memoriesImported: count,
+          memoryDuplicateCount: 2,
+          memoryImportIncomplete: true,
+        });
+        expect(rpc.listImportedMemories).toHaveBeenCalledWith(
+          '/tmp/fixture/project',
+        );
+        expect(service.importedMemoriesTotal()).toBe(count);
+        expect(rpc.acceptImportedMemories).not.toHaveBeenCalled();
+        expect(service.error()).toBeNull();
+        expect(service.importBusy()).toBe(false);
+      },
+    );
 
     it('shows what a half-finished import left behind, with its error', async () => {
       rpc.importBase.mockRejectedValue(

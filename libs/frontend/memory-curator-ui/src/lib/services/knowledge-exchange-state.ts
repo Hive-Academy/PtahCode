@@ -26,6 +26,7 @@ export interface KnowledgeImportReceipt {
   readonly renamed: boolean;
   readonly memoriesImported: number;
   readonly memoryDuplicateCount: number;
+  readonly memoryImportIncomplete: boolean;
 }
 
 /** The review action that is running. `memoryId: null` is the whole list. */
@@ -213,7 +214,10 @@ export class KnowledgeExchangeState {
       if (result.base === null) {
         throw new Error('The host did not return the imported base.');
       }
-      if (result.memoriesImported > 0) void this.refreshImportedMemories();
+      const memoryImportIncomplete = result.memoryImportIncomplete === true;
+      if (result.memoriesImported > 0 || memoryImportIncomplete) {
+        void this.refreshImportedMemories();
+      }
       if (movedOn()) {
         void this.deps.reloadBaseTotals();
         return;
@@ -226,6 +230,7 @@ export class KnowledgeExchangeState {
         renamed: result.renamed,
         memoriesImported: result.memoriesImported,
         memoryDuplicateCount: result.memoryDuplicateCount,
+        memoryImportIncomplete,
       });
       await this.deps.adoptBase(result.base);
     } catch (error: unknown) {
@@ -234,8 +239,7 @@ export class KnowledgeExchangeState {
           messageOf(error, 'The knowledge base was not imported.'),
         );
       }
-      // The host stores the base first and then the memories, so a failure can
-      // leave a new base and some held memories behind. Show what is there.
+      // A lost response can hide a committed base or held memories.
       void this.deps.reloadBaseTotals();
       void this.refreshImportedMemories();
     } finally {

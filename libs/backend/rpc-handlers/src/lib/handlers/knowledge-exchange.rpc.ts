@@ -300,7 +300,8 @@ export class KnowledgeExchangeRpc {
           parsed,
         ),
       );
-      const memories = await storeMemories();
+      // A failed memory write may also make the shared database unreadable.
+      // Capture the committed base while it is still available.
       const base = this.store.getBase(result.baseId);
       return {
         imported: true,
@@ -309,8 +310,7 @@ export class KnowledgeExchangeRpc {
         documentCount: result.documentCount,
         droppedLinkCount: result.droppedLinkCount,
         renamed: result.renamed,
-        memoriesImported: memories.importedCount,
-        memoryDuplicateCount: memories.duplicateCount,
+        ...(await storeMemories()),
       };
     } finally {
       this.importing = false;
@@ -325,9 +325,14 @@ export class KnowledgeExchangeRpc {
   private prepareMemoryImport(
     raw: unknown,
     workspaceRoot: string | null,
-  ): () => ReturnType<typeof importMemoryExportSection> {
+  ): () => Promise<
+    Pick<
+      KnowledgeImportBaseResult,
+      'memoriesImported' | 'memoryDuplicateCount' | 'memoryImportIncomplete'
+    >
+  > {
     if (raw === undefined) {
-      return async () => ({ importedCount: 0, duplicateCount: 0 });
+      return async () => ({ memoriesImported: 0, memoryDuplicateCount: 0 });
     }
     const { memoryStore } = this;
     if (!memoryStore) {
@@ -342,17 +347,21 @@ export class KnowledgeExchangeRpc {
       return parsed;
     });
     return async () => {
+      const counts = { memoriesImported: 0, memoryDuplicateCount: 0 };
       try {
-        return await importMemoryExportSection(memoryStore, section, {
+        await importMemoryExportSection(memoryStore, section, {
           workspaceRoot,
+          onProgress: (imported, duplicates) => {
+            counts.memoriesImported = imported;
+            counts.memoryDuplicateCount = duplicates;
+          },
         });
+        return counts;
       } catch {
-        // The cause can carry a path or memory text, so it is not logged.
+        // The base is already committed. Preserve its receipt and keep private
+        // paths and memory text out of both the response and the log.
         this.logger.error('[knowledge] Storing imported memories failed');
-        throw new RpcUserError(
-          'The base was imported, but its memories could not be stored. Memories already stored stay held for review.',
-          'PERSISTENCE_UNAVAILABLE',
-        );
+        return { ...counts, memoryImportIncomplete: true };
       }
     };
   }

@@ -126,9 +126,11 @@ change a memory the user already has without review. The user can compare after 
 ## Order and failure
 
 The importer validates the whole file (envelope, knowledge section, memory section) before it
-writes anything. Knowledge is imported first, then memories. A failure while writing memories
-reports a fixed sentence with no counts; quarantined rows already written stay
-quarantined, so nothing active is created by a partial import.
+writes anything. Knowledge is imported first, then memories. If duplicate detection or a memory
+write fails, the host returns the committed base with `imported: true` and
+`memoryImportIncomplete: true`. Counts cover only completed inserts and identified duplicates.
+Saved memories stay quarantined. The receipt warns that repeating the full import would create
+another base. Neither the receipt nor the log includes the storage error or memory text.
 
 ## Result and UI
 
