@@ -724,10 +724,8 @@ describe('ProvidersSettingsStateService', () => {
   });
 
   it('confirms a save without waiting for an unanswered plan-limits read', async () => {
-    handlers.set(
-      'provider:getPlanLimits',
-      () => new Promise<never>(() => undefined),
-    );
+    const pendingRead = jest.fn(() => new Promise<never>(() => undefined));
+    handlers.set('provider:getPlanLimits', pendingRead);
     handlers.set('ptahCli:create', async () => success({ success: true }));
 
     await service.saveSettings(
@@ -743,7 +741,7 @@ describe('ProvidersSettingsStateService', () => {
     );
 
     expect(service.commit().status).toBe('saved');
-    expect(service.planAccountsStatus()).toBe('loading');
+    expect(pendingRead).toHaveBeenCalled();
   });
 
   it.each([

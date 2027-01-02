@@ -22,6 +22,7 @@ import {
 } from '@ptah-extension/core';
 import { CliOrchestrationMatrixComponent } from '../ptah-ai/cli-orchestration-matrix.component';
 import { ProviderConsumerAssignmentsComponent } from './provider-consumer-assignments.component';
+import { EmbeddingProviderComponent } from '../embedding-provider.component';
 import {
   BACKGROUND_ROLE_IDS,
   PROVIDER_CONSUMER_IDS,
@@ -58,6 +59,7 @@ export type AgentsRoutingFocusTarget =
     PtahSkeletonComponent,
     CliOrchestrationMatrixComponent,
     ProviderConsumerAssignmentsComponent,
+    EmbeddingProviderComponent,
   ],
   template: `
     <div
@@ -166,6 +168,18 @@ export type AgentsRoutingFocusTarget =
               (assignmentSaved)="state.refresh()"
               (timeoutSaved)="state.refreshEnhancement()"
             />
+            <!-- The embedding model for memory and code search, with its API key (TASK_2027_050). Deferred: the
+                 settings route is eager and at its initial-bundle budget. -->
+            @if (embeddingAvailable()) {
+              @defer (on immediate) {
+                <div
+                  class="mt-[var(--ptah-gap-group)] border-t border-base-content/10 pt-[var(--ptah-gap-group)]"
+                  data-testid="background-embedding-model"
+                >
+                  <ptah-embedding-provider />
+                </div>
+              }
+            }
           </section>
         </div>
       </section>
@@ -186,6 +200,15 @@ export class AgentsRoutingSettingsComponent {
   private readonly vscode = inject(VSCodeService);
   protected readonly canReadCliModels = computed(() =>
     this.vscode.isAvailableRemotely('settings:get'),
+  );
+  /**
+   * The embedding model needs the desktop's embedder. A paired device also reports Electron and shows it unless the
+   * host refuses `embedder:configure` (the gate Advanced used before the move).
+   */
+  protected readonly embeddingAvailable = computed(
+    () =>
+      this.vscode.isElectron &&
+      this.vscode.isAvailableRemotely('embedder:configure'),
   );
   private readonly appState = inject(AppStateManager);
   private readonly element = inject<ElementRef<HTMLElement>>(ElementRef);

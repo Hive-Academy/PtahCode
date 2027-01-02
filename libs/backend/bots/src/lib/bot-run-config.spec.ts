@@ -196,6 +196,29 @@ describe('BotRunConfigResolver', () => {
     expect(resolved.config.effort).toBe('max');
   });
 
+  // TASK_2027_049_93ca: Unsloth Studio resolves like the other local servers.
+  it.each(['ollama', 'lm-studio', 'unsloth-studio'])(
+    'resolves a main runtime bot on the local provider %s',
+    async (providerId) => {
+      const bot = makeBot({
+        runtime: { kind: 'main', providerId, model: 'qwen3-8b' },
+      });
+      const { resolver } = makeDeps(bot, async () => ({
+        ok: true,
+        runtime: 'claude-sdk',
+        providerId,
+        model: 'other-model',
+        hostDeny: [],
+      }));
+      const resolved = await resolver.resolveForClaim(bot.id, ROOT);
+      expect(resolved.config).toMatchObject({
+        runtime: 'claude-sdk',
+        providerId,
+        model: 'qwen3-8b',
+      });
+    },
+  );
+
   it('refuses lane runtime bots with BOT_RUNTIME_UNSUPPORTED without calling host', async () => {
     const resolveSpy = jest.fn();
     const bot = makeBot({

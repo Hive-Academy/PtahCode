@@ -23,7 +23,6 @@ import {
   type AdvancedSettingGroupId,
 } from '@ptah-extension/shared';
 import { AdvancedSettingsGroupComponent } from './advanced/advanced-settings-group.component';
-import { EmbeddingProviderComponent } from './embedding-provider.component';
 import { AdvancedOverviewStore } from './advanced/advanced-overview.store';
 import { VscodeLmConfigComponent } from './pro-features/vscode-lm-config.component';
 import { McpPortConfigComponent } from './pro-features/mcp-port-config.component';
@@ -99,7 +98,6 @@ const KEYED_IMPORT_ERROR = /^(ptah\.|config:)/;
     RemoteAccessSectionComponent,
     RemoteAccessRemoteHintComponent,
     RemoteAccessDeviceControlsComponent,
-    EmbeddingProviderComponent,
     DesktopOnlyNoticeComponent,
     PtahButtonDirective,
     PtahInlineConfirmComponent,
@@ -273,13 +271,6 @@ const KEYED_IMPORT_ERROR = /^(ptah\.|config:)/;
                 >
                 <div class="pt-[var(--ptah-gap-controls)]">
                   @defer (on viewport) {
-                    @if (
-                      group.id === 'memory-upkeep' &&
-                      isElectron &&
-                      embeddingAvailable()
-                    ) {
-                      <ptah-embedding-provider />
-                    }
                     <ptah-advanced-settings-group
                       [groupId]="group.id"
                       [contentSurface]="false"
@@ -322,11 +313,6 @@ export class AdvancedSettingsComponent {
     () =>
       this.vscodeService.isAvailableRemotely('remoteAccess:disable') &&
       this.vscodeService.isAvailableRemotely('remoteAccess:signOutAllDevices'),
-  );
-
-  /** The host decides whether a paired device can set the embedding provider. */
-  protected readonly embeddingAvailable = computed(() =>
-    this.vscodeService.isAvailableRemotely('embedder:configure'),
   );
 
   /** Both file actions open a dialog on the host, so a remote client gets the notice instead of the buttons. */

@@ -5,6 +5,7 @@ import { createMockRpcService, rpcSuccess } from '@ptah-extension/core/testing';
 import { VecEmbedderRecoveryService } from '@ptah-extension/memory-curator-ui/services';
 import type { EmbedderSettingsResult } from '@ptah-extension/shared';
 import { EmbeddingKeyComponent } from './embedding-key.component';
+import { EmbeddingSettingsService } from './embedding-settings.service';
 
 const endpoint =
   'https://example.org/' + 'project'.repeat(20) + '/v1/embeddings';
@@ -33,6 +34,8 @@ async function setup(hasKey = false) {
   TestBed.configureTestingModule({
     imports: [EmbeddingKeyComponent],
     providers: [
+      // The host (EmbeddingProviderComponent) provides the shared instance in the app.
+      EmbeddingSettingsService,
       { provide: ClaudeRpcService, useValue: rpc },
       {
         provide: VecEmbedderRecoveryService,
@@ -115,7 +118,8 @@ describe('Embedding key', () => {
     click('Replace key');
     await settle();
     expect(input.value).toBe('');
-    expect(root.textContent).toContain(
+    // The host renders the shared message once, below this card.
+    expect(TestBed.inject(EmbeddingSettingsService).message()).toContain(
       'Enable and unlock your operating system keychain',
     );
     expect(root.textContent).not.toContain('test-value');

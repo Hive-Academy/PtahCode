@@ -1,6 +1,10 @@
 import { signal } from '@angular/core';
 import { TestBed } from '@angular/core/testing';
-import { ClaudeRpcService, WorkspaceScopeService } from '@ptah-extension/core';
+import {
+  ClaudeRpcService,
+  VSCodeService,
+  WorkspaceScopeService,
+} from '@ptah-extension/core';
 import { createMockRpcService, rpcSuccess } from '@ptah-extension/core/testing';
 import { VecEmbedderRecoveryService } from '@ptah-extension/memory-curator-ui/services';
 import type {
@@ -31,7 +35,7 @@ const hosted: EmbedderSettingsResult = {
   reasonCode: 'missing-key',
 };
 
-async function setup(initial = local) {
+async function setup(initial = local, keyAvailable = true) {
   const pushed = signal<EmbedderStatusWire | null>(null);
   const rpc = createMockRpcService();
   rpc.call.mockImplementation(async (method) =>
@@ -49,6 +53,9 @@ async function setup(initial = local) {
       },
     ],
   });
+  jest
+    .spyOn(TestBed.inject(VSCodeService), 'isAvailableRemotely')
+    .mockImplementation((method) => method !== 'embedder:key' || keyAvailable);
   const scope = TestBed.inject(WorkspaceScopeService);
   scope.switchTo('/projects/alpha');
   const fixture = TestBed.createComponent(EmbeddingProviderComponent);
@@ -148,12 +155,10 @@ describe('Embedding provider', () => {
   });
   it('starts local, previews a loopback URL and saves without hosted permission', async () => {
     const { root, choose, change, button, rpc } = await setup();
-    expect(root.textContent).toContain(
-      'Active provider · Built-in local model',
-    );
+    expect(root.textContent).toContain('In use · Built-in local model');
     choose('openai-compat');
     change('Server URL', 'http://localhost:8080/server/v1/');
-    change('Embedding model', 'test-model');
+    change('Model name', 'test-model');
     expect(root.textContent).toContain(
       'http://localhost:8080/server/v1/embeddings',
     );
@@ -179,7 +184,7 @@ describe('Embedding provider', () => {
   it('blocks unsupported dimensions and URLs with credentials', async () => {
     const { choose, change, button, root } = await setup();
     choose('openai-compat');
-    change('Embedding model', 'example');
+    change('Model name', 'example');
     change('Dimensions', '4097');
     expect(button('Save provider').disabled).toBe(true);
     expect(root.textContent).toContain('32 to 4096');
@@ -194,7 +199,7 @@ describe('Embedding provider', () => {
     const { root, choose, change, button, rpc, input, detect } = await setup();
     choose('openai-compat');
     change('Server URL', 'https://localhost.example/team');
-    change('Embedding model', 'example');
+    change('Model name', 'example');
     expect(root.textContent).toContain(
       'Memory, code, search queries and rerank excerpts leave this machine.',
     );
@@ -213,7 +218,7 @@ describe('Embedding provider', () => {
     expect(input('Allow sharing').checked).toBe(false);
     choose('jina');
     for (const [label, value] of [
-      ['Embedding model', 'model'],
+      ['Model name', 'model'],
       ['Dimensions', '512'],
       ['Rerank model', 'rerank'],
     ]) {
@@ -230,9 +235,30 @@ describe('Embedding provider', () => {
     ).toBe(false);
   });
 
+  it.each([true, false])(
+    'renders the key editor when embedder:key is available: %s',
+    async (available) => {
+      const { root } = await setup(hosted, available);
+      expect(!!root.querySelector('ptah-embedding-key')).toBe(available);
+      expect(root.textContent).toContain(
+        available
+          ? 'Add an API key below.'
+          : 'This device cannot change the API key.',
+      );
+    },
+  );
+
+  it('avoids directing users to a hidden editor when the host omits the reason', async () => {
+    const { root } = await setup({ ...hosted, reasonCode: undefined }, false);
+    expect(root.textContent).toContain(
+      'This device cannot change the API key.',
+    );
+    expect(root.textContent).not.toContain('Add an API key below.');
+  });
+
   it('shows missing key, does not reuse saved consent, and revokes to local', async () => {
     const { root, rpc, input, button, change, settle } = await setup(hosted);
-    expect(root.textContent).toContain('Add an API key in Providers');
+    expect(root.textContent).toContain('Add an API key below');
     change('Rerank model', 'rerank-2');
     expect(input('Allow sharing').checked).toBe(false);
     input('Allow sharing').click();
@@ -284,9 +310,7 @@ describe('Embedding provider', () => {
     } as const;
     const { rpc, pushed, root, settle } = await setup(offline);
     expect(root.textContent).toContain('The provider is offline.');
-    expect(root.textContent).toContain(
-      'Active provider · Built-in local model',
-    );
+    expect(root.textContent).toContain('In use · Built-in local model');
     rpc.call.mockResolvedValueOnce(
       rpcSuccess({
         ...offline,
@@ -298,7 +322,7 @@ describe('Embedding provider', () => {
     for (let i = 0; i < 2; i++) {
       pushed.set({ ready: true, downloading: false });
       await settle();
-      expect(root.textContent).toContain('Active provider · Voyage AI');
+      expect(root.textContent).toContain('In use · Voyage AI');
       expect(root.textContent).toContain('The indexes are ready.');
     }
   });

@@ -7,6 +7,7 @@ import {
   piDefaultOutputLimit,
   UNSLOTH_PROVIDER_ENTRY,
 } from '@ptah-extension/shared';
+import { loopbackOrigin } from './loopback-origin';
 
 /** Reviewed host routing data. Stored connections must be explicitly bound at setup. */
 export const PI_MODEL_SOURCES = Object.freeze({
@@ -88,18 +89,12 @@ export function piSourceOrigin(
         connectionId
     )
       return fail();
-    // Compare the literal spelling as URL parsing also accepts aliases and traversal.
-    if (
-      !/^https?:\/\/(?:127\.0\.0\.1|\[::1\])(?::[1-9][0-9]{0,4})?\/v1\/?$/.test(
-        apiRoot,
-      )
-    )
-      return fail();
-    try {
-      origin = new URL(apiRoot).origin;
-    } catch {
-      return fail();
-    }
+    // No `localhost` mapping: the chat runtime sends the key to the saved
+    // address as written, so only a literal loopback address qualifies.
+    const root = /^(.*)\/v1\/?$/.exec(apiRoot);
+    const loopback = root ? loopbackOrigin(root[1]) : undefined;
+    if (!loopback) return fail();
+    origin = loopback;
   } else {
     origin = record.origin;
     if (
