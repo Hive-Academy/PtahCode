@@ -1661,6 +1661,120 @@ describe('CodexChatAdapter', () => {
         jest.mocked(h.ports.logger.error).mock.calls.flat().map(String).join(),
       ).not.toContain('runtime-failed: turn');
     });
+
+    it('passes a refusal through safe() unchanged', async () => {
+      const h = setup();
+      await h.adapter.startChatSession({ tabId });
+      h.context.listModels.mockImplementationOnce(async () => {
+        assertCodexSpawnAllowed();
+        return [];
+      });
+      await expect(h.adapter.listSessionModels(id)).rejects.toBe(refusal);
+      await h.adapter.closeSession(id);
+    });
+
+    /** A running turn, so a steer goes to the live turn. */
+    async function busySession() {
+      const h = setup();
+      const release = deferred<void>();
+      h.context.events.mockImplementation(() =>
+        (async function* () {
+          yield {
+            ...identity,
+            turnId: 'turn',
+            sequence: 1,
+            type: 'textDelta' as const,
+            itemId: 'item',
+            delta: 'working',
+          };
+          await release.promise;
+          yield terminal;
+        })(),
+      );
+      const stream = await h.adapter.startChatSession({ tabId });
+      const iterator = stream[Symbol.asyncIterator]();
+      await iterator.next();
+      const finish = async () => {
+        release.resolve();
+        await iterator.return?.();
+        await new Promise<void>((resolve) => setImmediate(resolve));
+        await h.adapter.dispose();
+      };
+      return { h, finish };
+    }
+
+    it('keeps a refused queued follow-up queued and never marks it delivered', async () => {
+      const { h, finish } = await busySession();
+      await h.adapter.sendMessageToSession(id, 'steer me', {
+        clientMessageId: 'steer-refused',
+        queueIntent: 'next-turn',
+      });
+      h.context.steer.mockImplementationOnce(async () => {
+        assertCodexSpawnAllowed();
+        throw new Error('unreachable');
+      });
+      await expect(
+        h.adapter.steerQueuedFollowUp(id, 'steer-refused'),
+      ).rejects.toBe(refusal);
+      expect(h.adapter.listQueuedFollowUps(id)).toEqual([
+        expect.objectContaining({
+          clientMessageId: 'steer-refused',
+          content: 'steer me',
+        }),
+      ]);
+      expect(h.ports.logger.warn).not.toHaveBeenCalledWith(
+        expect.stringContaining('Steer outcome uncertain'),
+        expect.anything(),
+      );
+      await finish();
+    });
+
+    it('passes a refusal of an answer delivery unchanged', async () => {
+      const h = setup();
+      let answerHandler:
+        ((answer: CodexUserInputAnswer) => Promise<void>) | undefined;
+      h.setUserInputAnswerHandler.mockImplementation((handler) => {
+        answerHandler = handler;
+      });
+      const release = deferred<void>();
+      h.context.events.mockImplementationOnce(() =>
+        (async function* () {
+          yield {
+            ...identity,
+            turnId: 'turn',
+            sequence: 1,
+            type: 'textDelta' as const,
+            itemId: 'item',
+            delta: 'waiting',
+          };
+          await release.promise;
+          yield terminal;
+        })(),
+      );
+      h.context.steer.mockImplementationOnce(async () => {
+        assertCodexSpawnAllowed();
+        throw new Error('unreachable');
+      });
+      const stream = await h.adapter.startChatSession({ tabId });
+      const iterator = stream[Symbol.asyncIterator]();
+      await iterator.next();
+      await expect(
+        answerHandler?.({
+          threadId: id,
+          turnId: 'turn',
+          itemId: 'q-refused',
+          text: 'answer',
+        }),
+      ).rejects.toBe(refusal);
+      expect(
+        jest.mocked(h.ports.logger.error).mock.calls.flat().map(String).join(),
+      ).not.toContain('runtime-failed: steer');
+      release.resolve();
+      while (!(await iterator.next()).done) {
+        /* Drain the terminal event. */
+      }
+      await h.adapter.closeSession(id);
+    });
   });
 
   it('sends the first chat message as a native skill input', async () => {

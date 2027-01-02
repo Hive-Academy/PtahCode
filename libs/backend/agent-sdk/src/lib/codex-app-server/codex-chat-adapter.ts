@@ -1478,6 +1478,8 @@ export class CodexChatAdapter implements NativeChatAdapter {
         await session.context.steer({ text }, activeTurnId);
         return;
       } catch (error: unknown) {
+        // A host spawn-gate refusal passes unchanged, with its own code.
+        if (isCodexSpawnRefusal(error)) throw error;
         // Only a finished turn moves the answer to a new turn. Other refusals
         // reach the caller, which shows the failure notice.
         if (
@@ -1910,6 +1912,9 @@ export class CodexChatAdapter implements NativeChatAdapter {
           }
           return { ok: true };
         } catch (error: unknown) {
+          // A host spawn-gate refusal comes before any write. Throwing keeps
+          // the follow-up queued, and the caller gets the refusal's own code.
+          if (isCodexSpawnRefusal(error)) throw error;
           if (error instanceof CodexRequestRejectedError)
             return { ok: false, code: 'TURN_CHANGED' };
           // Nothing was written. Keep the queued input and explain the limit.
