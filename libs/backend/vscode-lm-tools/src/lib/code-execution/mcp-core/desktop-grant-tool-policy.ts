@@ -59,6 +59,10 @@ const ALLOWED_TOOL_NAMES = [
   'ptah_harness_search_mcp_registry',
   'ptah_harness_list_installed_mcp',
   'ptah_git_worktree_list',
+  // Reads of bots and of bot drafts. The proposals are refused.
+  'ptah_bot_list',
+  'ptah_bot_get',
+  'ptah_bot_draft_status',
   // Notes of the calling agent: the grant does not widen them.
   'ptah_task_create',
   'ptah_task_update',

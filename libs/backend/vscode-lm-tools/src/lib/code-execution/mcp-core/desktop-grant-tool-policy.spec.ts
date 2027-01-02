@@ -4,6 +4,7 @@ import {
   DesktopApprovalGuard,
 } from '@ptah-extension/vscode-core';
 import { buildToolDefinitions } from './effective-tool-list';
+import { BOT_DRAFT_TOOL_NAMES } from './bot-draft-tools';
 import { DESKTOP_TOOL_NAMES } from './desktop-tools';
 import { APPS_ONLY_TOOL_NAMES } from './mcp-tool-profile';
 import { MCP_MVP_TOOL_NAMES } from '../mcp-stdio/tool-builders';
@@ -21,8 +22,11 @@ function definedToolNames(): string[] {
     hasIDECapabilities: true,
     desktopControlEnabled: true,
   }).map((tool) => tool.name);
-  // Listed only for native callers with enabled skills.
-  return [...new Set([...names, 'ptah_skill_read'])].sort();
+  // Listed only for native callers with enabled skills; the bot draft
+  // tools are listed by the dispatcher beside the definitions.
+  return [
+    ...new Set([...names, 'ptah_skill_read', ...BOT_DRAFT_TOOL_NAMES]),
+  ].sort();
 }
 
 function activeGuard(): DesktopApprovalGuard {
@@ -83,6 +87,24 @@ describe('desktop grant tool policy', () => {
           expect.objectContaining({ errorCode: 'DESKTOP_GRANT_ACTIVE' }),
         );
       }
+    }
+  });
+
+  it('allows the bot reads and refuses the bot proposals during a grant', () => {
+    const guard = activeGuard();
+    for (const name of [
+      'ptah_bot_list',
+      'ptah_bot_get',
+      'ptah_bot_draft_status',
+    ]) {
+      expect(DESKTOP_GRANT_TOOL_POLICY[name]).toBe('allowed');
+      expect(() => guard.assert(name, {})).not.toThrow();
+    }
+    for (const name of ['ptah_bot_propose', 'ptah_bot_propose_update']) {
+      expect(DESKTOP_GRANT_TOOL_POLICY[name]).toBe('approval');
+      expect(() => guard.assert(name, {})).toThrow(
+        expect.objectContaining({ errorCode: 'DESKTOP_GRANT_ACTIVE' }),
+      );
     }
   });
 

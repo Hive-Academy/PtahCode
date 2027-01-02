@@ -136,8 +136,14 @@ export class CodexReadinessReader implements ICodexReadinessReader {
     const generation = this.cacheGeneration;
     this.active = callers;
     this.activeGeneration = generation;
-    void this.probe(refresh).then((result) => {
-      if (generation === this.cacheGeneration && !this.isTimeout(result))
+    void this.probe(refresh).then(({ result, refused }) => {
+      // A refused spawn (a desktop grant) says nothing about the account:
+      // it is not kept, so the next read asks again once the hold ends.
+      if (
+        generation === this.cacheGeneration &&
+        !refused &&
+        !this.isTimeout(result)
+      )
         this.last = { result, completedAt: this.host.now() };
       else this.last = null;
       this.active = null;
@@ -148,12 +154,14 @@ export class CodexReadinessReader implements ICodexReadinessReader {
     });
   }
 
-  private async probe(
-    refresh: boolean,
-  ): Promise<AuthGetCodexReadinessResponse> {
+  private async probe(refresh: boolean): Promise<{
+    result: AuthGetCodexReadinessResponse;
+    refused: boolean;
+  }> {
     let binary: CodexReadinessBinary = TIMEOUT_BINARY;
     let signIn: CodexReadinessSignIn = TIMEOUT_SIGN_IN;
     let expired = false;
+    let refused = false;
     let release!: () => void;
     const deadline = new Promise<void>((resolve) => {
       release = resolve;
@@ -188,19 +196,17 @@ export class CodexReadinessReader implements ICodexReadinessReader {
       .then<SignInOutcome>(() =>
         isCodexHomeExplicitlyEmpty(this.host.env())
           ? ({ outcome: 'unreadable', unreadable: 'home' } as const)
-          : this.readSignIn(refresh),
+          : this.readSignIn(refresh, () => {
+              refused = true;
+            }),
       )
       .then(
         (outcome) => {
           if (!expired)
-            signIn =
-              typeof outcome === 'string'
-                ? { outcome }
-                : outcome;
+            signIn = typeof outcome === 'string' ? { outcome } : outcome;
         },
         () => {
-          if (!expired)
-            signIn = { outcome: 'unreadable' };
+          if (!expired) signIn = { outcome: 'unreadable' };
         },
       );
 
@@ -208,15 +214,22 @@ export class CodexReadinessReader implements ICodexReadinessReader {
     expired = true;
     clearTimeout(timer);
     return {
-      binary,
-      signIn,
-      checkedAt: new Date(this.host.now()).toISOString(),
+      result: {
+        binary,
+        signIn,
+        checkedAt: new Date(this.host.now()).toISOString(),
+      },
+      refused,
     };
   }
 
-  private async readSignIn(refresh: boolean): Promise<SignInOutcome> {
+  private async readSignIn(
+    refresh: boolean,
+    onRefusal: () => void,
+  ): Promise<SignInOutcome> {
     if (!this.account) return this.auth.getSignInOutcome();
     const result = await this.account({ refresh });
+    if (result.status === 'unavailable' && result.refusal) onRefusal();
     switch (result.status) {
       case 'signed-in':
         return { outcome: 'signed-in' };

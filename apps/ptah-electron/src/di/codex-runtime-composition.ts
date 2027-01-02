@@ -806,6 +806,9 @@ export function createElectronCodexHistoryPort(
       }
     } catch (error) {
       if (error instanceof ElectronCodexHistoryError) throw error;
+      // A refusal of the host spawn gate (a desktop grant) keeps its code,
+      // so the caller shows the hold instead of a failed read.
+      if (isCodexSpawnRefusal(error)) throw error;
       if (error instanceof CodexSessionHistoryError) {
         if (error.code === 'threadNotFound')
           throw new ElectronCodexHistoryError('threadNotFound');

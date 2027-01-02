@@ -2544,6 +2544,27 @@ describe('CodexAppServerLaneAdapter', () => {
     handle.abort.abort();
   });
 
+  it('refuses a steer during a grant and sends nothing', async () => {
+    const g = grantCheck();
+    const h = harness();
+    const handle = await h.adapter.runSdk(
+      options({ checkLaunch: g.checkLaunch }),
+    );
+    for (let tick = 0; tick < 20 && h.context.inputs.length === 0; tick += 1)
+      await new Promise((resolve) => setImmediate(resolve));
+    await new Promise((resolve) => setImmediate(resolve));
+    const steer = jest.spyOn(h.context, 'steer');
+    g.grant.active = true;
+    await expect(handle.steer?.('follow up')).rejects.toBe(g.refusal);
+    expect(steer).not.toHaveBeenCalled();
+    g.grant.active = false;
+    await expect(handle.steer?.('follow up')).resolves.toBeUndefined();
+    expect(steer).toHaveBeenCalledTimes(1);
+    await terminal(h.context);
+    await handle.done;
+    handle.abort.abort();
+  });
+
   it('holds an idle budget warning for the next turn without starting one', async () => {
     const h = harness();
     const handle = await h.adapter.runSdk(options());

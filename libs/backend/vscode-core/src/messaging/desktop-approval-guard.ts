@@ -85,6 +85,9 @@ export const DESKTOP_GRANT_REFUSED_TOOLS = Object.freeze({
   ptah_task_cleanup_completed: 'approval',
   // It starts background indexing work, as `indexing:start`.
   ptah_code_reindex: 'approval',
+  // They put a bot draft in front of the user to create or change a bot.
+  ptah_bot_propose: 'approval',
+  ptah_bot_propose_update: 'approval',
 } as const satisfies Record<string, DesktopControlWaitingApproval>);
 
 /** Refused tool names. */

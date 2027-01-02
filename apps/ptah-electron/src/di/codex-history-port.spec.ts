@@ -6,6 +6,8 @@ import type { DependencyContainer } from 'tsyringe';
 import type { SessionMetadata } from '@ptah-extension/agent-sdk';
 import {
   CodexSessionHistoryError,
+  assertCodexSpawnAllowed,
+  bindCodexSpawnGate,
   normalizeCodexHomeKey,
   normalizeCodexWorkspaceKey,
   type CodexHistoryReader,
@@ -292,6 +294,30 @@ describe('createElectronCodexHistoryPort', () => {
       /env-key|PTAH_CODEX_API_KEY|sk-test/,
     );
   });
+
+  it.each(reads)(
+    'passes a refusal of the spawn gate through %s with its code',
+    async (read) => {
+      const release = bindCodexSpawnGate(() => {
+        throw Object.assign(new Error('Desktop control is active.'), {
+          errorCode: 'DESKTOP_GRANT_ACTIVE',
+        });
+      });
+      let refusal: unknown;
+      try {
+        assertCodexSpawnAllowed();
+      } catch (error: unknown) {
+        refusal = error;
+      } finally {
+        release();
+      }
+      const runtime = fullRuntime();
+      const { port } = harness(runtime);
+      runtime.readHistory.mockRejectedValueOnce(refusal);
+      runtime.readHistoryTail.mockRejectedValueOnce(refusal);
+      await expect(call(port, read, session())).rejects.toBe(refusal);
+    },
+  );
 
   it('keeps the readHistory error mapping', async () => {
     const runtime = fullRuntime();

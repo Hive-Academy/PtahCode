@@ -1198,6 +1198,8 @@ export class ClaudeNamedLaneAdmission {
   private boundaryUnproved = false;
   private phase: ClaudeLaneLaunchDiagnostic['phase'] = 'admission';
   private step?: ClaudeLaneLaunchStep;
+  /** The launch check of `launch`; it also runs before each later turn. */
+  private checkLaunch?: () => void;
   private interrupt?: ClaudeLaneLaunchDiagnostic['interrupt'];
   private personalLogin?: ClaudePersonalLoginCheck;
   private readonly onAbort = (): void => {
@@ -1512,6 +1514,7 @@ export class ClaudeNamedLaneAdmission {
     ) => Promise<void>,
     checkLaunch?: () => void,
   ): Promise<void> {
+    this.checkLaunch = checkLaunch;
     await this.checkBoundary(options, 'final');
     const gate = createNamedAccountPromptGate(this.abort.signal);
     this.gates.push(gate);
@@ -1681,6 +1684,15 @@ export class ClaudeNamedLaneAdmission {
   async enqueue(turn: PromptTurn, sessionId?: string): Promise<void> {
     try {
       await this.validateTurn();
+    } catch (error: unknown) {
+      await this.dispose();
+      throw claudeLaneRefusal(claudeLaneRefusalCode(error));
+    }
+    // A launch refusal (a desktop grant) keeps its own error and leaves the
+    // lane open: the turn is not sent, and a later turn may pass. No await
+    // between this check and the push.
+    this.checkLaunch?.();
+    try {
       this.step = 'gate';
       const gate = this.gates[this.gates.length - 1];
       if (

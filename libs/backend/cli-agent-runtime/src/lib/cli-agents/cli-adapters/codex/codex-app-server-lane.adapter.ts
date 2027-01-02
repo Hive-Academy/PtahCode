@@ -1852,6 +1852,9 @@ export class CodexAppServerLaneAdapter implements CliAdapter {
         const receipt = await requireLiveAccount(source, () => {
           if (active?.receipt.turnId !== expectedTurnId)
             throw new Error('Codex active turn changed');
+          // As for a turn: a grant that began during the awaits above
+          // refuses the steer, with no await before it is sent.
+          checkSpawn();
           return source.steer(
             {
               text: message,
