@@ -81,6 +81,9 @@ describe('LocalProviderHealthComponent', () => {
       `Unsloth is running at ${ADDRESS} with 1 model loaded.`,
     );
     expect(text('local-health-models')).toBe('qwen3');
+    expect(
+      root.querySelector('[data-testid="local-health-models"]')?.className,
+    ).toContain('space-y-1');
     expect(root.querySelector('[role="status"]')).not.toBeNull();
     expect(root.querySelector('[data-testid="local-health-setup"]')).toBeNull();
   });
@@ -90,6 +93,12 @@ describe('LocalProviderHealthComponent', () => {
     expect(text('local-health-setup')).toContain(ADDRESS);
     expect(text('local-health-setup')).toContain('API key field');
     expect(text('local-health-setup')).not.toContain('change the address');
+    expect(root.textContent).toContain('The check below uses the saved key.');
+    expect(
+      root.textContent?.split(
+        'You can check the server after you finish setup.',
+      ).length,
+    ).toBe(2);
     expect(text('local-health-message')).toContain(
       'You can check the server after you finish setup.',
     );
@@ -176,7 +185,9 @@ describe('LocalProviderHealthComponent', () => {
     expect(lines[2]).toContain('no API key is saved for Unsloth');
     expect(lines[2]).toContain('save it in Ptah');
     expect(lines[3]).toContain('save it in Ptah');
-    expect(lines[4]).toContain('Start Unsloth');
+    expect(lines[4]).toContain(
+      'Start Unsloth on this computer, using that address and port.',
+    );
     expect(lines[6]).not.toContain('Something answered');
     expect(lines[6]).toContain('could not use the saved key');
     expect(lines[7]).toContain('cannot read the names');

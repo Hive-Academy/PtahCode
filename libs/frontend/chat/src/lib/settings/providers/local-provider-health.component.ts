@@ -37,7 +37,7 @@ const BADGE: Readonly<
 /** Most model names shown under a ready badge. */
 const SHOWN_MODELS = 5;
 
-/** Where the panel is shown; the wizard has no saved key to check yet. */
+/** Where the panel is shown; the wizard checks only the saved key, not a typed one. */
 export interface LocalHealthContext {
   /** In the setup wizard: the check uses only the saved key, so no "check again". */
   readonly wizard: boolean;
@@ -99,7 +99,7 @@ export function localHealthMessage(
     case 'bad-key':
       return `${name} refused the saved key. ${newKey}${again}`;
     case 'unreachable':
-      return `Nothing answered at ${at}. Start ${name} on this computer on that address and port.${again}`;
+      return `Nothing answered at ${at}. Start ${name} on this computer, using that address and port.${again}`;
     case 'unavailable':
       return result.notLocal
         ? `The saved address ${at || 'of ' + name} is not on this computer, so Ptah did not check it. Ptah checks only localhost, 127.0.0.1 or [::1], with no user name or path.`
@@ -159,8 +159,7 @@ export function localHealthMessage(
           <li>Load a model in {{ name() }}.</li>
         </ol>
         <p class="text-xs text-base-content-muted">
-          The check below uses the saved key. You can check the server after you
-          finish setup.
+          The check below uses the saved key.
         </p>
       }
       <div
@@ -207,7 +206,7 @@ export function localHealthMessage(
       </div>
       @if (!checking() && loadedModels().length) {
         <ul
-          class="flex flex-wrap gap-1 text-xs text-base-content-muted"
+          class="space-y-1 text-xs text-base-content-muted"
           [attr.aria-label]="modelsLabel()"
           data-testid="local-health-models"
         >
