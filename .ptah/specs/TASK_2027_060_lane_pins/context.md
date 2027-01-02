@@ -13,6 +13,8 @@
 
 3. **At-limit lane selected**: Router chose Antigravity despite being at capacity. Should never select over-capacity lanes, especially for child sessions inheriting from parent context.
 
+4. **Front desk Codex pin also ignored**: Front desk pinned `cli: 'codex'` with `pinReason`, but routed to Ollama "llama code" lane instead (another pin-not-user-named case).
+
 ## Expected Behavior
 
 - Explicit pin with `pinReason` is honored (or refused with clear error)
