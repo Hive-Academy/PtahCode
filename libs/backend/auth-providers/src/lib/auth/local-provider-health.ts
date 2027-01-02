@@ -34,10 +34,15 @@ export function localHealthOrigin(baseUrl: string): string | undefined {
   return loopbackOrigin(baseOf(baseUrl), { mapLocalhost: true });
 }
 
-/** `scheme://host:port` of an address that is not probed; never user info, path or query. */
+/**
+ * `scheme://host:port` of an address that is not probed; never user info, path
+ * or query. An `@` that the parser did not read as user info (such as
+ * `http://user:12/34@host`) means the host can be part of a key, so nothing is shown.
+ */
 function shownAddress(baseUrl: string): string {
   try {
     const url = new URL(baseOf(baseUrl));
+    if (baseUrl.includes('@') && !url.username && !url.password) return '';
     return url.host ? `${url.protocol}//${url.host}` : '';
   } catch {
     // degradation-audit: optional-capability — an address that does not parse is shown as empty, because its text can carry a key.
@@ -113,7 +118,10 @@ export function createLocalProviderHealthProbe(
     try {
       const answer = await requestLoopbackModels(origin, key, signal);
       if ('failure' in answer) {
-        if (answer.failure === 'unreachable') return result('unreachable');
+        // Our timeout also ends the request without an answer; a busy server is not "not running".
+        if (answer.failure === 'unreachable') {
+          return result(signal.aborted ? 'check-failed' : 'unreachable');
+        }
         if (answer.failure === 'missing-key') return result('missing-key');
         if (answer.failure === 'refused') return result('bad-key');
         if (answer.failure !== 'empty') return result('unavailable');

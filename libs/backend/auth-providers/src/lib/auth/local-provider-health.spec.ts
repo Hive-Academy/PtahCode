@@ -243,6 +243,28 @@ describe('local provider health probe', () => {
     });
   });
 
+  it('is check-failed, not unreachable, when the check times out before the server answers', async () => {
+    let received!: () => void;
+    const arrived = new Promise<void>((resolve) => (received = resolve));
+    const busy = await serve(() => received());
+    const clock = new AbortController();
+    const timeout = jest
+      .spyOn(AbortSignal, 'timeout')
+      .mockReturnValue(clock.signal);
+    try {
+      const pending = probeWith(secret).check(busy.origin);
+      await arrived;
+      clock.abort();
+      await expect(pending).resolves.toMatchObject({
+        state: 'check-failed',
+        address: busy.origin,
+      });
+    } finally {
+      timeout.mockRestore();
+      await busy.close();
+    }
+  });
+
   it('never reads the key or sends a request for an address off this computer', async () => {
     const { readKey, check } = probeWith(secret);
     await expect(check('http://10.0.0.5:8888')).resolves.toEqual({
@@ -260,6 +282,8 @@ describe('local provider health probe', () => {
     ['https://host.example/path#frag', 'https://host.example'],
     ['http://user@127.0.0.1:8888', 'http://127.0.0.1:8888'],
     ['not a url token=abc', ''],
+    ['http://user:12/34@10.0.0.5:8888', ''],
+    ['http://user:#pw@10.0.0.5:8888', ''],
   ])('shows only scheme, host and port of %s', async (baseUrl, address) => {
     await expect(probeWith(secret).check(baseUrl)).resolves.toMatchObject({
       state: 'unavailable',

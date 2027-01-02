@@ -31,12 +31,13 @@ export function isLocalHealthProviderId(
  *   listed models, so it cannot tell whether one is loaded.
  * - `missing-key`: no key is saved for this provider.
  * - `bad-key`: the server refused the saved key.
- * - `unreachable`: nothing answered at the address (not started, wrong port, timeout).
+ * - `unreachable`: nothing answered at the address (not started, wrong port).
  * - `unavailable`: something answered but not with a model list, or the
  *   saved address is not on this computer (`notLocal`).
  * - `check-failed`: Ptah could not read or send the saved key (secret-store
  *   error, key-read timeout, a key that is not valid in a header) or the
- *   check ran out of time; nothing is known about the server.
+ *   check ran out of time, also while the server was busy; nothing is known
+ *   about the server.
  */
 export type LocalProviderHealthState =
   | 'ready'
