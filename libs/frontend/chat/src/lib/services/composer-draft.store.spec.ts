@@ -854,6 +854,19 @@ describe('ComposerDraftStore', () => {
       expect(stored('a')).toBeUndefined();
     });
 
+    // Live voice hands its draft back from its own destroy hook.
+    it('writes nothing for a save or a send after the store is destroyed', () => {
+      const store = create(true);
+      TestBed.resetTestingModule();
+      store.save('a', draft('late'));
+      jest.advanceTimersByTime(REMOTE_DRAFT_DEBOUNCE_MS);
+      store.beginSend('a', ['late']);
+      store.endSend('a', ['late']);
+      setVisibility('hidden');
+      expect(stored('a')).toBeUndefined();
+      expect(jest.getTimerCount()).toBe(0);
+    });
+
     it('removes expired drafts when it is created', () => {
       put('gone', 'old', 1);
       create(true);
