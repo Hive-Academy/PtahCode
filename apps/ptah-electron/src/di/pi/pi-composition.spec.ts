@@ -1313,6 +1313,67 @@ describe('Pi Electron host', () => {
       list.mockRestore();
     }
   });
+  it('reads the agent tools at command time, not from the opening catalog', async () => {
+    const real = NativeToolBridge.prototype.list;
+    let agentTools = true;
+    const list = jest
+      .spyOn(NativeToolBridge.prototype, 'list')
+      .mockImplementation(async function (this: NativeToolBridge) {
+        const tools = await real.call(this);
+        return agentTools
+          ? tools
+          : tools.filter((tool) => !tool.name.startsWith('ptah_agent_'));
+      });
+    try {
+      const a = await f.open();
+      await a.finish();
+      // The namespace is disabled after the chat opened.
+      agentTools = false;
+      await expect(
+        a.session.prompt({ text: '/codex:review', userTypedSlash: true }),
+      ).rejects.toThrow('Enable the Agent tools');
+      // It is enabled again in the same chat.
+      agentTools = true;
+      const turn = await a.session.prompt({
+        text: '/codex:review',
+        userTypedSlash: true,
+      });
+      a.child.send({ ...turn, type: 'settled', status: 'completed' });
+      await until(() => !a.session.isTurnRunning());
+    } finally {
+      list.mockRestore();
+    }
+  });
+  it('names Plan mode when the chat enters it while the catalog loads', async () => {
+    const a = await f.open();
+    await a.finish();
+    const real = NativeToolBridge.prototype.list;
+    let release!: () => void;
+    const gate = new Promise<void>((resolve) => (release = resolve));
+    const list = jest
+      .spyOn(NativeToolBridge.prototype, 'list')
+      .mockImplementation(async function (this: NativeToolBridge) {
+        await gate;
+        return (await real.call(this)).filter(
+          (tool) => !tool.name.startsWith('ptah_agent_'),
+        );
+      });
+    try {
+      const prompt = a.session.prompt({
+        text: '/codex:review',
+        userTypedSlash: true,
+      });
+      await until(() => list.mock.calls.length > 0);
+      // The mode change rebuilds the catalog too, so it settles after release.
+      const planned = a.session.setPermission('plan');
+      release();
+      await planned;
+      await expect(prompt).rejects.toThrow('Leave Plan mode');
+    } finally {
+      release();
+      list.mockRestore();
+    }
+  });
   it('refuses tool commands when tools are disabled but permits gate control', async () => {
     const key = 'provider.ptah-pi.selection';
     await f.settings.writeGlobal(key, {

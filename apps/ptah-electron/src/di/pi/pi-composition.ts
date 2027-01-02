@@ -1394,20 +1394,34 @@ export function createPiComposition(options: {
                 'Enable tools to use this Codex command.',
                 'PROVIDER_SESSION_UNSUPPORTED_OPTION',
               );
-            if (
+            const planRefuses = () =>
               chat.mode === 'plan' &&
               [
                 'codex:review',
                 'codex:adversarial-review',
                 'codex:rescue',
                 'codex:cancel',
-              ].includes(command)
-            )
-              throw new RpcUserError(
+              ].includes(command);
+            const leavePlan = () =>
+              new RpcUserError(
                 'Leave Plan mode to use this Codex command.',
                 'PROVIDER_SESSION_UNSUPPORTED_OPTION',
               );
-            // The catalog omits the lane tools when the agent namespace is disabled.
+            if (planRefuses()) throw leavePlan();
+            // The catalog omits the lane tools when the agent namespace is
+            // disabled. The bridge reads that setting on every call, so the
+            // catalog is rebuilt here instead of trusting the last snapshot.
+            const refresh = refreshCatalog(
+              chat,
+              live,
+              live.controller.signal,
+              true,
+            );
+            live.refresh = refresh.catch(() => {
+              services.logger.warn('PI_COMMAND_CATALOG_REFRESH_FAILED');
+            });
+            // The command reports its own refresh failure to the user.
+            await refresh;
             await catalogReady(live);
             signal.throwIfAborted();
             if (!current(chat, live))
@@ -1415,6 +1429,8 @@ export function createPiComposition(options: {
                 'cancelled',
                 'Pi command',
               );
+            // The mode can change to Plan while the catalog loads.
+            if (planRefuses()) throw leavePlan();
             const requiredTool = piCodexRequiredTool(command);
             if (
               requiredTool &&
