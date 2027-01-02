@@ -1977,6 +1977,8 @@ export class FollowUpQueueService {
     });
     let outcome: 'queued' | 'admitted' | 'failed' = 'failed';
     let startedTurn = false;
+    // The host answered a retry whose turn is already over (`settled`).
+    let runSettled = false;
     let reason = UNKNOWN_FAILURE;
     let uncertain = false;
     let busyRefusal = false;
@@ -2006,7 +2008,8 @@ export class FollowUpQueueService {
         data?.cancelled !== true
       ) {
         outcome = data?.queueState === 'queued' ? 'queued' : 'admitted';
-        startedTurn = data?.enqueued === true && data.settled !== true;
+        runSettled = data?.settled === true;
+        startedTurn = data?.enqueued === true && !runSettled;
       } else {
         if (
           data?.success === false &&
@@ -2107,7 +2110,15 @@ export class FollowUpQueueService {
         ) {
           this.tabManager.markStreaming(currentTabId);
         }
-        this.deliver(clientMessageId, admittedOutcome);
+        if (runSettled) {
+          // Its reply is already in the tab, and no turn consumes a boundary
+          // now: a bubble would land after that reply. The direct path undoes
+          // its prompt for the same reason.
+          this.cancelReceiptCheck(clientMessageId);
+          this.settleEntry(clientMessageId, admittedOutcome);
+        } else {
+          this.deliver(clientMessageId, admittedOutcome);
+        }
       } else if (current.phase === 'submitting') {
         if (uncertain) {
           this.clearBusyRetry(clientMessageId);

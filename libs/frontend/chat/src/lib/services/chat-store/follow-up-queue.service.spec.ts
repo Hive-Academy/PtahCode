@@ -1924,7 +1924,24 @@ describe('FollowUpQueueService', () => {
 
       expect(store.isPending(ref.clientMessageId)).toBe(false);
       expect(tab().messages.map((m) => m.id)).toEqual([ref.clientMessageId]);
+      expect(recordBoundary).toHaveBeenCalledTimes(1);
       expect(tab().status).toBe('streaming');
+    });
+
+    it('a settled reply (turn already over) adds no bubble or boundary', async () => {
+      submit.mockResolvedValueOnce({
+        success: true,
+        data: { success: true, enqueued: true, settled: true },
+      });
+      patchTab('tab-1', { status: 'loaded' });
+      const ref = service.enqueue('tab-1', 'retry')!;
+      await flush();
+
+      expect(store.isPending(ref.clientMessageId)).toBe(false);
+      expect(store.entries()).toEqual([]);
+      expect(tab().messages).toEqual([]);
+      expect(recordBoundary).not.toHaveBeenCalled();
+      expect(tab().status).toBe('loaded');
     });
   });
 
