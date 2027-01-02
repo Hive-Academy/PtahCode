@@ -797,13 +797,40 @@ export class ElectronIDECapabilities implements IIDECapabilities {
     ) {
       return null;
     }
+    let directoryChecked = false;
     for (const suffix of MODULE_FILE_SUFFIXES) {
+      if (suffix.startsWith('/') && !directoryChecked) {
+        // The `/index.*` candidates sit under `modulePath` itself. A
+        // directory link there that leads outside, or nowhere, ends the
+        // probe before anything under it is touched.
+        directoryChecked = true;
+        if (await this.entryLeadsOutside(modulePath, lookupRoot)) return null;
+      }
       const candidate = `${modulePath}${suffix}`;
-      if (!(await this.fs.exists(candidate))) continue;
+      if (!(await this.fs.exists(candidate))) {
+        // `exists` follows links, so a dangling link answers false. Probing
+        // on past it would answer differently from a link to an outside
+        // file that exists, and so tell whether that file exists: an entry
+        // that is present stops the probe, whatever it leads to.
+        if (await this.entryExists(candidate)) return null;
+        continue;
+      }
       const readPath = await this.canonicalPathInside(candidate, lookupRoot);
       return readPath ? { file: candidate, readPath } : null;
     }
     return null;
+  }
+
+  /**
+   * Whether an entry is present at `entry` (without following a link) and
+   * does not resolve inside `root`: a link that leads outside, or nowhere.
+   */
+  private async entryLeadsOutside(
+    entry: string,
+    root: string,
+  ): Promise<boolean> {
+    if (!(await this.entryExists(entry))) return false;
+    return !(await this.directoryResolvesInside(entry, root));
   }
 
   /**
@@ -903,7 +930,11 @@ export class ElectronIDECapabilities implements IIDECapabilities {
       workspaceFolder,
     );
     if (scope) {
-      const scoped = await this.scanFiles(scope.files, identifier);
+      const scoped = await this.scanFiles(
+        scope.files,
+        identifier,
+        workspaceFolder,
+      );
       // The reads awaited: the graph may have been invalidated or rebuilt
       // meanwhile. Publish the narrowed answer only if the exact coverage it
       // was certified against is still the root's (Batch 26b r1 B3).
@@ -1070,7 +1101,7 @@ export class ElectronIDECapabilities implements IIDECapabilities {
       .slice(0, MAX_FILES_SCANNED)
       .map((file) => this.toAbsolute(workspaceFolder, file))
       .filter((file) => !ignore.isIgnored(file));
-    const scan = await this.scanFiles(files, identifier);
+    const scan = await this.scanFiles(files, identifier, workspaceFolder);
     return {
       locations: scan.locations,
       truncated:
@@ -1127,11 +1158,23 @@ export class ElectronIDECapabilities implements IIDECapabilities {
    * with matches or files left, or any file was skipped (unreadable, too
    * large, or an unexpected failure) — r1 B5: a skipped file is an omission
    * the report must disclose.
+   *
+   * A file whose real path is not inside `root` is never read: discovery
+   * follows file and directory links, so a link inside the workspace can
+   * name a file outside it. Such a file is out of scope, not an omission, so
+   * it does not mark the scan `truncated`.
    */
   private async scanFiles(
     files: readonly string[],
     identifier: string,
+    root: string,
   ): Promise<{ locations: Location[]; truncated: boolean }> {
+    const realRoot = await this.canonicalPath(root);
+    if (!realRoot) {
+      // No file can be shown to lie inside the root, so none is read; the
+      // report discloses that nothing was scanned.
+      return { locations: [], truncated: true };
+    }
     const locations: Location[] = [];
     // One matcher per identifier character set (Rust excludes `$`).
     const matchers = new Map<string, RegExp>();
@@ -1150,6 +1193,8 @@ export class ElectronIDECapabilities implements IIDECapabilities {
         truncated = true;
         break;
       }
+      const realFile = await this.canonicalPath(files[i]);
+      if (!realFile || !isInsideDirectory(realFile, realRoot)) continue;
       try {
         const scan = await this.collectMatchesInFile(
           files[i],

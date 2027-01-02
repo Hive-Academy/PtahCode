@@ -1415,6 +1415,66 @@ describe('ElectronIDECapabilities', () => {
         expect(fs.readFile).toHaveBeenCalledTimes(1);
       });
 
+      it('stops at a dangling module link instead of probing on to the next suffix', async () => {
+        // A dangling `dmod.ts` and a link to an existing outside file must
+        // give the same answer, so the probe may not fall through to the
+        // real `dmod.js` beside it.
+        await nodeFs.writeFile(
+          `${root}/src/dangle-consumer.ts`,
+          "import { Mod } from './dmod';\nexport const m = new Mod();\n",
+        );
+        await nodeFs.writeFile(`${root}/src/dmod.js`, 'export class Mod {}\n');
+        await nodeFs.symlink(
+          `${tmp}/outside/missing-mod.ts`,
+          `${root}/src/dmod.ts`,
+          'file',
+        );
+        const { cap, fs } = buildOnDisk(emptyReader());
+
+        const result = await cap.lsp.getDefinition(
+          `${root}/src/dangle-consumer.ts`,
+          1,
+          21,
+        );
+
+        expect(result).toEqual([]);
+        expect(fs.exists).not.toHaveBeenCalledWith(`${root}/src/dmod.js`);
+        expect(fs.readFile).toHaveBeenCalledTimes(1);
+      });
+
+      it.each(['dangling', 'outside'])(
+        'probes nothing under a %s directory link for an index file',
+        async (kind) => {
+          const target =
+            kind === 'dangling'
+              ? `${tmp}/missing-dir-${kind}`
+              : `${tmp}/outside-dir-${kind}`;
+          if (kind === 'outside') {
+            await nodeFs.mkdir(target, { recursive: true });
+            await nodeFs.writeFile(`${target}/index.js`, 'export class D {}\n');
+          }
+          const consumer = `${root}/src/dir-consumer-${kind}.ts`;
+          await nodeFs.writeFile(
+            consumer,
+            `import { D } from './dirmod-${kind}';\nexport const d = new D();\n`,
+          );
+          await nodeFs.symlink(
+            target,
+            `${root}/src/dirmod-${kind}`,
+            'junction',
+          );
+          const { cap, fs } = buildOnDisk(emptyReader());
+
+          const result = await cap.lsp.getDefinition(consumer, 1, 21);
+
+          expect(result).toEqual([]);
+          expect(fs.exists).not.toHaveBeenCalledWith(
+            expect.stringContaining(`/dirmod-${kind}/index`),
+          );
+          expect(fs.readFile).toHaveBeenCalledTimes(1);
+        },
+      );
+
       it('B3: a declaration inside a block comment is not a definition', async () => {
         const { cap, fs } = buildOnDisk(emptyReader());
         const result = await cap.lsp.getDefinition(
@@ -1990,6 +2050,28 @@ describe('ElectronIDECapabilities', () => {
         expect(indexer.findFiles).not.toHaveBeenCalled();
       });
 
+      it('never reads a scoped dependent whose real path is outside the root, and does not call the scan truncated', async () => {
+        // CONSUMER is a link inside the workspace to a file outside it.
+        const fs = memoryFs(TS_FILES);
+        const { cap } = build({
+          reader: readerWith(indexHit(DECL, 'doThing', 0)),
+          fs,
+          indexer: streamingIndexer([DECL, CONSUMER, PY_USER]),
+          depGraph: builtGraph(graphCoverage(), { [DECL]: [CONSUMER] }),
+          realpath: async (p) =>
+            p === CONSUMER ? 'C:/elsewhere/secret.ts' : p,
+        });
+
+        const report = await refsReport(cap, DECL, 0, 16);
+
+        expect(report).toMatchObject({
+          mechanism: 'graph-scoped-scan',
+          locations: [{ file: DECL, line: 0, column: 16 }],
+        });
+        expect(report.truncated).toBeUndefined();
+        expect(fs.readFile).not.toHaveBeenCalledWith(CONSUMER);
+      });
+
       it('FB: complete-census graph with edgeCapHit is not used to narrow', async () => {
         const coverage = graphCoverage({
           resolution: { ...CLEAN_RESOLUTION, edgeCapHit: true },
@@ -2119,6 +2201,25 @@ describe('ElectronIDECapabilities', () => {
 
         expect(report.locations).toHaveLength(500);
         expect(report.truncated).toBe(true);
+      });
+
+      it('never reads a discovered file whose real path is outside the root, and does not call the scan truncated', async () => {
+        // Discovery follows links: `link.ts` is a link inside the workspace
+        // to a file outside it.
+        const here = 'C:/repo/src/here.ts';
+        const link = 'C:/repo/src/link.ts';
+        const fs = memoryFs({ [here]: 'doThing();', [link]: 'doThing();' });
+        const { cap } = build({
+          fs,
+          indexer: streamingIndexer([here, link]),
+          realpath: async (p) => (p === link ? 'C:/elsewhere/secret.ts' : p),
+        });
+
+        const report = await refsReport(cap, here, 0, 0);
+
+        expect(report.locations).toEqual([{ file: here, line: 0, column: 0 }]);
+        expect(report.truncated).toBeUndefined();
+        expect(fs.readFile).not.toHaveBeenCalledWith(link);
       });
 
       it('reports a scan that stopped on an error as truncated', async () => {
