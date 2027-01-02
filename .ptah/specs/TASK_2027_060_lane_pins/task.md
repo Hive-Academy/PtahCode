@@ -7,7 +7,9 @@ depends_on: []
 created: "2027-01-02T12:28:45.379868Z"
 updated: "2027-01-02T12:28:45.379868Z"
 description: >-
-  ptah_agent_spawn ignores explicit pin with pinReason: host returns pin-not-user-named warning and starts wrong CLI; at-limit lanes are never chosen
+  Child sessions cannot pin lanes: ptah_agent_spawn with cli 'codex'/'grok' returns pin-not-user-named
+  and routes to at-limit lane instead. Parent pins also ignored. Expected: child inherits parent's
+  verified lane choices or never receives at-limit lanes.
 estimate: M
 labels:
   - lanes
