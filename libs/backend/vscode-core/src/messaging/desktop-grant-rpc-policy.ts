@@ -587,6 +587,7 @@ const POLICY: { readonly [M in RpcMethodName]: DesktopGrantRpcClass } = {
   'provider:listAccounts': 'allowed',
   'provider:listCustomEntries': 'allowed',
   'provider:listModels': 'allowed',
+  'provider:localHealth': 'allowed',
   'ptahCli:delete': 'allowed',
   'ptahCli:list': 'allowed',
   'ptahCli:listModels': 'allowed',
