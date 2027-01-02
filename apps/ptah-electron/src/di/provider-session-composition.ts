@@ -124,6 +124,7 @@ import {
 } from '@ptah-extension/shared';
 import type { ElectronCodexIdentityLookup } from './codex-binding.types';
 import type { ElectronNativeChatCore } from './native-chat-core-composition';
+import { recordAntigravityPromptLimit } from './chat-limit-evidence';
 import { trackElectronProviderSessionBinding } from './provider-session-binding-registry';
 import { createElectronBackgroundMcpAttachmentFactory } from './background-mcp-attachment-factory';
 
@@ -689,6 +690,8 @@ export function bindElectronProviderSessionChat(
     // resolved to its target, then the command-line length is checked.
     prepareCommand: input.prepareCommand ?? laneAcpCommandPreparer,
     onPromptError: (request, error) => {
+      if (request.profile === 'antigravity')
+        return recordAntigravityPromptLimit(container, request, error);
       if (request.profile !== 'copilot') return;
       const observedAt = Date.now();
       const limit = copilotPromptLimit(error, observedAt);

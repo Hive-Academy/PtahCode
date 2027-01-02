@@ -1219,7 +1219,13 @@ describe('native Ptah bridge', () => {
       },
       f.deps,
     );
-    expect(JSON.stringify(http.result)).toContain('private.txt');
+    // The HTTP path takes the same glob rule: only a relative glob inside
+    // the workspace root is searched.
+    expect(JSON.stringify(http.result)).toContain(
+      'pattern must be a relative glob inside the workspace root',
+    );
+    expect(JSON.stringify(http.result)).not.toContain('private.txt');
+    expect(findFiles).not.toHaveBeenCalled();
     findFiles.mockClear();
     for (const pattern of [
       join(outer, '*.txt'),

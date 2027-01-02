@@ -31,6 +31,7 @@ export * from './lib/types/provider-profile.schemas';
 export * from './lib/types/provider-account.schemas';
 export * from './lib/types/session-runtime.schemas';
 export * from './lib/types/rpc/rpc-harness.schemas';
+export * from './lib/types/rpc/rpc-local-providers.schemas';
 export * from './lib/types/project-state.schemas';
 export * from './lib/types/project-state.update';
 export * from './lib/types/project-state.seed';

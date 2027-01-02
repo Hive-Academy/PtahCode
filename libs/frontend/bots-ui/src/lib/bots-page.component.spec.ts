@@ -8,6 +8,7 @@ import {
   VSCodeService,
   WORKSPACE_COORDINATOR,
 } from '@ptah-extension/core';
+import { BotTabLauncherService } from '@ptah-extension/chat';
 import type {
   BotRecord,
   BotSummary,
@@ -56,12 +57,9 @@ describe('Bots page', () => {
   const get = jest.fn();
   const getAvatar = jest.fn();
   const remove = jest.fn();
-  const start = jest.fn();
-  const message = jest.fn();
-  const stop = jest.fn();
-  const status = jest.fn();
-  const rollover = jest.fn();
   const runs = jest.fn();
+  const transcript = jest.fn();
+  const open = jest.fn();
   const confirm = jest.fn();
   const call = jest.fn();
   const folders = signal([{ path: '/work', name: 'Work' }]);
@@ -89,43 +87,13 @@ describe('Bots page', () => {
       new RpcResult(true, { mediaType: 'image/png', dataBase64: 'AA==' }),
     );
     remove.mockResolvedValue(new RpcResult(true, { deleted: true }));
-    start.mockResolvedValue(
-      new RpcResult(true, {
-        conversation: {
-          id: '00000000-0000-4000-8000-000000000010',
-          botId: record.id,
-          botName: record.name,
-          workspaceRoot: '/work',
-          phase: 'idle',
-          currentRevision: record.revision,
-          activeRun: null,
-          queued: [],
-          activeLink: null,
-          rolloverPrompt: null,
-          lastRolloverFailure: null,
-        },
-      }),
-    );
-    status.mockResolvedValue(
-      new RpcResult(true, {
-        conversation: {
-          id: '00000000-0000-4000-8000-000000000010',
-          botId: record.id,
-          botName: record.name,
-          workspaceRoot: '/work',
-          phase: 'idle',
-          currentRevision: record.revision,
-          activeRun: null,
-          queued: [],
-          activeLink: null,
-          rolloverPrompt: null,
-          lastRolloverFailure: null,
-        },
-      }),
-    );
     runs.mockResolvedValue(
       new RpcResult(true, { runs: [], links: [], nextCursor: null }),
     );
+    transcript.mockResolvedValue(
+      new RpcResult(true, { entries: [], nextCursor: null }),
+    );
+    open.mockResolvedValue({ ok: true, tabId: 'bot-tab' });
     confirm.mockResolvedValue(false);
     call.mockImplementation(async (method: string) => {
       if (method === 'skillsSh:listInstalled')
@@ -148,12 +116,8 @@ describe('Bots page', () => {
             get,
             getAvatar,
             delete: remove,
-            start,
-            message,
-            stop,
-            status,
-            rollover,
             runs,
+            transcript,
           },
         },
         {
@@ -164,6 +128,7 @@ describe('Bots page', () => {
           },
         },
         { provide: WORKSPACE_COORDINATOR, useValue: { confirm } },
+        { provide: BotTabLauncherService, useValue: { open } },
       ],
     });
   });
@@ -269,6 +234,27 @@ describe('Bots page', () => {
     ).toBe(false);
     expect(root.textContent).toContain('Create and edit bots on the host');
   });
+  it.each([
+    ['shows', 'every method is available', [], true],
+    ['hides', 'bots:runs is host-only', ['bots:runs'], false],
+    ['hides', 'bots:transcript is host-only', ['bots:transcript'], false],
+  ] as const)(
+    '%s the past runs of a bot when %s',
+    async (_verb, _case, hostOnly: readonly string[], shown) => {
+      TestBed.overrideProvider(VSCodeService, {
+        useValue: {
+          isAvailableRemotely: (method: string) => !hostOnly.includes(method),
+        },
+      });
+      await setup();
+      root.querySelector<HTMLButtonElement>('.bot-row')?.click();
+      await fixture.whenStable();
+      fixture.detectChanges();
+
+      expect(root.querySelector('ptah-bot-editor')).not.toBeNull();
+      expect(root.querySelector('ptah-bot-run-history') !== null).toBe(shown);
+    },
+  );
   it('shows archived rows only after checking the archive filter', async () => {
     list.mockResolvedValue(
       new RpcResult(
@@ -608,10 +594,7 @@ describe('Bots page', () => {
     await setup();
     list.mockResolvedValueOnce(new RpcResult(false, undefined, 'Offline'));
     await store.refresh();
-    fixture.componentInstance['pendingLink'].set({
-      id: record.id,
-      talk: false,
-    });
+    fixture.componentInstance['pendingLink'].set(record.id);
     fixture.detectChanges();
     await fixture.whenStable();
     expect(fixture.componentInstance['pendingLink']()).toBeNull();
@@ -621,15 +604,12 @@ describe('Bots page', () => {
   it('retains a linked bot across a failed refresh without retrying in a loop', async () => {
     await setup();
     list.mockResolvedValueOnce(new RpcResult(false, undefined, 'Offline'));
-    fixture.componentInstance['pendingLink'].set({ id: 'later', talk: true });
+    fixture.componentInstance['pendingLink'].set('later');
     fixture.detectChanges();
     await fixture.whenStable();
     expect(store.listError()).toBeTruthy();
     expect(list).toHaveBeenCalledTimes(2);
-    expect(fixture.componentInstance['pendingLink']()).toEqual({
-      id: 'later',
-      talk: true,
-    });
+    expect(fixture.componentInstance['pendingLink']()).toBe('later');
     list.mockResolvedValueOnce(
       new RpcResult(true, result([{ ...record, id: 'later' }])),
     );

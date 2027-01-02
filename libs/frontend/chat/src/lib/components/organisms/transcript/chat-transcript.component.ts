@@ -376,6 +376,9 @@ export class ChatTranscriptComponent {
   /** Whether this tab's session has a live SDK `Query` (gates rewind action). */
   readonly isSessionActive = input<boolean>(false);
 
+  /** Offers Branch and Rewind. The host refuses both for a bot session. */
+  readonly historyActions = input<boolean>(true);
+
   /** True only while this tab is replaying persisted history. */
   readonly historyReplaying = input<boolean>(false);
 

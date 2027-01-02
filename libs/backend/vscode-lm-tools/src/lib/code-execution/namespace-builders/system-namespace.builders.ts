@@ -33,8 +33,15 @@ import { FileType } from '@ptah-extension/platform-core';
 import type {
   IWorkspaceProvider,
   IFileSystemProvider,
+  McpCallerBindingKind,
 } from '@ptah-extension/platform-core';
 import { FilesNamespace } from '../types';
+import { getCallerBinding } from '../mcp-core/mcp-request-context';
+import {
+  canonicalPathInOpenFolderNodeModules,
+  outsideWorkspaceMessage,
+  pathResolvesInsideRoot,
+} from './workspace-read-guard';
 
 /**
  * Dependencies required for system namespaces
@@ -779,13 +786,15 @@ function stripJsonComments(jsonString: string): string {
 
 /**
  * Resolve a file path relative to workspace root.
- * SECURITY: Rejects absolute paths and path traversal to confine
- * all file operations to the workspace directory.
+ * Rejects absolute paths and `..` segments, and requires the path to resolve
+ * inside the workspace root. One exception: a read through a linked
+ * `node_modules` directory may resolve into the `node_modules` of another open
+ * folder (`linkedNodeModulesReadAllowed`).
  */
-function resolveWorkspacePath(
+async function resolveWorkspacePath(
   filePath: string,
   workspaceProvider: IWorkspaceProvider,
-): string {
+): Promise<string> {
   const normalizedPath = filePath.replace(/\\/g, '/');
   const isWindowsDriveAbsolute = /^[a-zA-Z]:[/\\]/.test(filePath);
   const isUncPath = /^[/\\]{2}/.test(filePath);
@@ -805,7 +814,52 @@ function resolveWorkspacePath(
     throw new Error('No workspace folder is open.');
   }
 
-  return path.join(workspaceRoot, normalizedPath);
+  // The joined path is judged by where its symlinks lead: it must resolve
+  // inside the workspace root, or reach an open folder's `node_modules`
+  // through a linked `node_modules` directory (`linkedNodeModulesReadAllowed`).
+  const joined = path.join(workspaceRoot, normalizedPath);
+  if (
+    !(await pathResolvesInsideRoot(joined, workspaceRoot)) &&
+    !(await linkedNodeModulesReadAllowed(resolved, joined, workspaceProvider))
+  ) {
+    throw new Error(outsideWorkspaceMessage(filePath));
+  }
+  return joined;
+}
+
+/**
+ * Callers that run inside the app: a spawned agent, a chat session, or a
+ * short-lived internal query. An outside client (`workspace`, `home`) and a
+ * call without a binding are not in this set.
+ */
+const IN_APP_CALLER_KINDS: ReadonlySet<McpCallerBindingKind> = new Set([
+  'agent',
+  'session',
+  'internal-query',
+]);
+
+/**
+ * Whether a read whose target resolves outside the session root may still go
+ * ahead because it goes through a linked `node_modules` directory (a git
+ * worktree links its `node_modules` to the main checkout). All must hold:
+ * the requested relative path names a `node_modules` segment, the caller runs
+ * inside the app, and the canonical target lies at or below a `node_modules`
+ * directory of a folder the host has open. Used by the files namespace only;
+ * it serves reads, never writes.
+ */
+async function linkedNodeModulesReadAllowed(
+  relativePath: string,
+  joined: string,
+  workspaceProvider: IWorkspaceProvider,
+): Promise<boolean> {
+  if (!relativePath.split(/[\\/]/).includes('node_modules')) {
+    return false;
+  }
+  const binding = getCallerBinding();
+  if (binding === undefined || !IN_APP_CALLER_KINDS.has(binding.kind)) {
+    return false;
+  }
+  return canonicalPathInOpenFolderNodeModules(joined, workspaceProvider);
 }
 
 /**
@@ -819,7 +873,10 @@ export function buildFilesNamespace(
 
   return {
     read: async (filePath: string) => {
-      const resolvedPath = resolveWorkspacePath(filePath, workspaceProvider);
+      const resolvedPath = await resolveWorkspacePath(
+        filePath,
+        workspaceProvider,
+      );
       const exists = await fileSystemProvider.exists(resolvedPath);
       if (!exists) {
         throw new Error(`File not found: ${resolvedPath}`);
@@ -827,7 +884,10 @@ export function buildFilesNamespace(
       return fileSystemProvider.readFile(resolvedPath);
     },
     readJson: async (filePath: string) => {
-      const resolvedPath = resolveWorkspacePath(filePath, workspaceProvider);
+      const resolvedPath = await resolveWorkspacePath(
+        filePath,
+        workspaceProvider,
+      );
       const exists = await fileSystemProvider.exists(resolvedPath);
       if (!exists) {
         throw new Error(`File not found: ${resolvedPath}`);
@@ -841,7 +901,10 @@ export function buildFilesNamespace(
       }
     },
     list: async (directory: string) => {
-      const resolvedPath = resolveWorkspacePath(directory, workspaceProvider);
+      const resolvedPath = await resolveWorkspacePath(
+        directory,
+        workspaceProvider,
+      );
       let stat;
       try {
         stat = await fileSystemProvider.stat(resolvedPath);

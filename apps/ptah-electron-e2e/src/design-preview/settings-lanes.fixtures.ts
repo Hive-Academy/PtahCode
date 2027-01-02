@@ -71,6 +71,12 @@ export const agentConfig: AgentOrchestrationConfig = {
     },
     { cli: 'cursor', installed: false, messagingMode: 'none' },
     {
+      cli: 'antigravity',
+      installed: true,
+      version: '2.1.0',
+      messagingMode: 'queue',
+    },
+    {
       cli: 'ptah-cli',
       installed: true,
       messagingMode: 'queue',
@@ -80,15 +86,23 @@ export const agentConfig: AgentOrchestrationConfig = {
       providerName: 'OpenRouter',
     },
   ],
-  preferredAgentOrder: ['codex', 'cursor', 'claude', INSTANCE_ID, 'copilot'],
+  preferredAgentOrder: [
+    'codex',
+    'antigravity',
+    'claude',
+    INSTANCE_ID,
+    'copilot',
+  ],
   maxConcurrentAgents: 3,
   codexModel: 'gpt-5.5-codex',
   claudeModel: 'claude-sonnet-4-6',
   copilotModel: '',
   cursorModel: '',
+  antigravityModel: 'claude-sonnet-4-6',
   codexReasoningEffort: 'medium',
   claudeReasoningEffort: 'high',
   copilotReasoningEffort: '',
+  antigravityReasoningEffort: 'medium',
   cursorApiKeyConfigured: false,
   cursorApiKeyStored: false,
   cursorApiKeyEnvSet: false,
@@ -168,7 +182,13 @@ export const staticMocks = {
     hasOpenRouterKey: true,
     codexAuthenticated: true,
     codexTokenStale: false,
-    providerSessionStatus: { copilot: { installed: true, authenticated: true, signInHint: 'Run copilot and /login.' } },
+    providerSessionStatus: {
+      copilot: {
+        installed: true,
+        authenticated: true,
+        signInHint: 'Run copilot and /login.',
+      },
+    },
   },
   'auth:getApiKeyStatus': {
     providers: [

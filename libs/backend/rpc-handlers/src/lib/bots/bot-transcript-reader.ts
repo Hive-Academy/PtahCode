@@ -6,6 +6,7 @@ import {
   BotRepositoryError,
   type BotRepository,
   type BotRunRepository,
+  type StoredBotConversation,
   type StoredBotRun,
   type StoredBotSessionLink,
 } from '@ptah-extension/persistence-sqlite';
@@ -32,6 +33,22 @@ export interface BotTranscriptReaderPort {
   readTranscript(params: BotsTranscriptParams): Promise<BotsTranscriptResult>;
 }
 
+/** One conversation that a chat session delegated to a bot. */
+export interface BotDelegationTranscriptParams extends Pick<
+  BotsTranscriptParams,
+  'runId' | 'linkId' | 'cursor' | 'limit'
+> {
+  readonly conversationId: string;
+  /** Session that delegated the task; no other session may read it. */
+  readonly callerSessionId: string;
+}
+
+export interface BotDelegationTranscriptReaderPort {
+  readDelegationTranscript(
+    params: BotDelegationTranscriptParams,
+  ): Promise<BotsTranscriptResult>;
+}
+
 export interface BotTranscriptReaderDependencies {
   readonly workspaceAuthorization: Pick<
     BotWorkspaceAuthorizationPort,
@@ -40,11 +57,18 @@ export interface BotTranscriptReaderDependencies {
   readonly botRepository: Pick<BotRepository, 'get'> | null;
   readonly runRepository: Pick<
     BotRunRepository,
-    'findConversation' | 'listRuns' | 'findRun'
+    'findConversation' | 'findConversationById' | 'listRuns' | 'findRun'
   > | null;
   readonly historyRead: Pick<ChatHistoryReadService, 'readForResume'> | null;
   readonly logger: Pick<Logger, 'warn'>;
 }
+
+type TranscriptBotRepository = NonNullable<
+  BotTranscriptReaderDependencies['botRepository']
+>;
+type TranscriptRunRepository = NonNullable<
+  BotTranscriptReaderDependencies['runRepository']
+>;
 
 const DEFAULT_TRANSCRIPT_RUNS_LIMIT = 25;
 const MAX_TRANSCRIPT_ENTRIES = 200;
@@ -68,6 +92,12 @@ interface SessionTurn {
     readonly text: string;
     readonly timestamp: number;
   }[];
+}
+
+function assertCursor(cursor: string | undefined): void {
+  if (cursor !== undefined && !CURSOR_REGEX.test(cursor)) {
+    throw new BotDomainError('INVALID_PARAMS', 'Invalid transcript cursor.');
+  }
 }
 
 function toIntTimestamp(timestamp: number): number {
@@ -352,7 +382,9 @@ function paginateRunsByEntryCap(
  * the bot's own conversation links and reads linked session histories through
  * `ChatHistoryReadService.readForResume` without activation or writes.
  */
-export class BotTranscriptReader implements BotTranscriptReaderPort {
+export class BotTranscriptReader
+  implements BotTranscriptReaderPort, BotDelegationTranscriptReaderPort
+{
   constructor(private readonly deps: BotTranscriptReaderDependencies) {}
 
   async readTranscript(
@@ -361,37 +393,70 @@ export class BotTranscriptReader implements BotTranscriptReaderPort {
     const authorizedRoot = await this.deps.workspaceAuthorization.authorize(
       params.workspaceRoot,
     );
-    if (!this.deps.botRepository || !this.deps.runRepository) {
-      throw new BotDomainError(
-        'PERSISTENCE_UNAVAILABLE',
-        'Bot storage is unavailable.',
-      );
-    }
+    const { botRepository, runRepository } = this.requireStorage();
+    this.assertBotExists(botRepository, params.botId, authorizedRoot);
+    assertCursor(params.cursor);
 
-    this.assertBotExists(this.deps.botRepository, params.botId, authorizedRoot);
-
-    if (params.cursor !== undefined && !CURSOR_REGEX.test(params.cursor)) {
-      throw new BotDomainError('INVALID_PARAMS', 'Invalid transcript cursor.');
-    }
-
-    const snapshot = this.deps.runRepository.findConversation(
+    const snapshot = runRepository.findConversation(
       params.botId,
       authorizedRoot,
     );
     if (!snapshot) {
       return { entries: [], nextCursor: null };
     }
+    return this.readConversation(snapshot.conversation, params, runRepository);
+  }
 
-    const conversationId = snapshot.conversation.id;
+  async readDelegationTranscript(
+    params: BotDelegationTranscriptParams,
+  ): Promise<BotsTranscriptResult> {
+    const { botRepository, runRepository } = this.requireStorage();
+    assertCursor(params.cursor);
+    const conversation = runRepository.findConversationById(
+      params.conversationId,
+    )?.conversation;
+    if (conversation?.kind !== 'delegation') {
+      throw new BotDomainError('BOT_NOT_FOUND', 'Bot conversation not found.');
+    }
+    if (conversation.callerCap?.callerSessionId !== params.callerSessionId) {
+      throw new BotDomainError(
+        'BOT_SESSION_OWNED',
+        'This bot task belongs to another session.',
+      );
+    }
+    const authorizedRoot = await this.deps.workspaceAuthorization.authorize(
+      conversation.workspaceRoot,
+    );
+    this.assertBotExists(botRepository, conversation.botId, authorizedRoot);
+    return this.readConversation(conversation, params, runRepository);
+  }
+
+  private requireStorage(): {
+    readonly botRepository: TranscriptBotRepository;
+    readonly runRepository: TranscriptRunRepository;
+  } {
+    const { botRepository, runRepository } = this.deps;
+    if (!botRepository || !runRepository) {
+      throw new BotDomainError(
+        'PERSISTENCE_UNAVAILABLE',
+        'Bot storage is unavailable.',
+      );
+    }
+    return { botRepository, runRepository };
+  }
+
+  private async readConversation(
+    conversation: Pick<StoredBotConversation, 'id' | 'botId'>,
+    params: Pick<BotsTranscriptParams, 'runId' | 'linkId' | 'cursor' | 'limit'>,
+    runRepository: TranscriptRunRepository,
+  ): Promise<BotsTranscriptResult> {
+    const conversationId = conversation.id;
     let targetRunsDesc: StoredBotRun[];
     let nextCursor: string | null = null;
     let links: StoredBotSessionLink[] = [];
 
     if (params.runId !== undefined) {
-      const match = this.deps.runRepository.findRun(
-        conversationId,
-        params.runId,
-      );
+      const match = runRepository.findRun(conversationId, params.runId);
       if (
         !match ||
         (params.linkId !== undefined && match.linkId !== params.linkId)
@@ -404,7 +469,7 @@ export class BotTranscriptReader implements BotTranscriptReaderPort {
         params.limit ?? DEFAULT_TRANSCRIPT_RUNS_LIMIT,
         BOT_TRANSCRIPT_MAX_LIMIT,
       );
-      const targetPage = this.deps.runRepository.listRuns({
+      const targetPage = runRepository.listRuns({
         conversationId,
         linkId: params.linkId,
         cursor: params.cursor,
@@ -444,7 +509,7 @@ export class BotTranscriptReader implements BotTranscriptReaderPort {
     } else {
       for (const linkId of neededLinkIds) {
         const linkPage = this.loadLinkRuns(
-          this.deps.runRepository,
+          runRepository,
           conversationId,
           linkId,
         );
@@ -477,7 +542,7 @@ export class BotTranscriptReader implements BotTranscriptReaderPort {
     }
 
     const { turnsBySession, incomplete } = await this.readTurnsBySession(
-      params.botId,
+      conversation.botId,
       neededSessions,
     );
 

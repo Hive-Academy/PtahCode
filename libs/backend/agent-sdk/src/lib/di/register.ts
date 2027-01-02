@@ -987,10 +987,7 @@ export function registerSdkServices(
           undefined,
           undefined,
           // A session blocked on a permission or AskUserQuestion prompt is
-          // not foreground work. Resolved lazily and retried by the source on
-          // every read: in Electron the webview manager the handler needs is
-          // registered AFTER these services, so resolving at subscription
-          // time fails; the first turn transition (a read) succeeds.
+          // not foreground work. When this runs: see the source's file header.
           () =>
             container.isRegistered(SDK_TOKENS.SDK_PERMISSION_HANDLER, true)
               ? container.resolve<SdkPermissionHandler>(
@@ -1436,6 +1433,11 @@ export function registerCodexChatServices(
               SDK_TOKENS.SDK_SESSION_ID_RESOLVED_CALLBACK_REGISTRY,
             )
           : undefined,
+        c.isRegistered(SDK_TOKENS.SDK_SESSION_END_CALLBACK_REGISTRY, true)
+          ? c.resolve<SessionEndCallbackRegistry>(
+              SDK_TOKENS.SDK_SESSION_END_CALLBACK_REGISTRY,
+            )
+          : undefined,
       );
     }),
   });
@@ -1505,6 +1507,11 @@ export function registerCodexChatServices(
         // Claude Stop hook (child-session settlement included).
         c.isRegistered(SDK_TOKENS.SDK_ADAPTER_EVENTS, true)
           ? c.resolve<SdkAdapterEvents>(SDK_TOKENS.SDK_ADAPTER_EVENTS)
+          : undefined,
+        c.isRegistered(SDK_TOKENS.SDK_SESSION_END_CALLBACK_REGISTRY, true)
+          ? c.resolve<SessionEndCallbackRegistry>(
+              SDK_TOKENS.SDK_SESSION_END_CALLBACK_REGISTRY,
+            )
           : undefined,
       );
     }),

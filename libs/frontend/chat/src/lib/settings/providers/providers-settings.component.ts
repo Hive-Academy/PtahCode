@@ -4,7 +4,6 @@ import {
   Component,
   ElementRef,
   Injector,
-  LOCALE_ID,
   OnDestroy,
   OnInit,
   afterNextRender,
@@ -18,7 +17,6 @@ import {
   untracked,
 } from '@angular/core';
 import {
-  API_SPEND_UNAVAILABLE,
   AuthStateService,
   ClaudeRpcService,
   ClaudeAmbientStatusService,
@@ -26,7 +24,6 @@ import {
   injectWallClock,
   ProviderAccountsStateService,
   ProvidersSettingsStateService,
-  readApiSpend,
   VSCodeService,
   type ProvidersConnection,
   type ProvidersConnectionDraft,
@@ -43,7 +40,6 @@ import type {
   AuthVerifyDraftConnectionParams,
   AuthCancelDraftVerificationParams,
   ConnectionCheckRecord,
-  LocalTimeOptions,
 } from '@ptah-extension/shared';
 import {
   MainAgentScopeBadgesComponent,
@@ -72,7 +68,6 @@ import {
   type ProviderWizardCommit,
   type WizardCommitState,
 } from './provider-setup-wizard.component';
-import { EmbeddingKeyComponent } from './embedding-key.component';
 import { ConnectionDetailDrawerComponent } from './connection-detail-drawer.component';
 import { MainAgentSectionComponent } from './main-agent-section.component';
 import {
@@ -138,68 +133,6 @@ interface CardSlot {
 const CONTROL =
   'btn btn-outline btn-sm border-base-content-muted bg-base-100 text-base-content hover:bg-base-100 hover:text-base-content hover:underline focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-base-content';
 
-type PlanAccountRow = ReturnType<
-  ProvidersSettingsStateService['planAccounts']
->[number];
-
-/** One usage row per API-key owner. The owner key and account fields are never shown. */
-function apiUsageRows(
-  accounts: readonly PlanAccountRow[],
-  now: number,
-  time: LocalTimeOptions,
-) {
-  const api = accounts.flatMap(({ providerId, owner, selected }) =>
-    providerId === 'gemini-api' || providerId === 'codex-api'
-      ? [{ providerId, owner, selected }]
-      : [],
-  );
-  return api.map(({ providerId, owner, selected }) => {
-    const name = credentialLabels(providerId)?.name ?? providerId;
-    const siblings = api.filter((row) => row.providerId === providerId);
-    const position = siblings.findIndex((row) => row.owner === owner) + 1;
-    const usage = readApiSpend(owner.apiKeyUsage, now, time, true);
-    return {
-      id: `${providerId}:${owner.owner.key}`,
-      providerId,
-      name,
-      title:
-        siblings.length > 1
-          ? `${name} · ${position} of ${siblings.length}`
-          : name,
-      status: selected
-        ? 'In use'
-        : owner.status === 'stale' || owner.staleSince !== undefined
-          ? 'Not active'
-          : null,
-      scopeNote:
-        providerId === 'codex-api'
-          ? 'Token spend only. No plan limits. Totals include all keys.'
-          : null,
-      unavailable: usage.state === 'unavailable',
-      message:
-        usage.state === 'unavailable'
-          ? API_SPEND_UNAVAILABLE
-          : usage.state === 'no-spend'
-            ? `No spend recorded${usage.since}.`
-            : null,
-      periods:
-        usage.state === 'spend'
-          ? usage.rows.map(({ label, requests, cost, lowerBound, period }) => ({
-              label,
-              requests,
-              tokens: `${(
-                period.inputTokens +
-                period.outputTokens +
-                period.cacheReadTokens +
-                period.cacheCreationTokens
-              ).toLocaleString('en-US')} tokens`,
-              cost: `${lowerBound ? '≥ ' : ''}${cost}`,
-            }))
-          : [],
-    };
-  });
-}
-
 /**
  * Providers tab composition. All host access and persistence belong to the injected state owner;
  * the model-catalogue loader is provided once by `SettingsComponent`.
@@ -209,7 +142,6 @@ function apiUsageRows(
   standalone: true,
   changeDetection: ChangeDetectionStrategy.OnPush,
   imports: [
-    EmbeddingKeyComponent,
     NgTemplateOutlet,
     PtahBadgeDirective,
     SettingsBusyDisabledDirective,
@@ -663,141 +595,7 @@ function apiUsageRows(
               />
             </ng-template>
           </section>
-
-          <!-- Usage of the API-key connections (plan :166): Ptah's own record, one row per account. -->
-          @if (showApiUsage()) {
-            <section
-              aria-labelledby="providers-api-usage-heading"
-              class="space-y-[var(--ptah-gap-heading)] border-t border-base-content/10 pt-[var(--ptah-gap-group)]"
-              data-testid="providers-api-usage"
-            >
-              <h2
-                id="providers-api-usage-heading"
-                class="text-base font-semibold"
-              >
-                API key usage
-              </h2>
-              <p class="text-xs text-base-content-muted">
-                No plan limits for API keys. Showing usage only. Recorded by
-                Ptah. USD, from model rates per million tokens when each turn
-                completed.
-              </p>
-              @if (state.planAccountsStatus() === 'error') {
-                <div
-                  class="space-y-[var(--ptah-gap-label)]"
-                  data-testid="api-usage-read-error"
-                >
-                  <p class="text-xs text-base-content-muted" role="alert">
-                    {{ usageUnavailable }}
-                    @if (apiUsage().length) {
-                      Showing the last reading.
-                    }
-                  </p>
-                  <button
-                    type="button"
-                    ptahButton
-                    variant="ghost"
-                    data-testid="api-usage-retry"
-                    (click)="state.refresh()"
-                  >
-                    Retry usage
-                  </button>
-                </div>
-              } @else if (state.planAccountsStatus() === 'loading') {
-                <p
-                  class="text-xs text-base-content-muted"
-                  role="status"
-                  data-testid="api-usage-loading"
-                >
-                  Loading usage…
-                </p>
-              }
-              <ul class="space-y-[var(--ptah-gap-controls)]">
-                @for (row of apiUsage(); track row.id) {
-                  <li
-                    class="space-y-[var(--ptah-gap-label)] rounded-md border border-base-content/10 px-[var(--ptah-gap-heading)] py-[var(--ptah-gap-controls)]"
-                    data-testid="api-usage-row"
-                    [attr.data-provider-id]="row.providerId"
-                  >
-                    <div
-                      class="flex flex-wrap items-center justify-between gap-[var(--ptah-gap-controls)]"
-                    >
-                      <div
-                        class="flex min-w-0 items-center gap-[var(--ptah-gap-controls)]"
-                      >
-                        <h3 class="text-sm font-semibold">{{ row.title }}</h3>
-                        @if (row.status; as status) {
-                          <span ptahBadge data-testid="api-usage-status">{{
-                            status
-                          }}</span>
-                        }
-                      </div>
-                      @if (hasConnection(row.providerId)) {
-                        <button
-                          type="button"
-                          ptahButton
-                          variant="ghost"
-                          data-testid="api-usage-open"
-                          [attr.aria-label]="
-                            'Open ' + row.title + ' connection'
-                          "
-                          (click)="openDrawer(row.providerId)"
-                        >
-                          Open {{ row.name }}
-                        </button>
-                      }
-                    </div>
-                    @if (row.message; as message) {
-                      <p class="text-xs text-base-content-muted">
-                        {{ message }}
-                      </p>
-                    }
-                    @if (
-                      row.unavailable && state.planAccountsStatus() !== 'error'
-                    ) {
-                      <button
-                        type="button"
-                        ptahButton
-                        variant="ghost"
-                        data-testid="api-usage-retry"
-                        (click)="state.refresh()"
-                      >
-                        Retry usage
-                      </button>
-                    }
-                    @if (row.periods.length) {
-                      <dl
-                        class="space-y-[calc(var(--ptah-gap-label)/2)] text-xs"
-                      >
-                        @for (period of row.periods; track period.label) {
-                          <div
-                            class="flex flex-wrap justify-between gap-x-[var(--ptah-gap-heading)]"
-                          >
-                            <dt class="text-base-content-muted">
-                              {{ period.label }}
-                            </dt>
-                            <dd class="text-right">
-                              {{ period.requests }} · {{ period.tokens }} ·
-                              {{ period.cost }}
-                            </dd>
-                          </div>
-                        }
-                      </dl>
-                    }
-                    @if (row.scopeNote; as note) {
-                      <p class="text-xs text-base-content-muted">{{ note }}</p>
-                    }
-                  </li>
-                }
-              </ul>
-            </section>
-          }
         </div>
-        @if (accountsAvailable && embeddingKeyAvailable()) {
-          @defer (on immediate) {
-            <ptah-embedding-key class="block" data-glass-surface="content" />
-          }
-        }
         @if (state.externalAuth().data?.message; as message) {
           <p role="status" class="break-words text-sm">{{ message }}</p>
         }
@@ -989,11 +787,7 @@ export class ProvidersSettingsComponent implements OnInit, OnDestroy {
   /** Accounts is Electron only (D34): elsewhere the drawer tab is absent and the account reads never run. */
   protected readonly accountsAvailable = inject(VSCodeService).isElectron;
   protected readonly piSetupHint = PI_UNCONFIGURED_STATUS.signInHint;
-  /** embedder:settings is host-only: a paired browser never mounts the key card. */
   private readonly vscode = inject(VSCodeService);
-  protected readonly embeddingKeyAvailable = computed(() =>
-    this.vscode.isAvailableRemotely('embedder:key'),
-  );
   protected readonly piSettingsAvailable = computed(
     () =>
       this.accountsAvailable &&
@@ -1429,38 +1223,7 @@ export class ProvidersSettingsComponent implements OnInit, OnDestroy {
     );
   });
   protected readonly noLabels: readonly string[] = [];
-  private readonly timeOptions: LocalTimeOptions = {
-    timeZone: Intl.DateTimeFormat().resolvedOptions().timeZone,
-    zoneNameLocale: inject(LOCALE_ID),
-  };
-  protected readonly usageUnavailable = API_SPEND_UNAVAILABLE;
-  protected readonly apiUsage = computed(() =>
-    apiUsageRows(this.state.planAccounts(), this.now(), this.timeOptions),
-  );
-  /**
-   * A failed or pending first read has no rows, so a configured API connection keeps the
-   * section. A setup-only entry (no key saved) shows nothing until it records usage.
-   */
-  protected readonly showApiUsage = computed(
-    () =>
-      this.apiUsage().length > 0 ||
-      (this.state.planAccountsStatus() !== 'ready' &&
-        (this.hasConfiguredConnection('gemini-api') ||
-          this.hasConfiguredConnection('codex-api'))),
-  );
-  private hasConfiguredConnection(id: string): boolean {
-    return !!this.state
-      .connections()
-      .data?.some(
-        (entry) =>
-          entry.id === id && (entry.configured || entry.keyUnreadable === true),
-      );
-  }
-  /** A usage row links to its connection only when the page can open it. */
-  protected hasConnection(id: string): boolean {
-    return !!this.state.connections().data?.some((entry) => entry.id === id);
-  }
-  /** Ages each native API card's last-check text and dates the usage rows. */
+  /** Ages each native API card's last-check text. */
   private readonly now = injectWallClock('coarse', () =>
     this.connections().some(
       (entry) => entry.id === 'gemini-api' || entry.id === 'codex-api',

@@ -54,6 +54,10 @@
     token: 'ptah.remote.deviceToken.v1',
     state: 'ptah.remote.webviewState.v1',
   };
+  /** Unsent chat text that the renderer keeps in this browser, one key per chat. */
+  const DRAFTS_KEY_PREFIX = 'ptah.remote.drafts.v1.';
+  /** The random id that only pair.js writes; the renderer derives the draft key prefix from it and the token. */
+  const PAIRING_ID_KEY = 'ptah.remote.pairingId.v1';
   const PROTOCOL_VERSION = 1;
   const FRAME_TYPES = {
     auth: 'auth',
@@ -100,6 +104,20 @@
   const OUTAGE_LIMIT_MS = 10 * 60 * 1000;
   /** Least time between the starts of two wake windows after the outage limit. */
   const WAKE_WINDOW_MIN_GAP_MS = 15000;
+  // Hidden pages ask the other pages of this origin before they connect (connectOrYield).
+  const PEER_CHANNEL = 'ptah-remote-page';
+  const PEER_ASK_MS = 300;
+  const PEER_SPREAD_MS = 250;
+  const PEER_RECHECK_MS = 100;
+  const PEER_YIELD_MS = 30000;
+  /**
+   * How long any page answers for a link that has not signed in. The host closes such a
+   * socket after 5 s, but a dead link reports no close. The same bound caps a socket that hangs
+   * in CONNECTING, which held the other page for about 2 min, at 15 s.
+   */
+  const PEER_LINK_BOUND_MS = 15000;
+  /** Without application pings, two quiet yield intervals leave the link unverified. */
+  const LEGACY_PEER_QUIET_MS = 2 * PEER_YIELD_MS;
   const SESSION_TIMEOUT_MS = 10000;
   const TOO_BIG_RELOAD_DELAY_MS = 2000;
   /** A requested reload that has not replaced the page after this long needs a Reload button. */
@@ -127,6 +145,11 @@
       body: 'The connection dropped. Ptah tries again automatically. Actions that were in progress may have failed.',
       action: null,
       busy: true,
+    },
+    'peer-unverified': {
+      title: 'Cannot verify the other tab',
+      body: 'This version of Ptah on your computer cannot confirm whether the other tab is still connected. Select Retry to use this tab instead. This may disconnect the other tab.',
+      action: 'retry',
     },
     'cannot-open-live': {
       title: 'Cannot open the live connection to Ptah',
@@ -211,6 +234,31 @@
     }
   }
 
+  function readPairingId() {
+    const result = readStorage(PAIRING_ID_KEY);
+    return result.ok && typeof result.value === 'string' && result.value
+      ? result.value
+      : null;
+  }
+
+  /**
+   * The page runs the renderer of another pairing than the one in use: it holds
+   * that pairing's text and cannot store new text. It must not stay.
+   */
+  function pairingChanged() {
+    return (
+      modulesStarted &&
+      (authToken !== startedToken || readPairingId() !== startedPairingId)
+    );
+  }
+
+  /** Another tab signed out or paired again: leave the old view at once. */
+  function onStorageChange(event) {
+    if (!modulesStarted || stopped) return;
+    if (event.key !== null && event.key !== STORAGE_KEYS.token) return;
+    if (readToken() !== startedToken) reloadPage();
+  }
+
   function readToken() {
     const result = readStorage(STORAGE_KEYS.token);
     return result.ok && typeof result.value === 'string' && result.value
@@ -218,9 +266,18 @@
       : null;
   }
 
+  /** The unsent chat text belongs to the pairing, so it goes with the token. */
   function deleteToken() {
     try {
       window.localStorage.removeItem(STORAGE_KEYS.token);
+      window.localStorage.removeItem(PAIRING_ID_KEY);
+      // From the end: a removal moves the keys after it.
+      for (let i = window.localStorage.length - 1; i >= 0; i -= 1) {
+        const key = window.localStorage.key(i);
+        if (key !== null && key.startsWith(DRAFTS_KEY_PREFIX)) {
+          window.localStorage.removeItem(key);
+        }
+      }
     } catch {
       // Storage became unavailable: nothing to delete.
     }
@@ -491,6 +548,14 @@
   let supportsPing = false;
   let started = false;
   let modulesStarted = false;
+  /**
+   * The token this connection authenticated with, and the token and pairing id
+   * the loaded renderer started with. The renderer keeps unsent chat text for
+   * that pairing only (never logged or sent anywhere).
+   */
+  let authToken = null;
+  let startedToken = null;
+  let startedPairingId = null;
   let moduleLoadFailed = false;
   let mainLoaded = false;
   let stopped = false;
@@ -511,6 +576,19 @@
   let first403At = null;
   let retryTimer = null;
   let retryDueAt = null;
+  let peerChannel = null;
+  let peerAskOpen = false;
+  /** Replies and announcements older than this ask cannot delay its retry. */
+  let peerAskStartedAt = 0;
+  /** Random number of this page load, drawn at the first last ask (see onPeerAsk). */
+  let pageId = null;
+  /** The number of this page while its last ask window is open, otherwise null. */
+  let goId = null;
+  /** When connect() created the current socket. */
+  let linkStartedAt = 0;
+  /** When another page last signed in after that. */
+  let peerAuthedAt = -Infinity;
+  let lastInboundAt = 0;
   let reloadTimer = null;
   /** Time of the last reload request and the timer that checks it (see reloadPage). */
   let reloadRequestedAt = null;
@@ -633,6 +711,8 @@
 
   function clearTimers(preserveRetryDueAt) {
     if (!preserveRetryDueAt) retryDueAt = null;
+    peerAskOpen = false;
+    goId = null;
     if (retryTimer !== null) {
       clearTimeout(retryTimer);
       retryTimer = null;
@@ -762,6 +842,8 @@
       }
       return;
     }
+    if (typeof frame.type === 'string' && frame.type)
+      lastInboundAt = Date.now();
     if (frame.type === FRAME_TYPES.pong) {
       onPongFrame(frame);
       return;
@@ -869,16 +951,19 @@
   function onAuthOk(frame) {
     const nextConfig = buildConfig(frame.config, frame.capabilities);
     if (
-      modulesStarted &&
-      window.ptahConfig &&
-      capabilitiesKey(window.ptahConfig.remoteCapabilities) !==
-        capabilitiesKey(nextConfig.remoteCapabilities)
+      readToken() !== authToken ||
+      pairingChanged() ||
+      (modulesStarted &&
+        window.ptahConfig &&
+        capabilitiesKey(window.ptahConfig.remoteCapabilities) !==
+          capabilitiesKey(nextConfig.remoteCapabilities))
     ) {
+      // Another tab can change the token even before the first auth reply.
+      // Never start a renderer with a socket from a different pairing.
       // Another permission snapshot means another host build or setting. The
       // loaded renderer code and its mounted controls read the old one, so
       // start clean. Nothing reaches the old page and no reconnect push goes to
       // it. `stopped` (set by reloadPage) keeps this bridge from reconnecting.
-      // After the reload `modulesStarted` is false, so the reload cannot repeat.
       cancelSessionCheck();
       clearTimers();
       resetRetryState();
@@ -887,6 +972,10 @@
       return;
     }
     authed = true;
+    lastInboundAt = Date.now();
+    if (peerChannel) {
+      peerChannel.postMessage({ t: 'authed', sentAt: Date.now() });
+    }
     supportsPing =
       Array.isArray(frame.features) &&
       frame.features.indexOf(REMOTE_PING.feature) !== -1;
@@ -916,6 +1005,8 @@
 
   function startModules() {
     modulesStarted = true;
+    startedToken = authToken;
+    startedPairingId = readPairingId();
     let index = 0;
     const next = function () {
       if (index >= moduleList.length) {
@@ -950,6 +1041,11 @@
       goToPair(null);
       return;
     }
+    // A first connection can hang without ever raising a close event.
+    if (noteOutage()) {
+      expireOutage();
+      return;
+    }
     const scheme = window.location.protocol === 'https:' ? 'wss://' : 'ws://';
     let ws;
     try {
@@ -959,6 +1055,8 @@
       return;
     }
     socket = ws;
+    authToken = token;
+    linkStartedAt = Date.now();
     authed = false;
     supportsPing = false;
     clearProbeState();
@@ -1334,6 +1432,160 @@
     return undefined;
   }
 
+  function openPeerChannel() {
+    if (peerChannel || typeof BroadcastChannel === 'undefined') return;
+    try {
+      peerChannel = new BroadcastChannel(PEER_CHANNEL);
+      peerChannel.onmessage = onPeerMessage;
+    } catch {
+      peerChannel = null;
+    }
+  }
+
+  function closePeerChannel() {
+    if (peerChannel) peerChannel.close();
+    peerChannel = null;
+  }
+
+  function onPeerMessage(event) {
+    const kind = event.data && event.data.t;
+    const hidden = document.visibilityState === 'hidden';
+    if (kind === 'ask') {
+      onPeerAsk(event.data.id, event.data.sentAt, hidden);
+    } else if (
+      kind === 'here' &&
+      peerAskOpen &&
+      hidden &&
+      (typeof event.data.sentAt !== 'number' ||
+        event.data.sentAt >= peerAskStartedAt)
+    ) {
+      if (event.data.unverified === true) stop('peer-unverified');
+      else yieldToPeer();
+    } else if (kind === 'authed' && event.data.sentAt >= linkStartedAt) {
+      peerAuthedAt = event.data.sentAt;
+      if (hidden) yieldPendingSocket();
+    }
+  }
+
+  /**
+   * Another page signed in while this hidden page still connects: its late sign-in would
+   * close that page. A visible page keeps its attempt and takes over. Detach before closing
+   * so late open, message and close events cannot authenticate or retry. Once the socket is
+   * open, auth is in flight and the host may already have accepted it.
+   */
+  function yieldPendingSocket() {
+    if (stopped || !socket || socket.readyState !== 0) return;
+    if (peerAuthedAt < linkStartedAt) return;
+    const pending = socket;
+    socket = null;
+    clearProbeState();
+    try {
+      pending.close();
+    } catch {
+      // The socket may already be closing.
+    }
+    yieldToPeer();
+  }
+
+  function onPeerAsk(otherId, askedAt, hidden) {
+    // Connecting counts too: a page that starts to connect answers from the start.
+    const linked =
+      socket !== null &&
+      socket.readyState <= 1 &&
+      (authed || Date.now() - linkStartedAt < PEER_LINK_BOUND_MS);
+    if (peerChannel && started && !stopped && linked) {
+      // Native WebSocket heartbeats are invisible to the page. An RPC would
+      // extend the device's idle lifetime. Leave a quiet legacy owner alone.
+      const unverified =
+        authed &&
+        !supportsPing &&
+        Date.now() - lastInboundAt >= LEGACY_PEER_QUIET_MS;
+      // Echo the ask time: a delayed reply must not look newer than its request.
+      peerChannel.postMessage({ t: 'here', sentAt: askedAt, unverified });
+      // On a ping-capable host this ask starts the probe. A waiting page can
+      // take over at the next ask, about 61 s after a silent drop in the worst
+      // case with unthrottled timers (34–59 s measured).
+      sendProbe();
+    }
+    // Two hidden pages in their last ask window: the lower number connects, the other yields.
+    // An ask without a number (first ask, or an older page) is not compared.
+    if (!hidden || goId === null || typeof otherId !== 'number') return;
+    if (otherId < goId) {
+      yieldToPeer();
+    } else if (otherId === goId) {
+      pageId = drawPageId();
+      goId = pageId;
+      if (peerChannel) {
+        peerChannel.postMessage({
+          t: 'ask',
+          id: goId,
+          sentAt: peerAskStartedAt,
+        });
+      }
+    }
+  }
+
+  function drawPageId() {
+    return Math.floor(Math.random() * 0x100000000);
+  }
+
+  function yieldToPeer() {
+    // Waiting behind a live page is no outage: the next failure starts a new clock.
+    clearTimers();
+    resetRetryState();
+    showOverlay('reconnecting');
+    retryTimer = setTimeout(function () {
+      retryTimer = null;
+      connectOrYield(false);
+    }, PEER_YIELD_MS);
+  }
+
+  /**
+   * The host keeps one connection per device, so a hidden page that connects closes the tab in
+   * use. It first asks the other pages, twice, so that two hidden pages do not both connect.
+   * The channel and the pairing store are both per origin. A peer can report a connection
+   * it cannot verify. The last ask carries a random number, so that of two pages whose
+   * windows end together only one connects. The messages carry no token, device id or text.
+   */
+  function connectOrYield(isRecheck) {
+    openPeerChannel();
+    if (document.visibilityState !== 'hidden' || !peerChannel) {
+      connect();
+      return;
+    }
+    clearTimers();
+    peerAskOpen = true;
+    // A reply to the first ask is still valid during the final recheck.
+    if (!isRecheck) peerAskStartedAt = Date.now();
+    retryTimer = setTimeout(
+      function () {
+        retryTimer = null;
+        peerAskOpen = false;
+        goId = null;
+        if (stopped || hasActiveSocket()) return;
+        if (!isRecheck) {
+          connectOrYield(true);
+          return;
+        }
+        // Tell a page that still waits: it yields instead of connecting a moment later.
+        if (peerChannel) {
+          peerChannel.postMessage({ t: 'here', sentAt: Date.now() });
+        }
+        connect();
+      },
+      isRecheck
+        ? PEER_RECHECK_MS
+        : PEER_ASK_MS + Math.round(Math.random() * PEER_SPREAD_MS),
+    );
+    if (!isRecheck) {
+      peerChannel.postMessage({ t: 'ask', sentAt: peerAskStartedAt });
+      return;
+    }
+    if (pageId === null) pageId = drawPageId();
+    goId = pageId;
+    peerChannel.postMessage({ t: 'ask', id: goId, sentAt: peerAskStartedAt });
+  }
+
   function scheduleReconnect() {
     if (stopped) return;
     if (noteOutage()) {
@@ -1371,7 +1623,7 @@
           expireOutage();
           return;
         }
-        connect();
+        connectOrYield(false);
       },
       Math.max(0, fireAt - Date.now()),
     );
@@ -1391,7 +1643,7 @@
     clearTimers();
     resetRetryState();
     showOverlay('reconnecting');
-    connect();
+    connectOrYield(false);
   }
 
   function hasActiveSocket() {
@@ -1447,7 +1699,7 @@
     outageTimer = setTimeout(onOutageExpired, SESSION_TIMEOUT_MS);
   }
 
-  /** Reconnect promptly when the tab returns to foreground or the network comes back. */
+  /** Reconnect promptly when the tab returns to foreground, resumes or the network comes back. */
   function reconnectNow(realWake) {
     if (!started || hasActiveSocket()) return;
     const now = Date.now();
@@ -1496,7 +1748,8 @@
     cancelSessionCheck();
     clearTimers();
     showOverlay('reconnecting');
-    connect();
+    // A visible page connects at once; a hidden one asks its peers first.
+    connectOrYield(false);
   }
 
   function clearProbeDeadline() {
@@ -1594,7 +1847,7 @@
     cancelSessionCheck();
     clearTimers();
     showOverlay('reconnecting');
-    connect();
+    connectOrYield(false);
   }
 
   function sendProbe() {
@@ -1647,15 +1900,35 @@
     awayFlag = true;
   }
 
+  /**
+   * The freeze ended every connection, ask and retry of this page, and a hidden page gets no
+   * later wake. Start again, but only by asking the other pages first. Without a channel the
+   * page cannot see a live peer, so it waits until it is visible.
+   */
+  function resumeHidden() {
+    openPeerChannel();
+    if (peerChannel) reconnectNow(false);
+  }
+
   function onWake(event) {
-    if (document.visibilityState === 'hidden') markAway();
-    if (!started || document.visibilityState === 'hidden') return;
+    if (document.visibilityState === 'hidden') {
+      markAway();
+      if (started && event && event.type === 'resume') resumeHidden();
+      yieldPendingSocket();
+      return;
+    }
+    if (!started) return;
     if (reloadRequestedAt !== null) {
       // The page waits for a reload: never reconnect the old renderer. When the
       // reload is late, say so and offer the button.
       if (Date.now() - reloadRequestedAt >= RELOAD_ASSIST_DELAY_MS) {
         showReloadNeeded();
       }
+      return;
+    }
+    if (stopped && currentState && currentState.id === 'peer-unverified') {
+      // Only a hidden page waits for a peer it cannot verify. A visible page connects.
+      retryNow();
       return;
     }
     // A focus event counts as a wake only after the page was away; other events always count.
@@ -1889,12 +2162,15 @@
     document.addEventListener('visibilitychange', onWake);
     document.addEventListener('resume', onWake);
     document.addEventListener('freeze', onFreeze);
+    window.addEventListener('pagehide', closePeerChannel);
+    window.addEventListener('pageshow', openPeerChannel);
     window.addEventListener('pageshow', onWake);
     window.addEventListener('online', onWake);
+    window.addEventListener('storage', onStorageChange);
     window.addEventListener('focus', onWake);
     window.addEventListener('blur', markAway);
     showOverlay('connecting');
-    connect();
+    connectOrYield(false);
   }
 
   if (document.body) {

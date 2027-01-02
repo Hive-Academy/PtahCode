@@ -404,4 +404,46 @@ describe('closing a tab ends its session (real tab manager + sender + ender)', (
       expect(abortIds()).toEqual([sess]);
     });
   });
+
+  describe('bot tab', () => {
+    const openBot = (sessionId: string | null): string =>
+      tabManager.openBotTab({
+        tabId: SessionId.create(),
+        sessionId,
+        bot: {
+          botId: 'helper',
+          botName: 'Helper',
+          workspaceRoot: WS_A,
+          conversationId: 'conversation-1',
+        },
+        title: 'Helper',
+      }).tabId;
+    const sources = () =>
+      aborts().map((c) => (c[1] as { source?: string }).source);
+
+    it('closing an idle bot tab only releases it', async () => {
+      const tabId = openBot(SessionId.create());
+      await tabManager.closeTab(tabId);
+      TestBed.tick();
+      expect(sources()).toEqual(['tab-close']);
+    });
+
+    it.each([null, SessionId.create()])(
+      'closing a working bot tab (session %s) sends one tab-close',
+      async (session) => {
+        const tabId = openBot(session);
+        void sender.send('go', { tabId });
+        await settle();
+        const sent = rpcCall.mock.calls.map((c) => c[0]);
+        expect(sent).toContain('chat:continue');
+        expect(sent).not.toContain('chat:start');
+
+        await tabManager.closeTab(tabId);
+        TestBed.tick();
+        await settle();
+        expect(sources()).toEqual(['tab-close']);
+        expect(abortIds()).toEqual([session ?? tabId]);
+      },
+    );
+  });
 });

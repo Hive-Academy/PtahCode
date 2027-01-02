@@ -123,19 +123,29 @@ describe('UnifiedSuggestionsDropdownComponent', () => {
 
   it('shows a footer line only when one is given', () => {
     const panel = fixture.nativeElement as HTMLElement;
-    expect(panel.querySelector('[data-testid="suggestions-footer"]')).toBeNull();
+    expect(
+      panel.querySelector('[data-testid="suggestions-footer"]'),
+    ).toBeNull();
     host.footer.set('Chosen files are sent as file references.');
     fixture.detectChanges();
-    expect(panel.querySelector('[data-testid="suggestions-footer"]')?.textContent?.trim()).toBe(
-      'Chosen files are sent as file references.',
-    );
+    expect(
+      panel
+        .querySelector('[data-testid="suggestions-footer"]')
+        ?.textContent?.trim(),
+    ).toBe('Chosen files are sent as file references.');
   });
 
   it('gives file, command and prompt suggestions a dense overlay surface', () => {
-    for (const suggestion of [fileSuggestion('/a.ts', 'a.ts'), commandSuggestion('help'), promptSuggestion('Plan', 'Planning')]) {
+    for (const suggestion of [
+      fileSuggestion('/a.ts', 'a.ts'),
+      commandSuggestion('help'),
+      promptSuggestion('Plan', 'Planning'),
+    ]) {
       host.suggestions.set([suggestion]);
       fixture.detectChanges();
-      const panel = (fixture.nativeElement as HTMLElement).querySelector('[role="listbox"]');
+      const panel = (fixture.nativeElement as HTMLElement).querySelector(
+        '[role="listbox"]',
+      );
       expect(panel?.getAttribute('data-glass-surface')).toBe('overlay');
       expect(panel?.hasAttribute('data-composer-overlay')).toBe(true);
     }
@@ -224,9 +234,22 @@ describe('UnifiedSuggestionsDropdownComponent', () => {
       expect(panel.querySelectorAll('ptah-suggestion-option').length).toBe(1);
       expect(panel.textContent).toContain('Commands & Skills');
 
-      host.dropdown.onKeyDown(new KeyboardEvent('keydown', { key: 'ArrowDown' }));
+      host.dropdown.onKeyDown(
+        new KeyboardEvent('keydown', { key: 'ArrowDown' }),
+      );
       host.dropdown.onKeyDown(enter());
       expect(host.selectedItems).toEqual([commandSuggestion('review')]);
+    });
+
+    it('names a single group only in the panel header', () => {
+      host.groups.set([
+        { label: 'Bot', items: [commandSuggestion('rollover')] },
+      ]);
+      fixture.detectChanges();
+      const panel = fixture.nativeElement as HTMLElement;
+      expect(panel.querySelector('[role="presentation"]')).toBeNull();
+      expect(panel.querySelectorAll('ptah-suggestion-option')).toHaveLength(1);
+      expect(host.dropdown.getHeaderTitle()).toBe('Bot');
     });
 
     it('keys a command listed in two groups once per group', () => {

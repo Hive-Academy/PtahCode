@@ -17,6 +17,8 @@ import 'reflect-metadata';
  *   - Legacy `ai.ide.*` prefix is rewritten to `ide.*`
  */
 
+import * as nodeFs from 'fs';
+import * as os from 'os';
 import * as path from 'path';
 import type { FileSystemManager } from '@ptah-extension/vscode-core';
 import type {
@@ -26,7 +28,9 @@ import type {
   DirectoryEntry,
 } from '@ptah-extension/platform-core';
 import { FileType } from '@ptah-extension/platform-core';
+import type { McpCallerBinding } from '@ptah-extension/platform-core';
 import { SYSTEM_CLI_TYPES } from '@ptah-extension/shared';
+import { runWithMcpRequestContext } from '../mcp-core/mcp-request-context';
 
 import {
   buildFilesNamespace,
@@ -186,6 +190,262 @@ describe('buildFilesNamespace — workspace path security', () => {
 
     const expected = path.join(WORKSPACE_ROOT, 'src/nested/file.ts');
     expect(fs.readFile).toHaveBeenCalledWith(expected);
+  });
+
+  const onPosix = process.platform === 'win32' ? it.skip : it;
+
+  onPosix(
+    'refuses a path that leads outside the root through a symlink',
+    async () => {
+      const base = nodeFs.realpathSync(
+        nodeFs.mkdtempSync(path.join(os.tmpdir(), 'ptah-files-ns-')),
+      );
+      try {
+        const root = path.join(base, 'ws');
+        nodeFs.mkdirSync(root);
+        nodeFs.mkdirSync(path.join(base, 'outside'));
+        nodeFs.writeFileSync(path.join(base, 'outside', 'n.txt'), 'outside');
+        nodeFs.writeFileSync(path.join(root, 'in.txt'), 'inside');
+        nodeFs.symlinkSync('../outside', path.join(root, 'linked'), 'dir');
+        const fs = createFsMock();
+        fs.exists.mockResolvedValue(true);
+        fs.readFile.mockResolvedValue('contents');
+        const ns = buildFilesNamespace(
+          createDeps(fs, { getWorkspaceRoot: jest.fn(() => root) }),
+        );
+
+        for (const read of [
+          () => ns.read('linked/n.txt'),
+          () => ns.readJson('linked/n.txt'),
+          () => ns.list('linked'),
+        ]) {
+          await expect(read()).rejects.toThrow(
+            'resolves outside the workspace',
+          );
+        }
+        expect(fs.readFile).not.toHaveBeenCalled();
+        expect(fs.stat).not.toHaveBeenCalled();
+
+        await expect(ns.read('in.txt')).resolves.toBe('contents');
+      } finally {
+        nodeFs.rmSync(base, { recursive: true, force: true });
+      }
+    },
+  );
+});
+
+// ---------------------------------------------------------------------------
+// buildFilesNamespace — linked node_modules of an open folder
+// ---------------------------------------------------------------------------
+
+const describeWithSymlinks =
+  process.platform === 'win32' ? describe.skip : describe;
+
+describeWithSymlinks('buildFilesNamespace — linked node_modules', () => {
+  let base: string;
+  let main: string;
+  let sessionRoot: string;
+
+  const sessionBinding: McpCallerBinding = {
+    kind: 'session',
+    sessionId: 'session-1',
+    capability: 'privileged',
+  };
+
+  /** A files namespace over the real files: open folder `main`. */
+  function realFilesNamespace() {
+    const fs = createFsMock();
+    fs.exists.mockImplementation(async (target: string) =>
+      nodeFs.existsSync(target),
+    );
+    fs.readFile.mockImplementation(async (target: string) =>
+      nodeFs.readFileSync(target, 'utf8'),
+    );
+    fs.stat.mockImplementation(async (target: string) => {
+      const stat = nodeFs.statSync(target);
+      return {
+        type: stat.isDirectory() ? FileType.Directory : FileType.File,
+        ctime: 0,
+        mtime: 0,
+        size: stat.size,
+      } as FileStat;
+    });
+    fs.readDirectory.mockImplementation(async (target: string) =>
+      nodeFs.readdirSync(target, { withFileTypes: true }).map(
+        (entry) =>
+          ({
+            name: entry.name,
+            type: entry.isDirectory() ? FileType.Directory : FileType.File,
+          }) as DirectoryEntry,
+      ),
+    );
+    const workspaceProvider = {
+      getWorkspaceRoot: jest.fn(() => sessionRoot),
+      getWorkspaceFolders: jest.fn(() => [main]),
+    };
+    return {
+      fs,
+      ns: buildFilesNamespace(createDeps(fs, workspaceProvider)),
+    };
+  }
+
+  function asCaller<T>(
+    binding: McpCallerBinding | undefined,
+    fn: () => Promise<T>,
+  ): Promise<T> {
+    return runWithMcpRequestContext({ callerBinding: binding }, fn);
+  }
+
+  beforeEach(() => {
+    base = nodeFs.realpathSync(
+      nodeFs.mkdtempSync(path.join(os.tmpdir(), 'ptah-files-nm-')),
+    );
+    main = path.join(base, 'main');
+    sessionRoot = path.join(main, '.wt', 'x');
+    const pkg = path.join(main, 'node_modules', 'pkg');
+    nodeFs.mkdirSync(pkg, { recursive: true });
+    nodeFs.writeFileSync(path.join(pkg, 'package.json'), '{ "name": "pkg" }');
+    nodeFs.mkdirSync(path.join(main, 'src'));
+    nodeFs.writeFileSync(path.join(main, 'src', 'a.txt'), 'source');
+    nodeFs.writeFileSync(path.join(main, 'secret.txt'), 'secret');
+    const otherPkg = path.join(base, 'other', 'node_modules', 'pkg');
+    nodeFs.mkdirSync(otherPkg, { recursive: true });
+    nodeFs.writeFileSync(path.join(otherPkg, 'package.json'), '{}');
+    nodeFs.mkdirSync(sessionRoot, { recursive: true });
+    nodeFs.symlinkSync(
+      path.join(main, 'node_modules'),
+      path.join(sessionRoot, 'node_modules'),
+      'dir',
+    );
+  });
+
+  afterEach(() => {
+    nodeFs.rmSync(base, { recursive: true, force: true });
+  });
+
+  it.each<McpCallerBinding['kind']>(['session', 'agent', 'internal-query'])(
+    'reads a linked node_modules file inside an open folder for caller kind %s',
+    async (kind) => {
+      const { ns } = realFilesNamespace();
+
+      await asCaller({ ...sessionBinding, kind }, async () => {
+        await expect(ns.read('node_modules/pkg/package.json')).resolves.toBe(
+          '{ "name": "pkg" }',
+        );
+        await expect(
+          ns.readJson('node_modules/pkg/package.json'),
+        ).resolves.toEqual({ name: 'pkg' });
+        await expect(ns.list('node_modules/pkg')).resolves.toEqual([
+          { name: 'package.json', type: 'file' },
+        ]);
+      });
+    },
+  );
+
+  it('returns the lexical path inside the session root', async () => {
+    const { fs, ns } = realFilesNamespace();
+
+    await asCaller(sessionBinding, () =>
+      ns.read('node_modules/pkg/package.json'),
+    );
+
+    expect(fs.readFile).toHaveBeenCalledWith(
+      path.join(sessionRoot, 'node_modules', 'pkg', 'package.json'),
+    );
+  });
+
+  it('refuses a node_modules link to a folder that is not open', async () => {
+    nodeFs.mkdirSync(path.join(sessionRoot, 'sub'));
+    nodeFs.symlinkSync(
+      path.join(base, 'other', 'node_modules'),
+      path.join(sessionRoot, 'sub', 'node_modules'),
+      'dir',
+    );
+    const { fs, ns } = realFilesNamespace();
+
+    await asCaller(sessionBinding, async () => {
+      await expect(
+        ns.read('sub/node_modules/pkg/package.json'),
+      ).rejects.toThrow(
+        '"sub/node_modules/pkg/package.json" resolves outside the workspace',
+      );
+      await expect(ns.list('sub/node_modules/pkg')).rejects.toThrow(
+        'resolves outside the workspace',
+      );
+    });
+    expect(fs.readFile).not.toHaveBeenCalled();
+    expect(fs.stat).not.toHaveBeenCalled();
+  });
+
+  it('refuses a node_modules link to other content of an open folder', async () => {
+    nodeFs.mkdirSync(path.join(sessionRoot, 'lib'));
+    nodeFs.symlinkSync(
+      path.join(main, 'src'),
+      path.join(sessionRoot, 'lib', 'node_modules'),
+      'dir',
+    );
+    nodeFs.mkdirSync(path.join(sessionRoot, 'top'));
+    nodeFs.symlinkSync(
+      main,
+      path.join(sessionRoot, 'top', 'node_modules'),
+      'dir',
+    );
+    const { fs, ns } = realFilesNamespace();
+
+    await asCaller(sessionBinding, async () => {
+      await expect(ns.read('lib/node_modules/a.txt')).rejects.toThrow(
+        'resolves outside the workspace',
+      );
+      await expect(ns.read('top/node_modules/secret.txt')).rejects.toThrow(
+        'resolves outside the workspace',
+      );
+      await expect(ns.list('top/node_modules')).rejects.toThrow(
+        'resolves outside the workspace',
+      );
+    });
+    expect(fs.readFile).not.toHaveBeenCalled();
+    expect(fs.stat).not.toHaveBeenCalled();
+  });
+
+  it('refuses a link with another name to an open folder node_modules', async () => {
+    nodeFs.symlinkSync(
+      path.join(main, 'node_modules'),
+      path.join(sessionRoot, 'deps'),
+      'dir',
+    );
+    const { fs, ns } = realFilesNamespace();
+
+    await asCaller(sessionBinding, async () => {
+      await expect(ns.read('deps/pkg/package.json')).rejects.toThrow(
+        'resolves outside the workspace',
+      );
+      await expect(ns.list('deps/pkg')).rejects.toThrow(
+        'resolves outside the workspace',
+      );
+    });
+    expect(fs.readFile).not.toHaveBeenCalled();
+  });
+
+  it.each<[string, McpCallerBinding | undefined]>([
+    ['a workspace caller', { ...sessionBinding, kind: 'workspace' }],
+    ['a home caller', { ...sessionBinding, kind: 'home' }],
+    ['a caller without a binding', undefined],
+  ])('refuses a linked node_modules read for %s', async (_label, binding) => {
+    const { fs, ns } = realFilesNamespace();
+
+    await asCaller(binding, async () => {
+      await expect(ns.read('node_modules/pkg/package.json')).rejects.toThrow(
+        'resolves outside the workspace',
+      );
+      await expect(
+        ns.readJson('node_modules/pkg/package.json'),
+      ).rejects.toThrow('resolves outside the workspace');
+      await expect(ns.list('node_modules/pkg')).rejects.toThrow(
+        'resolves outside the workspace',
+      );
+    });
+    expect(fs.readFile).not.toHaveBeenCalled();
+    expect(fs.stat).not.toHaveBeenCalled();
   });
 });
 

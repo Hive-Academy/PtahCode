@@ -241,6 +241,12 @@ const ENDED_AT_DISPATCH: ReadonlySet<BotRun['state']> = new Set([
   'interrupted',
 ]);
 
+/** The run was answered: by its own turn, or by the turn it was steered into. */
+const ANSWERED: ReadonlySet<BotRun['state']> = new Set([
+  'completed',
+  'steered',
+]);
+
 function owned(message = BOT_SESSION_OWNED_MESSAGE): RpcUserError {
   return new RpcUserError(message, 'BOT_SESSION_OWNED');
 }
@@ -352,9 +358,9 @@ export class BotChatCommandRouter {
     }
 
     const scope = this.resolveScope(inspection);
-    const isWrite = this.isWrite(request);
-    if (scope.linkKind === 'delegation' && isWrite) {
-      // A delegated lane is controlled by the agent tools, never by the tab.
+    if (scope.linkKind === 'delegation' && !this.releasesTab(request)) {
+      // The agent tools control and read a delegated task. The handlers below
+      // address the direct conversation of the bot, which is another one.
       throw owned();
     }
 
@@ -383,16 +389,8 @@ export class BotChatCommandRouter {
     };
   }
 
-  private isWrite(request: BotRoutedRequest): boolean {
-    switch (request.method) {
-      case 'chat:resume':
-      case 'chat:queued-list':
-        return false;
-      case 'chat:abort':
-        return !this.isTabRelease(request.params);
-      default:
-        return true;
-    }
+  private releasesTab(request: BotRoutedRequest): boolean {
+    return request.method === 'chat:abort' && this.isTabRelease(request.params);
   }
 
   private isAbortRoutable(params: ChatAbortParams): boolean {
@@ -441,10 +439,17 @@ export class BotChatCommandRouter {
       const rolled = await this.deps.resolveConversation().rollover(target);
       return this.continueResult(rolled.conversation);
     }
-    const clientMessageId =
-      params.clientMessageId && UUID_PATTERN.test(params.clientMessageId)
-        ? params.clientMessageId
-        : this.newId();
+    if (
+      params.clientMessageId !== undefined &&
+      !UUID_PATTERN.test(params.clientMessageId)
+    ) {
+      // A replacement id would turn each retry of the message into a new run.
+      throw new RpcUserError(
+        'The message id of a bot message must be a UUID.',
+        'INVALID_PARAMS',
+      );
+    }
+    const clientMessageId = params.clientMessageId ?? this.newId();
     // The bot service checks the files and images with the queued chat turn
     // bounds and keeps them with the run until the host accepts the turn.
     const sent = await this.deps.resolveConversation().message(
@@ -461,6 +466,10 @@ export class BotChatCommandRouter {
     );
     if (ENDED_AT_DISPATCH.has(sent.run.state)) {
       return this.notStartedResult(sent.run, sent.conversation);
+    }
+    if (ANSWERED.has(sent.run.state) && sent.conversation.activeRun === null) {
+      // The retry of a message whose turn is over: nothing streams after this.
+      return { ...this.continueResult(sent.conversation), settled: true };
     }
     const queued = sent.run.state === 'queued';
     return {

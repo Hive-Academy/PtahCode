@@ -20,6 +20,10 @@
   const STORAGE_KEYS = {
     token: 'ptah.remote.deviceToken.v1',
   };
+  /** Unsent chat text of the renderer. bridge.js removes it on sign-out. */
+  const DRAFTS_KEY_PREFIX = 'ptah.remote.drafts.v1.';
+  /** A random, non-secret id per pairing. Only this page writes it; the renderer derives its draft key prefix from it and the device token. */
+  const PAIRING_ID_KEY = 'ptah.remote.pairingId.v1';
   /** Set by bridge.js after the desktop app restarted; not a server reason. */
   const RESTARTED_REASON = 'restarted';
   const UNAUTHORIZED_REASONS = [
@@ -208,6 +212,47 @@
 
   // ----------------------------------------------------------------- submit
 
+  function removeDrafts() {
+    // From the end: a removal moves the keys after it.
+    for (let i = window.localStorage.length - 1; i >= 0; i -= 1) {
+      const key = window.localStorage.key(i);
+      if (key !== null && key.startsWith(DRAFTS_KEY_PREFIX)) {
+        window.localStorage.removeItem(key);
+      }
+    }
+  }
+
+  /**
+   * A new pairing must not show the unsent text of the earlier one, so the old
+   * text goes first. If any step fails, the device is not paired.
+   */
+  function savePairing(token) {
+    const saved = [];
+    try {
+      removeDrafts();
+      const bytes = window.crypto.getRandomValues(new Uint8Array(16));
+      const pairingId = Array.from(bytes, (byte) =>
+        byte.toString(16).padStart(2, '0'),
+      ).join('');
+      window.localStorage.setItem(PAIRING_ID_KEY, pairingId);
+      saved.push(PAIRING_ID_KEY);
+      window.localStorage.setItem(STORAGE_KEYS.token, token);
+      saved.push(STORAGE_KEYS.token);
+      // A page of the earlier pairing can have written text until now.
+      removeDrafts();
+      return true;
+    } catch {
+      for (const key of saved) {
+        try {
+          window.localStorage.removeItem(key);
+        } catch {
+          // Storage became unavailable: nothing more to undo.
+        }
+      }
+      return false;
+    }
+  }
+
   function onReply(status, body) {
     if (status === 200) {
       const token = body && typeof body.token === 'string' ? body.token : '';
@@ -217,9 +262,7 @@
         els.code.focus();
         return;
       }
-      try {
-        window.localStorage.setItem(STORAGE_KEYS.token, token);
-      } catch {
+      if (!savePairing(token)) {
         finish();
         showBanner('err', 'alert', COPY.notSaved, null, true);
         return;

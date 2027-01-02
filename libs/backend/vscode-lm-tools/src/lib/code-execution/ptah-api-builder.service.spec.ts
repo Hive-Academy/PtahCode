@@ -68,6 +68,7 @@ import type {
 import * as fs from 'fs';
 import { tmpdir } from 'os';
 import * as path from 'path';
+import * as os from 'os';
 
 /**
  * Extract the runtime (non-`type`) identifiers `namespace-builders/index.ts`
@@ -255,6 +256,10 @@ import {
 import { buildDesktopNamespace } from './namespace-builders';
 import { describeApi, executeCode } from './mcp-core/code-execution.engine';
 import { runWithMcpRequestContext } from './mcp-core/mcp-request-context';
+import {
+  resolveContainedReadPath,
+  type WorkspaceReadGuardProvider,
+} from './namespace-builders/workspace-read-guard';
 import type { DiagnosticsCacheInvalidator } from '../diagnostics/diagnostics-cache-invalidator.service';
 import type { SurfaceStateService } from '../surface';
 import type {
@@ -893,6 +898,234 @@ describe('PtahAPIBuilder lane outcome reader caller-root gate', () => {
       },
     );
     expect(laneEvidenceOutcomes).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe('PtahAPIBuilder read boundary of the AST and enrich namespaces', () => {
+  const OPEN_FOLDER = '/open-folder';
+  const SESSION_WORKTREE = '/session-worktree';
+  const OUTSIDE = '/elsewhere';
+
+  afterEach(() => jest.clearAllMocks());
+
+  /** The deps bag the builder hands to `builderName`, built in `context`. */
+  function depsOf(builderName: 'buildAstNamespace' | 'buildContextNamespace'): {
+    workspaceProvider: WorkspaceReadGuardProvider;
+    getHostWorkspaceRoots?: () => readonly string[];
+  } {
+    const mock = namespaceBuilders[builderName] as unknown as jest.Mock;
+    return mock.mock.calls[0][0];
+  }
+
+  function builderWithSession(): PtahAPIBuilder {
+    const rawProvider = makeRawWorkspaceProvider();
+    (rawProvider.getWorkspaceRoot as jest.Mock).mockReturnValue(OPEN_FOLDER);
+    (rawProvider.getWorkspaceFolders as jest.Mock).mockReturnValue([
+      OPEN_FOLDER,
+    ]);
+    const sessionManager = makeSessionManager();
+    sessionManager.getSessionWorkspace.mockImplementation((id: string) =>
+      id === 'tab-worktree' ? SESSION_WORKTREE : undefined,
+    );
+    return buildTestBuilder(rawProvider, sessionManager);
+  }
+
+  it.each(['buildAstNamespace', 'buildContextNamespace'] as const)(
+    '%s reads inside the workspace recorded for the calling session',
+    async (builderName) => {
+      const builder = builderWithSession();
+      await runWithMcpRequestContext(
+        { callerSessionId: 'tab-worktree' },
+        async () => {
+          builder.build();
+          const deps = depsOf(builderName);
+          await expect(
+            resolveContainedReadPath(
+              `${SESSION_WORKTREE}/src/a.ts`,
+              deps.workspaceProvider,
+              {
+                realpath: async (p) => p,
+                getHostWorkspaceRoots: deps.getHostWorkspaceRoots,
+              },
+            ),
+          ).resolves.toBe(`${SESSION_WORKTREE}/src/a.ts`);
+        },
+      );
+    },
+  );
+
+  it.each(['buildAstNamespace', 'buildContextNamespace'] as const)(
+    '%s refuses a root the caller declared outside the workspace',
+    async (builderName) => {
+      const builder = builderWithSession();
+      await runWithMcpRequestContext(
+        { callerWorkspaceRoot: OUTSIDE },
+        async () => {
+          builder.build();
+          const deps = depsOf(builderName);
+          await expect(
+            resolveContainedReadPath('src/a.ts', deps.workspaceProvider, {
+              realpath: async (p) => p,
+              getHostWorkspaceRoots: deps.getHostWorkspaceRoots,
+            }),
+          ).rejects.toThrow('resolves outside the workspace');
+        },
+      );
+    },
+  );
+
+  describe('root bound to a lane credential at spawn time (real disk)', () => {
+    let tmp: string;
+    let openFolder: string;
+    let lane: string;
+    let laneB: string;
+
+    beforeAll(() => {
+      tmp = fs.realpathSync(
+        fs.mkdtempSync(path.join(os.tmpdir(), 'ptah-lane-root-')),
+      );
+      openFolder = path.join(tmp, 'open');
+      lane = path.join(tmp, 'lane');
+      laneB = path.join(tmp, 'lane-b');
+      for (const dir of [openFolder, path.join(lane, 'src'), laneB]) {
+        fs.mkdirSync(dir, { recursive: true });
+      }
+      fs.mkdirSync(path.join(tmp, 'outside'));
+      fs.writeFileSync(path.join(lane, 'src', 'a.ts'), 'export {};\n');
+      fs.writeFileSync(path.join(laneB, 'b.ts'), 'export {};\n');
+      fs.writeFileSync(path.join(tmp, 'outside', 'c.ts'), 'export {};\n');
+      fs.symlinkSync(
+        path.join(tmp, 'outside'),
+        path.join(lane, 'escape'),
+        'junction',
+      );
+    });
+
+    afterAll(() => {
+      fs.rmSync(tmp, { recursive: true, force: true });
+    });
+
+    const laneContext = (root: string) => ({
+      validatedSpawnRoot: root,
+      callerAgentId: 'lane-1',
+      callerWorkspaceRoot: root,
+      callerBinding: {
+        kind: 'agent' as const,
+        agentId: 'lane-1',
+        workspaceRoot: root,
+        capability: 'read-only' as const,
+      },
+    });
+
+    /** Built once, outside any call: the roots must be read per call. */
+    function builtDeps(
+      builderName: 'buildAstNamespace' | 'buildContextNamespace',
+    ) {
+      const rawProvider = makeRawWorkspaceProvider();
+      (rawProvider.getWorkspaceRoot as jest.Mock).mockReturnValue(openFolder);
+      (rawProvider.getWorkspaceFolders as jest.Mock).mockReturnValue([
+        openFolder,
+      ]);
+      buildTestBuilder(rawProvider, makeSessionManager()).build();
+      return depsOf(builderName);
+    }
+
+    const read = (
+      deps: ReturnType<typeof depsOf>,
+      target: string,
+    ): Promise<string> =>
+      resolveContainedReadPath(target, deps.workspaceProvider, {
+        getHostWorkspaceRoots: deps.getHostWorkspaceRoots,
+      });
+
+    it.each(['buildAstNamespace', 'buildContextNamespace'] as const)(
+      '%s reads inside the spawn root of the calling lane',
+      async (builderName) => {
+        const deps = builtDeps(builderName);
+        const target = path.join(lane, 'src', 'a.ts');
+        await runWithMcpRequestContext(laneContext(lane), async () => {
+          await expect(read(deps, target)).resolves.toBe(target);
+          await expect(read(deps, 'src/a.ts')).resolves.toBe(target);
+        });
+      },
+    );
+
+    it.each(['buildAstNamespace', 'buildContextNamespace'] as const)(
+      '%s refuses the same root when only the caller declares it',
+      async (builderName) => {
+        const deps = builtDeps(builderName);
+        const target = path.join(lane, 'src', 'a.ts');
+        for (const context of [
+          { callerWorkspaceRoot: lane },
+          {
+            callerWorkspaceRoot: lane,
+            callerBinding: {
+              kind: 'session' as const,
+              sessionId: 'sess-1',
+              workspaceRoot: lane,
+              capability: 'privileged' as const,
+            },
+          },
+        ]) {
+          await runWithMcpRequestContext(context, async () => {
+            await expect(read(deps, target)).rejects.toThrow(
+              'resolves outside the workspace',
+            );
+          });
+        }
+      },
+    );
+
+    it.each(['buildAstNamespace', 'buildContextNamespace'] as const)(
+      '%s refuses a file inside the spawn root of another lane',
+      async (builderName) => {
+        const deps = builtDeps(builderName);
+        await runWithMcpRequestContext(laneContext(lane), async () => {
+          await expect(read(deps, path.join(laneB, 'b.ts'))).rejects.toThrow(
+            'resolves outside the workspace',
+          );
+        });
+      },
+    );
+
+    it.each(['buildAstNamespace', 'buildContextNamespace'] as const)(
+      '%s refuses a link inside the spawn root that leads outside it',
+      async (builderName) => {
+        const deps = builtDeps(builderName);
+        await runWithMcpRequestContext(laneContext(lane), async () => {
+          await expect(
+            read(deps, path.join(lane, 'escape', 'c.ts')),
+          ).rejects.toThrow('resolves outside the workspace');
+        });
+      },
+    );
+
+    it('gives ptah.code grep and readSymbol the spawn root of the calling lane only', async () => {
+      const rawProvider = makeRawWorkspaceProvider();
+      (rawProvider.getWorkspaceRoot as jest.Mock).mockReturnValue(openFolder);
+      (rawProvider.getWorkspaceFolders as jest.Mock).mockReturnValue([
+        openFolder,
+      ]);
+      buildTestBuilder(rawProvider, makeSessionManager()).build();
+      const codeDeps = (namespaceBuilders.buildCodeNamespace as jest.Mock).mock
+        .calls[0][0] as {
+        getNavReadRoots: () => readonly string[];
+        getHostWorkspaceRoots: () => readonly string[];
+      };
+
+      await runWithMcpRequestContext(laneContext(lane), async () => {
+        expect(codeDeps.getNavReadRoots()).toContain(lane);
+        expect(codeDeps.getNavReadRoots()).not.toContain(laneB);
+        // A reindex writes to the index, so it stays on host roots.
+        expect(codeDeps.getHostWorkspaceRoots()).not.toContain(lane);
+      });
+      await runWithMcpRequestContext(
+        { callerWorkspaceRoot: lane },
+        async () => {
+          expect(codeDeps.getNavReadRoots()).not.toContain(lane);
+        },
+      );
+    });
   });
 });
 

@@ -4,6 +4,7 @@ import {
   effect,
   inject,
   input,
+  linkedSignal,
   signal,
   untracked,
   ChangeDetectionStrategy,
@@ -15,6 +16,7 @@ import {
   NativeDropdownComponent,
   PtahBadgeDirective,
 } from '@ptah-extension/ui';
+import { COMPOSER_DISABLED_CONTROL_CLASS } from '../composer-card';
 
 let nextApprovalPopoverId = 0;
 
@@ -36,15 +38,16 @@ let nextApprovalPopoverId = 0;
         [class]="triggerClasses()"
         type="button"
         (click)="toggleDropdown()"
-        [disabled]="autopilotState.isPending()"
-        aria-haspopup="dialog"
-        [attr.aria-expanded]="isOpen()"
+        [disabled]="pending()"
+        [attr.aria-disabled]="managed() ? 'true' : null"
+        [attr.aria-haspopup]="managed() ? null : 'dialog'"
+        [attr.aria-expanded]="managed() ? null : isOpen()"
         [attr.aria-controls]="isOpen() ? popoverId : null"
-        [attr.aria-label]="'Approval mode: ' + tabStatusText()"
-        [title]="'Approval mode: ' + tabStatusText()"
+        [attr.aria-label]="triggerDescription()"
+        [title]="managedReason() || triggerDescription()"
         data-testid="composer-approval-chip"
       >
-        @if (autopilotState.isPending()) {
+        @if (pending()) {
           <span
             class="loading loading-spinner loading-xs"
             aria-hidden="true"
@@ -56,7 +59,7 @@ let nextApprovalPopoverId = 0;
             aria-hidden="true"
           />
         }
-        <span class="ptah-composer-label truncate">{{ tabStatusText() }}</span>
+        <span class="ptah-composer-label truncate">{{ chipText() }}</span>
       </button>
 
       <!-- Dropdown Content -->
@@ -210,7 +213,7 @@ let nextApprovalPopoverId = 0;
   `,
   styles: [
     `
-      .approval-chip:hover:not(:disabled),
+      .approval-chip:hover:not(:disabled, [aria-disabled='true']),
       .approval-chip[aria-expanded='true'] {
         background-color: color-mix(in oklch, currentColor 10%, transparent);
       }
@@ -232,6 +235,26 @@ export class AutopilotPopoverComponent {
    * session; with null it saves the default and re-gates no live session.
    */
   readonly sessionId = input<SessionId | null>(null);
+
+  /**
+   * Why the mode cannot be changed here (a bot sets its own). While set the
+   * chip is read-only, stays focusable and shows `managedLabel`.
+   */
+  readonly managedReason = input<string | null>(null);
+  readonly managedLabel = input<string>('');
+
+  protected readonly managed = computed(() => !!this.managedReason());
+  protected readonly pending = computed(
+    () => !this.managed() && this.autopilotState.isPending(),
+  );
+  protected readonly chipText = computed(() =>
+    this.managed() ? this.managedLabel() : this.tabStatusText(),
+  );
+  protected readonly triggerDescription = computed(() => {
+    const text = `Approval mode: ${this.chipText()}`;
+    const reason = this.managedReason();
+    return reason ? `${text}. ${reason}` : text;
+  });
 
   /**
    * What this tab shows (TASK_2026_660): its own session's live level, or the
@@ -269,14 +292,17 @@ export class AutopilotPopoverComponent {
   readonly triggerClasses = computed(
     () =>
       'approval-chip compact:min-h-11 compact:min-w-11 inline-flex items-center gap-1.5 h-7 px-2 rounded-md text-xs font-medium min-w-0 transition-colors focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[oklch(var(--s))] disabled:opacity-50 disabled:pointer-events-none ' +
-      this.tabInk(),
+      (this.managed()
+        ? `text-state-idle ${COMPOSER_DISABLED_CONTROL_CLASS}`
+        : this.tabInk()),
   );
 
   constructor() {
     // Read the tab's live level whenever the tab gets (or switches) session.
     effect(() => {
       const sessionId = this.sessionId();
-      if (sessionId) untracked(() => this.refreshTabSession(sessionId));
+      if (sessionId && !this.managed())
+        untracked(() => this.refreshTabSession(sessionId));
     });
   }
 
@@ -284,7 +310,11 @@ export class AutopilotPopoverComponent {
   readonly ZapOffIcon = ZapOff;
   readonly ShieldIcon = Shield;
 
-  private readonly _isOpen = signal(false);
+  /** Closed again whenever the mode becomes managed or free. */
+  private readonly _isOpen = linkedSignal({
+    source: this.managed,
+    computation: () => false,
+  });
   readonly isOpen = this._isOpen.asReadonly();
 
   readonly permissionLevels: {
@@ -305,6 +335,7 @@ export class AutopilotPopoverComponent {
   readonly errorMessage = this._errorMessage.asReadonly();
 
   toggleDropdown(): void {
+    if (this.managed()) return;
     const opening = !this._isOpen();
     this._isOpen.set(opening);
     // The level can change outside this popover (e.g. a CLI toggle); re-read

@@ -11,9 +11,11 @@ import {
   type BotRetentionParticipant,
 } from './bot-application.service';
 import { BotConversationService } from './bot-conversation.service';
+import { BotDelegationService } from './bot-delegation.service';
 import {
   BOTS_TOKENS,
   type BotCatalogPort,
+  type BotDelegationCallerPort,
   type BotSessionHostPort,
   type BotSourceReaderPort,
   type BotWorkspaceAuthorizationPort,
@@ -545,6 +547,47 @@ describe('registerBotsServices', () => {
     conversation.dispose();
   });
 
+  it('registers the delegation service over the shared conversation service', async () => {
+    const child = container.createChildContainer();
+    bindPorts(child, fakeRepository());
+    const runRepository = {
+      listUnsettledRuns: () => [],
+      listActiveRollovers: () => [],
+      listOrphanedDelegationQueues: () => [],
+      listPendingSteerRuns: () => [],
+    } as unknown as BotRunRepository;
+    registerBotsServices(child, {
+      runRepository,
+      sessionHost: {
+        subscribe: () => () => undefined,
+      } as unknown as BotSessionHostPort,
+    });
+    const caller: BotDelegationCallerPort = {
+      resolveCaller: () => ({
+        ok: false,
+        code: 'BOT_DELEGATION_CALLER_UNSUPPORTED',
+        reason: 'No session.',
+      }),
+    };
+    child.registerInstance(BOTS_TOKENS.DELEGATION_CALLER, caller);
+
+    const delegation = child.resolve<BotDelegationService>(
+      BOTS_TOKENS.DELEGATION,
+    );
+
+    expect(delegation).toBeInstanceOf(BotDelegationService);
+    expect(child.resolve(BOTS_TOKENS.DELEGATION)).toBe(delegation);
+    await expect(delegation.stopDelegationsOfCaller('none')).resolves.toEqual({
+      stoppedRuns: 0,
+      failedConversationIds: [],
+    });
+    child.resolve<BotConversationService>(BOTS_TOKENS.CONVERSATION).dispose();
+    // The disposed conversation service is the one the delegation service uses.
+    await expect(
+      delegation.stopDelegationsOfCaller('none'),
+    ).rejects.toMatchObject({ code: 'PERSISTENCE_UNAVAILABLE' });
+  });
+
   it('passes onConversationChanged to the conversation service', async () => {
     const child = container.createChildContainer();
     const repository = fakeRepository();
@@ -570,6 +613,7 @@ describe('registerBotsServices', () => {
     const runRepository = {
       listUnsettledRuns: () => [],
       listActiveRollovers: () => [],
+      listOrphanedDelegationQueues: () => [],
       listPendingSteerRuns: () => [],
       openConversation: jest.fn(() => snapshot),
       findConversation: () => snapshot,

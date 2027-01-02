@@ -29,7 +29,6 @@ import { McpPortConfigComponent } from './pro-features/mcp-port-config.component
 import { ClaudeBuiltinsConfigComponent } from './pro-features/claude-builtins-config.component';
 import { AgentBehaviourSectionComponent } from './pro-features/agent-behaviour-section.component';
 import { OutputStyleConfigComponent } from './output-style/output-style-config.component';
-import { EmbeddingProviderComponent } from './embedding-provider.component';
 import { AdvancedSettingsGroupComponent } from './advanced/advanced-settings-group.component';
 
 @Component({
@@ -73,14 +72,6 @@ class ClaudeBuiltinsStub {}
 class VsCodeLmStub {
   readonly modelChanged = output<void>();
 }
-
-@Component({
-  selector: 'ptah-embedding-provider',
-  standalone: true,
-  changeDetection: ChangeDetectionStrategy.OnPush,
-  template: '<p>Embedding provider</p>',
-})
-class EmbeddingProviderStub {}
 
 @Component({
   selector: 'ptah-advanced-settings-group',
@@ -162,7 +153,6 @@ describe('AdvancedSettingsComponent', () => {
           ClaudeBuiltinsConfigComponent,
           VscodeLmConfigComponent,
           AdvancedSettingsGroupComponent,
-          EmbeddingProviderComponent,
         ],
       },
       add: {
@@ -173,7 +163,6 @@ describe('AdvancedSettingsComponent', () => {
           ClaudeBuiltinsStub,
           VsCodeLmStub,
           AdvancedGroupStub,
-          EmbeddingProviderStub,
         ],
       },
     });
@@ -305,24 +294,12 @@ describe('AdvancedSettingsComponent', () => {
     ).toBe(true);
   });
 
-  it.each([
-    { host: 'the desktop', unavailable: [], remote: false, shown: true },
-    { host: 'a paired device', unavailable: [], remote: true, shown: true },
-    {
-      host: 'a paired device that the host refuses',
-      unavailable: ['embedder:configure'],
-      remote: true,
-      shown: false,
-    },
-  ])(
-    'embedding provider on $host: shown is $shown',
-    async ({ unavailable, remote, shown }) => {
-      await render(true, unavailable, remote);
-      for (const block of await fixture.getDeferBlocks())
-        await block.render(DeferBlockState.Complete);
-      expect(!!element.querySelector('ptah-embedding-provider')).toBe(shown);
-    },
-  );
+  it('no longer shows the embedding model under Memory upkeep (it moved to Background models)', async () => {
+    await render(true);
+    for (const block of await fixture.getDeferBlocks())
+      await block.render(DeferBlockState.Complete);
+    expect(element.querySelector('ptah-embedding-provider')).toBeNull();
+  });
 
   it('starts with the overview band: one idle segment per section until the section reports', async () => {
     await render(false);

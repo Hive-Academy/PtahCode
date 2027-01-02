@@ -37,6 +37,7 @@ import * as os from 'os';
 import * as path from 'path';
 import { performance } from 'node:perf_hooks';
 import { z } from 'zod';
+import { validatedSpawnRoot } from './validated-spawn-root';
 import type {
   HangBreadcrumbs,
   Logger,
@@ -124,6 +125,10 @@ import type {
   GraphQueryCoverage,
   SymbolIndexPage,
 } from '../types';
+import {
+  MEMORY_SEARCH_MAX_RESULTS,
+  MEMORY_SEARCH_WORKSPACE_ONLY_NOTE,
+} from '../namespace-builders/memory-namespace.builder';
 import { parseSymbolIndexQuery } from '../namespace-builders/symbol-index-query';
 import {
   renderSymbolSearchText,
@@ -272,6 +277,7 @@ import {
   reportSpawnFailure,
   type NoteSpawnFailure,
 } from './spawn-failure-cause';
+import { validateWorkspaceGlob } from './glob-pattern-validation';
 import { handleGrep } from './nav/grep';
 import { GREP_TOOL_NAME } from './nav/grep.limits';
 import { handleReadSymbol } from './nav/read-symbol';
@@ -296,6 +302,8 @@ import {
   getCallerToolProfile,
   getCallerAgentId,
   getCallerSessionId,
+  getCallerReadRoots,
+  withCheckedSearchRoot,
   getCallerWorkspaceRoot,
   getRequestAbortSignal,
   isMcpRequestInFlight,
@@ -548,6 +556,20 @@ export interface ProtocolHandlerDependencies {
   ) => string | null | undefined | Promise<string | null | undefined>;
 }
 
+// Only these tools consult the agent's additional read root. In particular,
+// a status or reporting call must never wait for a Git worktree probe.
+const SPAWN_ROOT_READERS = new Set([
+  'execute_code',
+  'ptah_search_files',
+  'ptah_lsp_references',
+  'ptah_lsp_definitions',
+  'ptah_ast_analyze',
+  'ptah_context_enrich_file',
+  READ_SYMBOL_TOOL_NAME,
+  GREP_TOOL_NAME,
+  INSPECT_TOOL_NAME,
+]);
+
 /**
  * Handle MCP JSON-RPC 2.0 request
  * Routes to appropriate handler based on method
@@ -578,6 +600,21 @@ export async function handleMCPRequest(
 
       case 'tools/call': {
         const caller = resolveMcpCaller(request);
+        const binding = request._callerBinding;
+        const tool = (request.params as { name?: unknown } | undefined)?.name;
+        const spawnRoot =
+          binding?.kind === 'agent' &&
+          binding.workspaceRoot &&
+          caller.agentId &&
+          caller.agentId === binding.agentId &&
+          typeof tool === 'string' &&
+          SPAWN_ROOT_READERS.has(tool)
+            ? await validatedSpawnRoot(
+                binding.workspaceRoot,
+                knownWorkspaceFolders(deps),
+                request._abortSignal,
+              )
+            : undefined;
         // The session and workspace fields stay the transport's raw values:
         // the workspace resolvers and the spool root already judge them (a
         // declared root that is not open is refused by name, not dropped).
@@ -590,6 +627,8 @@ export async function handleMCPRequest(
             callerAgentId: caller.agentId,
             callerToolProfile: resolveMcpToolProfile(request),
             callerBinding: request._callerBinding,
+            validatedSpawnRoot: spawnRoot,
+            callerSessionRoot: recordedSessionRoot(request, deps),
             externalOwner: request._externalOwner,
             callerCapability: requestCapability(request),
             signal: request._abortSignal,
@@ -1590,6 +1629,15 @@ async function handleIndividualTool(
             `Error: "limit" must be an integer from 1 to ${SEARCH_FILES_MAX_LIMIT} (omit it for the default ${SEARCH_FILES_DEFAULT_LIMIT}).`,
           );
         }
+        // Reads stay inside the workspace folders. The pattern decides the
+        // walk base, so it must be a relative glob with no `..` segment, the
+        // same rule as the `list` op of `ptah_inspect`. The rule concerns the
+        // pattern alone: a relative walk base lies at the same depth under any
+        // root, so the check needs no workspace root of its own.
+        const validatedPattern = validateWorkspaceGlob(pattern, '.');
+        if (validatedPattern.error !== undefined) {
+          return toolErrorResponse(request, `Error: ${validatedPattern.error}`);
+        }
         // One file past the limit tells a capped result apart from one that
         // matched exactly `limit` files.
         let files: readonly string[];
@@ -1602,7 +1650,16 @@ async function handleIndividualTool(
             request._abortSignal,
           );
         } else {
-          files = await ptahAPI.search.findFiles(pattern, limit + 1);
+          // The walk base is the caller-declared root when the caller
+          // declares one, so that root is held to the rule of the navigation
+          // tools: an open folder of the host or a directory inside one.
+          const searchCallerRoot = await resolveNavCallerRoot(deps);
+          if ('error' in searchCallerRoot) {
+            return toolErrorResponse(request, searchCallerRoot.error);
+          }
+          files = await withCheckedSearchRoot(searchCallerRoot.root, () =>
+            ptahAPI.search.findFiles(pattern, limit + 1),
+          );
         }
         return await createToolSuccessResponse(
           request,
@@ -3697,15 +3754,35 @@ async function handleIndividualTool(
         if (!query || typeof query !== 'string' || !query.trim()) {
           return missingStringArgResponse(request, 'query');
         }
+        if (
+          maxResults !== undefined &&
+          (typeof maxResults !== 'number' ||
+            !Number.isInteger(maxResults) ||
+            maxResults < 1 ||
+            maxResults > MEMORY_SEARCH_MAX_RESULTS)
+        ) {
+          return toolErrorResponse(
+            request,
+            `Error: "maxResults" must be an integer from 1 to ${MEMORY_SEARCH_MAX_RESULTS} (omit it for the default 10).`,
+          );
+        }
+        // Only a privileged caller searches every workspace; a read-only or
+        // lane-report caller always searches the active workspace.
+        const searchAllWorkspaces =
+          globalScope === true && requestCapability(request) === 'privileged';
         const result = await ptahAPI.memory.search(
           query.trim(),
-          globalScope === true
+          searchAllWorkspaces
             ? { global: true, maxResults }
             : { workspace: true, maxResults },
         );
+        const answer =
+          globalScope === true && !searchAllWorkspaces
+            ? { ...result, note: MEMORY_SEARCH_WORKSPACE_ONLY_NOTE }
+            : result;
         return await createToolSuccessResponse(
           request,
-          JSON.stringify(result),
+          JSON.stringify(answer),
           deps,
         );
       }
@@ -4997,12 +5074,31 @@ function clampRunCheckWaitSummary(text: string): string {
 }
 
 /**
+ * The workspace the host recorded for the session that made this call. The
+ * session id comes from the URL, so a credential must name the same session.
+ */
+function recordedSessionRoot(
+  request: MCPRequest,
+  deps: ProtocolHandlerDependencies,
+): string | undefined {
+  const sessionId = request._callerSessionId;
+  const binding = request._callerBinding;
+  if (!sessionId || (binding && binding.sessionId !== sessionId)) {
+    return undefined;
+  }
+  return deps.getSessionWorkspace?.(sessionId);
+}
+
+/**
  * The navigation tools' caller root. A caller that declares no root gets
  * `{ root: undefined }` (the host's open workspace applies). A declared root
  * (a URL segment, so caller input) is used only when it is an open folder of
  * the host or an existing directory inside one, and then by its validated
- * path; otherwise the call is refused, so a declared `/` cannot widen the
- * containment boundary of `ptah_grep` or `ptah_read_symbol`.
+ * path. It is also used when it is an existing directory at or inside a root
+ * the host recorded for this caller (`getCallerReadRoots`: a CLI lane's
+ * validated working directory, or the workspace of the calling session),
+ * compared by real path. Otherwise the call is refused, so a declared `/` cannot widen
+ * the containment boundary of `ptah_grep` or `ptah_read_symbol`.
  */
 async function resolveNavCallerRoot(
   deps: ProtocolHandlerDependencies,
@@ -5012,10 +5108,13 @@ async function resolveNavCallerRoot(
     return { root: undefined };
   }
   const known = knownWorkspaceFolders(deps);
+  known.push(...getCallerReadRoots());
   const match =
     (await findKnownWorkspaceFolder(declared, known)) ??
     (await findDirectoryInsideKnownFolder(declared, known));
-  if (match !== undefined) {
+  // Search trims its base. A link can resolve to a directory whose name
+  // ends in whitespace even though the declared alias itself does not.
+  if (match !== undefined && match.trim() === match) {
     return { root: match };
   }
   return {
@@ -5256,7 +5355,10 @@ async function canonicalFolderKey(folder: string): Promise<string> {
 
 /** `resolved` without trailing separators, case folded on win32. */
 function folderKeyOf(resolved: string): string {
-  const trimmed = resolved.replace(/[\\/]+$/, '');
+  const trimmed =
+    process.platform === 'win32'
+      ? resolved.replace(/[\\/]+$/, '')
+      : resolved.replace(/\/+$/, '');
   return process.platform === 'win32' ? trimmed.toLowerCase() : trimmed;
 }
 

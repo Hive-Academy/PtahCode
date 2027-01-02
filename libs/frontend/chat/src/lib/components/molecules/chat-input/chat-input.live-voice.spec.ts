@@ -53,6 +53,13 @@ import { ComposerCompactStore } from '../../../services/composer-compact.store';
 import { McpStatusChipComponent } from '../mcp-status-chip.component';
 import { PeerSessionSendComponent } from '../peer-session-send/peer-session-send.component';
 import { PeerSessionSendState } from '../peer-session-send/peer-session-send-state';
+import { ComposerDraftStore } from '../../../services/composer-draft.store';
+import {
+  REMOTE_DEVICE_TOKEN_STORAGE_KEY,
+  REMOTE_DRAFT_DEBOUNCE_MS,
+  REMOTE_DRAFTS_KEY_PREFIX,
+  RemoteDraftStorage,
+} from '../../../services/remote-draft-storage';
 import { ComposerRestoreService } from '../../../services/composer-restore.service';
 import { ComposerInputController } from '../../../services/composer-input.controller';
 import { FilePickerService } from '../../../services/file-picker.service';
@@ -99,7 +106,8 @@ describe('ChatInputComponent live voice', () => {
     currentSessionId: signal(null),
     queueRestoreContent: signal(null),
     permissionRequests: signal([]),
-    questionRequests: signal([]),
+    questionRequests: signal<object[]>([]),
+    handleQuestionResponse: jest.fn(),
     sendOrQueueMessage: jest.fn(),
     abortWithConfirmation: jest.fn(),
     isCompactingForTab: () => false,
@@ -208,6 +216,7 @@ describe('ChatInputComponent live voice', () => {
     phone.set(false);
     appState.setCurrentView.mockClear();
     appState.setChatMicMode.mockClear();
+    chat.handleQuestionResponse.mockClear();
     chat.sendOrQueueMessage.mockReset().mockResolvedValue({ success: true });
     devices = stubVoiceDevices();
     rpc = voiceRpc();
@@ -913,6 +922,314 @@ describe('ChatInputComponent live voice', () => {
     });
   });
 
+  describe('what a paired browser keeps of a voice send', () => {
+    beforeEach(() => {
+      vscode.isRemoteClient = true;
+      window.localStorage.setItem(REMOTE_DEVICE_TOKEN_STORAGE_KEY, 'test');
+      chat.questionRequests.set([]);
+    });
+    afterEach(() => {
+      chat.questionRequests.set([]);
+      window.localStorage.clear();
+    });
+
+    /** What a reload would restore if the browser discarded the page now. */
+    function stored(): string | undefined {
+      const hidden = jest
+        .spyOn(document, 'visibilityState', 'get')
+        .mockReturnValue('hidden');
+      document.dispatchEvent(new Event('visibilitychange'));
+      hidden.mockRestore();
+      return new RemoteDraftStorage().read('a');
+    }
+    const drafts = () => TestBed.inject(ComposerDraftStore);
+
+    /** Typed and spoken text on screen, with the microphone open. */
+    async function dictated(): Promise<void> {
+      configure();
+      await create();
+      type('run');
+      await toggle();
+      await speakClip(session());
+      rpc.transcriptions[0]('the tests');
+      await settle();
+      expect(field().value).toBe('run the tests');
+      expect(stored()).toBe('run the tests');
+    }
+
+    /** The same, with the send waiting for its reply. */
+    async function sending() {
+      await dictated();
+      let settleSend: (outcome: object) => void = () => undefined;
+      chat.sendOrQueueMessage.mockReturnValueOnce(
+        new Promise((resolve) => (settleSend = resolve)),
+      );
+      byId('chat-send-btn')?.click();
+      await settle();
+      expect(chat.sendOrQueueMessage).toHaveBeenCalledTimes(1);
+      // Stored with its mark: a page that dies now loses nothing.
+      expect(stored()).toBe('run the tests');
+      return async (outcome: object) => {
+        settleSend(outcome);
+        await settle();
+      };
+    }
+
+    function expectNothingKept(): void {
+      expect(drafts().get('a')?.text ?? '').toBe('');
+      expect(stored()).toBeUndefined();
+      // The mark of the send is released: new text is stored.
+      drafts().save('a', { text: 'next', files: [], images: [] });
+      expect(stored()).toBe('next');
+    }
+
+    it('nothing after a send', async () => {
+      const reply = await sending();
+      await reply({ success: true });
+      expect(field().value).toBe('');
+      expectNothingKept();
+    });
+
+    it('the text again when the draft is kept', async () => {
+      const reply = await sending();
+      await reply({ success: false, keepDraft: true });
+      expect(field().value).toBe('run the tests');
+      expect(stored()).toBe('run the tests');
+    });
+
+    it('nothing when voice is turned off during the send', async () => {
+      const reply = await sending();
+      await toggle();
+      expect(stored()).toBe('run the tests');
+      await reply({ success: true });
+      expect(field().value).toBe('');
+      expectNothingKept();
+    });
+
+    it('nothing when the user leaves the tab during the send', async () => {
+      const reply = await sending();
+      activeTabId.set('b');
+      await settle();
+      expect(stored()).toBe('run the tests');
+      await reply({ success: true });
+      expectNothingKept();
+    });
+
+    it('nothing when the user leaves, returns and leaves during the send', async () => {
+      const reply = await sending();
+      for (const tabId of ['b', 'a', 'b']) {
+        activeTabId.set(tabId);
+        await settle();
+      }
+      expect(stored()).toBe('run the tests');
+      await reply({ success: true });
+      expectNothingKept();
+    });
+
+    it('nothing when the tab is left while the last words get their text', async () => {
+      await dictated();
+      await speakClip(session());
+      byId('chat-send-btn')?.click();
+      await settle();
+      activeTabId.set('b');
+      await settle();
+      rpc.transcriptions[1]('now');
+      await settle();
+      expect(chat.sendOrQueueMessage.mock.calls[0][0]).toBe(
+        'run the tests now',
+      );
+      expectNothingKept();
+    });
+
+    it('nothing when the composer is destroyed during the send', async () => {
+      const reply = await sending();
+      fixture.destroy();
+      await reply({ success: true });
+      expectNothingKept();
+    });
+
+    it('nothing after Escape during and after the send', async () => {
+      const escape = () =>
+        field().dispatchEvent(
+          new KeyboardEvent('keydown', {
+            key: 'Escape',
+            bubbles: true,
+            cancelable: true,
+          }),
+        );
+      const reply = await sending();
+      escape();
+      await settle();
+      expect(stored()).toBe('run the tests');
+      await reply({ success: true });
+      escape();
+      await settle();
+      expect(byId('chat-voice-alert-action')).toBeNull();
+      expect(field().value).toBe('');
+      expectNothingKept();
+    });
+
+    it.each([
+      ['on screen', false],
+      ['left before the words have their text', true],
+    ])('nothing after a spoken answer, composer %s', async (_name, leave) => {
+      await dictated();
+      chat.questionRequests.set([
+        {
+          id: 'q1',
+          tabId: 'a',
+          questions: [{ question: 'Which branch?', options: [] }],
+        },
+      ]);
+      await speakClip(session());
+      byId('chat-send-btn')?.click();
+      await settle();
+      if (leave) activeTabId.set('b');
+      await settle();
+      rpc.transcriptions[1]('now');
+      await settle();
+      expect(chat.handleQuestionResponse).toHaveBeenCalledTimes(1);
+      expect(chat.sendOrQueueMessage).not.toHaveBeenCalled();
+      expectNothingKept();
+    });
+  });
+
+  describe('what a paired browser keeps of cancelled words', () => {
+    const DEBOUNCE_OVER_MS = REMOTE_DRAFT_DEBOUNCE_MS + 50;
+
+    beforeEach(() => {
+      vscode.isRemoteClient = true;
+      window.localStorage.setItem(REMOTE_DEVICE_TOKEN_STORAGE_KEY, 'test');
+      chat.questionRequests.set([]);
+    });
+    afterEach(() => window.localStorage.clear());
+
+    const pagehide = () => window.dispatchEvent(new Event('pagehide'));
+    /** Stores pending text, but keeps live voice on, which `pagehide` ends. */
+    function hide(): void {
+      const hidden = jest
+        .spyOn(document, 'visibilityState', 'get')
+        .mockReturnValue('hidden');
+      document.dispatchEvent(new Event('visibilitychange'));
+      hidden.mockRestore();
+    }
+    /** What a new page finds. Without `pagehide()` first, the old one was killed. */
+    const stored = () => new RemoteDraftStorage().read('a');
+    const reloaded = () =>
+      TestBed.runInInjectionContext(() => new ComposerDraftStore()).restoreFor(
+        'a',
+      )?.text;
+    const pause = () =>
+      new Promise<void>((resolve) => setTimeout(resolve, DEBOUNCE_OVER_MS));
+
+    const escape = () =>
+      field().dispatchEvent(
+        new KeyboardEvent('keydown', {
+          key: 'Escape',
+          bubbles: true,
+          cancelable: true,
+        }),
+      );
+
+    /** Dictates "the tests" after `typed` and presses Escape, without a render. */
+    async function cancel(typed: string): Promise<void> {
+      configure();
+      await create();
+      type(typed);
+      await toggle();
+      await speakClip(session());
+      rpc.transcriptions[0]('the tests');
+      await settle();
+      hide();
+      expect(stored()).toBe(`${typed} the tests`.trim());
+      escape();
+    }
+
+    it.each(['run', ''])(
+      'none of them when the page is killed at once (typed: "%s")',
+      async (typed) => {
+        await cancel(typed);
+        expect(stored()).toBeUndefined();
+        expect(reloaded()).toBeUndefined();
+      },
+    );
+
+    it.each([
+      ['run', 'run'],
+      ['', undefined],
+    ])(
+      'only the typed text "%s" when the page is hidden at once',
+      async (typed, left) => {
+        await cancel(typed);
+        pagehide();
+        expect(stored()).toBe(left);
+        expect(reloaded()).toBe(left);
+      },
+    );
+
+    it('the typed text after the pause, and all words again after Undo', async () => {
+      await cancel('run');
+      await settle();
+      await pause();
+      expect(field().value).toBe('run');
+      expect(stored()).toBe('run');
+
+      byId('chat-voice-alert-action')?.click();
+      // No render: the words are back in the draft at once.
+      hide();
+      expect(stored()).toBe('run the tests');
+      await settle();
+      await pause();
+      expect(field().value).toBe('run the tests');
+      expect(TestBed.inject(ComposerDraftStore).get('a')?.text).toBe(
+        'run the tests',
+      );
+      expect(reloaded()).toBe('run the tests');
+    });
+
+    it('all words again after Undo when nothing was typed', async () => {
+      await cancel('');
+      await settle();
+      expect(field().value).toBe('');
+      byId('chat-voice-alert-action')?.click();
+      await settle();
+      await pause();
+      expect(field().value).toBe('the tests');
+      expect(reloaded()).toBe('the tests');
+    });
+
+    it('all words again after Undo, stored when the page hides before it renders', async () => {
+      await cancel('');
+      await settle();
+      expect(stored()).toBeUndefined();
+      byId('chat-voice-alert-action')?.click();
+      // No render and no timer: only the hide-time flush can store the words.
+      hide();
+      expect(stored()).toBe('the tests');
+    });
+
+    it('nothing on the desktop', async () => {
+      vscode.isRemoteClient = false;
+      const setItem = jest.spyOn(Storage.prototype, 'setItem');
+      configure();
+      await create();
+      type('run');
+      await toggle();
+      await speakClip(session());
+      rpc.transcriptions[0]('the tests');
+      await settle();
+      escape();
+      await settle();
+      expect(field().value).toBe('run');
+      pagehide();
+      expect(
+        setItem.mock.calls.filter(([key]) =>
+          key.startsWith(REMOTE_DRAFTS_KEY_PREFIX),
+        ),
+      ).toEqual([]);
+    });
+  });
+
   describe('text and files that change around a voice send', () => {
     const restore = (tabId: string, text: string) =>
       TestBed.inject(ComposerRestoreService).restore(tabId, [text]);
@@ -995,6 +1312,52 @@ describe('ChatInputComponent live voice', () => {
       expect(attachments.files()).toEqual([]);
     });
 
+    it.each([
+      ['the same text', ''],
+      ['a newer text', 'newer'],
+    ])(
+      'drops recreated sent files and keeps a running upload when the user is back with %s',
+      async (_name, edit) => {
+        configure();
+        await create();
+        const attachments = fixture.debugElement.injector.get(
+          ComposerAttachmentsService,
+        );
+        const file = (path: string) => ({ path, name: path }) as never;
+        const image = (id: string) =>
+          ({ id, name: id, data: 'x', mediaType: 'image/png' }) as never;
+        attachments.files.set([file('/ws/a.ts')]);
+        attachments.images.set([image('img-1')]);
+        let accept: () => void = () => undefined;
+        chat.sendOrQueueMessage.mockReturnValueOnce(
+          new Promise<void>((resolve) => (accept = resolve)),
+        );
+        await toggle();
+        await speakClip(session());
+        byId('chat-send-btn')?.click();
+        await settle();
+        activeTabId.set('b');
+        await settle();
+        rpc.transcriptions[0]('look');
+        await settle();
+        activeTabId.set('a');
+        await settle();
+        const aborted = jest.spyOn(
+          attachments as unknown as { abortPendingPicks(): void },
+          'abortPendingPicks',
+        );
+        attachments.files.set([file('/ws/a.ts'), file('/ws/b.ts')]);
+        attachments.images.set([image('img-1'), image('img-2')]);
+        if (edit) type(edit);
+        accept();
+        await settle();
+        expect(aborted).not.toHaveBeenCalled();
+        expect(attachments.files()).toEqual([file('/ws/b.ts')]);
+        expect(attachments.images()).toEqual([image('img-2')]);
+        expect(field().value).toBe(edit);
+      },
+    );
+
     it('says when speech was lost after live voice was turned off', async () => {
       configure();
       await create();
@@ -1006,6 +1369,102 @@ describe('ChatInputComponent live voice', () => {
       expect(
         fixture.debugElement.injector.get(ComposerAttachmentsService).error(),
       ).toContain('could not be transcribed');
+    });
+  });
+
+  describe('the voice mark of a bot message', () => {
+    const bot = {
+      botId: 'bot-1',
+      botName: 'Helper',
+      workspaceRoot: '/ws',
+      conversationId: 'conversation-1',
+    };
+    const sent = () => chat.sendOrQueueMessage.mock.calls;
+
+    async function createBotTab(): Promise<void> {
+      tabs.tabs.update((all) =>
+        all.map((tab) => (tab.id === 'a' ? { ...tab, bot } : tab)),
+      );
+      configure();
+      await create();
+    }
+
+    async function send(): Promise<void> {
+      // Typed text enables the button on the next render.
+      await settle();
+      byId('chat-send-btn')?.click();
+      await settle();
+    }
+
+    it('marks a spoken message', async () => {
+      await createBotTab();
+      await toggle();
+      await speakClip(session());
+      rpc.transcriptions[0]('check the build');
+      await settle();
+      await send();
+      expect(sent()).toEqual([
+        ['check the build', expect.objectContaining({ voice: true })],
+      ]);
+    });
+
+    it('marks a message with both typed and spoken words', async () => {
+      await createBotTab();
+      type('please');
+      await toggle();
+      await speakClip(session());
+      rpc.transcriptions[0]('check the build');
+      await settle();
+      await send();
+      expect(sent()).toEqual([
+        ['please check the build', expect.objectContaining({ voice: true })],
+      ]);
+    });
+
+    it('does not mark text typed before live voice was turned on', async () => {
+      await createBotTab();
+      type('typed first');
+      await toggle();
+      await send();
+      expect(sent()).toHaveLength(1);
+      expect(sent()[0][0]).toBe('typed first');
+      expect(sent()[0][1]).not.toHaveProperty('voice');
+    });
+
+    it('does not mark text typed while live voice is on, also after a spoken message', async () => {
+      await createBotTab();
+      await toggle();
+      await speakClip(session());
+      rpc.transcriptions[0]('spoken');
+      await settle();
+      await send();
+      type('typed');
+      await send();
+      expect(sent()).toHaveLength(2);
+      expect(sent()[0][1]).toHaveProperty('voice', true);
+      expect(sent()[1][0]).toBe('typed');
+      expect(sent()[1][1]).not.toHaveProperty('voice');
+    });
+
+    it('does not mark a typed message while live voice is off', async () => {
+      await createBotTab();
+      type('typed');
+      await send();
+      expect(sent()).toHaveLength(1);
+      expect(sent()[0][1]).not.toHaveProperty('voice');
+    });
+
+    it('does not mark an image that is sent without words', async () => {
+      await createBotTab();
+      fixture.debugElement.injector
+        .get(ComposerAttachmentsService)
+        .images.set([
+          { name: 'a.png', data: 'x', mediaType: 'image/png' } as never,
+        ]);
+      await toggle();
+      await send();
+      expect(sent()).toHaveLength(1);
+      expect(sent()[0][1]).not.toHaveProperty('voice');
     });
   });
 

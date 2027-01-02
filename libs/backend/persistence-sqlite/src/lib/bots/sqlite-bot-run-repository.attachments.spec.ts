@@ -11,6 +11,7 @@ import {
 } from '@ptah-extension/shared';
 import { createMockLogger } from '../testing/mock-logger';
 import { MIGRATIONS } from '../migrations';
+import { run as run0110 } from '../migrations/0110_bot_delegation_conversations';
 import type { SqliteDatabase } from '../sqlite-connection.service';
 import { SqliteBotRepository } from './sqlite-bot-repository';
 import {
@@ -78,6 +79,10 @@ function openStore(path: string, migrate: boolean) {
       if (!migration?.sql) throw new Error(`Migration ${version} missing`);
       raw.exec(migration.sql);
     }
+    raw.exec(
+      'CREATE TABLE schema_migrations (version INTEGER PRIMARY KEY, applied_at INTEGER NOT NULL)',
+    );
+    run0110(wrapDb(raw));
   }
   const db = wrapDb(raw);
   const logger = createMockLogger();

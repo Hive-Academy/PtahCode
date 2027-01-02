@@ -46,6 +46,8 @@ export interface SessionAgent {
 export interface SessionAgentRosterInput {
   readonly sessionId: string | null;
   readonly tabStatus: SessionStatus;
+  /** Who answers in the tab: the bot of a bot tab. Default "Orchestrator". */
+  readonly mainAgentName?: string | null;
   readonly subagents: readonly SubagentRecord[];
   readonly cliAgents: readonly MonitoredAgent[];
   readonly backgroundAgents: readonly BackgroundAgentEntry[];
@@ -57,11 +59,12 @@ export interface SessionAgentRosterInput {
 export function orchestratorAgent(
   status: AgentStatusWord | null,
   openRequestIds: readonly string[],
+  name = 'Orchestrator',
 ): SessionAgent {
   return {
     key: 'orchestrator',
     kind: 'orchestrator',
-    name: 'Orchestrator',
+    name,
     cliId: null,
     agentType: null,
     status,
@@ -74,7 +77,11 @@ export function orchestratorAgent(
 
 /** The last non-empty line of the newest output segment, trimmed. */
 export function cliActivity(agent: MonitoredAgent): string | null {
-  for (let segmentIndex = agent.segments.length - 1; segmentIndex >= 0; segmentIndex--) {
+  for (
+    let segmentIndex = agent.segments.length - 1;
+    segmentIndex >= 0;
+    segmentIndex--
+  ) {
     const segment = agent.segments[segmentIndex];
     // The user's own echoed message is not lane activity.
     if (isUsageSegment(segment) || segment.type === 'user') continue;
@@ -140,7 +147,8 @@ export function buildSessionAgentRoster(
     return {
       key: laneKey(kind, agent.parentToolUseId),
       kind,
-      name: agent.teammateName || agent.agentType || description || fallbackName,
+      name:
+        agent.teammateName || agent.agentType || description || fallbackName,
       cliId: null,
       agentType: agent.agentType ?? null,
       status: subagentStatusWord(agent.status, openRequestIds.length > 0),
@@ -182,25 +190,21 @@ export function buildSessionAgentRoster(
     }),
     ...subagents
       .filter((a) => a.status === 'background')
-      .map((a) =>
-        subagentRow(a, 'background', 'Background agent', undefined),
-      ),
+      .map((a) => subagentRow(a, 'background', 'Background agent', undefined)),
     ...backgroundAgents
       .filter((a) => !subagentToolCallIds.has(a.toolCallId))
-      .map(
-        (a): SessionAgent => ({
-          key: laneKey('background', a.toolCallId),
-          kind: 'background',
-          name: a.teammateName || a.agentType || 'Background agent',
-          cliId: null,
-          agentType: a.agentType || null,
-          status: backgroundAgentStatusWord(a.status),
-          startedAt: a.startedAt,
-          endedAt: a.completedAt ?? null,
-          activity: a.agentDescription ?? null,
-          openRequestIds: [],
-        }),
-      ),
+      .map((a): SessionAgent => ({
+        key: laneKey('background', a.toolCallId),
+        kind: 'background',
+        name: a.teammateName || a.agentType || 'Background agent',
+        cliId: null,
+        agentType: a.agentType || null,
+        status: backgroundAgentStatusWord(a.status),
+        startedAt: a.startedAt,
+        endedAt: a.completedAt ?? null,
+        activity: a.agentDescription ?? null,
+        openRequestIds: [],
+      })),
   ];
   const hasLiveAgents = agents.some(
     (agent) =>
@@ -218,6 +222,7 @@ export function buildSessionAgentRoster(
         hasLiveAgents,
       ),
       orchestratorRequestIds,
+      input.mainAgentName ?? undefined,
     ),
     ...failedLast(agents),
   ];

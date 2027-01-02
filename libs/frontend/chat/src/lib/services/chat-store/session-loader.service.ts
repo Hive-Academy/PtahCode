@@ -18,6 +18,7 @@ import { deriveLiveModelStats } from './session-live-stats.util';
  */
 
 import {
+  DestroyRef,
   Injectable,
   signal,
   inject,
@@ -283,6 +284,8 @@ interface InFlightLoad {
   readonly reason: 'compaction' | 'resync' | 'load';
   readonly settled: Promise<void>;
   readonly resolve: () => void;
+  /** Set by a targeted load: gives up the tab, because the user closed it. */
+  readonly abandon?: { readonly tabId: TabId; readonly run: () => void };
 }
 
 function historyEventIndex(key: string, count: number): number | null {
@@ -596,6 +599,10 @@ export class SessionLoaderService {
   });
 
   constructor() {
+    const stopListening = this.tabManager.onTabClosed?.(({ tabId }) =>
+      this.abandonLoadsOfClosedTab(tabId),
+    );
+    if (stopListening) inject(DestroyRef).onDestroy(stopListening);
     effect(() => {
       const sessionId = this.tabManager.pendingSessionLoad();
       if (sessionId) {
@@ -1189,8 +1196,11 @@ export class SessionLoaderService {
       ? this.requireTargetTab(sessionId, targetTabId)
       : null;
     const isResync = opts?.reason === 'resync' && targetTabId !== undefined;
+    const isBotHistory = !!targetedTab?.bot && opts?.reason === undefined;
     let switchGeneration = this.switchGeneration;
+    let tabClosed = false;
     const isCurrentSwitch = () =>
+      !tabClosed &&
       (targetTabId !== undefined ||
         this.switchGeneration === switchGeneration) &&
       (replayClaim === null || this.historyReplayer.isCurrent(replayClaim));
@@ -1276,9 +1286,26 @@ export class SessionLoaderService {
         reason: opts?.reason ?? 'load',
         settled,
         resolve: resolveSettled,
+        ...(targetTabId
+          ? {
+              abandon: {
+                tabId: targetTabId,
+                run: () => {
+                  tabClosed = true;
+                  this.releaseClosedTabClaim(replayClaim, sessionId);
+                },
+              },
+            }
+          : {}),
       };
       this._inFlightSessions.set(loadKey, inFlight);
-      if (targetedTab && (isResync || opts?.reason === 'compaction')) {
+      // A push can bind a bot tab while its first turn is already running.
+      // Fence that turn before session:load, or the resume initializer below
+      // will discard any chunks received during the metadata request.
+      if (
+        targetedTab &&
+        (isBotHistory || isResync || opts?.reason === 'compaction')
+      ) {
         replayClaim = this.historyReplayer.claim(
           targetedTab.id,
           sessionId,
@@ -1302,12 +1329,19 @@ export class SessionLoaderService {
       });
       loadMs = performance.now() - startedAt;
       if (!isCurrentSwitch()) return { staleSnapshot: false, replayed: false };
+      if (
+        isBotHistory &&
+        targetTabId &&
+        !this.tabOwnsSession(targetTabId, sessionId)
+      ) {
+        return { staleSnapshot: false, replayed: false };
+      }
 
       if (replayClaim && !this.historyReplayer.isCurrent(replayClaim)) {
         return { staleSnapshot: false, replayed: false };
       }
       if (
-        isResync &&
+        (isResync || isBotHistory) &&
         (reservationOverflowed ||
           (replayClaim && this.historyReplayer.overflowedDuring(replayClaim)))
       ) {
@@ -1427,6 +1461,29 @@ export class SessionLoaderService {
         { timeout: SessionLoaderService.RESUME_TIMEOUT_MS },
       );
       resumeMs = performance.now() - resumeStartedAt;
+      if (isBotHistory && targetTabId) {
+        if (
+          !isCurrentSwitch() ||
+          !this.tabOwnsSession(targetTabId, sessionId)
+        ) {
+          return { staleSnapshot: false, replayed: false };
+        }
+        if (this.historyReplayer.overflowedDuring(replayClaim)) {
+          // Overflow has already delivered the live chunks into this tab.
+          // Keep them intact and let the fresh resync recover the history.
+          const tab =
+            this.tabManager.findTabByIdAcrossWorkspaces(targetTabId)?.tab;
+          if (tab?.status === 'resuming')
+            this.tabManager.markLoaded(targetTabId);
+          if (
+            this.sessionManager.sessionId() === sessionId &&
+            this.sessionManager.status() === 'resuming'
+          ) {
+            this.sessionManager.setStatus('loaded');
+          }
+          return { staleSnapshot: false, replayed: false };
+        }
+      }
       if (targetTabId) this.requireTargetTab(sessionId, targetTabId);
       if (replayClaim && !this.historyReplayer.isCurrent(replayClaim)) {
         return { staleSnapshot: false, replayed: false };
@@ -1678,7 +1735,8 @@ export class SessionLoaderService {
           this.historyReplayer.hasProviderHistory(resolvedTabId)
         ) {
           if (this.historyReplayer.overflowedDuring(replayClaim)) {
-            void this.streamViewport.requestStreamResync(resolvedTabId);
+            if (!isBotHistory)
+              void this.streamViewport.requestStreamResync(resolvedTabId);
           } else {
             void this.livenessReconciler.reconcileTab(resolvedTabId, sessionId);
           }
@@ -1786,6 +1844,14 @@ export class SessionLoaderService {
       if (isResync && (reservationOverflowed || claimOverflowed))
         freshResyncNeeded = true;
       if (
+        isBotHistory &&
+        claimOverflowed &&
+        targetTabId &&
+        this.tabOwnsSession(targetTabId, sessionId)
+      ) {
+        freshResyncNeeded = true;
+      }
+      if (
         opts?.reason === 'compaction' &&
         currentAtEnd &&
         reachedCompactionReset &&
@@ -1829,6 +1895,35 @@ export class SessionLoaderService {
           shellMs: bounded(shellMs),
         });
       }
+    }
+  }
+
+  /**
+   * A bot tab opens again with the same tab and session ids, so an id check
+   * cannot tell the new tab from the closed one. Without this, the load of the
+   * closed tab blocks the load of the new tab as a duplicate and then writes
+   * its own late result into it.
+   */
+  private abandonLoadsOfClosedTab(tabId: string): void {
+    for (const [key, load] of this._inFlightSessions) {
+      if (load.abandon?.tabId !== tabId) continue;
+      this._inFlightSessions.delete(key);
+      load.abandon.run();
+    }
+  }
+
+  /** Ends the replay of a closed tab and the `resuming` status it had set. */
+  private releaseClosedTabClaim(
+    claim: ReplayClaim | null,
+    sessionId: SessionId,
+  ): void {
+    if (!claim) return;
+    this.historyReplayer.release(claim);
+    if (
+      this.sessionManager.sessionId() === sessionId &&
+      this.sessionManager.status() === 'resuming'
+    ) {
+      this.sessionManager.setStatus('loaded');
     }
   }
 

@@ -27,9 +27,11 @@ import {
 } from '@ptah-extension/core';
 import { rpcSuccess } from '@ptah-extension/core/testing';
 import {
+  BotTabStateStore,
   CommandCenterSendLockService,
   TabManagerService,
 } from '@ptah-extension/chat-state';
+import type { BotTabBinding } from '@ptah-extension/chat-types';
 import { ChatInputComponent } from './chat-input.component';
 import { ChatStore } from '../../../services/chat.store';
 import { ComposerDraftStore } from '../../../services/composer-draft.store';
@@ -51,7 +53,9 @@ describe('ChatInputComponent streaming fold', () => {
   let fixture: ComponentFixture<ChatInputComponent>;
   const heldTabId = signal<string | null>(null);
   const activeTabId = signal<string | null>('tab-1');
-  const tabs = signal([{ id: 'tab-1', status: 'loaded' }]);
+  const tabs = signal<{ id: string; status: string; bot?: BotTabBinding }[]>([
+    { id: 'tab-1', status: 'loaded' },
+  ]);
   const draft = new Map<
     string,
     { text: string; files: never[]; images: never[] }
@@ -187,12 +191,15 @@ describe('ChatInputComponent streaming fold', () => {
           provide: ComposerDraftStore,
           useValue: {
             get: (id: string) => draft.get(id),
+            restoreFor: (id: string) => draft.get(id),
+            revisionOf: () => 0,
             save: (
               id: string,
               value: { text: string; files: never[]; images: never[] },
             ) => draft.set(id, value),
             clear: (id: string) => draft.delete(id),
             registerLiveComposer: () => () => undefined,
+            notKept: () => new Set<string>(),
           },
         },
         { provide: COMPOSER_TRIGGER_CACHE_ENABLED, useValue: false },
@@ -254,6 +261,33 @@ describe('ChatInputComponent streaming fold', () => {
     expect(stage().hasAttribute('data-compact')).toBe(false);
     expect(fullRegion().hasAttribute('inert')).toBe(false);
     expect(announcer()).toBe('');
+  });
+
+  it('blocks attach and send, but keeps the reason readable, when the bot takes no messages', async () => {
+    const bot: BotTabBinding = {
+      botId: 'bot-1',
+      botName: 'Reviewer',
+      workspaceRoot: '/ws',
+      conversationId: 'conversation-1',
+    };
+    tabs.set([{ id: 'tab-1', status: 'loaded', bot }]);
+    const input = textarea();
+    input.value = 'draft';
+    input.dispatchEvent(new Event('input', { bubbles: true }));
+    await settle();
+    expect(button('chat-attach-btn').closest('[inert]')).toBeNull();
+    expect(button('chat-send-btn').disabled).toBe(false);
+
+    TestBed.inject(BotTabStateStore).markUnavailable(
+      bot.conversationId,
+      'archived',
+    );
+    await settle();
+    expect(button('chat-attach-btn').closest('[inert]')).not.toBeNull();
+    expect(button('chat-send-btn').disabled).toBe(true);
+    expect(textarea().readOnly).toBe(true);
+    // Dimming the field takes the placeholder below 4.5:1 in the light theme.
+    expect(textarea().classList.contains('opacity-60')).toBe(false);
   });
 
   it('folds into the compact bar while streaming with an idle composer', async () => {

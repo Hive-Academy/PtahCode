@@ -19,9 +19,12 @@ import {
 } from '../permission/sdk-permission-mode';
 import { BOT_HOST_DENIED_TOOLS } from '../permission/bot-host-denied-tools';
 import { createBotRunPolicyGate } from '../permission/bot-run-policy-gate';
+import type { BotRunAttendancePort } from '../permission/bot-run-attendance.port';
+import type { CallerCapProvider } from '../permission/caller-cap.provider';
 import { parseBotRunPolicySnapshot } from '../permission/bot-run-policy-snapshot';
 import {
   botPolicyInitialLevel,
+  isDelegatedBotPolicy,
   type BotRunPolicyLookup,
   type BotRunPolicyLookupIds,
   type BotRunPolicyProvider,
@@ -69,6 +72,7 @@ import {
   createSessionGatewayGate,
   gatewayServesPtah,
 } from './gateway-session-wiring';
+import { authWorkspaceOf } from './auth-workspace';
 import { MemoryPromptInjector } from './memory-prompt-injector';
 import { findDuplicateClaudeMdExcludes } from './claude-md-dedup';
 import { CodeSymbolPromptInjector } from './code-symbol-prompt-injector';
@@ -591,7 +595,8 @@ export function assertSingleOutputStylePath(
  * `subagentPromptCacheTtl` follows the same rule: only the main-session
  * `build()` passes it (the `sdkValue` of `resolveSubagentPromptCacheTtl`), and
  * an undefined value emits no key. `disableBundledSkills` is also emitted only
- * when the session has no enabled SDK bundled skill.
+ * when the session has no enabled SDK bundled skill. `disableSkillShellExecution`
+ * is emitted only for a delegated bot run below full auto.
  */
 const PTAH_DISABLE_SDK_AUTO_MEMORY_WITH_SKILL_CAP: Settings = Object.freeze({
   ...PTAH_DISABLE_SDK_AUTO_MEMORY,
@@ -611,6 +616,7 @@ export function buildFlagSettings(
   subagentPromptCacheTtl?: SubagentPromptCacheTtl,
   claudeMdExcludes?: readonly string[],
   disableBundledSkills = false,
+  disableSkillShellExecution = false,
 ): Settings {
   assertSingleOutputStylePath(sessionConfig);
   const styleName = normalizeOutputStyleSelection(
@@ -630,7 +636,8 @@ export function buildFlagSettings(
     Object.keys(autoCompactKeys).length === 0 &&
     Object.keys(capabilityKeys).length === 0 &&
     subagentPromptCacheTtl === undefined &&
-    !claudeMdExcludes?.length
+    !claudeMdExcludes?.length &&
+    !disableSkillShellExecution
   ) {
     return disableBundledSkills
       ? PTAH_DISABLE_SDK_AUTO_MEMORY_WITH_BUNDLED_SKILLS_DISABLED
@@ -646,6 +653,7 @@ export function buildFlagSettings(
       ? { claudeMdExcludes: [...claudeMdExcludes] }
       : {}),
     ...(disableBundledSkills ? { disableBundledSkills: true } : {}),
+    ...(disableSkillShellExecution ? { disableSkillShellExecution: true } : {}),
     skillListingMaxDescChars: 200,
   };
 }
@@ -1015,6 +1023,7 @@ export function buildFlagSettingsArg(
   subagentPromptCacheTtl?: SubagentPromptCacheTtl,
   claudeMdExcludes?: readonly string[],
   disableBundledSkills = false,
+  disableSkillShellExecution = false,
 ): string {
   const settings = buildFlagSettings(
     sessionConfig,
@@ -1023,6 +1032,7 @@ export function buildFlagSettingsArg(
     subagentPromptCacheTtl,
     claudeMdExcludes,
     disableBundledSkills,
+    disableSkillShellExecution,
   );
   if (crossSessionInbound === undefined) {
     return JSON.stringify(settings);
@@ -1589,9 +1599,14 @@ export class SdkQueryOptionsBuilder {
     private readonly metadataStore?: Pick<SessionMetadataStore, 'get'>,
     @inject(MEMORY_CONTRACT_TOKENS.MEMORY_OWNER_RESOLVER, { isOptional: true })
     private readonly memoryOwnerResolver?: IMemoryOwnerResolver,
-    /** Delegate-first edit gate. LAST and optional; without it no gate exists. */
+    /** Optional delegate-first edit gate. */
     @inject(SDK_TOKENS.SDK_DELEGATE_FIRST_SERVICE, { isOptional: true })
     private readonly delegateFirst?: DelegateFirstService,
+    @inject(SDK_TOKENS.CALLER_CAP_PROVIDER, { isOptional: true })
+    private readonly callerCapProvider?: CallerCapProvider,
+    // Hosts without bot tabs omit this port; every bot run is then unattended.
+    @inject(SDK_TOKENS.BOT_RUN_ATTENDANCE, { isOptional: true })
+    private readonly botRunAttendance?: BotRunAttendancePort,
   ) {}
 
   /**
@@ -1857,14 +1872,15 @@ export class SdkQueryOptionsBuilder {
     // branch (`## Two env models`).
     let resolvedProviderEnv: ResolvedProviderEnv | null = null;
     if (!named) {
+      const authWorkspace =
+        authWorkspaceOf(sessionConfig) ?? sessionConfig.projectPath;
       const chatScope: AuthScope = {
         kind: 'chat-session',
         sessionId: String(sessionId),
-        workspacePath: sessionConfig.projectPath,
+        workspacePath: authWorkspace,
         providerId: this.authEnvProvider
-          ? this.authEnvProvider.resolveActiveAuthForPath(
-              sessionConfig.projectPath,
-            ).providerId
+          ? this.authEnvProvider.resolveActiveAuthForPath(authWorkspace)
+              .providerId
           : authEnvProviderId(authEnvOverride ?? {}),
       };
       assertSdkAuthProvider(chatScope.providerId);
@@ -2087,9 +2103,13 @@ export class SdkQueryOptionsBuilder {
     const botRunPolicyGate = botSession.isBotSession
       ? createBotRunPolicyGate({
           provider: this.botRunPolicies,
+          callerCapProvider: this.callerCapProvider,
           getIds: botSession.getBotLookupIds,
           next: baseCanUseToolCallback,
+          prompt: heldPermissionCallback,
           isBotSession: true,
+          isAttended: (lookup) =>
+            this.botRunAttendance?.isAttended(lookup) === true,
           onError: (error, toolName) =>
             this.logger.warn(
               '[SdkQueryOptionsBuilder] Bot run policy gate failed; denying the call',
@@ -2100,6 +2120,12 @@ export class SdkQueryOptionsBuilder {
             ),
         })
       : undefined;
+    // A skill can run shell commands while it loads, and only the Skill
+    // call reaches the permission gate. The bot's own rules decide every
+    // call of a delegated run, and the caller can lower its level during the
+    // run, so the skills of a delegated run never run inline commands.
+    const disableSkillShell =
+      botSession.isBotSession && isDelegatedBotPolicy(botSession.policy);
     const canUseToolCallback: CanUseTool =
       botRunPolicyGate?.canUseTool ?? baseCanUseToolCallback;
     const hooks = this.createHooks(
@@ -2701,6 +2727,7 @@ export class SdkQueryOptionsBuilder {
           subagentTtl.sdkValue,
           claudeMdExcludes,
           enabledBundledSkills.size === 0,
+          disableSkillShell,
         ),
         tools: sessionTools,
         // Applies on the verified and the unverified path alike, and on every

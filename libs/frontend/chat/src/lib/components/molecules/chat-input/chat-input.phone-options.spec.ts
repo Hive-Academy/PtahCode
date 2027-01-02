@@ -188,6 +188,12 @@ describe('ChatInputComponent phone options tray', () => {
           provide: ComposerDraftStore,
           useValue: {
             get: (id: string) => draft.get(id),
+            restoreFor: (id: string) => draft.get(id),
+            revisionOf: () => 0,
+            notKept: () => new Set<string>(),
+            beginSend: () => undefined,
+            endSend: () => undefined,
+            settleSend: (id: string) => draft.delete(id),
             save: (
               id: string,
               value: { text: string; files: never[]; images: never[] },

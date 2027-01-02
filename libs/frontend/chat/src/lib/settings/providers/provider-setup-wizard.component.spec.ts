@@ -333,6 +333,24 @@ describe('ProviderSetupWizardComponent', () => {
       expect(button(fixture, 'wizard-continue')?.disabled).toBe(true);
     });
 
+    it('shows Unsloth setup steps and its health check on the key step only', () => {
+      const fixture = createComponent();
+      selectProvider(fixture, 'requesty');
+      click(fixture, 'wizard-continue');
+      expect(query(fixture, 'local-health')).toBeNull();
+      click(fixture, 'wizard-back');
+      selectProvider(fixture, 'unsloth-studio');
+      click(fixture, 'wizard-continue');
+      const credential = query(fixture, 'wizard-step-credential');
+      expect(
+        credential?.querySelector('[data-testid="local-health-setup"]'),
+      ).not.toBeNull();
+      // The check reads only the saved key, so the wizard offers no "Check again".
+      expect(
+        credential?.querySelector('[data-testid="local-health-check"]'),
+      ).toBeNull();
+    });
+
     it('keeps step direction and panel wrappers for Continue, Back, and a direct jump', () => {
       const fixture = createComponent();
       const element = root(fixture);

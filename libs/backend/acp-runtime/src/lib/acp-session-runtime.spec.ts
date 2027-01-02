@@ -2622,6 +2622,29 @@ describe('ACP prompt error observer', () => {
     h.abort.abort();
   });
 
+  it('logs why the observer failed and still reports the prompt error', async () => {
+    const h = start(
+      {},
+      (agent) => {
+        agent.handle('session/prompt', () => ({
+          error: { code: 429, message: 'Synthetic rate limit' },
+        }));
+      },
+      copilotAcpProfile,
+      {},
+      () => {
+        throw new Error('ledger closed');
+      },
+    );
+    await h.session.start();
+    await expect(h.session.prompt('test')).resolves.toBe(1);
+    expect(h.logger.warn).toHaveBeenCalledWith(
+      '[AcpSessionHandle] prompt error observer failed',
+      expect.objectContaining({ error: 'ledger closed' }),
+    );
+    h.abort.abort();
+  });
+
   it('does not call the observer on a successful prompt', async () => {
     const observe = jest.fn();
     const h = start({}, undefined, copilotAcpProfile, {}, observe);

@@ -27,7 +27,11 @@ import { MessageFinalizationService } from '@ptah-extension/chat-streaming';
 import { SessionLoaderService } from './session-loader.service';
 import { KnowledgeInjectionStore } from '../knowledge-injection.store';
 import type { TabState } from '@ptah-extension/chat-types';
-import type { ExecutionChatMessage } from '@ptah-extension/shared';
+import {
+  SessionId,
+  TabId,
+  type ExecutionChatMessage,
+} from '@ptah-extension/shared';
 
 function makeUserMessage(id: string): ExecutionChatMessage {
   return { id, role: 'user', rawContent: 'hi' } as ExecutionChatMessage;
@@ -260,6 +264,108 @@ describe('ConversationService', () => {
       expect(
         messageFinalization.clearPendingPromptsForSession,
       ).toHaveBeenCalledWith('tab-1', 'sess-1');
+    });
+
+    describe('a bot tab', () => {
+      const TAB = TabId.from('11111111-1111-4111-8111-111111111111');
+      const SESSION = SessionId.from('22222222-2222-4222-8222-222222222222');
+      const bot = {
+        botId: 'helper',
+        botName: 'Helper',
+        workspaceRoot: '/repo',
+        conversationId: 'conversation-1',
+      };
+
+      it('stops successive rollovers with the same last user bubble and no stream', async () => {
+        tabsSignal.set([
+          makeTab({
+            id: TAB,
+            claudeSessionId: SESSION,
+            messages: [makeUserMessage('previous-turn')],
+            bot,
+          }),
+        ]);
+        activeTabIdSignal.set(TAB);
+        rpcCall.mockResolvedValue({ success: true });
+
+        await Promise.all([
+          service.abortCurrentMessage(),
+          service.abortCurrentMessage(),
+        ]);
+        expect(rpcCall).toHaveBeenCalledTimes(1);
+
+        await service.abortCurrentMessage();
+        expect(rpcCall).toHaveBeenCalledTimes(2);
+        expect(rpcCall).toHaveBeenLastCalledWith('chat:abort', {
+          sessionId: SESSION,
+          source: 'stop-button',
+        });
+        expect(tabManager.markTabIdle).not.toHaveBeenCalled();
+      });
+
+      it('stops the first turn with the tab id as the session', async () => {
+        tabsSignal.set([
+          makeTab({ id: TAB, claudeSessionId: null, status: 'streaming', bot }),
+        ]);
+        activeTabIdSignal.set(TAB);
+        rpcCall.mockResolvedValue({ success: true });
+
+        await service.abortCurrentMessage();
+
+        expect(rpcCall).toHaveBeenCalledWith('chat:abort', {
+          sessionId: TAB,
+          source: 'stop-button',
+        });
+        expect(followUps.beginStop).toHaveBeenCalledWith(TAB);
+        expect(followUps.takeHeldForStop).toHaveBeenCalledWith(TAB, TAB);
+      });
+
+      it('idles the tab locally when the host cannot stop the first turn', async () => {
+        tabsSignal.set([
+          makeTab({ id: TAB, claudeSessionId: null, status: 'streaming', bot }),
+        ]);
+        activeTabIdSignal.set(TAB);
+        rpcCall.mockResolvedValue({ success: false, error: 'no run' });
+
+        await service.abortCurrentMessage();
+
+        expect(tabManager.markTabIdle).toHaveBeenCalledWith(TAB);
+      });
+
+      it('still stops the first turn when its session binds during the Stop', async () => {
+        tabsSignal.set([
+          makeTab({ id: TAB, claudeSessionId: null, status: 'streaming', bot }),
+        ]);
+        activeTabIdSignal.set(TAB);
+        rpcCall.mockImplementation(async (method: string) => {
+          if (method === 'chat:running-agents') {
+            // The reply of the first turn names the session meanwhile.
+            tabsSignal.update(([tab]) => [
+              { ...tab, claudeSessionId: SESSION },
+            ]);
+            return { data: { agents: [] } };
+          }
+          return { success: true };
+        });
+
+        await service.abortWithConfirmation();
+
+        expect(rpcCall).toHaveBeenCalledWith('chat:abort', {
+          sessionId: TAB,
+          source: 'stop-button',
+        });
+      });
+
+      it('still sends no abort for an ordinary tab without a session', async () => {
+        tabsSignal.set([
+          makeTab({ id: TAB, claudeSessionId: null, status: 'streaming' }),
+        ]);
+        activeTabIdSignal.set(TAB);
+
+        await service.abortCurrentMessage();
+
+        expect(rpcCall).not.toHaveBeenCalled();
+      });
     });
 
     it('keeps a replacement session pending record when an older abort RPC succeeds', async () => {
@@ -888,7 +994,11 @@ describe('ConversationService', () => {
       const forget = jest.spyOn(store, 'forgetSession');
 
       for (const listener of Array.from(closedTabListeners)) {
-        listener({ tabId: 'tab-1', sessionId: 'session-1', kind: 'forceClose' });
+        listener({
+          tabId: 'tab-1',
+          sessionId: 'session-1',
+          kind: 'forceClose',
+        });
         // A tab that never had a session has nothing to forget.
         listener({ tabId: 'tab-2', sessionId: null, kind: 'close' });
       }

@@ -36,6 +36,8 @@ export interface SendMessageOptions extends ChatPromptProvenance {
   effort?: EffortLevel;
   /** Explicit tab to send from (canvas tile isolation — overrides global activeTab) */
   tabId?: string;
+  /** The composer voice stage produced this message. */
+  voice?: true;
 }
 
 /**
@@ -603,6 +605,17 @@ export interface TabHandoffLink {
   readonly sessionId: string | null;
 }
 
+/**
+ * The bot conversation a tab shows. A fact of the tab, so it is persisted;
+ * the live conversation state is kept in `BotTabStateStore` instead.
+ */
+export interface BotTabBinding {
+  readonly botId: string;
+  readonly botName: string;
+  readonly workspaceRoot: string;
+  readonly conversationId: string;
+}
+
 /** Oldest links beyond this count are dropped. */
 export const TAB_HANDOFF_LINEAGE_MAX = 8;
 
@@ -639,6 +652,9 @@ export interface TabState {
    * user opened.
    */
   agentOrigin?: TabAgentOrigin;
+
+  /** Set when this tab is the chat of a bot. Persisted; validated on restore. */
+  bot?: BotTabBinding | null;
 
   /** Persisted handoff predecessors, newest first. Validated on restore. */
   handoffFrom?: readonly TabHandoffLink[];

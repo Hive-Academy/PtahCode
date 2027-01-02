@@ -53,6 +53,11 @@ import {
   SymbolIndexQuery,
 } from '../types';
 import { pageSymbolIndex, parseSymbolIndexQuery } from './symbol-index-query';
+import {
+  isAbsoluteFileArg,
+  resolveContainedReadPath,
+  type HostWorkspaceRootsFn,
+} from './workspace-read-guard';
 
 /**
  * Dependencies required for analysis namespaces
@@ -69,6 +74,12 @@ export interface AnalysisNamespaceDependencies {
   contextEnrichment: ContextEnrichmentService;
   dependencyGraph: DependencyGraphService;
   workspaceProvider: IWorkspaceProvider;
+  /**
+   * Roots the host itself recorded, for the containment check of
+   * `enrichFile`. Optional: without it the check uses the provider's open
+   * folders.
+   */
+  getHostWorkspaceRoots?: HostWorkspaceRootsFn;
   /** Bounded source discovery for the dependency graph. */
   fileSystemProvider: IFileSystemProvider;
   /**
@@ -81,6 +92,10 @@ export interface AnalysisNamespaceDependencies {
 /**
  * Resolve a tool-supplied file path to an absolute path, accepting either an
  * absolute path (POSIX, Windows drive, or UNC) or a workspace-relative one.
+ *
+ * No containment check: the only caller is the dependency-graph query, which
+ * answers from the graph's own nodes and reads no file. A path that reaches
+ * the file system goes through `resolveContainedReadPath` instead.
  */
 function resolveWorkspaceFilePath(
   filePath: string,
@@ -94,15 +109,6 @@ function resolveWorkspaceFilePath(
     throw new Error('No workspace folder open');
   }
   return path.join(workspaceRoot, filePath);
-}
-
-/** An absolute path (POSIX, Windows drive, or UNC), which resolves to itself. */
-function isAbsoluteFileArg(filePath: string): boolean {
-  return (
-    filePath.startsWith('/') ||
-    /^[A-Za-z]:/.test(filePath) ||
-    filePath.startsWith('\\\\')
-  );
 }
 
 // `resolveEnrichLanguage` (extension -> language inference for
@@ -127,6 +133,7 @@ export function buildContextNamespace(
     workspaceIndexer,
     contextEnrichment,
     workspaceProvider,
+    getHostWorkspaceRoots,
   } = deps;
 
   return {
@@ -135,18 +142,25 @@ export function buildContextNamespace(
       language?: string,
     ): Promise<StructuralSummaryResult> => {
       try {
-        const resolvedPath = resolveWorkspaceFilePath(
-          filePath.trim(),
+        // Reads stay inside the workspace folders: a summary falls back to
+        // the whole file for a language it cannot summarise, so the path is
+        // checked before the read.
+        const requestedPath = filePath.trim();
+        const resolvedPath = await resolveContainedReadPath(
+          requestedPath,
           workspaceProvider,
+          getHostWorkspaceRoots === undefined ? {} : { getHostWorkspaceRoots },
         );
+        // The language comes from the requested name: the read path can be
+        // the canonical one, whose link target may carry another name.
         return await contextEnrichment.generateStructuralSummary(
           resolvedPath,
-          resolveEnrichLanguage(resolvedPath, language),
+          resolveEnrichLanguage(requestedPath, language),
         );
       } catch (error) {
         const message = error instanceof Error ? error.message : String(error);
-        // No file content was obtained (no workspace root for a relative
-        // path, or the read/summary pipeline threw), so this reads as
+        // No file content was obtained (no workspace root, a path outside
+        // the workspace, or the read/summary pipeline threw), so this reads as
         // `read-failed`; `content` stays last so a budget cut keeps the reason.
         return {
           mode: 'full',
@@ -505,10 +519,7 @@ export function buildDependencyNamespace(
     query: (resolved: string) => string[],
   ): string[] => {
     const trimmed = filePath.trim();
-    if (
-      !isAbsoluteFileArg(trimmed) &&
-      !workspaceProvider.getWorkspaceRoot()
-    ) {
+    if (!isAbsoluteFileArg(trimmed) && !workspaceProvider.getWorkspaceRoot()) {
       logger?.warn(`[DependencyNamespace] ${operation} failed`, {
         errorName: 'NoWorkspace',
       });

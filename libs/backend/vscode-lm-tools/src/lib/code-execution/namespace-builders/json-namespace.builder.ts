@@ -21,6 +21,10 @@ import type {
   JsonValidateParams,
   JsonValidateResult,
 } from '../types';
+import {
+  outsideWorkspaceMessage,
+  pathResolvesInsideRoot,
+} from './workspace-read-guard';
 
 /**
  * Dependencies required to build the JSON namespace.
@@ -62,8 +66,12 @@ export function buildJsonNamespace(
 
       const filePath = params.file.trim();
       let resolvedPath: string;
+      let workspaceRoot: string;
       try {
-        resolvedPath = resolveWorkspacePath(filePath, workspaceProvider);
+        ({ resolvedPath, workspaceRoot } = await resolveWorkspacePath(
+          filePath,
+          workspaceProvider,
+        ));
       } catch (e) {
         const msg = e instanceof Error ? e.message : String(e);
         return {
@@ -142,6 +150,18 @@ export function buildJsonNamespace(
         }
       }
       const cleanJson = JSON.stringify(parsed, null, 2);
+      // The file is written only where it resolves inside the workspace root.
+      if (!(await pathResolvesInsideRoot(resolvedPath, workspaceRoot))) {
+        return {
+          success: false,
+          file: filePath,
+          repairs,
+          errors: [
+            `"${filePath}" resolves outside the workspace, so the repaired JSON was not written.`,
+          ],
+          fileOverwritten: false,
+        };
+      }
       try {
         await fileSystemProvider.writeFile(resolvedPath, cleanJson);
       } catch (e) {
@@ -168,16 +188,17 @@ export function buildJsonNamespace(
 
 /**
  * Resolve a file path relative to workspace root.
- * SECURITY: Rejects absolute paths and path traversal to confine
- * all file operations to the workspace directory.
+ * SECURITY: Rejects absolute paths and path traversal, and a path whose
+ * symlinks lead outside the workspace root, to confine all file operations
+ * to the workspace directory.
  *
  * Duplicated from system-namespace.builders.ts because the original
  * is module-private. Same pattern used by buildFilesNamespace.
  */
-function resolveWorkspacePath(
+async function resolveWorkspacePath(
   filePath: string,
   workspaceProvider: IWorkspaceProvider,
-): string {
+): Promise<{ resolvedPath: string; workspaceRoot: string }> {
   const normalizedPath = filePath.replace(/\\/g, '/');
   const isWindowsDriveAbsolute = /^[a-zA-Z]:[/\\]/.test(filePath);
   const isUncPath = /^[/\\]{2}/.test(filePath);
@@ -197,7 +218,13 @@ function resolveWorkspacePath(
     throw new Error('No workspace folder is open.');
   }
 
-  return path.join(workspaceRoot, normalizedPath);
+  // The joined path is judged by where its symlinks lead: it must resolve
+  // inside the workspace root.
+  const resolvedPath = path.join(workspaceRoot, normalizedPath);
+  if (!(await pathResolvesInsideRoot(resolvedPath, workspaceRoot))) {
+    throw new Error(outsideWorkspaceMessage(filePath));
+  }
+  return { resolvedPath, workspaceRoot };
 }
 
 /**

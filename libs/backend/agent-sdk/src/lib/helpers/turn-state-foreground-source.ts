@@ -28,6 +28,14 @@
  * {@link PromptWaitSource}, the permission handler's own pending maps — this
  * file keeps no tracker of its own.
  *
+ * **The prompt source is resolved only by a read while a session generates.**
+ * Resolving it builds the permission handler singleton, which injects the
+ * host's bot providers (run policy, attendance, caller caps) once, at
+ * construction. The governor subscribes and reads while the host is still
+ * composing, before the CLI registers those providers, so resolving there
+ * built a handler that fails every bot prompt closed. No prompt can exist
+ * before a turn starts, and a turn start notifies, so nothing is lost.
+ *
  * The registry notifies only on turn transitions, and nothing transitions when
  * a record goes stale, so this source arms one `unref()`-ed timer for the
  * earliest stale deadline and notifies its listeners when it fires. The timer
@@ -100,15 +108,16 @@ export class TurnStateForegroundSource implements ForegroundActivitySource {
     private readonly clock: ForegroundSourceClock = REAL_CLOCK,
     private readonly staleCeilingMs: number = STALE_GENERATING_CEILING_MS,
     /**
-     * Resolved lazily (first read or first subscription), so a host whose
-     * permission handler cannot be built still gets the plain turn signal.
+     * Resolved on a read while a session generates (see the file header). If
+     * it throws, the source warns once, keeps the plain turn signal and
+     * retries on the next such read.
      */
     private readonly promptWaits?: () => PromptWaitSource | undefined,
   ) {}
 
   private resolvedPrompts: PromptWaitSource | undefined;
 
-  private resolvePromptWaits(quiet = false): PromptWaitSource | undefined {
+  private resolvePromptWaits(): PromptWaitSource | undefined {
     if (this.resolvedPrompts !== undefined) return this.resolvedPrompts;
     if (this.promptWaits === undefined) return undefined;
     try {
@@ -119,12 +128,7 @@ export class TurnStateForegroundSource implements ForegroundActivitySource {
       return this.resolvedPrompts;
     } catch (error: unknown) {
       // degradation-audit: reported - warn-logged once; the turn signal stays correct without the prompt source.
-      if (quiet) {
-        // Subscription time: the host may still be composing. A read retries.
-        this.logger.debug?.(
-          `${LOG_TAG} prompt-wait source not ready yet; a later read retries`,
-        );
-      } else if (!this.warnedPromptSource) {
+      if (!this.warnedPromptSource) {
         this.warnedPromptSource = true;
         this.logger.warn(
           `${LOG_TAG} prompt-wait source unavailable — approval waits count as busy`,
@@ -136,20 +140,17 @@ export class TurnStateForegroundSource implements ForegroundActivitySource {
   }
   private warnedPromptSource = false;
 
-  /**
-   * Subscribes to prompt changes once the source can be resolved. The governor
-   * subscribes while the host is still composing (Electron registers the
-   * webview manager the permission handler needs AFTER the SDK services), so
-   * the first attempt can fail. Every read retries it, and the first read after
-   * startup happens on a turn transition, before any prompt can exist.
-   */
-  private ensurePromptSubscription(quiet = false): void {
-    if (this.unsubscribePrompts !== undefined || this.listeners.size === 0) {
+  /** Subscribes to prompt changes once the source is resolved. */
+  private ensurePromptSubscription(): void {
+    const prompts = this.resolvedPrompts;
+    if (
+      prompts === undefined ||
+      this.unsubscribePrompts !== undefined ||
+      this.listeners.size === 0
+    ) {
       return;
     }
-    this.unsubscribePrompts = this.resolvePromptWaits(
-      quiet,
-    )?.onPromptWaitChange(() => {
+    this.unsubscribePrompts = prompts.onPromptWaitChange(() => {
       this.notify();
     });
   }
@@ -163,11 +164,10 @@ export class TurnStateForegroundSource implements ForegroundActivitySource {
     const current = new Set<string>();
     let nextStaleAt = Number.POSITIVE_INFINITY;
     const generating = this.registry.generatingSessions();
-    // The source only matters while a session generates. An idle read during
-    // host start-up (handler not built yet) must not warn: a later read retries.
-    const idle = generating.length === 0;
-    this.ensurePromptSubscription(idle);
-    const prompts = this.resolvePromptWaits(idle);
+    // Resolve only while a session generates (see the file header).
+    const prompts =
+      generating.length === 0 ? undefined : this.resolvePromptWaits();
+    this.ensurePromptSubscription();
     for (const { sessionId, since } of generating) {
       const staleAt = since + this.staleCeilingMs;
       if (now < staleAt) {
@@ -208,7 +208,8 @@ export class TurnStateForegroundSource implements ForegroundActivitySource {
         this.notify();
       });
     }
-    this.ensurePromptSubscription(true);
+    // Re-subscribe only to a source a previous read already resolved.
+    this.ensurePromptSubscription();
     return () => {
       this.listeners.delete(listener);
       if (this.listeners.size > 0) return;

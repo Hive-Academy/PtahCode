@@ -942,6 +942,55 @@ describe('StreamingHandlerService', () => {
     });
   });
 
+  describe('compaction_start for a session without a tab', () => {
+    function compactionStart(): FlatStreamEventUnion {
+      return {
+        id: 'evt-compaction-start',
+        eventType: 'compaction_start',
+        timestamp: 9,
+        sessionId: SESSION_ID,
+        messageId: `compaction-${SESSION_ID}`,
+        trigger: 'auto',
+        preTokens: 1000,
+        source: 'stream',
+      } as FlatStreamEventUnion;
+    }
+
+    function freshTab(): TabState {
+      return makeTab({
+        claudeSessionId: undefined,
+        status: 'fresh',
+      } as Partial<TabState>);
+    }
+
+    it('does not attach the open fresh tab to that session', () => {
+      tabsSignal.set([freshTab()]);
+
+      const result = service.processStreamEvent(compactionStart());
+
+      expect(tabManager.attachSession).not.toHaveBeenCalled();
+      expect(sessionManager.setSessionId).not.toHaveBeenCalled();
+      expect(result).toBeNull();
+    });
+
+    it('still binds the fresh tab for the first event of a new session', () => {
+      tabsSignal.set([freshTab()]);
+
+      service.processStreamEvent(msgStart());
+
+      expect(tabManager.attachSession).toHaveBeenCalledWith(TAB_ID, SESSION_ID);
+    });
+
+    it('still routes to the tab that the session is bound to', () => {
+      tabsSignal.set([makeTab()]);
+
+      const result = service.processStreamEvent(compactionStart());
+
+      expect(tabManager.attachSession).not.toHaveBeenCalled();
+      expect(result?.tabId).toBe(TAB_ID);
+    });
+  });
+
   describe('turn_state interception (TASK_2026_360)', () => {
     function turnState(): TurnStateEvent {
       return {

@@ -251,6 +251,13 @@ export {
   type BotRunPolicyProvider,
 } from './lib/permission/bot-run-policy.provider';
 export {
+  CALLER_CAP_PROVIDER_TOKEN,
+  type CallerCapProvider,
+} from './lib/permission/caller-cap.provider';
+export { classifyToolAtLevel } from './lib/permission/classify-tool-at-level';
+export type { BotCallerCap, BotCallerLevel } from '@ptah-extension/shared';
+export { COMMAND_CENTER_DISALLOWED_TOOLS } from './lib/helpers/command-center-tools';
+export {
   BOT_RUN_ATTENDANCE_TOKEN,
   UNATTENDED_BOT_RUN_ATTENDANCE,
   type BotRunAttendanceLookup,

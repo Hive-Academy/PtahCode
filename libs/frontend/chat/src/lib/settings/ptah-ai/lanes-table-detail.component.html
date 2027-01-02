@@ -19,6 +19,19 @@
         Provider
       </dt>
       <dd>{{ system.provider ?? 'CLI default' }}</dd>
+      @if (system.cli === 'antigravity') {
+        <dt>
+          <lucide-angular
+            [img]="icons.payer"
+            class="lane-detail-icon"
+            aria-hidden="true"
+          />
+          Run payer
+        </dt>
+        <dd data-testid="lane-detail-run-payer">
+          <ptah-agy-run-payer [disabled]="busy()" />
+        </dd>
+      }
       @if (system.cli === 'claude' && system.installed) {
         @if (accountCell.visible()) {
           <dt>

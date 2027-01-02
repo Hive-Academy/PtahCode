@@ -1,3 +1,4 @@
+import { randomUUID } from 'node:crypto';
 import type { Logger } from '@ptah-extension/vscode-core';
 import type {
   CodexContext,
@@ -7,7 +8,10 @@ import type {
   CodexTurnInput,
   CodexTurnReceipt,
 } from '@ptah-extension/codex-runtime';
-import { CodexUnsupportedMethodError } from '@ptah-extension/codex-runtime';
+import {
+  CodexTurnTooLargeError,
+  CodexUnsupportedMethodError,
+} from '@ptah-extension/codex-runtime';
 import type {
   FlatStreamEventUnion,
   IAgentAdapter,
@@ -53,6 +57,8 @@ export interface CodexChatSession {
   readonly id: SessionId;
   readonly token: string;
   readonly consumer?: 'chat' | 'gateway';
+  /** Chat tab that opened the session, when it has one. */
+  readonly tabId?: string;
   context: CodexContext;
   readonly profile: CodexExecutionProfile;
   readonly usageOwner: CodexSessionUsageOwner;
@@ -87,7 +93,9 @@ function failureNotice(
   notice = CODEX_FAILURE_NOTICE,
 ): FlatStreamEventUnion[] {
   if (session.consumer === 'gateway') return [];
-  const messageId = `codex-error:${session.id}:${turnId ?? 'start'}`;
+  // Restored sessions keep finalized message IDs across host restarts.
+  // Give each refusal before turn admission a fresh ID across restarts too.
+  const messageId = `codex-error:${session.id}:${turnId ?? `start-${randomUUID()}`}`;
   const base = {
     timestamp: Date.now(),
     sessionId: session.id,
@@ -321,7 +329,7 @@ export async function* streamCodexChatTurn(
     admitted = true;
     deps.admission?.accepted();
     const turn = { ...session.context.identity, turnId: receipt.turnId };
-    const callbacks = deps.callbacks(session.id, turn);
+    const callbacks = deps.callbacks(session.id, turn, billingMode);
     finishCompaction = () => {
       if (!compactionActive) return;
       compactionActive = false;
@@ -706,9 +714,13 @@ export async function* streamCodexChatTurn(
       error.source === 'installed'
         ? deps.markUnsupported(session.context, error.method)
         : false;
-    const notice =
-      error instanceof CodexUnsupportedMethodError &&
-      error.method === 'turn/start'
+    // Refused before any write: the session is fine, so show the reason.
+    const tooLarge =
+      !admitted && error instanceof CodexTurnTooLargeError ? error : undefined;
+    const notice = tooLarge
+      ? tooLarge.message
+      : error instanceof CodexUnsupportedMethodError &&
+          error.method === 'turn/start'
         ? `${error.message}${bundledNextSession ? ' The next session will use bundled Codex.' : ''}`
         : CODEX_FAILURE_NOTICE;
     const interrupted =
@@ -753,7 +765,7 @@ export async function* streamCodexChatTurn(
             );
           });
       }
-      if (!session.closing) await deps.close(session);
+      if (!session.closing && !tooLarge) await deps.close(session);
     } else if (session.stopRequested && !terminal && !session.closing) {
       await deps.close(session);
     }
@@ -763,11 +775,16 @@ export async function* streamCodexChatTurn(
           cause: failure,
           webviewReported: true,
         });
-    // The notice and failed turn state are already in the stream. Let the
-    // broadcaster finish before the RPC takes its settled reply path.
-    if (!admitted && !interrupted && session.consumer === 'chat')
-      deps.admission?.ended();
-    else if (!admitted) deps.admission?.rejected(reported);
+    if (!admitted) {
+      // The queue treats a settled publisher as delivery, even when the
+      // broadcaster swallowed a reported refusal before the first write.
+      const refusedQueued =
+        tooLarge && (deps.admission?.queuedFollowUp || inboundPeer);
+      if (interrupted || refusedQueued || session.consumer !== 'chat')
+        deps.admission?.rejected(reported);
+      // Direct chat RPCs wait for the broadcaster to detach after the notice.
+      else deps.admission?.ended();
+    }
     throw reported;
   } finally {
     clearTimeout(backgroundTimer);

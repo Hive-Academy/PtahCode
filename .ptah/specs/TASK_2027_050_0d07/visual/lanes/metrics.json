@@ -1,0 +1,130 @@
+[
+  {
+    "image": "lanes-1440-dark.jpg",
+    "theme": "dark",
+    "expanded": false,
+    "rowCount": 6,
+    "pageWidth": 1440,
+    "tableWidth": 1076
+  },
+  {
+    "image": "lanes-1440-dark-expanded.jpg",
+    "theme": "dark",
+    "expanded": true,
+    "rowCount": 6,
+    "pageWidth": 1440,
+    "tableWidth": 1076
+  },
+  {
+    "image": "lanes-1440-dark-agy-details.jpg",
+    "theme": "dark",
+    "expanded": true,
+    "rowCount": 6,
+    "pageWidth": 1440,
+    "tableWidth": 1076
+  },
+  {
+    "image": "lanes-1440-dark-agy-payer-open.jpg",
+    "theme": "dark",
+    "expanded": true,
+    "rowCount": 6,
+    "pageWidth": 1440,
+    "tableWidth": 1076
+  },
+  {
+    "image": "lanes-1920-dark.jpg",
+    "theme": "dark",
+    "expanded": false,
+    "rowCount": 6,
+    "pageWidth": 1920,
+    "tableWidth": 1488
+  },
+  {
+    "image": "lanes-1920-dark-expanded.jpg",
+    "theme": "dark",
+    "expanded": true,
+    "rowCount": 6,
+    "pageWidth": 1920,
+    "tableWidth": 1488
+  },
+  {
+    "image": "lanes-1920-dark-agy-details.jpg",
+    "theme": "dark",
+    "expanded": true,
+    "rowCount": 6,
+    "pageWidth": 1920,
+    "tableWidth": 1488
+  },
+  {
+    "image": "lanes-1920-dark-agy-payer-open.jpg",
+    "theme": "dark",
+    "expanded": true,
+    "rowCount": 6,
+    "pageWidth": 1920,
+    "tableWidth": 1488
+  },
+  {
+    "image": "lanes-1440-light.jpg",
+    "theme": "light",
+    "expanded": false,
+    "rowCount": 6,
+    "pageWidth": 1440,
+    "tableWidth": 1076
+  },
+  {
+    "image": "lanes-1440-light-expanded.jpg",
+    "theme": "light",
+    "expanded": true,
+    "rowCount": 6,
+    "pageWidth": 1440,
+    "tableWidth": 1076
+  },
+  {
+    "image": "lanes-1440-light-agy-details.jpg",
+    "theme": "light",
+    "expanded": true,
+    "rowCount": 6,
+    "pageWidth": 1440,
+    "tableWidth": 1076
+  },
+  {
+    "image": "lanes-1440-light-agy-payer-open.jpg",
+    "theme": "light",
+    "expanded": true,
+    "rowCount": 6,
+    "pageWidth": 1440,
+    "tableWidth": 1076
+  },
+  {
+    "image": "lanes-1920-light.jpg",
+    "theme": "light",
+    "expanded": false,
+    "rowCount": 6,
+    "pageWidth": 1920,
+    "tableWidth": 1488
+  },
+  {
+    "image": "lanes-1920-light-expanded.jpg",
+    "theme": "light",
+    "expanded": true,
+    "rowCount": 6,
+    "pageWidth": 1920,
+    "tableWidth": 1488
+  },
+  {
+    "image": "lanes-1920-light-agy-details.jpg",
+    "theme": "light",
+    "expanded": true,
+    "rowCount": 6,
+    "pageWidth": 1920,
+    "tableWidth": 1488
+  },
+  {
+    "image": "lanes-1920-light-agy-payer-open.jpg",
+    "theme": "light",
+    "expanded": true,
+    "rowCount": 6,
+    "pageWidth": 1920,
+    "tableWidth": 1488
+  }
+]

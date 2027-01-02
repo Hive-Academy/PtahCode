@@ -61,6 +61,8 @@ function botLink(): StoredBotSessionLink {
     predecessorId: null,
     successorId: null,
     handoffSummary: null,
+    runtimeKey: null,
+    runtimeSessionId: null,
     failure: null,
     createdAt: 1,
     endedAt: null,

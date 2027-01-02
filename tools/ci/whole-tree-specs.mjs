@@ -76,6 +76,7 @@ export const WHOLE_TREE_SPECS = [
   'libs/backend/vscode-lm-tools/src/lib/code-execution/mcp-core/code-outliner.adapter.spec.ts',
   'libs/backend/vscode-lm-tools/src/lib/code-execution/mcp-core/dashboard-propose-spec.tool.spec.ts',
   'libs/backend/vscode-lm-tools/src/lib/code-execution/mcp-core/mcp-mandate-manifest.spec.ts',
+  'libs/backend/vscode-lm-tools/src/lib/code-execution/page-kit.spec.ts',
   'libs/backend/vscode-lm-tools/src/lib/code-execution/skill-description-shape.spec.ts',
   'libs/backend/vscode-lm-tools/src/lib/code-execution/surface-catalog-reference.spec.ts',
   'libs/backend/vscode-lm-tools/src/lib/code-execution/tool-guidance-drift.spec.ts',

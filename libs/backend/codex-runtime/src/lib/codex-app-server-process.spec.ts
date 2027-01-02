@@ -31,7 +31,10 @@ import type {
   IProcessSpawner,
 } from './codex-runtime-ports';
 import type { CodexExecutionProfile } from './codex-runtime.types';
+import { CodexTurnTooLargeError } from './codex-turn-too-large-error';
 import {
+  CODEX_INBOUND_FRAME_BYTES,
+  CODEX_OUTBOUND_FRAME_BYTES,
   CodexAppServerProcess,
   CodexHomeMismatchError,
   CodexProcessFailureError,
@@ -1346,7 +1349,10 @@ describe('CodexAppServerProcess', () => {
     const pending = runtime.request('turn/interrupt', ids);
     const rejected = expect(pending).rejects.toThrow('invalid protocol frame');
     if (kind === 'oversize')
-      child.stdout.emit('data', Buffer.alloc(16 * 1024 * 1024 + 1, 65));
+      child.stdout.emit(
+        'data',
+        Buffer.alloc(CODEX_INBOUND_FRAME_BYTES + 1, 65),
+      );
     if (kind === 'malformed')
       child.stdout.emit('data', Buffer.from('secret-invalid-json\n'));
     if (kind === 'invalid-utf8')
@@ -1364,15 +1370,47 @@ describe('CodexAppServerProcess', () => {
     if (kind === 'oversize')
       expect(logger.debug).toHaveBeenCalledWith(
         'Codex process failure',
-        expect.objectContaining({ byteSize: 16 * 1024 * 1024 + 1 }),
+        expect.objectContaining({ byteSize: CODEX_INBOUND_FRAME_BYTES + 1 }),
       );
+  });
+
+  it('accepts the echo of the largest turn it sends, images included', async () => {
+    await start();
+    // The server returns the user message with the same inline images.
+    const image = 'data:image/png;base64,' + 'A'.repeat(7 * 1024 * 1024);
+    const frame = {
+      method: 'item/started',
+      params: {
+        ...ids,
+        startedAtMs: 1,
+        item: {
+          type: 'userMessage',
+          id: 'user-item',
+          content: [
+            { type: 'text', text: 'look' },
+            ...Array.from({ length: 4 }, () => ({ type: 'image', url: image })),
+          ],
+        },
+      },
+    };
+    const bytes = Buffer.byteLength(JSON.stringify(frame));
+    expect(bytes).toBeGreaterThan(16 * 1024 * 1024);
+    expect(bytes).toBeLessThan(CODEX_INBOUND_FRAME_BYTES);
+    child.send(frame);
+    expect(onNotification).toHaveBeenCalledTimes(1);
+    expect(child.stdin.writableEnded).toBe(false);
+    expect(child.killed).toBe(false);
   });
 
   it('accepts an inbound notification larger than the outbound frame cap', async () => {
     await start();
     const frame = {
       method: 'item/agentMessage/delta',
-      params: { ...ids, itemId: 'item', delta: 'x'.repeat(2 * 1024 * 1024) },
+      params: {
+        ...ids,
+        itemId: 'item',
+        delta: 'x'.repeat(CODEX_OUTBOUND_FRAME_BYTES + 1),
+      },
     };
     child.send(frame);
     expect(onNotification).toHaveBeenCalledWith(frame);
@@ -1711,7 +1749,7 @@ describe('CodexAppServerProcess', () => {
   it('bounds queued writes when the pipe is blocked', async () => {
     await start();
     child.blockWrites = true;
-    const requests = Array.from({ length: 5 }, () =>
+    const requests = Array.from({ length: 45 }, () =>
       runtime
         .request('turn/steer', {
           threadId: 'thread',
@@ -1728,7 +1766,153 @@ describe('CodexAppServerProcess', () => {
           result.message === 'Codex request write failed',
       ),
     ).toBe(true);
-    expect(child.stdin.writableLength).toBeLessThan(4 * 1024 * 1024);
+    expect(child.stdin.writableLength).toBeLessThan(38 * 1024 * 1024);
+  });
+
+  it('still writes requests while a large turn waits for the pipe', async () => {
+    await start();
+    child.blockWrites = true;
+    // A turn near the frame limit leaves room for 4 MiB of other frames.
+    const image = `data:image/png;base64,${'A'.repeat(30 * 1024 * 1024)}`;
+    const turn = runtime
+      .request('turn/start', {
+        threadId: 'thread',
+        input: [{ type: 'image', url: image }],
+      })
+      .catch((error: unknown) => error);
+    const others = [0, 1].map(() =>
+      runtime
+        .request('turn/steer', {
+          threadId: 'thread',
+          expectedTurnId: 'x'.repeat(900_000),
+          input: [],
+        })
+        .catch((error: unknown) => error),
+    );
+    await flush();
+    // The pipe takes one frame at a time; the others wait behind the turn.
+    expect(child.stdin.writableLength).toBeGreaterThan(32_500_000);
+    expect(child.stdin.writableEnded).toBe(false);
+    expect(child.killed).toBe(false);
+    void runtime.close();
+    await Promise.all([turn, ...others]);
+  });
+
+  it('sends a turn that carries an inline image larger than 1 MiB', async () => {
+    await start();
+    const image = `data:image/png;base64,${'A'.repeat(2 * 1024 * 1024)}`;
+    const pending = runtime.request('turn/start', {
+      threadId: 'thread',
+      input: [
+        { type: 'text', text: 'describe this' },
+        { type: 'image', url: image },
+      ],
+    });
+    await flush();
+    const sent = child.frames.at(-1) as { id: number; method: string };
+    expect(sent.method).toBe('turn/start');
+    child.send({
+      id: sent.id,
+      result: {
+        turn: { id: 'turn-1', status: 'inProgress', items: [], error: null },
+      },
+    });
+    await expect(pending).resolves.toMatchObject({ turn: { id: 'turn-1' } });
+  });
+
+  it('refuses one byte over the JSON limit and sends the exact limit plus its newline', async () => {
+    await start();
+    const pending = runtime
+      .request('turn/interrupt', ids)
+      .catch((error: unknown) => error);
+    await flush();
+    const pendingId = runtime['nextId'];
+    const timers = jest.getTimerCount();
+    const id = pendingId + 1;
+    const method = 'turn/start';
+    // The input alone fits easily. Count escaped text and UTF-8 bytes, then
+    // fill the rest of the serialized frame with ASCII schema metadata.
+    const params = (size: number) => ({
+      threadId: 'thread',
+      input: [{ type: 'text' as const, text: 'café\n' }],
+      outputSchema: { type: 'string', description: 'x'.repeat(size) },
+    });
+    const overhead = Buffer.byteLength(
+      JSON.stringify({ id, method, params: params(0) }),
+    );
+    const padding = CODEX_OUTBOUND_FRAME_BYTES - overhead;
+    // Measure the actual pipe write without parsing a second large JSON copy.
+    const writes: { length: number; lastByte: number | undefined }[] = [];
+    jest
+      .spyOn(child.stdin, '_write')
+      .mockImplementation((bytes: Buffer, _encoding, done) => {
+        writes.push({ length: bytes.length, lastByte: bytes.at(-1) });
+        done();
+      });
+    logger.debug.mockClear();
+    logger.warn.mockClear();
+    const refused = runtime.request(method, params(padding + 1));
+    await expect(refused).rejects.toBeInstanceOf(CodexTurnTooLargeError);
+    await expect(refused).rejects.toMatchObject({
+      reason: 'frame',
+      limitBytes: CODEX_OUTBOUND_FRAME_BYTES,
+    });
+    expect(writes).toEqual([]);
+    expect(runtime['nextId']).toBe(pendingId);
+    expect([...runtime['pending'].keys()]).toEqual([pendingId]);
+    expect(jest.getTimerCount()).toBe(timers);
+    expect(logger.debug).not.toHaveBeenCalled();
+    expect(JSON.stringify(logger.warn.mock.calls).length).toBeLessThan(512);
+    expect(logger.warn.mock.calls).toStrictEqual([
+      [
+        'Codex turn refused',
+        {
+          method,
+          stage: 'frame',
+          byteSize: CODEX_OUTBOUND_FRAME_BYTES + 1,
+          limitBytes: CODEX_OUTBOUND_FRAME_BYTES,
+          category: 'frame-too-large',
+        },
+      ],
+    ]);
+
+    child.send({ id: pendingId, result: {} });
+    await expect(pending).resolves.toEqual({});
+    const accepted = runtime.request(method, params(padding));
+    child.send({
+      id,
+      result: {
+        turn: { id: 'turn', status: 'inProgress', items: [], error: null },
+      },
+    });
+    await expect(accepted).resolves.toMatchObject({ turn: { id: 'turn' } });
+    await flush();
+    expect(writes).toEqual([
+      { length: CODEX_OUTBOUND_FRAME_BYTES + 1, lastByte: 10 },
+    ]);
+  });
+
+  it('treats a failed stdin write as fatal and never retries the turn', async () => {
+    await start();
+    await flush();
+    const write = jest
+      .spyOn(child.stdin, '_write')
+      .mockImplementationOnce((_bytes, _encoding, done) =>
+        done(new Error('synthetic pipe failure')),
+      );
+    const send = () =>
+      runtime.request('turn/start', {
+        threadId: 'thread',
+        input: [{ type: 'text', text: 'send once' }],
+      });
+    const rejected = expect(send()).rejects.toBeInstanceOf(
+      CodexProcessFailureError,
+    );
+    await flush();
+    await rejected;
+    await expect(send()).rejects.toBeInstanceOf(CodexProcessFailureError);
+    expect(write).toHaveBeenCalledTimes(1);
+    expect(spawner.spawnProcess).toHaveBeenCalledTimes(1);
   });
 
   it('validates server requests and responses and uses the five minute approval deadline', async () => {

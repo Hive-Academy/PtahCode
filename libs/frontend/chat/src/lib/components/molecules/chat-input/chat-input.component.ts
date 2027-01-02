@@ -29,10 +29,13 @@ import {
   MicOff,
   Pause,
   Play,
+  RefreshCw,
 } from 'lucide-angular';
+import type { BotTabBinding, TabState } from '@ptah-extension/chat-types';
 import type { EffortLevel } from '@ptah-extension/shared';
 import { ChatStore } from '../../../services/chat.store';
 import {
+  BOT_ROLLOVER_COMMAND,
   SESSION_FOLDER_UNAVAILABLE_CODE,
   SessionFolderUnavailableStore,
 } from '../../../services/message-sender.service';
@@ -42,6 +45,7 @@ import {
   CommandCenterSendLockService,
   SessionMcpStatusRegistry,
   TabManagerService,
+  BotTabStateStore,
   delegateFirstProviderSupported,
   knownDelegateFirstProviderFor,
   validCommandCenterOrigin,
@@ -59,6 +63,7 @@ import { ComposerTypeToExpandDirective } from './composer-type-to-expand.directi
 import {
   ComposerDraftStore,
   type ComposerDraft,
+  draftLeftAfterSend,
 } from '../../../services/composer-draft.store';
 import {
   AuthStateService,
@@ -93,6 +98,7 @@ import {
   resolveDockKeydown,
   VoiceOrbComponent,
   type ClipSlotId,
+  type DraftSource,
   type VoiceMicMode,
 } from '@ptah-extension/live-voice';
 import {
@@ -117,6 +123,12 @@ import { EffortSelectorComponent } from './effort-selector.component';
 import { McpStatusChipComponent } from '../mcp-status-chip.component';
 import { McpServerStatusService } from '../mcp-server-status.service';
 import { PeerSessionSendComponent } from '../peer-session-send';
+import {
+  BOT_MANAGED_SETTING_REASON,
+  botApprovalLabel,
+  botDisplayName,
+  botUnavailableText,
+} from '../bot-tab-banner/bot-tab-labels';
 import { ComposerAttachMenuComponent } from '../composer-controls/composer-attach-menu.component';
 import {
   chatVoiceOrb,
@@ -126,6 +138,24 @@ import {
 
 /** Main chat lists the workspace command catalogue behind `/`. */
 const DISCOVERY_COMMANDS: ComposerCommandSource = { state: 'discovery' };
+
+/** The host accepts one command in a bot conversation and refuses the rest. */
+const BOT_COMMANDS: ComposerCommandSource = {
+  state: 'ready',
+  groups: [
+    {
+      label: 'Bot',
+      commands: [
+        {
+          name: 'rollover',
+          description: 'Start a new session with a summary of this one',
+          scope: 'builtin',
+          icon: RefreshCw,
+        },
+      ],
+    },
+  ],
+};
 
 /** Per-instance suffix for the textarea id (several composers can mount). */
 let nextComposerId = 0;
@@ -218,6 +248,15 @@ let nextTrayId = 0;
           <button type="button" class="link" (click)="openCommandCenter()">
             Open Command Center
           </button>
+        </div>
+      }
+      @if (draftNotKept()) {
+        <div
+          role="status"
+          data-testid="chat-draft-not-kept"
+          class="text-xs text-base-content-muted px-2 pb-1.5"
+        >
+          This text will not be kept after a reload.
         </div>
       }
       @if (sessionFolderUnavailable(); as folderIssue) {
@@ -420,9 +459,9 @@ let nextTrayId = 0;
               }
               <!-- Textarea + Suggestions Dropdown -->
               <div class="relative">
-                <label class="sr-only" [attr.for]="inputId"
-                  >Message the orchestrator</label
-                >
+                <label class="sr-only" [attr.for]="inputId">{{
+                  messageLabel()
+                }}</label>
                 <!-- Auto-resize is pure CSS (field-sizing: content), so typing never
                forces a document layout. The min-height is the 60 px resting
                field (design-spec §2.2, which field-sizing ignores); it grows
@@ -438,10 +477,17 @@ let nextTrayId = 0;
                       ? 'Command Center voice owns this session — sends held'
                       : attachedReadOnly()
                         ? 'Session is attached to messaging — read-only'
-                        : 'Ask the orchestrator to plan, build or review...'
+                        : (botUnavailableReason() ??
+                          (isBotTab()
+                            ? messageLabel()
+                            : 'Ask the orchestrator to plan, build or review...'))
                   "
                   [value]="currentMessage()"
-                  [readonly]="attachedReadOnly() || voiceSending()"
+                  [readonly]="
+                    attachedReadOnly() ||
+                    botUnavailableReason() !== null ||
+                    voiceSending()
+                  "
                   [class.opacity-60]="attachedReadOnly()"
                   (input)="handleInput($event)"
                   (keydown)="composerInput.handleKeyDown($event)"
@@ -481,6 +527,7 @@ let nextTrayId = 0;
                     #suggestionsDropdown
                     [overlayOrigin]="textareaOrigin()!"
                     [suggestions]="composerInput.filteredSuggestions()"
+                    [groups]="composerInput.suggestionGroups()"
                     [isLoading]="composerInput.isLoadingSuggestions()"
                     [errorMessage]="composerInput.filePickerError()"
                     (suggestionSelected)="
@@ -546,8 +593,10 @@ let nextTrayId = 0;
                   class="ptah-composer-toolbar-start flex items-center gap-1 min-w-0 flex-1"
                   [id]="trayId + '-start'"
                 >
+                  <!-- The host has no box, so the dimming goes on the button. -->
                   <ptah-composer-attach-menu
-                    class="compact:[&_button]:min-h-11 compact:[&_button]:min-w-11"
+                    class="compact:[&_button]:min-h-11 compact:[&_button]:min-w-11 [&[inert]_button]:opacity-50"
+                    [attr.inert]="botUnavailableReason() !== null ? '' : null"
                     (pickFiles)="handleAttachFiles()"
                     (pickImages)="handleAttachImages()"
                   />
@@ -557,9 +606,13 @@ let nextTrayId = 0;
                   <ptah-autopilot-popover
                     class="min-w-0"
                     [sessionId]="tabSessionId()"
+                    [managedReason]="botManagedReason()"
+                    [managedLabel]="botApproval()"
                   />
 
-                  @if (!isCommandCenterTab() && !isChildOrAgentTab()) {
+                  @if (
+                    !isCommandCenterTab() && !isChildOrAgentTab() && !isBotTab()
+                  ) {
                     <label
                       class="inline-flex items-center gap-1.5 h-7 px-1.5 rounded-md text-xs text-base-content-muted select-none min-w-0 flex-shrink compact:min-h-11"
                       [class.hover:text-base-content]="
@@ -681,9 +734,8 @@ let nextTrayId = 0;
                     />
                   </div>
 
-                  <!-- Stop Button (streaming only), same 28 px circle as Send.
-                 Gated on the same busy predicate the dispatcher queues on, so
-                 a queued send always has a Stop to drain it. Exactly one Stop
+                  <!-- Stop button, same 28 px circle as Send.
+                 Available during generation and bot work. Exactly one Stop
                  exists at a time: while folded it lives on the compact bar,
                  because this card is then inert and clipped to zero height,
                  so a Stop left here keeps a layout box nothing can click. -->
@@ -711,6 +763,7 @@ let nextTrayId = 0;
                     [disabled]="
                       !canSend() ||
                       attachedReadOnly() ||
+                      botUnavailableReason() !== null ||
                       commandCenterHeld() ||
                       sessionFolderUnavailable() !== null
                     "
@@ -875,6 +928,7 @@ export class ChatInputComponent implements OnInit, OnDestroy {
     optional: true,
   });
   readonly autopilotState = inject(AutopilotStateService);
+  private readonly botTabState = inject(BotTabStateStore);
   private readonly vscodeService = inject(VSCodeService);
   private readonly gitStore = inject(SessionGitStatsStore);
   /** Textarea behaviour: `/` and `@` suggestions, paste, drop, keys, voice. */
@@ -898,8 +952,8 @@ export class ChatInputComponent implements OnInit, OnDestroy {
   readonly authMethodLabel = this.authState.authMethodLabel;
 
   /**
-   * Stop-button visibility. Reads `isTabBusyGenerating` — the SAME predicate
-   * `MessageDispatchService` uses to decide send-vs-queue.
+   * Stop-button visibility. Include the dispatcher's busy predicate and bot
+   * work that can be stopped before the first stream event.
    *
    * This used to read `tabManager.isTabStreaming()` (the `_streamingTabIds`
    * spinner set) alone, which is only one of that predicate's three sources.
@@ -916,6 +970,15 @@ export class ChatInputComponent implements OnInit, OnDestroy {
     // Resolved across workspaces, like the dispatcher: a canvas tile or a tab
     // parked in a background workspace is absent from `tabs()`.
     const tab = this.tabManager.findTabByIdAcrossWorkspaces(tabId)?.tab ?? null;
+    if (tab?.bot) {
+      const phase = this.botTabState.snapshotForTab(tab)?.phase;
+      if (
+        phase === 'working' ||
+        phase === 'rolling-over' ||
+        this.botTabState.isRolloverPending(tab.bot.conversationId)
+      )
+        return true;
+    }
     return isTabBusyGenerating({
       status: tab?.status,
       streamingState: tab?.streamingState,
@@ -1052,6 +1115,12 @@ export class ChatInputComponent implements OnInit, OnDestroy {
     return tab != null && this.commandCenterSendLock.isHeld(tab.id);
   });
 
+  /** Remote client: the text of this tab is not kept for a reload. */
+  protected readonly draftNotKept = computed(() => {
+    const tab = this.resolvedTab();
+    return tab != null && this.draftStore.notKept().has(tab.id);
+  });
+
   protected readonly isCommandCenterTab = computed(() =>
     validCommandCenterOrigin(this.resolvedTab()?.commandCenterOrigin),
   );
@@ -1059,6 +1128,28 @@ export class ChatInputComponent implements OnInit, OnDestroy {
   protected readonly isChildOrAgentTab = computed(() => {
     const tab = this.resolvedTab();
     return tab?.agentOrigin != null || tab?.isChildSession === true;
+  });
+
+  /** The tab is the chat of a bot; its run settings belong to the bot. */
+  protected readonly isBotTab = computed(() => !!this.resolvedTab()?.bot);
+  protected readonly messageLabel = computed(() => {
+    const tab = this.resolvedTab();
+    const snapshot = this.botTabState.snapshotForTab(tab);
+    return `Message ${botDisplayName(tab, snapshot) ?? 'the orchestrator'}`;
+  });
+  protected readonly botManagedReason = computed(() =>
+    this.isBotTab() ? BOT_MANAGED_SETTING_REASON : null,
+  );
+  /** Why this bot takes no messages, or null. Makes the composer read-only. */
+  protected readonly botUnavailableReason = computed(() => {
+    const reason = this.botTabState.unavailability(this.resolvedTab());
+    return reason && botUnavailableText(reason);
+  });
+  /** Known only while a run of the bot is active. */
+  protected readonly botApproval = computed(() => {
+    const config = this.botTabState.snapshotForTab(this.resolvedTab())
+      ?.activeRun?.config;
+    return config ? botApprovalLabel(config.policy.mode) : 'Set by bot';
   });
 
   private readonly knownDelegateFirstProvider = computed(() =>
@@ -1112,7 +1203,8 @@ export class ChatInputComponent implements OnInit, OnDestroy {
     if (
       this.delegateFirstUnsupported() ||
       this.isCommandCenterTab() ||
-      this.isChildOrAgentTab()
+      this.isChildOrAgentTab() ||
+      this.isBotTab()
     ) {
       return;
     }
@@ -1318,6 +1410,8 @@ export class ChatInputComponent implements OnInit, OnDestroy {
     if (kept.trim()) session.loop.editDraft(kept, { restored: true });
     if (text !== kept) {
       session.cancelledText = text;
+      this.syncVoiceDraft();
+      this.replaceDraft();
       if (kept.trim())
         session.store.setToast({
           message: 'New words discarded.',
@@ -1346,10 +1440,19 @@ export class ChatInputComponent implements OnInit, OnDestroy {
       // The loop forgets the words at a second cancel. Never replace words or
       // clips that arrived after the cancel.
       const { text, segments } = session.store.draft();
-      if (text.trim() || segments.some((s) => s.kind === 'clip')) return;
+      if (text.trim() || segments.some((s) => s.kind === 'clip')) {
+        // The composer shows the words only at the next render; a page that
+        // hides before that must still store them.
+        this.syncVoiceDraft();
+        this.saveDraft();
+        return;
+      }
     } else if (this._currentMessage() !== kept) return;
     session.loop.editDraft(session.cancelledText, { restored: true });
     session.store.setToast(null);
+    // Words come back: a plain save keeps the stored copy until the new write.
+    this.syncVoiceDraft();
+    this.saveDraft();
   }
 
   /** The voice shortcuts work anywhere on the page that shows the owning session. */
@@ -1530,7 +1633,7 @@ export class ChatInputComponent implements OnInit, OnDestroy {
       const tabId = this.composerTabId();
       if (!tabId) return;
       const composer: ChatVoiceComposer = {
-        send: (text) => this.sendVoiceDraft(text),
+        send: (text, source) => this.sendVoiceDraft(text, source),
         visible: () => this.voiceInView(),
         takeDraft: (text) => {
           // Text typed since the last sync is newer than the voice draft.
@@ -1541,11 +1644,7 @@ export class ChatInputComponent implements OnInit, OnDestroy {
           this.showComposerError(
             'Some of your speech could not be transcribed. Say it again or type it.',
           ),
-        dropAttachments: ({ files, images }) =>
-          this.attachments.restore(
-            this._selectedFiles().filter((file) => !files.includes(file)),
-            this._pastedImages().filter((image) => !images.includes(image)),
-          ),
+        dropAttachments: (sent) => this.dropAttachments(sent),
       };
       onCleanup(this.voice.bindComposer(tabId, composer));
     });
@@ -1561,11 +1660,12 @@ export class ChatInputComponent implements OnInit, OnDestroy {
   }
 
   /** The voice draft goes out as an ordinary message with the attachments shown here. */
-  private sendVoiceDraft(text: string): Promise<boolean> {
+  private sendVoiceDraft(text: string, source: DraftSource): Promise<boolean> {
     // The last clip can have landed after the latest sync.
     this.syncedText = text;
     if (this._currentMessage() !== text) this.showDraft(text);
-    return this.sendMessage();
+    // Live voice also holds text that was only typed; that is no voice message.
+    return this.sendMessage(source === 'voice');
   }
 
   public openCommandCenter(): void {
@@ -1928,6 +2028,8 @@ export class ChatInputComponent implements OnInit, OnDestroy {
    */
   readonly cardClasses = computed(() => {
     const base = `chat-composer-column chat-composer-card ${COMPOSER_CARD_CLASS}`;
+    // The user's own approval mode does not apply to a bot.
+    if (this.isBotTab()) return `${base} ${COMPOSER_CARD_BORDER_CLASS}`;
     if (
       this.autopilotState.agentPlanMode() ||
       this.autopilotState.permissionLevel() === 'plan'
@@ -1957,6 +2059,11 @@ export class ChatInputComponent implements OnInit, OnDestroy {
     files: ChatFile[];
     images: ComposerImage[];
   } | null = null;
+  /**
+   * The store revision of `draftTabId` that this composer last wrote or loaded.
+   * A higher one in the store means that another composer has saved since.
+   */
+  private syncedRevision = 0;
   readonly imageAttachmentError = this.attachments.error.asReadonly();
   readonly currentMessage = this._currentMessage.asReadonly();
   readonly selectedFiles = this._selectedFiles.asReadonly();
@@ -1989,7 +2096,10 @@ export class ChatInputComponent implements OnInit, OnDestroy {
    * and trigger detection lives in the directives.
    */
   handleInput(event: Event): void {
-    this._currentMessage.set((event.target as HTMLTextAreaElement).value);
+    const { value } = event.target as HTMLTextAreaElement;
+    this._currentMessage.set(value);
+    // Erased text leaves the browser storage now, not on the next render.
+    if (!value.trim()) this.saveDraft();
     this.syncVoiceDraft();
   }
 
@@ -2062,11 +2172,12 @@ export class ChatInputComponent implements OnInit, OnDestroy {
   }
 
   /** False when nothing was sent and the draft is kept. */
-  private async sendMessage(): Promise<boolean> {
+  private async sendMessage(fromVoice = false): Promise<boolean> {
     // Composer is read-only while the session is attached to a messaging
     // binding — block sends; the user must "Resolve back to webview" first.
     if (
       this.attachedReadOnly() ||
+      this.botUnavailableReason() !== null ||
       this.commandCenterHeld() ||
       this.sessionFolderUnavailable() !== null ||
       this.attachments.pendingReads() > 0
@@ -2091,6 +2202,8 @@ export class ChatInputComponent implements OnInit, OnDestroy {
       files: this._selectedFiles(),
       images,
     };
+    const revision =
+      this.draftTabId === sendingTabId ? this.syncedRevision : null;
     // A double click, or Enter then a click, re-submits the unchanged draft
     // while its send is pending. An edited or other-tab draft still sends.
     for (const pending of this.sendsInFlight) {
@@ -2108,6 +2221,12 @@ export class ChatInputComponent implements OnInit, OnDestroy {
     const peerOpenAtSend = this.peerSendState.isOpen();
     const inFlight = { tabId: sendingTabId, draft: submitted };
     this.sendsInFlight.add(inFlight);
+    const sendingBot = this.resolvedTab()?.bot;
+    const endBotSubmit =
+      sendingBot && sendingTabId
+        ? this.botTabState.beginSubmit(sendingTabId, submitted)
+        : undefined;
+    if (sendingTabId) this.draftStore.beginSend(sendingTabId, [submitted.text]);
 
     try {
       const sendAttachments = this.attachments.toSendOptions();
@@ -2116,9 +2235,14 @@ export class ChatInputComponent implements OnInit, OnDestroy {
         {
           ...sendAttachments,
           ...(!normalizedContent && { authoredText: '' }),
+          // A bot run records the voice channel; other chats ignore it.
+          ...(fromVoice && { voice: true as const }),
           tabId: this._sessionContext?.() ?? undefined,
         },
       );
+      if (sendingBot && sendingTabId && outcome?.success === false) {
+        this.returnDraftToReplacedBotTab(sendingBot, sendingTabId, submitted);
+      }
       // When the session folder is unavailable, or the tab moves to a new chat,
       // no bubble holds the prompt; keep the draft so the user does not lose it.
       if (
@@ -2129,28 +2253,16 @@ export class ChatInputComponent implements OnInit, OnDestroy {
       }
       // A failed send also clears: the sender keeps the prompt as the user's
       // bubble, so a kept draft would duplicate it on retry.
-      // Clear only what still holds the submitted draft: the sending tab's
-      // stored draft, and the composer while it shows that tab unchanged.
-      if (
-        sendingTabId &&
-        this.isSubmittedDraft(this.draftStore.get(sendingTabId), submitted)
-      ) {
-        this.draftStore.clear(sendingTabId);
-      }
-      if (
-        this.draftTabId === sendingTabId &&
-        this.isSubmittedDraft(
-          {
-            text: this._currentMessage(),
-            files: this._selectedFiles(),
-            images: this._pastedImages(),
-          },
-          submitted,
-        )
-      ) {
-        this._currentMessage.set('');
-        this.attachments.clear();
-        this.composerInput.resetTriggers();
+      // Only what was sent goes, from the draft of the sending tab and from
+      // every composer that shows that tab: a newer edit or attachment stays.
+      if (this.draftTabId === sendingTabId) this.dropSentDraft(submitted);
+      if (sendingTabId)
+        this.draftStore.settleSend(sendingTabId, submitted, revision);
+      // A rollover moved an edited draft to the new tab, with what was sent.
+      if (sendingBot && sendingTabId && outcome?.success !== false) {
+        const replacement = this.replacementOf(sendingBot, sendingTabId);
+        if (replacement)
+          this.draftStore.settleMovedSend(replacement.id, submitted);
       }
       // The emptied `[value]` binding plus `field-sizing: content` shrink the
       // textarea back to its resting height — no manual height reset.
@@ -2177,7 +2289,32 @@ export class ChatInputComponent implements OnInit, OnDestroy {
       return false;
     } finally {
       this.sendsInFlight.delete(inFlight);
+      endBotSubmit?.();
+      if (sendingTabId) this.draftStore.endSend(sendingTabId, [submitted.text]);
     }
+  }
+
+  /**
+   * A rollover replaced the tab while its message was on the way, and the
+   * message was then refused. The old tab is gone, so its text goes to the new
+   * one; a refused `/rollover` has nothing left to do there.
+   */
+  private returnDraftToReplacedBotTab(
+    bot: BotTabBinding,
+    sentFromTabId: string,
+    draft: ComposerDraft,
+  ): void {
+    if (draft.text.trim() === BOT_ROLLOVER_COMMAND) return;
+    const tab = this.replacementOf(bot, sentFromTabId);
+    if (!tab) return;
+    this.composerRestore.restore(tab.id, [draft.text]);
+    this.composerRestore.restoreAttachments(tab.id, draft.files, draft.images);
+  }
+
+  /** The tab that took over the conversation of a closed bot tab. */
+  private replacementOf(bot: BotTabBinding, tabId: string): TabState | null {
+    if (this.tabManager.findTabByIdAcrossWorkspaces(tabId)) return null;
+    return this.tabManager.findBotTabByConversation(bot.conversationId);
   }
 
   /**
@@ -2221,7 +2358,9 @@ export class ChatInputComponent implements OnInit, OnDestroy {
       text: this._currentMessage,
       textarea: this.textareaRef,
       dropdown: this.dropdownRef,
-      commands: signal(DISCOVERY_COMMANDS).asReadonly(),
+      commands: computed(() =>
+        this.isBotTab() ? BOT_COMMANDS : DISCOVERY_COMMANDS,
+      ),
       commandScope: computed(() => {
         const tab = this.resolvedTab();
         const sessionId =
@@ -2233,12 +2372,13 @@ export class ChatInputComponent implements OnInit, OnDestroy {
         };
       }),
       fileMode: signal<ComposerFileMode>('reference').asReadonly(),
-      prompts: true,
+      prompts: computed(() => !this.isBotTab()),
       // Read-only while attached to messaging or held by Command Center:
       // Enter must not send (handleSend checks the same gates).
       submit: () => {
         if (
           this.attachedReadOnly() ||
+          this.botUnavailableReason() !== null ||
           this.commandCenterHeld() ||
           this.sessionFolderUnavailable() !== null
         ) {
@@ -2250,9 +2390,16 @@ export class ChatInputComponent implements OnInit, OnDestroy {
     this.setupCompactComposer();
     this.draftTabId = this._sessionContext?.() ?? this.tabManager.activeTabId();
     if (this.draftTabId) this.restoreDraft(this.draftTabId);
-    const releaseDraftFlush = this.draftStore.registerLiveComposer((tabId) =>
-      this.liveDraftFor(tabId),
-    );
+    const releaseDraftFlush = this.draftStore.registerLiveComposer({
+      read: (tabId) => this.liveDraftFor(tabId),
+      dropSent: (tabId, submitted) => {
+        if (tabId === this.draftTabId) this.dropSentDraft(submitted);
+      },
+      dropAttachments: (tabId, sent) => {
+        if (tabId === this.draftTabId) this.dropAttachments(sent);
+      },
+      saveEdit: () => this.saveDraft(),
+    });
     inject(DestroyRef).onDestroy(releaseDraftFlush);
     effect(() => {
       const tabId = this._sessionContext?.() ?? this.tabManager.activeTabId();
@@ -2328,7 +2475,16 @@ export class ChatInputComponent implements OnInit, OnDestroy {
     };
   }
 
-  private saveDraft(): void {
+  /** Saves after Cancel or Undo: the stored copy of the old words goes now. */
+  private replaceDraft(): void {
+    this.lastDraft = null;
+    this.saveDraft((tabId, draft) => this.draftStore.replaceText(tabId, draft));
+  }
+
+  private saveDraft(
+    write = (tabId: string, draft: ComposerDraft) =>
+      this.draftStore.save(tabId, draft),
+  ): void {
     if (!this.draftTabId) return;
     if (!this.tabManager.findTabByIdAcrossWorkspaces(this.draftTabId)) return;
     const text = this._currentMessage();
@@ -2341,15 +2497,10 @@ export class ChatInputComponent implements OnInit, OnDestroy {
     )
       return;
     this.lastDraft = { text, files, images };
-    if (!text && files.length === 0 && images.length === 0) {
+    if (!text && files.length === 0 && images.length === 0)
       this.draftStore.clear(this.draftTabId);
-      return;
-    }
-    this.draftStore.save(this.draftTabId, {
-      text,
-      files,
-      images,
-    });
+    else write(this.draftTabId, { text, files, images });
+    this.syncedRevision = this.draftStore.revisionOf(this.draftTabId);
   }
 
   /**
@@ -2375,7 +2526,8 @@ ${current}`
   }
 
   private restoreDraft(tabId: string): void {
-    const draft = this.draftStore.get(tabId);
+    const draft = this.draftStore.restoreFor(tabId);
+    this.syncedRevision = this.draftStore.revisionOf(tabId);
     this._currentMessage.set(draft?.text ?? '');
     this.attachments.restore(draft?.files ?? [], draft?.images ?? []);
     this.lastDraft = {
@@ -2383,6 +2535,50 @@ ${current}`
       files: this._selectedFiles(),
       images: this._pastedImages(),
     };
+  }
+
+  /** The local fields follow the same rule as `ComposerDraftStore.settleSend`. */
+  private dropSentDraft(submitted: ComposerDraft): void {
+    const shown = {
+      text: this._currentMessage(),
+      files: this._selectedFiles(),
+      images: this._pastedImages(),
+    };
+    const left = draftLeftAfterSend(shown, submitted);
+    if (left === shown) return;
+    const ownsStored =
+      this.draftTabId !== null &&
+      this.draftStore.revisionOf(this.draftTabId) === this.syncedRevision;
+    this._currentMessage.set('');
+    if (left) {
+      // Not `restore()`: that aborts an upload that still runs.
+      this._selectedFiles.set(left.files);
+      this._pastedImages.set(left.images);
+    } else this.attachments.clear();
+    // The stored draft is this composer's own: store what is left of it. Else
+    // it is a newer edit of another composer, which no save may replace now.
+    if (ownsStored) this.saveDraft();
+    else
+      this.lastDraft = {
+        text: '',
+        files: this._selectedFiles(),
+        images: this._pastedImages(),
+      };
+    this.composerInput.resetTriggers();
+  }
+
+  /** Takes the attachments of `sent` out of the local fields; the text stays. */
+  private dropAttachments(sent: Pick<ComposerDraft, 'files' | 'images'>): void {
+    const paths = new Set(sent.files.map((file) => file.path));
+    const ids = new Set(sent.images.map((image) => image.id));
+    const files = this._selectedFiles();
+    const images = this._pastedImages();
+    // Not `restore()`: that aborts an upload that still runs. A new list
+    // without a change would only save the draft again.
+    if (files.some((file) => paths.has(file.path)))
+      this._selectedFiles.set(files.filter((f) => !paths.has(f.path)));
+    if (images.some((image) => ids.has(image.id)))
+      this._pastedImages.set(images.filter((i) => !ids.has(i.id)));
   }
 
   /** The same text and the same file and image lists (by reference). */

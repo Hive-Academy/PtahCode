@@ -223,7 +223,8 @@ it('classifies every catalog method once and preserves the expected totals', () 
     // +45 settings and key methods (TASK_2026_2708), +23 chat work (TASK_2026_2707),
     // +1 outputStyle:setVisualReports (TASK_2026_2652), +2 remote device
     // management methods (remoteAccess:disable and remoteAccess:signOutAllDevices).
-    allowed: 454,
+    // +1 provider:localHealth (TASK_2027_049_93ca): the result carries no key.
+    allowed: 455,
     // 165 before the knowledge library; its fourteen methods are all host-only,
     // because a base is built from the user's own documents and local paths.
     // Plus seven host-only bot conversation methods (Bots phase 2b), the

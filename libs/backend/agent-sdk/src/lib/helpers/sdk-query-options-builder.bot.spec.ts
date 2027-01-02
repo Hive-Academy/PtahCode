@@ -24,6 +24,8 @@ import type {
   BotRunPolicyProvider,
 } from '../permission/bot-run-policy.provider';
 import type { SessionMetadataStore } from '../session-metadata-store';
+import type { BotRunAttendancePort } from '../permission/bot-run-attendance.port';
+import type { CallerCapProvider } from '../permission/caller-cap.provider';
 import type {
   HookEvent,
   HookCallbackMatcher,
@@ -70,6 +72,8 @@ function makeHookMock() {
 function makeBuilder(
   options: {
     botRunPolicies?: BotRunPolicyProvider;
+    callerCapProvider?: CallerCapProvider;
+    botRunAttendance?: BotRunAttendancePort;
     storedBotId?: string;
     memoryOwnerResolver?: IMemoryOwnerResolver;
     omitMemoryOwnerResolver?: boolean;
@@ -193,6 +197,8 @@ function makeBuilder(
     metadataStore,
     memoryOwnerResolver,
     undefined,
+    options.callerCapProvider,
+    options.botRunAttendance,
   );
 
   return {
@@ -678,6 +684,245 @@ describe('SdkQueryOptionsBuilder — bot policy & memory wiring', () => {
         );
       },
     );
+
+    it.each(['plan', 'ask', 'auto-edit', 'yolo'] as const)(
+      'starts under the %s caller cap and reads live limits in both callbacks',
+      async (level) => {
+        const current = jest.fn<
+          ReturnType<CallerCapProvider['current']>,
+          [string]
+        >(() => ({ level: 'yolo', deny: [] }));
+        const { builder, permissionCallback } = makeBuilder({
+          callerCapProvider: { current },
+          botRunAttendance: { isAttended: () => true },
+          botRunPolicies: activeProvider(
+            makePolicy({
+              mode: 'auto',
+              initialLevel: 'yolo',
+              delegated: true,
+              callerCap: {
+                callerSessionId: SESSION_ID,
+                level,
+                deny: [],
+                attended: true,
+              },
+            }),
+          ),
+        });
+        const result = await builder.build({
+          userMessageStream: emptyStream(),
+          abortController: new AbortController(),
+          sessionId: TAB_ID,
+          sessionConfig: {
+            model: 'claude-sonnet-4',
+            projectPath: WORKSPACE,
+            tabId: TAB_ID,
+            botId: BOT_ID,
+          },
+        });
+        expect(result.botInitialLevel).toBe(level === 'yolo' ? 'yolo' : 'ask');
+        expect(result.options.permissionMode).toBe('default');
+        const readOutput = await runPreToolUseHook(result, 0, 'Read');
+        if (level === 'yolo') expect(readOutput).toEqual({});
+        else {
+          expect(readOutput).toMatchObject({
+            hookSpecificOutput: { permissionDecision: 'ask' },
+          });
+        }
+        expect(current).toHaveBeenCalledWith(SESSION_ID);
+        current.mockReturnValue({ level: 'ask', deny: ['Read'] });
+        await result.options.canUseTool?.(
+          'Bash',
+          {},
+          {
+            signal: new AbortController().signal,
+            toolUseID: 'shell',
+            requestId: 'shell',
+          },
+        );
+        expect(permissionCallback).toHaveBeenCalledTimes(
+          level === 'plan' ? 0 : 1,
+        );
+        await expect(
+          runPreToolUseHook(result, 0, 'Bash'),
+        ).resolves.toMatchObject({
+          hookSpecificOutput: {
+            permissionDecision: level === 'plan' ? 'deny' : 'ask',
+          },
+        });
+        await expect(
+          runPreToolUseHook(result, 0, 'Read'),
+        ).resolves.toMatchObject({
+          hookSpecificOutput: { permissionDecision: 'deny' },
+        });
+        await expect(
+          result.options.canUseTool?.(
+            'Read',
+            {},
+            {
+              signal: new AbortController().signal,
+              toolUseID: 'read',
+              requestId: 'read',
+            },
+          ),
+        ).resolves.toMatchObject({ behavior: 'deny' });
+      },
+    );
+
+    it.each<[string, 'no' | 'an ask', Partial<BotRunPolicySnapshot>]>([
+      ['direct', 'no', {}],
+      [
+        'delegated',
+        'an ask',
+        {
+          delegated: true,
+          callerCap: {
+            callerSessionId: SESSION_ID,
+            level: 'yolo',
+            deny: [],
+            attended: true,
+          },
+        },
+      ],
+    ])(
+      'installs the gate hook first for a %s ask bot, with %s hook decision for a call that is not denied',
+      async (_label, decision, overrides) => {
+        const preExistingHook: HookCallbackMatcher = {
+          matcher: 'Read',
+          hooks: [jest.fn().mockResolvedValue({})],
+        };
+        const { builder, permissionCallback } = makeBuilder({
+          callerCapProvider: { current: () => ({ level: 'yolo', deny: [] }) },
+          botRunAttendance: { isAttended: () => true },
+          botRunPolicies: activeProvider(
+            makePolicy({ allow: ['Write'], deny: ['Edit'], ...overrides }),
+          ),
+          preExistingPreToolUse: [preExistingHook],
+        });
+        const result = await builder.build({
+          userMessageStream: emptyStream(),
+          abortController: new AbortController(),
+          sessionId: TAB_ID,
+          sessionConfig: {
+            model: 'claude-sonnet-4',
+            projectPath: WORKSPACE,
+            tabId: TAB_ID,
+            botId: BOT_ID,
+          },
+        });
+
+        const preHooks = result.options.hooks?.PreToolUse ?? [];
+        expect(preHooks[0]?.matcher).toBeUndefined();
+        expect(preHooks[preHooks.length - 1]).toBe(preExistingHook);
+        for (const toolName of ['Bash', 'Write']) {
+          const output = await runPreToolUseHook(result, 0, toolName);
+          if (decision === 'an ask') {
+            expect(output).toMatchObject({
+              hookSpecificOutput: { permissionDecision: 'ask' },
+            });
+          } else {
+            // No decision for this bot.
+            expect(output).toEqual({});
+          }
+        }
+        await expect(
+          runPreToolUseHook(result, 0, 'Edit'),
+        ).resolves.toMatchObject({
+          hookSpecificOutput: { permissionDecision: 'deny' },
+        });
+
+        const call = (toolName: string) =>
+          result.options.canUseTool?.(
+            toolName,
+            {},
+            {
+              signal: new AbortController().signal,
+              toolUseID: toolName,
+              requestId: toolName,
+            },
+          );
+        await expect(call('Write')).resolves.toMatchObject({
+          behavior: 'allow',
+        });
+        expect(permissionCallback).not.toHaveBeenCalled();
+        await call('Bash');
+        expect(permissionCallback).toHaveBeenCalledTimes(1);
+      },
+    );
+
+    describe('delegated run', () => {
+      const delegated: Partial<BotRunPolicySnapshot> = {
+        delegated: true,
+        callerCap: {
+          callerSessionId: SESSION_ID,
+          level: 'yolo',
+          deny: [],
+          attended: true,
+        },
+      };
+      const build = (
+        policy?: Partial<BotRunPolicySnapshot>,
+        botRunAttendance?: BotRunAttendancePort,
+      ) =>
+        makeBuilder({
+          callerCapProvider: { current: () => ({ level: 'yolo', deny: [] }) },
+          botRunAttendance,
+          botRunPolicies: policy
+            ? activeProvider(makePolicy(policy))
+            : { lookup: () => ({ kind: 'none' }) },
+        }).builder.build({
+          userMessageStream: emptyStream(),
+          abortController: new AbortController(),
+          sessionId: TAB_ID,
+          sessionConfig: {
+            model: 'claude-sonnet-4',
+            projectPath: WORKSPACE,
+            tabId: TAB_ID,
+            ...(policy ? { botId: BOT_ID } : {}),
+          },
+        });
+
+      it.each<[string, Partial<BotRunPolicySnapshot> | undefined, unknown]>([
+        ['a delegated ask run', delegated, true],
+        ['a delegated deny run', { ...delegated, mode: 'deny' }, true],
+        [
+          'a delegated full-auto run',
+          { ...delegated, mode: 'auto', initialLevel: 'yolo' },
+          true,
+        ],
+        ['a direct ask bot', {}, undefined],
+        [
+          'a direct full-auto bot',
+          { mode: 'auto', initialLevel: 'yolo' },
+          undefined,
+        ],
+        ['an ordinary session', undefined, undefined],
+      ])(
+        'sets disableSkillShellExecution in every delegated run only: %s',
+        async (_label, policy, expected) => {
+          const { settings } = (await build(policy)).options;
+          expect(
+            JSON.parse(settings as string).disableSkillShellExecution,
+          ).toBe(expected);
+        },
+      );
+
+      it.each<[string, BotRunAttendancePort | undefined, 'ask' | 'deny']>([
+        ['attended', { isAttended: () => true }, 'ask'],
+        ['unattended', { isAttended: () => false }, 'deny'],
+        ['without an attendance port', undefined, 'deny'],
+      ])(
+        'the hook answers a call that needs an answer in a run %s',
+        async (_label, port, permissionDecision) => {
+          const result = await build(delegated, port);
+          await expect(
+            runPreToolUseHook(result, 0, 'Bash'),
+          ).resolves.toMatchObject({
+            hookSpecificOutput: { permissionDecision },
+          });
+        },
+      );
+    });
 
     it('clamps SDK permissionMode from policy initial level and never sets allowDangerouslySkipPermissions', async () => {
       const { builder } = makeBuilder({

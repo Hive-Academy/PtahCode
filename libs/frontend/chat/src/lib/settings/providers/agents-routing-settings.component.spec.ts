@@ -23,6 +23,7 @@ import {
 import { AgentsRoutingSettingsComponent } from './agents-routing-settings.component';
 import { CliOrchestrationMatrixComponent } from '../ptah-ai/cli-orchestration-matrix.component';
 import { ProviderConsumerAssignmentsComponent } from './provider-consumer-assignments.component';
+import { EmbeddingProviderComponent } from '../embedding-provider.component';
 import type { ProviderConsumerId } from './provider-consumer-rows';
 
 @Component({
@@ -97,6 +98,14 @@ function button(element: HTMLElement, label: string): HTMLButtonElement {
   return result;
 }
 
+@Component({
+  selector: 'ptah-embedding-provider',
+  standalone: true,
+  changeDetection: ChangeDetectionStrategy.OnPush,
+  template: '<p>Embedding model</p>',
+})
+class EmbeddingModelStub {}
+
 describe('AgentsRoutingSettingsComponent', () => {
   let fixture: ComponentFixture<AgentsRoutingSettingsComponent>;
   let element: HTMLElement;
@@ -118,10 +127,11 @@ describe('AgentsRoutingSettingsComponent', () => {
           imports: [
             ProviderConsumerAssignmentsComponent,
             CliOrchestrationMatrixComponent,
+            EmbeddingProviderComponent,
           ],
         },
         add: {
-          imports: [ConsumerStub, CliMatrixStub],
+          imports: [ConsumerStub, CliMatrixStub, EmbeddingModelStub],
         },
       })
       .compileComponents();
@@ -199,6 +209,65 @@ describe('AgentsRoutingSettingsComponent', () => {
       );
     }
   });
+
+  it.each([
+    {
+      host: 'the desktop',
+      electron: true,
+      remote: false,
+      refused: false,
+      shown: true,
+    },
+    {
+      host: 'an allowed paired device',
+      electron: true,
+      remote: true,
+      refused: false,
+      shown: true,
+    },
+    {
+      host: 'a host-refused paired device',
+      electron: true,
+      remote: true,
+      refused: true,
+      shown: false,
+    },
+    {
+      host: 'VS Code',
+      electron: false,
+      remote: false,
+      refused: false,
+      shown: false,
+    },
+  ])(
+    'shows the embedding model in Background models on $host: $shown',
+    async ({ electron, remote, refused, shown }) => {
+      fixture.destroy();
+      const vscode = TestBed.inject(VSCodeService);
+      jest.spyOn(vscode, 'isElectron', 'get').mockReturnValue(electron);
+      jest.spyOn(vscode, 'isRemoteClient', 'get').mockReturnValue(remote);
+      jest
+        .spyOn(vscode, 'isAvailableRemotely')
+        .mockImplementation(
+          (method) => !refused || method !== 'embedder:configure',
+        );
+      fixture = TestBed.createComponent(AgentsRoutingSettingsComponent);
+      element = fixture.nativeElement as HTMLElement;
+      await render();
+      for (const block of await fixture.getDeferBlocks())
+        await block.render(DeferBlockState.Complete);
+      const model = element.querySelector(
+        '[data-testid="background-embedding-model"]',
+      );
+      expect(!!model?.querySelector('ptah-embedding-provider')).toBe(shown);
+      if (shown)
+        expect(
+          element
+            .querySelector('section[aria-label="Background models"]')
+            ?.contains(model),
+        ).toBe(true);
+    },
+  );
 
   it('keeps Background models visible to match the Settings prototype', async () => {
     await render();

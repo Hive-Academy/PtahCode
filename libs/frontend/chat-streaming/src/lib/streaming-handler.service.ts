@@ -143,7 +143,8 @@ export class StreamingHandlerService {
       tabId,
       message.id,
       this.tabManager.findTabByIdAcrossWorkspaces(tabId)?.tab.messages ?? [],
-      this.tabManager.findTabByIdAcrossWorkspaces(tabId)?.tab.claudeSessionId ?? undefined,
+      this.tabManager.findTabByIdAcrossWorkspaces(tabId)?.tab.claudeSessionId ??
+        undefined,
     );
     const state = this.findTabStreamingState(tabId);
     if (!state || state.currentMessageId == null) return;
@@ -169,14 +170,21 @@ export class StreamingHandlerService {
       if (start.promptBoundary) {
         // Queue receipts can arrive at either side of the stream boundary.
         // Use the consumption time for transcript features that order by time.
-        const messages = this.tabManager.findTabByIdAcrossWorkspaces(tabId)?.tab.messages;
-        const prompt = messages?.find((message) =>
-          message.id === start.clientMessageId && message.role === 'user',
+        const messages =
+          this.tabManager.findTabByIdAcrossWorkspaces(tabId)?.tab.messages;
+        const prompt = messages?.find(
+          (message) =>
+            message.id === start.clientMessageId && message.role === 'user',
         );
         if (messages && prompt && prompt.timestamp !== start.timestamp) {
-          this.tabManager.setMessages(tabId, messages.map((message) =>
-            message === prompt ? { ...message, timestamp: start.timestamp } : message,
-          ));
+          this.tabManager.setMessages(
+            tabId,
+            messages.map((message) =>
+              message === prompt
+                ? { ...message, timestamp: start.timestamp }
+                : message,
+            ),
+          );
         }
         return;
       }
@@ -302,7 +310,11 @@ export class StreamingHandlerService {
         // the event falls through to `routeBackgroundEvent`.
         primaryTab = bound.find((t) => activeTabs.some((a) => a.id === t.id));
       }
-      if (!primaryTab && !tabId) {
+      // A `compaction_start` is never the first event of a session: it already runs
+      // and owns a tab. One that finds no tab (closed, or in another workspace)
+      // must not take the open fresh tab, or that tab would show the banner and
+      // bind a session that is not its own.
+      if (!primaryTab && !tabId && event.eventType !== 'compaction_start') {
         const activeTab = this.tabManager.activeTab();
         // `attachSession` runs `SessionId.from` internally and throws the same
         // way, so the hijack only fires when we actually hold a session id.
@@ -746,7 +758,6 @@ export class StreamingHandlerService {
     // started: it patches that turn's footer only.
     this.mergeStatsOntoLastAssistant(primaryTab, stats);
   }
-
 
   /**
    * Write a turn's stats onto the tab's last assistant message. Workspace-aware

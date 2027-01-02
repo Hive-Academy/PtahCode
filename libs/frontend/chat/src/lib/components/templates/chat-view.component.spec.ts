@@ -110,6 +110,7 @@ import type {
 } from '@ptah-extension/shared';
 import { formatLocalAbsolute } from '@ptah-extension/shared';
 import {
+  BotTabStateStore,
   TabManagerService,
   ConversationRegistry,
   TabSessionBinding,
@@ -140,7 +141,10 @@ import {
 import { RpcResult } from '@ptah-extension/core';
 import { SidebarTabComponent } from '@ptah-extension/chat-ui';
 import { AgentMonitorPanelComponent } from '../organisms/agent-monitor-panel.component';
-import type { SessionBudgetState } from '@ptah-extension/shared';
+import type {
+  BotConversation,
+  SessionBudgetState,
+} from '@ptah-extension/shared';
 import type {
   AskUserQuestionRequest,
   PermissionRequest,
@@ -594,6 +598,7 @@ function makeHarness(
 
   const tabSessionBindingStub = {
     getConversationId: jest.fn(() => null),
+    conversationFor: jest.fn(() => null),
   } as unknown as TabSessionBinding;
 
   // The banner carries its generation and origin (TASK_2026_865 Batch 6).
@@ -737,7 +742,10 @@ function makeHarness(
         provide: NotificationService,
         useValue: { upsert: attentionUpsertMock },
       },
-      { provide: LoggingService, useValue: { warn: jest.fn() } },
+      {
+        provide: LoggingService,
+        useValue: { warn: jest.fn(), error: jest.fn() },
+      },
       { provide: TabManagerService, useValue: tabManagerStub },
       {
         provide: SessionHistoryReplayer,
@@ -4080,6 +4088,161 @@ describe('agent panel narrow overlay mode', () => {
   });
 });
 
+describe('ChatViewComponent — bot tab', () => {
+  const bot = {
+    botId: 'bot-1',
+    botName: 'Reviewer',
+    workspaceRoot: '/ws',
+    conversationId: 'conversation-1',
+  };
+
+  afterEach(() => {
+    TestBed.resetTestingModule();
+    jest.clearAllMocks();
+  });
+
+  it('shows the bot band and hides the agent panel only while a bot tab is shown', () => {
+    const h = makeHarness({ sessionId: '', renderCompactTemplate: true });
+    const agent = {
+      agentId: 'agent-1',
+      permissionQueue: [],
+      status: 'running',
+    };
+    h.agentsSig.set([agent as unknown as MonitoredAgent]);
+    const tab = signal<Record<string, unknown>>({ ...h.activeTabMock() });
+    h.activeTabMock.mockImplementation(() => tab());
+    const query = (selector: string) =>
+      h.fixture.nativeElement.querySelector(selector);
+
+    h.fixture.detectChanges();
+    expect(query('ptah-sidebar-tab')).not.toBeNull();
+    expect(query('ptah-agent-monitor-panel')).not.toBeNull();
+    expect(query('ptah-bot-tab-banner')).toBeNull();
+    expect(h.component.sessionAgents()).toHaveLength(1);
+
+    tab.update((current) => ({ ...current, bot }));
+    h.fixture.detectChanges();
+    expect(query('ptah-sidebar-tab')).toBeNull();
+    expect(query('ptah-agent-monitor-panel')).toBeNull();
+    expect(query('ptah-bot-tab-banner').bot).toBe(bot);
+    expect(query('ptah-bot-tab-banner').transcriptEmpty).toBe(true);
+    expect(query('ptah-chat-input')).not.toBeNull();
+    expect(h.component.sessionAgents()).toEqual([]);
+  });
+
+  it('offers branch and rewind on an ordinary tab but not on a bot tab', () => {
+    const h = makeHarness({ renderCompactTemplate: true });
+    const found = signal<{ tab: { bot?: typeof bot } }>({ tab: {} });
+    h.findTabByIdAcrossWorkspacesMock.mockImplementation(() => found());
+    h.fixture.detectChanges();
+    const transcript = h.fixture.nativeElement.querySelector(
+      'ptah-chat-transcript',
+    );
+    expect(transcript.historyActions).toBe(true);
+
+    found.set({ tab: { bot } });
+    h.fixture.detectChanges();
+    expect(transcript.historyActions).toBe(false);
+  });
+
+  it('shows the provider-switch banner on an ordinary tab but not on a bot tab', () => {
+    const h = makeHarness();
+    const tab = signal<Record<string, unknown>>({ ...h.activeTabMock() });
+    h.activeTabMock.mockImplementation(() => tab());
+    const view = h.component as unknown as { showProviderSwitch(): boolean };
+    expect(view.showProviderSwitch()).toBe(true);
+
+    tab.update((current) => ({ ...current, bot }));
+    expect(view.showProviderSwitch()).toBe(false);
+  });
+
+  describe('queued messages of a restored tab without a session', () => {
+    const TAB = '44444444-4444-4444-8444-444444444444';
+    const SESSION = '11111111-1111-4111-8111-111111111111';
+    const RUN = '55555555-5555-4555-8555-555555555555';
+    const PROMPT = 'check the invoice';
+
+    function mount(isBot: boolean) {
+      const h = makeHarness({ sessionContextTabId: TAB });
+      const patch = (over: Record<string, unknown>) => {
+        h.tabsSig.update(([tab]) => [{ ...tab, ...over }]);
+      };
+      h.tabsSig.update(([tab]) => [
+        {
+          ...tab,
+          id: TAB,
+          claudeSessionId: null,
+          ...(isBot ? { bot } : {}),
+        },
+      ]);
+      h.findTabByIdAcrossWorkspacesMock.mockImplementation((id: string) => {
+        const tab = h.tabsSig().find((t) => t.id === id);
+        return tab ? { tab, workspacePath: '/ws' } : null;
+      });
+      Object.assign(h.tabManagerStub, {
+        setMessages: (_id: string, messages: unknown[]) => patch({ messages }),
+      });
+      const answer = h.rpcCallMock.getMockImplementation();
+      h.rpcCallMock.mockImplementation((method: string) =>
+        method === 'chat:queued-list'
+          ? Promise.resolve(
+              rpcOk({ items: [{ clientMessageId: RUN, content: PROMPT }] }),
+            )
+          : (answer?.(method) ?? Promise.resolve(rpcOk({}))),
+      );
+      const cards = async () => {
+        h.fixture.detectChanges();
+        await h.fixture.whenStable();
+        h.fixture.detectChanges();
+        const list: Element | null = h.fixture.nativeElement.querySelector(
+          'ptah-queued-follow-ups',
+        );
+        return (list?.textContent ?? '').split(PROMPT).length - 1;
+      };
+      const listCalls = () =>
+        (h.rpcCallMock.mock.calls as unknown[][])
+          .filter(([method]) => method === 'chat:queued-list')
+          .map(([, params]) => params);
+      return { h, patch, cards, listCalls };
+    }
+
+    it('shows the queued card, keeps one after the session binds, and settles it', async () => {
+      const { h, patch, cards, listCalls } = mount(true);
+      expect(await cards()).toBe(1);
+      expect(listCalls()).toEqual([{ sessionId: TAB, tabId: TAB }]);
+
+      // A tab update that keeps the key does not ask again.
+      patch({ title: 'Renamed' });
+      expect(await cards()).toBe(1);
+      expect(listCalls()).toHaveLength(1);
+
+      patch({ claudeSessionId: SESSION });
+      expect(await cards()).toBe(1);
+      expect(listCalls()).toEqual([
+        { sessionId: TAB, tabId: TAB },
+        { sessionId: SESSION, tabId: TAB },
+      ]);
+
+      TestBed.inject(BotTabStateStore).set({
+        id: bot.conversationId,
+        activeRun: { id: RUN, state: 'running', prompt: PROMPT },
+        queued: [],
+      } as unknown as BotConversation);
+      TestBed.tick();
+      expect(await cards()).toBe(0);
+      expect(h.tabsSig()[0].messages).toEqual([
+        expect.objectContaining({ id: RUN, rawContent: PROMPT }),
+      ]);
+    });
+
+    it('asks nothing for an ordinary tab without a session', async () => {
+      const { cards, listCalls } = mount(false);
+      expect(await cards()).toBe(0);
+      expect(listCalls()).toEqual([]);
+    });
+  });
+});
+
 describe('ChatViewComponent — compact card gate (forced only)', () => {
   afterEach(() => {
     TestBed.resetTestingModule();
@@ -4682,6 +4845,66 @@ describe('ChatViewComponent — compact card gate (forced only)', () => {
       });
     });
 
+    describe('Escape in a bot tab', () => {
+      const bot = {
+        botId: 'bot-1',
+        botName: 'Reviewer',
+        workspaceRoot: '/ws',
+        conversationId: 'conversation-1',
+      };
+      function botView() {
+        const h = makeHarness({
+          activeTabViewMode: 'full',
+          renderCompactTemplate: true,
+          renderRemoteSheet: true,
+          isElectron: true,
+          isRemoteClient: true,
+        });
+        h.tabsSig.update((tabs) =>
+          tabs.map((tab, index) => (index === 0 ? { ...tab, bot } : tab)),
+        );
+        h.findTabByIdAcrossWorkspacesMock.mockImplementation((id: string) => {
+          const tab = h.tabsSig().find((candidate) => candidate.id === id);
+          return tab ? { tab } : null;
+        });
+        (
+          h.component as unknown as { _hostWidth: WritableSignal<number> }
+        )._hostWidth.set(390);
+        h.fixture.detectChanges();
+        const root: HTMLElement = h.fixture.nativeElement;
+        return {
+          h,
+          dock: h.fixture.debugElement.injector.get(DisplayDockState),
+          pressEscape: () => {
+            const escape = new KeyboardEvent('keydown', {
+              key: 'Escape',
+              bubbles: true,
+              cancelable: true,
+            });
+            root.dispatchEvent(escape);
+            h.fixture.detectChanges();
+            return escape;
+          },
+        };
+      }
+
+      it('closes the display sheet of a paired browser', () => {
+        const { h, dock, pressEscape } = botView();
+        dock.openSurface('tab-abc', 'id:chart');
+        h.fixture.detectChanges();
+
+        expect(pressEscape().defaultPrevented).toBe(true);
+        expect(dock.tab('tab-abc').open).toBe(false);
+      });
+
+      it('leaves Escape alone when no sheet is shown', () => {
+        const { dock, pressEscape } = botView();
+
+        expect(pressEscape().defaultPrevented).toBe(false);
+        expect(dock.tab('tab-abc').open).toBe(false);
+      });
+    });
+
     it('shows no sheet over the compact card', () => {
       expect(
         openDisplay({
@@ -4810,6 +5033,22 @@ describe('ChatViewComponent — session budget banner wiring', () => {
 
   it('shows no banner without a budget', () => {
     const { view } = setup(null);
+    expect(view.showSessionBudgetBanner()).toBe(false);
+  });
+
+  it('shows no banner on a bot tab', () => {
+    const { tab, view } = setup();
+    expect(view.showSessionBudgetBanner()).toBe(true);
+
+    tab.update((current) => ({
+      ...current,
+      bot: {
+        botId: 'bot-1',
+        botName: 'Reviewer',
+        workspaceRoot: '/ws',
+        conversationId: 'conversation-1',
+      },
+    }));
     expect(view.showSessionBudgetBanner()).toBe(false);
   });
 

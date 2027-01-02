@@ -8,6 +8,7 @@ import {
   input,
   output,
   signal,
+  viewChild,
   viewChildren,
   ViewEncapsulation,
 } from '@angular/core';
@@ -36,6 +37,7 @@ import {
   ShieldCheck,
   Terminal,
   ToggleRight,
+  Wallet,
   type LucideIconData,
 } from 'lucide-angular';
 import type { LaneTableRow } from './lanes-table.component';
@@ -51,6 +53,7 @@ import {
   type CliProviderInfoKind,
 } from './cli-provider-card-popovers.component';
 import { CliCapabilityDetailComponent } from './cli-capability-detail.component';
+import { AgyRunPayerComponent } from './agy-run-payer.component';
 import { cliCapabilityView } from './cli-capability-view';
 
 /** Inline capability facts of the detail (decision 13): icon + label + value, read-only. */
@@ -86,6 +89,7 @@ const NATIVE_CLAMP_CHARS = 72;
     CursorCredentialPopoverComponent,
     CliProviderCardPopoversComponent,
     CliCapabilityDetailComponent,
+    AgyRunPayerComponent,
   ],
   encapsulation: ViewEncapsulation.None,
   styleUrl: './lanes-table-detail.component.css',
@@ -104,9 +108,11 @@ export class LanesTableDetailComponent {
     test: Play,
     install: BookOpen,
     codex: Settings2,
+    payer: Wallet,
   } as const;
   private readonly element = inject<ElementRef<HTMLElement>>(ElementRef);
   private readonly popovers = viewChildren(NativePopoverComponent);
+  private readonly runPayer = viewChild(AgyRunPayerComponent);
   readonly row = input.required<LaneTableRow>();
   readonly openKind = input<CliProviderInfoKind | 'credentials' | null>(null);
   readonly testResult = input('');
@@ -137,6 +143,7 @@ export class LanesTableDetailComponent {
     effect(() => {
       this.row();
       for (const popover of this.popovers()) popover.reattach();
+      this.runPayer()?.reattach();
     });
   }
 
