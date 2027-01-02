@@ -722,6 +722,12 @@ class RemoteWork implements EngineHandle {
     };
   }
 
+  private didAttemptSpawn = false;
+
+  get spawnAttempted(): boolean {
+    return this.didAttemptSpawn;
+  }
+
   private spawn(
     options: SpawnOptions,
     onStderr?: (data: string) => void,
@@ -729,6 +735,7 @@ class RemoteWork implements EngineHandle {
     this.requireLive();
     if (this.assigned)
       throw new RemoteAdmissionError('This work already owns a process');
+    this.didAttemptSpawn = true;
     const child = this.wiring.spawner.spawn(
       this.ownership.wrap(options),
       onStderr ? { onStderr } : {},

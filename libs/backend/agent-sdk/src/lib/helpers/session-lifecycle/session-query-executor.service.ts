@@ -766,10 +766,22 @@ export type NamedRefusalReason =
   | 'storage-unavailable'
   | 'project-path-invalid'
   | 'shutting-down'
+  | 'remote-unsupported'
   | 'step-failed'
   | 'unclassified';
 
 const refusalReasons = new WeakMap<object, NamedRefusalReason>();
+
+/**
+ * User-facing copy for the refusals the user can fix. Every other reason
+ * keeps the fixed `NAMED_REFUSAL_SUMMARY`.
+ */
+const NAMED_REFUSAL_REASON_SUMMARIES: Partial<
+  Record<NamedRefusalReason, string>
+> = {
+  'remote-unsupported':
+    'Remote chat cannot use a named Claude account yet. Choose Existing Claude login.',
+};
 
 /** Fixed, path-free typed refusal. A refusal with no stated code is `identity-unproved`. */
 export function namedAccountRefusal(
@@ -778,7 +790,7 @@ export function namedAccountRefusal(
 ): ProviderAccountPortRefusal {
   const refusal: ProviderAccountPortRefusal = {
     code,
-    summary: NAMED_REFUSAL_SUMMARY,
+    summary: NAMED_REFUSAL_REASON_SUMMARIES[reason] ?? NAMED_REFUSAL_SUMMARY,
   };
   refusalReasons.set(refusal, reason);
   return refusal;
@@ -1772,6 +1784,11 @@ export class SessionQueryExecutor {
     let namedQueryFn: QueryFunction | undefined;
     if (selection?.kind === 'named') {
       try {
+        // A remote query starts without input, but named admission waits for
+        // `system/init`, which the CLI sends only after the first turn. Refuse
+        // before anything is reserved or spawned instead of timing out.
+        if (readRemoteQuery(sessionConfig))
+          throw namedAccountRefusal('named-unavailable', 'remote-unsupported');
         if (
           authEnvOverride &&
           (authEnvOverride.ANTHROPIC_API_KEY ||

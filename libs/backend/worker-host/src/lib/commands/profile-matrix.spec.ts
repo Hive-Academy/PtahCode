@@ -92,11 +92,13 @@ async function boot({
   form = 'systemd',
   proof = 'ended',
   mismatch = false,
+  refuseBeforeSpawn = false,
 }: {
   installed?: boolean;
   form?: 'tree' | 'systemd' | 'windows-job';
   proof?: 'ended' | 'unknown';
   mismatch?: boolean;
+  refuseBeforeSpawn?: boolean;
 } = {}) {
   const paths = runtime.workerPaths(home);
   const adminKey = await runtime.createAdminKey(paths);
@@ -198,8 +200,19 @@ async function boot({
           prepare(input, emit) {
             prepared.push(input);
             emits.push(emit);
+            let attempted: boolean | undefined;
             return {
+              get spawnAttempted() {
+                return attempted;
+              },
               ready: (async () => {
+                await Promise.resolve();
+                attempted = !refuseBeforeSpawn;
+                if (refuseBeforeSpawn)
+                  throw {
+                    code: 'named-unavailable',
+                    summary: 'Choose Existing Claude login.',
+                  };
                 await emit({ kind: 'ownership', form });
                 if (form === 'tree')
                   await emit({
@@ -838,4 +851,18 @@ it('keeps protocol 1 behavior unchanged across admin.workspace.remove and worksp
   expect(
     await legacy.call('sessions.list', { workspaceId: w.a }),
   ).toMatchObject({ ok: true });
+});
+
+it('preserves pre-spawn refusal through the work-watch engine wrapper', async () => {
+  const w = await boot({ refuseBeforeSpawn: true });
+  const peer = await w.pair(w.a);
+  await peer.call('session.start', turn(w.a, 'refusal'));
+  await until(
+    () =>
+      w.prepared.length === 1 &&
+      w.host?.admission.registry.getWork(w.prepared[0].ref)?.state ===
+        'interrupted',
+  );
+  expect(w.submitted).toEqual([]);
+  expect(w.host?.admission.registry.capacity.snapshot().used).toBe(0);
 });

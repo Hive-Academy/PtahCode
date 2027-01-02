@@ -66,7 +66,8 @@ export interface ViewProgress {
   readonly received: Cursor | null;
 }
 
-export type ViewGapReason = 'attach-buffer-overflow' | 'held-frames-overflow';
+export type ViewGapReason =
+  'attach-buffer-overflow' | 'held-frames-overflow' | 'shared-attach-failed';
 
 export interface ViewGapEvent {
   readonly reason: ViewGapReason;
@@ -1455,6 +1456,16 @@ export class ChatConnection {
         )
           this.wireRefs.delete(owner.sessionId);
       }
+      // The worker holds one subscription per session. A failed attach may
+      // have replaced the subscription of the other views and then dropped
+      // it, so they reattach on the same connection. A local fence (this
+      // owner detached, superseded or disposed) leaves the worker
+      // subscription in place, so the other views keep it.
+      const ownerFenced =
+        error instanceof WorkerClientError &&
+        error.code === 'NOT_CONNECTED' &&
+        (owner.disposed || owner.generation !== targetGen);
+      if (this.active === attempt && !ownerFenced) this.gapSessionPeers(owner);
       if (isHistoryFailureError(error)) {
         owner.attached = false;
         owner.wantAutoAttach = false;
@@ -1707,6 +1718,22 @@ export class ChatConnection {
       isCursorStrictlyAfter(owner.applied, owner.gapReattachFrom)
     ) {
       owner.gapReattachFrom = undefined;
+    }
+  }
+
+  private gapSessionPeers(owner: ViewOwnerState): void {
+    for (const peer of [...this.owners.values()]) {
+      if (
+        peer !== owner &&
+        peer.sessionId === owner.sessionId &&
+        peer.attached &&
+        !peer.disposed
+      ) {
+        // This gap does not come from the peer's own stream, so an earlier
+        // gap guard must not suppress its reattach.
+        peer.gapReattachFrom = undefined;
+        this.handleViewGap(peer, 'shared-attach-failed');
+      }
     }
   }
 

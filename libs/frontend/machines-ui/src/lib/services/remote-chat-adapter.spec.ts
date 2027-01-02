@@ -259,6 +259,38 @@ describe('RemoteChatAdapter', () => {
     expect(transport).toHaveBeenCalledTimes(2);
   });
 
+  it('frees a draft that a released view saw refused, and keeps one whose delivery failed', async () => {
+    let settle: (delivery: Delivery) => void = () => undefined;
+    let fail: (error: Error) => void = () => undefined;
+    const transport = jest
+      .fn()
+      .mockImplementationOnce(
+        () => new Promise<Delivery>((resolve) => (settle = resolve)),
+      )
+      .mockResolvedValueOnce(delivered)
+      .mockImplementationOnce(
+        () => new Promise<Delivery>((_resolve, reject) => (fail = reject)),
+      );
+    const old = new RemoteChatAdapter(grant, () => grant, transport);
+    const pending = old.dispatch(send);
+    old.release();
+    settle({ state: 'blocked', reason: 'offline' });
+    // The stale view cannot confirm the refusal.
+    expect((await pending).state).toBe('unknown');
+    const replacement = new RemoteChatAdapter(grant, () => grant, transport);
+    expect(await replacement.dispatch(send)).toEqual(delivered);
+    expect(transport).toHaveBeenCalledTimes(2);
+
+    const next = { ...send, input: { ...send.input, draftRevision: 4 } };
+    const failing = replacement.dispatch(next);
+    replacement.release();
+    fail(new Error('offline'));
+    expect((await failing).state).toBe('unknown');
+    const third = new RemoteChatAdapter(grant, () => grant, transport);
+    expect((await third.dispatch(next)).state).toBe('blocked');
+    expect(transport).toHaveBeenCalledTimes(3);
+  });
+
   it('shares submitted drafts between transports of one scope', async () => {
     const draftScope = {};
     const make = () =>

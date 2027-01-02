@@ -242,6 +242,7 @@ describe('createRemoteAdmission', () => {
       planning: false,
       changedBy: null,
     });
+    expect(handle.spawnAttempted).toBe(true);
     expect(h.kinds()).toEqual(['ownership', 'processes']);
     expect(h.session.send).not.toHaveBeenCalled();
     await handle.submit('hello');
@@ -1246,4 +1247,31 @@ it('ignores a session ID that the worker protocol would refuse', async () => {
   h.bound().observe(state('running'));
   await flush();
   expect(h.kinds()).toContain('session');
+});
+
+it('reports no spawn attempt after an open refusal', async () => {
+  const refusal = new Error('refused');
+  const h = setup({
+    open: async () => {
+      throw refusal;
+    },
+  });
+  const handle = h.engine.prepare(input(), h.emit);
+  await expect(handle.ready).rejects.toBe(refusal);
+  expect(handle.spawnAttempted).toBe(false);
+  await handle.stop();
+});
+it('records a spawn attempt even when the spawner throws', async () => {
+  const failure = new Error('spawn failed');
+  const h = setup({
+    spawner: {
+      spawn: () => {
+        throw failure;
+      },
+    },
+  });
+  const handle = h.engine.prepare(input(), h.emit);
+  await expect(handle.ready).rejects.toBe(failure);
+  expect(handle.spawnAttempted).toBe(true);
+  await handle.stop();
 });

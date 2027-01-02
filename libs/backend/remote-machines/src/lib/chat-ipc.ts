@@ -741,7 +741,11 @@ export class MachineChat implements SessionLeases {
       // The connection runs the attaches of one view in order, so another
       // attach that still uses this view is a newer one.
       const superseded = this.views.get(id) !== view || view.attaching > 1;
-      if (!superseded && view.provisional) this.release(lease);
+      if (!superseded && view.provisional) {
+        // A closed ID cannot be acquired again (SessionLeases.acquire).
+        this.retire(owner, leaseId);
+        this.release(lease);
+      }
       if (
         superseded &&
         view.binding.connection?.state === 'connected' &&

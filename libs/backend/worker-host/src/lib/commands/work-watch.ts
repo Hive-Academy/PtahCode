@@ -553,6 +553,9 @@ function captureEngine(
         await emit(item);
       });
       return {
+        get spawnAttempted() {
+          return handle.spawnAttempted;
+        },
         ready: handle.ready.then(async (live) => {
           if (input.sessionId && routes.has(input.tabId))
             await bind(input.sessionId);

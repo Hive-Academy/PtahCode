@@ -1460,6 +1460,145 @@ describe('ChatConnection', () => {
     h.connection.dispose();
   });
 
+  it('gaps and reattaches an attached view of the session when another view attach fails after it was sent', async () => {
+    let attachCount = 0;
+    const h = createHarness(
+      ledger,
+      { protocolRange: PROFILE2_PROTOCOL_RANGE },
+      async (req, socket) => {
+        if (req.method === 'session.attach' && ++attachCount === 2) {
+          h.replyV2Error(socket, req.id, 'HISTORY_FAILED', 'Replay failed.');
+          return;
+        }
+        h.defaultRespond(req, socket);
+      },
+    );
+    await h.connection.connect();
+
+    const gaps: string[] = [];
+    const viewA = h.connection.openView(
+      { ownerId: id('shared-a'), workspaceId: WS_ID, sessionId: SESSION_ID },
+      { onGap: (gap) => gaps.push(gap.reason) },
+    );
+    const viewB = h.connection.openView({
+      ownerId: id('shared-b'),
+      workspaceId: WS_ID,
+      sessionId: SESSION_ID,
+    });
+    await viewA.attach();
+    await expect(viewB.attach()).rejects.toMatchObject({
+      code: 'HISTORY_FAILED',
+    });
+
+    expect(gaps).toEqual(['shared-attach-failed']);
+    // A reattaches on the same connection and restores the subscription.
+    await new Promise((resolve) => setImmediate(resolve));
+    expect(
+      h.requests.filter((req) => req.method === 'session.attach'),
+    ).toHaveLength(3);
+    expect(viewA.getProgress().attached).toBe(true);
+    expect(viewB.getProgress().attached).toBe(false);
+    h.connection.dispose();
+  });
+
+  it('reattaches an attached view each time another view attach fails on an idle session', async () => {
+    let attachCount = 0;
+    const h = createHarness(
+      ledger,
+      { protocolRange: PROFILE2_PROTOCOL_RANGE },
+      async (req, socket) => {
+        if (req.method === 'session.attach') {
+          attachCount += 1;
+          // Attach 1 is A, 2 is B (fails), 3 is A's reattach, 4 is B again
+          // (fails), 5 is A's second reattach.
+          if (attachCount === 2 || attachCount === 4) {
+            h.replyV2Error(socket, req.id, 'HISTORY_FAILED', 'Replay failed.');
+            return;
+          }
+        }
+        h.defaultRespond(req, socket);
+      },
+    );
+    await h.connection.connect();
+
+    const gaps: string[] = [];
+    const viewA = h.connection.openView(
+      { ownerId: id('idle-a'), workspaceId: WS_ID, sessionId: SESSION_ID },
+      { onGap: (gap) => gaps.push(gap.reason) },
+    );
+    const viewB = h.connection.openView({
+      ownerId: id('idle-b'),
+      workspaceId: WS_ID,
+      sessionId: SESSION_ID,
+    });
+    await viewA.attach();
+
+    await expect(viewB.attach()).rejects.toMatchObject({
+      code: 'HISTORY_FAILED',
+    });
+    await new Promise((resolve) => setImmediate(resolve));
+    expect(viewA.getProgress().attached).toBe(true);
+
+    // No event arrives between the two failures, so A's applied cursor
+    // does not move past its gap guard.
+    await expect(viewB.attach()).rejects.toMatchObject({
+      code: 'HISTORY_FAILED',
+    });
+    await new Promise((resolve) => setImmediate(resolve));
+
+    expect(gaps).toEqual(['shared-attach-failed', 'shared-attach-failed']);
+    expect(
+      h.requests.filter((req) => req.method === 'session.attach'),
+    ).toHaveLength(5);
+    expect(viewA.getProgress().attached).toBe(true);
+    expect(viewB.getProgress().attached).toBe(false);
+    h.connection.dispose();
+  });
+
+  it('keeps an attached view attached when another view is detached while its attach is in flight', async () => {
+    let attachCount = 0;
+    let releaseB: (() => void) | undefined;
+    const h = createHarness(
+      ledger,
+      { protocolRange: PROFILE2_PROTOCOL_RANGE },
+      async (req, socket) => {
+        if (req.method === 'session.attach' && ++attachCount === 2) {
+          releaseB = () => h.defaultRespond(req, socket);
+          return;
+        }
+        h.defaultRespond(req, socket);
+      },
+    );
+    await h.connection.connect();
+
+    const gaps: string[] = [];
+    const viewA = h.connection.openView(
+      { ownerId: id('fence-a'), workspaceId: WS_ID, sessionId: SESSION_ID },
+      { onGap: (gap) => gaps.push(gap.reason) },
+    );
+    const viewB = h.connection.openView({
+      ownerId: id('fence-b'),
+      workspaceId: WS_ID,
+      sessionId: SESSION_ID,
+    });
+    await viewA.attach();
+
+    const attachB = viewB.attach();
+    await new Promise((resolve) => setImmediate(resolve));
+    expect(releaseB).toBeDefined();
+    await viewB.detach();
+    releaseB?.();
+    await expect(attachB).rejects.toMatchObject({ code: 'NOT_CONNECTED' });
+    await new Promise((resolve) => setImmediate(resolve));
+
+    expect(gaps).toEqual([]);
+    expect(
+      h.requests.filter((req) => req.method === 'session.attach'),
+    ).toHaveLength(2);
+    expect(viewA.getProgress().attached).toBe(true);
+    h.connection.dispose();
+  });
+
   it('marks view gapped, notifies onGap, and re-attaches once from applied when held frames fill (S4)', async () => {
     const h = createHarness(ledger, { protocolRange: PROFILE2_PROTOCOL_RANGE });
     await h.connection.connect();

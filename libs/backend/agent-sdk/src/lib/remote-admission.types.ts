@@ -141,6 +141,8 @@ export type Emit = (item: EngineItem) => Promise<void>;
 /** Resolves after the revision is recorded durably. */
 export type ConfirmLive = (live: Live) => Promise<void>;
 export interface EngineHandle {
+  /** False certifies no spawn was attempted; inspect only after stop completes. */
+  readonly spawnAttempted: boolean | undefined;
   ready: Promise<Live>;
   submit(text: string): Promise<void>;
   /**

@@ -84,14 +84,19 @@ function permission(ref: Ref): Card {
 }
 function gate<T>() {
   let resolve!: (value: T) => void;
-  const promise = new Promise<T>((done) => (resolve = done));
-  return { promise, resolve };
+  let reject!: (error: unknown) => void;
+  const promise = new Promise<T>((done, fail) => {
+    resolve = done;
+    reject = fail;
+  });
+  return { promise, resolve, reject };
 }
 let directory: string;
 let runtime: EngineAdmission;
 let service: WorkerService;
 let submitted: string[];
 let errors: unknown[];
+let spawnAttempted: boolean | undefined;
 let proof: 'ended' | 'unknown';
 let prepared: Admission[];
 let emit: Emit;
@@ -149,6 +154,9 @@ async function boot(limit = 1) {
         );
         const handle: EngineHandle = {
           ready: ready.promise,
+          get spawnAttempted() {
+            return spawnAttempted;
+          },
           submit: async (text) => {
             submitted.push(text);
             submitEntered?.resolve();
@@ -237,6 +245,7 @@ async function boot(limit = 1) {
 beforeEach(async () => {
   directory = await mkdtemp(join(tmpdir(), 'admit-'));
   proof = 'ended';
+  spawnAttempted = undefined;
   submitted = [];
   errors = [];
   prepared = [];
@@ -1003,4 +1012,39 @@ it('blocks permission and question delivery when workspace access is removed bet
   expect(
     runtime.registry.getWorkEntry(ref)?.cards.get(id('question'))?.card.outcome,
   ).toBeNull();
+});
+
+it.each([false, true])(
+  'keeps open refusal proof safe when spawnAttempted=%s',
+  async (attempted) => {
+    spawnAttempted = attempted;
+    const ref = await start();
+    const state = attempted ? 'unknown' : 'interrupted';
+    const done = gate<void>();
+    const off = runtime.registry.onPublish(() => {
+      if (work(ref).state === state) done.resolve();
+    });
+    const summary =
+      'Remote chat cannot use a named Claude account yet. Choose Existing Claude login.';
+    const finish = jest.spyOn(runtime.registry, 'recordEnded');
+    ready.reject({ code: 'named-unavailable', summary });
+    await done.promise;
+    off();
+    expect(work(ref).state).toBe(state);
+    expect(used()).toBe(attempted ? 1 : 0);
+    if (!attempted)
+      expect(finish).toHaveBeenCalledWith(ref, 'interrupted', summary, {
+        submitInFlight: false,
+      });
+    else expect(finish).not.toHaveBeenCalled();
+  },
+);
+
+it('ends an operator stop before any spawn without process proof', async () => {
+  spawnAttempted = false;
+  const ref = await start();
+  await handlers()['work.stop']({ ...ref, ...command('operator-stop') }, admin);
+  expect(work(ref).state).toBe('interrupted');
+  expect(used()).toBe(0);
+  expect(submitted).toEqual([]);
 });

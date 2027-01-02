@@ -738,7 +738,7 @@ describe('MachineChat', () => {
     ).rejects.toMatchObject({ code: 'NOT_CONNECTED' });
   });
 
-  it('releases a failed first attach', async () => {
+  it('releases and retires a failed first attach', async () => {
     const { box, attach, main, event } = await setup();
     box.answers.set('session.attach', () => {
       throw new Profile2CallError({ code: 'NOT_FOUND', reason: 'Gone.' });
@@ -749,7 +749,11 @@ describe('MachineChat', () => {
     box.answers.delete('session.attach');
     box.peer().onEvent(event(1));
     expect(main.kinds()).not.toContain('event');
-    await expect(attach('tab', 'lease-1')).resolves.toMatchObject({
+    // A closed lease ID cannot be acquired again; a retry needs a new one.
+    await expect(attach('tab', 'lease-1')).resolves.toMatchObject(
+      refused('STALE'),
+    );
+    await expect(attach('tab', 'lease-2')).resolves.toMatchObject({
       response: { ok: true },
     });
   });
@@ -804,7 +808,7 @@ describe('MachineChat', () => {
   });
 
   it('releases the view when the last of two overlapping attaches fails', async () => {
-    const { box, attach } = await setup();
+    const { box, attach, owners } = await setup();
     box.answers.set('session.attach', () => {
       throw new Profile2CallError({ code: 'NOT_FOUND', reason: 'Gone.' });
     });
@@ -815,8 +819,12 @@ describe('MachineChat', () => {
     expect(older).toMatchObject(refused('STALE'));
     expect(newer).toMatchObject(refused('NOT_FOUND'));
     box.answers.delete('session.attach');
-    // A view that was kept would refuse its lease ID to another owner.
-    await expect(attach('other', 'lease-1')).resolves.toMatchObject({
+    expect(owners()).toBe(0);
+    // The released lease ID is retired, not kept by a view.
+    await expect(attach('other', 'lease-1')).resolves.toMatchObject(
+      refused('STALE'),
+    );
+    await expect(attach('other', 'lease-2')).resolves.toMatchObject({
       response: { ok: true },
     });
   });

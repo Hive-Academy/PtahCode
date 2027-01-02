@@ -76,6 +76,8 @@ export type Emit = (item: EngineItem) => Promise<void>;
 export type RecoveryOwner = OwnerRecord;
 type Proof = 'ended' | 'unknown';
 export interface EngineHandle {
+  /** False certifies no spawn was attempted; inspect only after stop completes. */
+  readonly spawnAttempted: boolean | undefined;
   ready: Promise<Live>;
   submit(text: string): Promise<void>;
   /**
@@ -368,7 +370,15 @@ export class EngineAdmission {
           await this.finish(
             route,
             'interrupted',
-            'Engine admission interrupted',
+            route.handle?.spawnAttempted === false &&
+              typeof error === 'object' &&
+              error !== null &&
+              'code' in error &&
+              error.code === 'named-unavailable' &&
+              'summary' in error &&
+              typeof error.summary === 'string'
+              ? error.summary
+              : 'Engine admission interrupted',
           );
         else this.unknown(route.ref);
       });
@@ -516,9 +526,13 @@ export class EngineAdmission {
     route.stopping = true;
     const stop = async (): Promise<Proof> => {
       try {
+        // After stop completes the engine rejects new spawns, so no-spawn evidence is final.
         const proof = await route.handle?.stop();
         const owner = this.registry.getOwnerRecord(route.ref);
-        return !route.unsafe && owner && proof && provedEngineEnd(owner, proof)
+        return !route.unsafe &&
+          owner &&
+          proof &&
+          provedEngineEnd(owner, proof, route.handle?.spawnAttempted === false)
           ? 'ended'
           : 'unknown';
       } catch (error) {

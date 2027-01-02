@@ -403,7 +403,10 @@ export function createProcessOwnership(
           },
           onError,
         );
-        ended = owned.windowsJob === 'closed';
+        // A descendant created before the assignment is outside the job, so
+        // the recorded tree drains as well, also when the job failed.
+        const drained = await drainTree(host, tree, onError);
+        ended = owned.windowsJob === 'closed' && drained && recorded;
       } else {
         ended = (await drainTree(host, tree, onError)) && recorded;
       }
@@ -431,7 +434,7 @@ export async function recoverProcessOwnership(
     // Without a form nothing proves that the launch used the scope at all.
     return ended && form !== null ? 'ended' : 'unknown';
   }
-  if (records.length === 0) return form === 'windows-job' ? 'ended' : 'unknown';
+  if (records.length === 0) return 'unknown';
   return (await drainTree(host, new ProcessTree(host, records), onError))
     ? 'ended'
     : 'unknown';

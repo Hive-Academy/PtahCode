@@ -285,11 +285,11 @@ export class RemoteChatAdapter {
         ...parsed.data,
         owner: this.owner,
       });
-      if (this.hasGrant('action', expected, op)) {
-        if (revision !== undefined && result.state === 'blocked')
-          this.sentDrafts.delete(revision);
-        return result;
-      }
+      // A definite refusal frees the draft for a later adapter too, also
+      // when this view went stale meanwhile.
+      if (revision !== undefined && result.state === 'blocked')
+        this.sentDrafts.delete(revision);
+      if (this.hasGrant('action', expected, op)) return result;
     } catch {
       // The worker may have received the command. Never retry from the view.
     }

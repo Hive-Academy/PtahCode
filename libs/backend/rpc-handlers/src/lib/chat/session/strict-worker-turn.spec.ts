@@ -411,3 +411,14 @@ describe('requireTurnSettings', () => {
     expect(jest.getTimerCount()).toBe(0);
   });
 });
+
+it('preserves the typed account refusal when continuing a worker session', async () => {
+  const h = harness();
+  const refusal = {
+    code: 'named-unavailable',
+    summary:
+      'Remote chat cannot use a named Claude account yet. Choose Existing Claude login.',
+  };
+  h.adapter.resumeSession.mockRejectedValueOnce(refusal);
+  await expect(h.open({ sessionId: SESSION })).rejects.toEqual(refusal);
+});

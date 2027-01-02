@@ -275,6 +275,50 @@ describe('containers', () => {
     windowsJob = state;
     expect(await h.ownership.terminate()).toBe(proof);
   });
+
+  it('drains a recorded descendant that the closed Windows job left behind', async () => {
+    const h = setup();
+    h.put(10, 1, 100);
+    h.put(11, 10, 110);
+    let windowsJob: OwnedChild['windowsJob'] = 'assigned';
+    const child = h.child();
+    Object.defineProperty(child, 'windowsJob', { get: () => windowsJob });
+    await h.ownership.assign(child);
+    windowsJob = 'closed';
+    // The job ended the root only; the descendant was created before the assignment.
+    h.table.delete(10);
+    h.immortal.add(11);
+    expect(await h.ownership.terminate()).toBe('unknown');
+    expect(h.signals.map(([pid]) => pid)).toContain(11);
+  });
+
+  it('proves the end once the closed job and the recorded tree are both empty', async () => {
+    const h = setup();
+    h.put(10, 1, 100);
+    h.put(11, 10, 110);
+    let windowsJob: OwnedChild['windowsJob'] = 'assigned';
+    const child = h.child();
+    Object.defineProperty(child, 'windowsJob', { get: () => windowsJob });
+    await h.ownership.assign(child);
+    windowsJob = 'closed';
+    h.table.delete(10);
+    expect(await h.ownership.terminate()).toBe('ended');
+    expect(h.signals).toEqual([[11, 'SIGTERM']]);
+  });
+
+  it('signals a recorded descendant even when the Windows job failed', async () => {
+    const h = setup();
+    h.put(10, 1, 100);
+    h.put(11, 10, 110);
+    let windowsJob: OwnedChild['windowsJob'] = 'assigned';
+    const child = h.child();
+    Object.defineProperty(child, 'windowsJob', { get: () => windowsJob });
+    await h.ownership.assign(child);
+    windowsJob = 'failed';
+    h.table.delete(10);
+    expect(await h.ownership.terminate()).toBe('unknown');
+    expect(h.signals).toContainEqual([11, 'SIGTERM']);
+  });
 });
 
 describe('systemd scope launch', () => {
@@ -376,7 +420,7 @@ describe('recoverProcessOwnership', () => {
     expect(await h.host.scopes?.state(UNIT)).toBe('gone');
     expect(await recover(h, 'systemd')).toBe('ended');
     expect(await recover(setup(), 'systemd')).toBe('unknown');
-    expect(await recover(h, 'windows-job')).toBe('ended');
+    expect(await recover(h, 'windows-job')).toBe('unknown');
   });
 });
 

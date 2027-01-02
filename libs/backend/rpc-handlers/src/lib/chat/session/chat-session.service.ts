@@ -3650,8 +3650,11 @@ export class ChatSessionService {
         worker: { binding, mode: settings.mode },
       },
     );
-    if ('error' in resumed)
+    if ('error' in resumed) {
+      if ('accountRefusal' in resumed.error && resumed.error.accountRefusal)
+        throw resumed.error.accountRefusal;
       throw new Error(resumed.error.error ?? 'The session did not resume.');
+    }
     if (!resumed.justResumed)
       throw new Error('This session already runs a turn.');
   }

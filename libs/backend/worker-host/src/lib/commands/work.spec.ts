@@ -174,6 +174,7 @@ async function createWorkerHarness(options?: {
         changedBy: null,
       };
       return {
+        spawnAttempted: undefined,
         ready: Promise.resolve(live),
         submit: async () => {
           await emit({ kind: 'ownership', form: 'tree' });

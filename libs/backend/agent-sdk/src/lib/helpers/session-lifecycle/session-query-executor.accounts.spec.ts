@@ -8,7 +8,12 @@ import type {
   ClaudeLaunchBoundaryOutcome,
   ProviderAccountAdmissionPort,
 } from '@ptah-extension/auth-providers-tokens';
-import type { ProviderAccountBinding } from '@ptah-extension/shared';
+import type {
+  AISessionConfig,
+  ProviderAccountBinding,
+} from '@ptah-extension/shared';
+import { withRemoteQuery } from '../../remote-admission';
+import type { RemoteQueryBinding } from '../../remote-admission.types';
 import type {
   AccountInfo,
   HookInput,
@@ -1944,6 +1949,7 @@ describe('SessionQueryExecutor named run without account ports', () => {
   function executorWith(
     ports: { admission: boolean; persistence: boolean },
     projectPath?: string,
+    remote = false,
   ) {
     const admitClaudeRoute = jest.fn();
     const queryRunner = {
@@ -1987,15 +1993,19 @@ describe('SessionQueryExecutor named run without account ports', () => {
       () => null,
       queryRunner,
     );
-    const execute = () =>
+    const baseConfig = {
+      model: 'claude-sonnet-4-5',
+      tabId: 'tab-a',
+      projectPath,
+      accountSelection: { kind: 'named', profileId: route.profileId },
+    } as unknown as AISessionConfig;
+    const execute = (resumeSessionId?: string) =>
       executor.executeQuery({
         sessionId: 'tab-a',
-        sessionConfig: {
-          model: 'claude-sonnet-4-5',
-          tabId: 'tab-a',
-          projectPath,
-          accountSelection: { kind: 'named', profileId: route.profileId },
-        },
+        resumeSessionId,
+        sessionConfig: remote
+          ? withRemoteQuery(baseConfig, {} as unknown as RemoteQueryBinding)
+          : baseConfig,
       } as unknown as Parameters<SessionQueryExecutor['executeQuery']>[0]);
     return {
       execute,
@@ -2047,6 +2057,35 @@ describe('SessionQueryExecutor named run without account ports', () => {
       expect(h.queryRunner.invokeNamedQuery).not.toHaveBeenCalled();
       expect(h.queryRunner.invokeWithLoadedQuery).not.toHaveBeenCalled();
       expect(h.registry.remove).toHaveBeenCalledTimes(1);
+    },
+  );
+
+  it.each([
+    ['a new', undefined],
+    ['a resumed', 'sdk-session-1'],
+  ])(
+    'refuses %s named remote query at once, before admission or any spawn',
+    async (_label, resumeSessionId) => {
+      const h = executorWith(
+        { admission: true, persistence: true },
+        join(tmpdir(), 'ptah-named-project'),
+        true,
+      );
+      await expect(h.execute(resumeSessionId)).rejects.toMatchObject({
+        code: 'named-unavailable',
+        summary:
+          'Remote chat cannot use a named Claude account yet. Choose Existing Claude login.',
+      });
+      expect(h.admitClaudeRoute).not.toHaveBeenCalled();
+      expect(h.moduleLoader.getQueryFunction).not.toHaveBeenCalled();
+      expect(h.builder.build).not.toHaveBeenCalled();
+      expect(h.queryRunner.invokeNamedQuery).not.toHaveBeenCalled();
+      expect(h.queryRunner.invokeWithLoadedQuery).not.toHaveBeenCalled();
+      expect(h.registry.remove).toHaveBeenCalledTimes(1);
+      expect(h.logger.warn).toHaveBeenCalledWith(
+        '[SessionLifecycle] Named admission refused',
+        { reason: 'remote-unsupported', step: 'bootstrap' },
+      );
     },
   );
 

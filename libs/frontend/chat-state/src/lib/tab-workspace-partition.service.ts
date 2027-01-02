@@ -719,8 +719,10 @@ export class TabWorkspacePartitionService {
     this._backendEncodedPaths.delete(workspacePath);
     const storageKey = this._getWorkspaceStorageKey(workspacePath);
 
+    const source = kept.length > 0 ? localStorage.getItem(storageKey) : null;
     localStorage.removeItem(storageKey);
-    if (kept.length > 0) this._keepWithoutWorkspace(kept);
+    if (kept.length > 0 && !this._keepWithoutWorkspace(kept) && source !== null)
+      this._restoreRecord(storageKey, source);
     const wasActive = this._activeWorkspacePath() === workspacePath;
     if (wasActive) {
       this._activeWorkspacePath.set(null);
@@ -895,8 +897,28 @@ export class TabWorkspacePartitionService {
     }
   }
 
-  /** Add tabs to the set without a workspace and store it at once. */
-  private _keepWithoutWorkspace(tabs: readonly TabState[]): void {
+  /**
+   * Put back the stored record of a removed workspace whose kept tabs could
+   * not be stored elsewhere, so they are not lost.
+   */
+  private _restoreRecord(storageKey: string, record: string): void {
+    try {
+      localStorage.setItem(storageKey, record);
+    } catch (error: unknown) {
+      // degradation-audit: reported - logged at warn here; storage refused
+      // both writes, and the kept tabs stay in memory for this session.
+      console.warn(
+        '[TabWorkspacePartition] Failed to restore the tabs of a removed workspace',
+        { errorName: error instanceof Error ? error.name : typeof error },
+      );
+    }
+  }
+
+  /**
+   * Add tabs to the set without a workspace and store it at once.
+   * @returns false when storage refused the write
+   */
+  private _keepWithoutWorkspace(tabs: readonly TabState[]): boolean {
     // What storage holds under that key would otherwise be overwritten.
     const rest = this._workspaceTabSets.get(null) ??
       this._loadWorkspaceTabsFromStorage(null) ?? {
@@ -907,17 +929,18 @@ export class TabWorkspacePartitionService {
     // In place: a save that is already pending holds this object.
     rest.tabs = [...rest.tabs, ...tabs.filter((tab) => !present.has(tab.id))];
     this._workspaceTabSets.set(null, rest);
-    this._saveWorkspaceTabsToStorage(null, rest);
+    return this._saveWorkspaceTabsToStorage(null, rest);
   }
 
   /**
    * Save a specific workspace's tab set to localStorage.
    * Used for background workspace updates (streaming in background).
+   * @returns false when storage refused the write
    */
   private _saveWorkspaceTabsToStorage(
     workspacePath: string | null,
     tabSet: WorkspaceTabSet,
-  ): void {
+  ): boolean {
     try {
       const key = this._getWorkspaceStorageKey(workspacePath);
       // Same projection + skip-if-unchanged rule as the active-workspace path.
@@ -931,7 +954,7 @@ export class TabWorkspacePartitionService {
           tabSet.activeTabId,
         )
       ) {
-        return;
+        return true;
       }
       localStorage.setItem(
         key,
@@ -942,11 +965,14 @@ export class TabWorkspacePartitionService {
         tabs: new WeakRef(tabSet.tabs),
         activeTabId: tabSet.activeTabId,
       });
+      return true;
     } catch (error) {
+      // degradation-audit: reported - logged at warn here; returns false, which the removal path uses to restore the source record.
       console.warn(
         `[TabWorkspacePartition] Failed to save background workspace tab state:`,
         error,
       );
+      return false;
     }
   }
 
