@@ -1,5 +1,6 @@
 import { CodexSandboxSettingComponent } from '../advanced/codex-sandbox-setting.component';
 import { PiSettingsComponent } from './pi-settings.component';
+import { LocalProviderHealthComponent } from './local-provider-health.component';
 import {
   ChangeDetectionStrategy,
   Component,
@@ -23,6 +24,7 @@ import {
 } from '@ptah-extension/core';
 import {
   connectionDisplayName,
+  isLocalHealthProviderId,
   isNativeApiProviderId,
   isProviderSessionProviderId,
   toCatalogueProviderId,
@@ -139,6 +141,7 @@ const CREDENTIALS_COMPLETE: ReadonlySet<ConnectionKind> = new Set([
     ProviderMarkComponent,
     PtahButtonDirective,
     SiblingKeyHintComponent,
+    LocalProviderHealthComponent,
   ],
   template: `
     <ptah-native-drawer
@@ -227,6 +230,12 @@ const CREDENTIALS_COMPLETE: ReadonlySet<ConnectionKind> = new Set([
                         [providerLabel]="hint.providerLabel"
                         [targetId]="hint.targetId"
                         (openRequested)="openSiblingRequested.emit($event)"
+                      />
+                    }
+                    @if (localHealthProviderId(); as healthId) {
+                      <ptah-local-provider-health
+                        class="mb-[var(--ptah-gap-field)]"
+                        [providerId]="healthId"
                       />
                     }
                     <ptah-connection-overview-tab
@@ -401,6 +410,11 @@ const CREDENTIALS_COMPLETE: ReadonlySet<ConnectionKind> = new Set([
 export class ConnectionDetailDrawerComponent {
   /** The connection shown; `null` closes the drawer. */
   readonly connection = input<ProvidersConnection | null>(null);
+  /** A built-in local server (Unsloth Studio) shows its health on Overview. */
+  protected readonly localHealthProviderId = computed(() => {
+    const id = this.connection()?.id;
+    return id && isLocalHealthProviderId(id) ? id : null;
+  });
   readonly status = input<OverviewConnectionStatus>('not-checked');
   /** The connection's last recorded check (`route.providers[].lastCheck`), shown on Overview. */
   readonly lastCheck = input<ConnectionCheckRecord | null>(null);
