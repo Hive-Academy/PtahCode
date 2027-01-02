@@ -178,6 +178,16 @@
                         data-testid="dismiss-session-start"
                       >{{ dismissing ? 'Dismissing…' : 'Dismiss' }}</button>
                     }
+                    @if (state.kind === 'reconciliation-required') {
+                      <button
+                        type="button"
+                        ptahButton
+                        variant="ghost"
+                        [attr.aria-label]="'Dismiss card for ' + row.label"
+                        (click)="onHideStart(row)"
+                        data-testid="hide-session-start"
+                      >Dismiss</button>
+                    }
                   </div>
                 </li>
               }

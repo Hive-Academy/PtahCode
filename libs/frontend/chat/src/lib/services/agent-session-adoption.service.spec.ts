@@ -251,18 +251,27 @@ describe('AgentSessionAdoptionService', () => {
       label: 'Child',
       branch: 'ptah/child',
       startedAt: '2026-11-29T00:00:00Z',
-      state: { kind: 'queued', reason: 'memory', detail: 'Waiting for memory.' },
+      state: {
+        kind: 'queued',
+        reason: 'memory',
+        detail: 'Waiting for memory.',
+      },
     };
     const provisioning: AgentSessionStartupRow = {
-      ...queued, revision: 2, state: { kind: 'provisioning', stage: 'checkout' },
+      ...queued,
+      revision: 2,
+      state: { kind: 'provisioning', stage: 'checkout' },
     };
     const push = (payload: AgentSessionStartupUpdate): void => {
-      window.dispatchEvent(new MessageEvent('message', {
-        data: { type: MESSAGE_TYPES.AGENT_SESSION_STARTUP_CHANGED, payload },
-      }));
+      window.dispatchEvent(
+        new MessageEvent('message', {
+          data: { type: MESSAGE_TYPES.AGENT_SESSION_STARTUP_CHANGED, payload },
+        }),
+      );
     };
     const snapshot = (row: AgentSessionStartupRow) => ({
-      success: true, data: { sessions: [], startup: { revision: row.revision, rows: [row] } },
+      success: true,
+      data: { sessions: [], startup: { revision: row.revision, rows: [row] } },
     });
     const start = (): void => {
       tabManager.activeWorkspacePath$.set('/ws/a');
@@ -279,17 +288,33 @@ describe('AgentSessionAdoptionService', () => {
       push({ kind: 'changed', row: provisioning });
       expect(service.startupRows()).toEqual([provisioning]);
       const failed: AgentSessionStartupRow = {
-        ...queued, revision: 3, state: { kind: 'failed', detail: 'Checkout failed', refusal: 'WORKTREE_FAILED' },
+        ...queued,
+        revision: 3,
+        state: {
+          kind: 'failed',
+          detail: 'Checkout failed',
+          refusal: 'WORKTREE_FAILED',
+        },
       };
       push({ kind: 'changed', row: failed });
       expect(service.startupRows()).toEqual([failed]);
-      push({ kind: 'removed', childSessionId: queued.childSessionId, workspaceRoot: '/ws/a', revision: 4 });
+      push({
+        kind: 'removed',
+        childSessionId: queued.childSessionId,
+        workspaceRoot: '/ws/a',
+        revision: 4,
+      });
       expect(service.startupRows()).toEqual([]);
     });
 
     it('retains newer pushes while merging a late initial snapshot', async () => {
-      let resolveInitial: (value: ReturnType<typeof snapshot>) => void = () => undefined;
-      rpc.call.mockReturnValueOnce(new Promise((resolve) => { resolveInitial = resolve; }));
+      let resolveInitial: (value: ReturnType<typeof snapshot>) => void = () =>
+        undefined;
+      rpc.call.mockReturnValueOnce(
+        new Promise((resolve) => {
+          resolveInitial = resolve;
+        }),
+      );
       start();
       push({ kind: 'changed', row: provisioning });
       resolveInitial(snapshot(queued));
@@ -299,8 +324,13 @@ describe('AgentSessionAdoptionService', () => {
     });
 
     it('keeps a removed row absent when an older snapshot arrives', async () => {
-      let resolveInitial: (value: ReturnType<typeof snapshot>) => void = () => undefined;
-      rpc.call.mockReturnValueOnce(new Promise((resolve) => { resolveInitial = resolve; }));
+      let resolveInitial: (value: ReturnType<typeof snapshot>) => void = () =>
+        undefined;
+      rpc.call.mockReturnValueOnce(
+        new Promise((resolve) => {
+          resolveInitial = resolve;
+        }),
+      );
       start();
       push({
         kind: 'removed',
@@ -318,15 +348,21 @@ describe('AgentSessionAdoptionService', () => {
       rpc.call.mockResolvedValueOnce(snapshot(queued));
       start();
       await Promise.resolve();
-      rpc.call.mockResolvedValueOnce({ success: true, data: { kind: 'already-advanced' } });
+      rpc.call.mockResolvedValueOnce({
+        success: true,
+        data: { kind: 'already-advanced' },
+      });
 
       const cancellation = service.cancelQueuedStart(queued);
-      expect(service.startupCancellations().has(queued.childSessionId)).toBe(true);
+      expect(service.startupCancellations().has(queued.childSessionId)).toBe(
+        true,
+      );
       push({ kind: 'changed', row: provisioning });
       await cancellation;
 
       expect(rpc.call).toHaveBeenLastCalledWith('chat:cancel-queued-start', {
-        workspaceRoot: queued.workspaceRoot, childSessionId: queued.childSessionId,
+        workspaceRoot: queued.workspaceRoot,
+        childSessionId: queued.childSessionId,
       });
       expect(service.startupRows()).toEqual([provisioning]);
       expect(service.startupCancelNotice()).toContain('already advanced');
@@ -334,19 +370,97 @@ describe('AgentSessionAdoptionService', () => {
     });
 
     it('dismisses a failed start and reports a refusal', async () => {
-      const failed = { ...queued, state: { kind: 'failed' as const, detail: 'attach refused' } };
+      const failed = {
+        ...queued,
+        state: { kind: 'failed' as const, detail: 'attach refused' },
+      };
       rpc.call.mockResolvedValueOnce(snapshot(failed));
       start();
       await Promise.resolve();
-      rpc.call.mockResolvedValueOnce({ success: true, data: { kind: 'not-dismissable' } });
+      rpc.call.mockResolvedValueOnce({
+        success: true,
+        data: { kind: 'not-dismissable' },
+      });
 
       await service.dismissFailedStart(failed);
 
       expect(rpc.call).toHaveBeenLastCalledWith('chat:dismiss-failed-start', {
-        workspaceRoot: failed.workspaceRoot, childSessionId: failed.childSessionId,
+        workspaceRoot: failed.workspaceRoot,
+        childSessionId: failed.childSessionId,
       });
       expect(service.startupCancelNotice()).toContain('cannot be dismissed');
       expect(service.startupCancellations().size).toBe(0);
+    });
+
+    describe('a reconciliation card', () => {
+      const key = 'ptah.sessionStarts.hiddenReconciliation';
+      const stuck: AgentSessionStartupRow = {
+        ...queued,
+        state: {
+          kind: 'reconciliation-required',
+          detail: 'Checkout status is unknown.',
+        },
+      };
+      beforeEach(() => localStorage.removeItem(key));
+      afterEach(() => localStorage.removeItem(key));
+
+      it('is hidden without a backend call and stays hidden after a reload', async () => {
+        rpc.call.mockResolvedValueOnce(snapshot(stuck));
+        start();
+        await Promise.resolve();
+        rpc.call.mockClear();
+
+        service.hideReconciliationCard(stuck);
+
+        expect(service.startupRows()).toEqual([]);
+        expect(service.startupCancelNotice()).toContain('were not changed');
+        expect(rpc.call).not.toHaveBeenCalled();
+        const reloaded = TestBed.runInInjectionContext(
+          () => new AgentSessionAdoptionService(),
+        );
+        rpc.call.mockResolvedValueOnce(snapshot({ ...stuck, revision: 9 }));
+        reloaded.start();
+        TestBed.tick();
+        await Promise.resolve();
+        expect(reloaded.startupRows()).toEqual([]);
+      });
+
+      it('shows again when a retry moves the start on', async () => {
+        rpc.call.mockResolvedValueOnce(snapshot(stuck));
+        start();
+        await Promise.resolve();
+        service.hideReconciliationCard(stuck);
+
+        push({ kind: 'changed', row: provisioning });
+        expect(service.startupRows()).toEqual([provisioning]);
+        const again = { ...stuck, revision: provisioning.revision + 1 };
+        push({ kind: 'changed', row: again });
+        expect(service.startupRows()).toEqual([again]);
+      });
+
+      it('does not hide a start in another state', async () => {
+        rpc.call.mockResolvedValueOnce(snapshot(queued));
+        start();
+        await Promise.resolve();
+        service.hideReconciliationCard(queued);
+        expect(service.startupRows()).toEqual([queued]);
+        expect(localStorage.getItem(key)).toBeNull();
+      });
+
+      it('ignores a damaged saved list', async () => {
+        localStorage.setItem(key, '{"not":"a list"}');
+        const warn = jest.spyOn(console, 'warn').mockImplementation();
+        const reloaded = TestBed.runInInjectionContext(
+          () => new AgentSessionAdoptionService(),
+        );
+        rpc.call.mockResolvedValueOnce(snapshot(stuck));
+        tabManager.activeWorkspacePath$.set('/ws/a');
+        reloaded.start();
+        TestBed.tick();
+        await Promise.resolve();
+        expect(reloaded.startupRows()).toEqual([stuck]);
+        warn.mockRestore();
+      });
     });
 
     it('does not dismiss a start that is not failed', async () => {
@@ -361,8 +475,13 @@ describe('AgentSessionAdoptionService', () => {
     });
 
     it('clears startup state on switch and ignores the old workspace snapshot and pushes', async () => {
-      let resolveInitial: (value: ReturnType<typeof snapshot>) => void = () => undefined;
-      rpc.call.mockReturnValueOnce(new Promise((resolve) => { resolveInitial = resolve; }));
+      let resolveInitial: (value: ReturnType<typeof snapshot>) => void = () =>
+        undefined;
+      rpc.call.mockReturnValueOnce(
+        new Promise((resolve) => {
+          resolveInitial = resolve;
+        }),
+      );
       start();
       push({ kind: 'changed', row: provisioning });
 

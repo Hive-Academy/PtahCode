@@ -500,6 +500,15 @@ export class PreviousSessionsModalComponent {
    */
   protected async onDismissStart(row: AgentSessionStartupRow): Promise<void> {
     await this.agentSessions.dismissFailedStart(row);
+    this.keepFocusInPanel();
+  }
+
+  protected onHideStart(row: AgentSessionStartupRow): void {
+    this.agentSessions.hideReconciliationCard(row);
+    this.keepFocusInPanel();
+  }
+
+  private keepFocusInPanel(): void {
     this.afterRender(() => {
       if (!this.dialog.isOpen() || this.nestedLayerOpen()) return;
       const active = this.document.activeElement;
