@@ -11,6 +11,7 @@ import type {
 import {
   CodexTurnTooLargeError,
   CodexUnsupportedMethodError,
+  isCodexSpawnRefusal,
 } from '@ptah-extension/codex-runtime';
 import type {
   FlatStreamEventUnion,
@@ -717,19 +718,24 @@ export async function* streamCodexChatTurn(
     // Refused before any write: the session is fine, so show the reason.
     const tooLarge =
       !admitted && error instanceof CodexTurnTooLargeError ? error : undefined;
+    // A host spawn-gate refusal (DESKTOP_GRANT_ACTIVE) from the dispatch
+    // check also ran nothing. It passes unchanged so callers keep its code.
+    const refusal = !admitted && isCodexSpawnRefusal(error) ? error : undefined;
     const notice = tooLarge
       ? tooLarge.message
-      : error instanceof CodexUnsupportedMethodError &&
-          error.method === 'turn/start'
-        ? `${error.message}${bundledNextSession ? ' The next session will use bundled Codex.' : ''}`
-        : CODEX_FAILURE_NOTICE;
+      : refusal
+        ? refusal.message
+        : error instanceof CodexUnsupportedMethodError &&
+            error.method === 'turn/start'
+          ? `${error.message}${bundledNextSession ? ' The next session will use bundled Codex.' : ''}`
+          : CODEX_FAILURE_NOTICE;
     const interrupted =
       session.abort.signal.aborted ||
       session.stopRequested ||
       (isCodexChatAdapterError(error) && error.code === 'cancelled');
-    const failure = interrupted
-      ? deps.error('cancelled', 'turn')
-      : deps.failure(error, 'turn');
+    // A refusal is not a runtime failure: it is neither wrapped nor logged.
+    const failure =
+      interrupted || refusal ? undefined : deps.failure(error, 'turn');
     if (!interrupted && !failureNoticeEmitted) {
       failureNoticeEmitted = true;
       yield* failureNotice(session, session.turnId, notice);
@@ -749,7 +755,8 @@ export async function* streamCodexChatTurn(
         };
     }
     if (!interrupted) {
-      if (!errorPresented) {
+      // The broadcaster publishes the thrown refusal with its own message.
+      if (!errorPresented && !refusal) {
         void Promise.resolve()
           .then(() =>
             deps
@@ -765,21 +772,24 @@ export async function* streamCodexChatTurn(
             );
           });
       }
-      if (!session.closing && !tooLarge) await deps.close(session);
+      if (!session.closing && !tooLarge && !refusal) await deps.close(session);
     } else if (session.stopRequested && !terminal && !session.closing) {
       await deps.close(session);
     }
-    const reported = interrupted
-      ? failure
-      : new CodexChatAdapterError(failure.code, failure.operation, {
-          cause: failure,
-          webviewReported: true,
-        });
+    const reported: Error = interrupted
+      ? deps.error('cancelled', 'turn')
+      : (refusal ??
+        new CodexChatAdapterError(
+          failure?.code ?? 'runtime-failed',
+          failure?.operation ?? 'turn',
+          { cause: failure, webviewReported: true },
+        ));
     if (!admitted) {
       // The queue treats a settled publisher as delivery, even when the
       // broadcaster swallowed a reported refusal before the first write.
       const refusedQueued =
-        tooLarge && (deps.admission?.queuedFollowUp || inboundPeer);
+        (tooLarge || refusal) &&
+        (deps.admission?.queuedFollowUp || inboundPeer);
       if (interrupted || refusedQueued || session.consumer !== 'chat')
         deps.admission?.rejected(reported);
       // Direct chat RPCs wait for the broadcaster to detach after the notice.

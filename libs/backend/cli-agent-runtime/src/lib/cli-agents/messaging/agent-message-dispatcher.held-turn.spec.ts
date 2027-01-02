@@ -139,6 +139,14 @@ describe('AgentMessageDispatcher with a turn that a grant held', () => {
     expect(outcome.mode).toBe('queue-next-turn');
     expect(outcome.detail).toContain('Queued: an agent controls the desktop');
     expect(outcome.detail).toContain('DISCARDED');
+    // The running turn was interrupted: its partial work is lost.
+    expect(outcome.partialTurnLost).toBe(true);
+    expect(outcome.receipt).toMatchObject({ partialTurnLost: true });
+    expect(await h.store.get(idOf(outcome))).toMatchObject({
+      state: 'not-started',
+      partialTurnLost: true,
+      lastError: expect.stringContaining('DISCARDED'),
+    });
   });
 
   it('records a turn as started when it was not held', async () => {

@@ -462,10 +462,15 @@ export class AgentMessageDispatcher {
       return this.parked(attempt, dispatching, result);
     // A grant refused the turn before this write: it ran nothing, and the
     // message is queued again, so it is not started.
+    // A held interrupt-resume already interrupted the running turn, so its
+    // partial work is lost even though the replacement turn waits.
     if (this.deps.manager.isTurnHeld?.(laneId, envelope.id))
       return this.parked(attempt, dispatching, {
         ...result,
         detail: heldDetail(result),
+        ...(result.mode === 'interrupt-resume'
+          ? { partialTurnLost: true }
+          : {}),
       });
     const current = this.deps.manager.findAgentInfo(laneId);
     const started = await this.deps.store.transition(
