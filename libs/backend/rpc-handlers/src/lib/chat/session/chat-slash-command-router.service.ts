@@ -447,12 +447,15 @@ export class ChatSlashCommandRouterService {
         // provider profile see the same provider.
         const modelIsStored = !params.model;
         // A child session runs in a worktree: its provider and stored model
-        // belong to the workspace it is stored under.
+        // belong to the workspace it is stored under. Without a path, the
+        // stored model is the one of the active workspace.
         const authWorkspace =
           metadata?.workspaceId?.trim() || (workspacePath ?? '');
         const requestedModel =
           params.model ||
-          this.modelSettings.selectedModelForPath(authWorkspace) ||
+          (authWorkspace.trim()
+            ? this.modelSettings.selectedModelForPath(authWorkspace)
+            : this.modelSettings.selectedModel.get()) ||
           'default';
         const config: AgentSessionResumeConfig = {
           model: requestedModel,

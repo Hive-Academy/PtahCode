@@ -73,3 +73,14 @@ from harness sync, which the rollback still refuses (now with the path). Follow-
   mismatch is refused, not run. The fix is in `cli-agent-runtime` (pass the parent id).
 - The child record and tab name the worktree as workspace when the parent runs in a worktree.
 - The two worktrees that failed starts left behind stay until the user approves their removal.
+- `ptah_session_handoff` from a parent in a worktree (`startHandoffSession`) still reads the
+  provider for the spawner root. Same fix as `childAuthRoot`.
+- A repository that does not commit its `.claude` skills gets copies from harness sync; the
+  rollback still refuses them (it names the path). Safe removal needs a hash compare with the
+  manifest.
+- `chat-carry-over.service.ts` probe still reads `selectedModel.get()` for an explicit folder;
+  `selectedModelForPath(folder)` is the one-line fix.
+- `childAuthRoot` does not check the stored workspaceId against the open folders before the
+  catalog reads (the launch and `prepare` still check it). Optional early refusal.
+- Reviews at `0e787d2fc4`: logic and style, 0 Critical, 0 Major. Three minors fixed in the next
+  commit (fallback warn and specs, trimmed live root, empty path in the slash router).

@@ -63,6 +63,8 @@ afterAll(() => rmSync(temp, { recursive: true, force: true }));
 
 const PARENT = SessionId.from('11111111-1111-4111-8111-111111111111');
 const CHILD = SessionId.from('22222222-2222-4222-8222-222222222222');
+const UNRESOLVED_PARENT =
+  '[ChatSessionService] Child provider root: parent workspace unresolved; using the caller root';
 const CLAUDE = { authMethod: 'claudeCli' };
 const CODEX = {
   authMethod: 'thirdParty',
@@ -222,7 +224,15 @@ async function harness(
       workspaceRoot,
       parentSessionId: PARENT,
     });
-  return { service, start, admit, startChatSession, resumeSession };
+  return {
+    service,
+    start,
+    admit,
+    startChatSession,
+    resumeSession,
+    metadata,
+    logger,
+  };
 }
 
 describe('child session provider: workspace Claude, global default Codex', () => {
@@ -262,6 +272,50 @@ describe('child session provider: workspace Claude, global default Codex', () =>
         parentSessionId: PARENT,
       }),
     ).resolves.toEqual(['claude-opus-5-5']);
+  });
+
+  it('uses the workspace of the live parent record before stored metadata', async () => {
+    const h = await harness();
+    h.metadata.set(PARENT, {
+      workspaceId: PARENT_WORKTREE,
+      workingDirectory: PARENT_WORKTREE,
+      pluginConfigAncestorRoots: [WORKSPACE],
+    });
+    const find = jest.fn((id: string) =>
+      id === PARENT ? { config: { workspaceId: ` ${WORKSPACE} ` } } : undefined,
+    );
+    Object.assign(h.service, { handoffLifecycle: { find } });
+
+    await expect(
+      h.service.listAgentChildModels({
+        workspaceRoot: PARENT_WORKTREE,
+        parentSessionId: PARENT,
+      }),
+    ).resolves.toEqual(['claude-opus-5-5']);
+    await expect(h.start(PARENT_WORKTREE)).resolves.toEqual({ success: true });
+
+    expect(h.startChatSession).toHaveBeenCalledWith(
+      expect.objectContaining({
+        runtime: 'claude-sdk',
+        model: 'claude-workspace-model',
+        workspaceId: WORKSPACE,
+      }),
+    );
+    expect(h.logger.warn).not.toHaveBeenCalledWith(UNRESOLVED_PARENT);
+  });
+
+  it('uses the caller root and warns when the parent workspace is unresolved', async () => {
+    const h = await harness();
+    h.metadata.delete(PARENT);
+
+    // The worktree has no provider of its own: the global Codex applies.
+    await expect(h.admit('gpt-live')).resolves.toEqual({
+      accepted: true,
+      resolvedModel: 'gpt-live',
+    });
+    expect(
+      h.logger.warn.mock.calls.filter(([text]) => text === UNRESOLVED_PARENT),
+    ).toEqual([[UNRESOLVED_PARENT]]);
   });
 
   it('uses the stored model of the workspace, not of the focused project', async () => {

@@ -2363,11 +2363,17 @@ export class ChatSessionService {
     workspaceRoot: string,
   ): Promise<string> {
     if (!parentSessionId) return workspaceRoot;
-    const live =
-      this.handoffLifecycle?.find(parentSessionId)?.config?.workspaceId;
-    if (live?.trim()) return live;
-    const stored = await this.sessionMetadataStore.get(parentSessionId);
-    return stored?.workspaceId?.trim() || workspaceRoot;
+    const live = this.handoffLifecycle
+      ?.find(parentSessionId)
+      ?.config?.workspaceId?.trim();
+    if (live) return live;
+    const metadata = await this.sessionMetadataStore.get(parentSessionId);
+    const stored = metadata?.workspaceId?.trim();
+    if (stored) return stored;
+    this.logger.warn(
+      '[ChatSessionService] Child provider root: parent workspace unresolved; using the caller root',
+    );
+    return workspaceRoot;
   }
 
   /** The workspace provider, as a model refusal names it. */
