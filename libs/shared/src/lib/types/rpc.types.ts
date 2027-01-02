@@ -4511,6 +4511,10 @@ const RPC_METHOD_ENTRIES: Record<RpcMethodName, true> = {
   'knowledge:setDecisionState': true,
   'knowledge:search': true,
   'knowledge:coverage': true,
+  'knowledge:exportBase': true,
+  'knowledge:importBase': true,
+  'knowledge:listImportedMemories': true,
+  'knowledge:discardImportedMemories': true,
 
   // The runtime guard accepts the skillSynthesis prefix; this map lists its
   // retained methods individually for the compile-time contract.

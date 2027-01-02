@@ -8,12 +8,16 @@ import type {
   KnowledgeCoverageResult,
   KnowledgeCreateBaseResult,
   KnowledgeDeleteSourceResult,
+  KnowledgeDiscardImportedMemoriesResult,
+  KnowledgeExportBaseResult,
   KnowledgeGetBindingParams,
   KnowledgeGetBindingResult,
   KnowledgeGetReviewResult,
+  KnowledgeImportBaseResult,
   KnowledgeListBasesResult,
   KnowledgeListDecisionStatesParams,
   KnowledgeListDecisionStatesResult,
+  KnowledgeListImportedMemoriesResult,
   KnowledgeSetDecisionStateParams,
   KnowledgeListSourcesResult,
   KnowledgePrepareSourceResult,
@@ -23,15 +27,17 @@ import type {
   KnowledgeSetBindingResult,
   KnowledgeSetReviewDecisionParams,
   KnowledgeSetReviewDecisionResult,
+  MemoryRestoreQuarantinedResult,
 } from '@ptah-extension/shared';
 
 /**
  * Per-method timeout budget for `knowledge:*` calls.
  *
  * - `LIST_MS` — reads over bounded SQLite: bases, sources, review, binding,
- *   coverage.
- * - `SHORT_MS` — single-row writes: createBase, addSource, setReviewDecision,
- *   setBinding, cancelPrepare.
+ *   coverage, and the imported memories held for review (one capped page).
+ * - `SHORT_MS` — small writes: createBase, addSource, setReviewDecision,
+ *   setBinding, cancelPrepare, and accepting or discarding imported memories.
+ *   Accepting only lifts the hold; the host queues the vectors for later.
  * - `SEARCH_MS` — hybrid retrieval, which embeds the query locally first.
  * - `PREPARE_MS` — `prepareSource` only STARTS the run and returns a `runId`;
  *   the work itself is reported on `knowledge:progress`. The generous budget
@@ -40,6 +46,11 @@ import type {
  *   whole job, and on a large source it is the longest call in the namespace.
  *   A tighter budget would time the UI out on work that is still succeeding.
  * - `DELETE_MS` — a cascade across five tables in one transaction.
+ * - `EXPORT_DIALOG_MS` — the host opens a save dialog inside the call, so the
+ *   clock also runs while the user picks a folder. A normal budget would report
+ *   a failure for a dialog that is still open.
+ * - `IMPORT_DIALOG_MS` — the same for the file dialog, plus the work after it:
+ *   the host validates the file and splits every document into passages.
  */
 const KNOWLEDGE_RPC_TIMEOUTS = {
   LIST_MS: 10_000,
@@ -48,10 +59,12 @@ const KNOWLEDGE_RPC_TIMEOUTS = {
   PREPARE_MS: 30_000,
   COMMIT_MS: 600_000,
   DELETE_MS: 60_000,
+  EXPORT_DIALOG_MS: 300_000,
+  IMPORT_DIALOG_MS: 600_000,
 } as const;
 
 /**
- * Thin facade over the fourteen `knowledge:` RPC methods.
+ * Thin facade over the `knowledge:` RPC methods.
  *
  * Mirrors `MemoryRpcService`: every method returns the typed `result.data` on
  * success and throws with the RPC error string on failure, so a caller never
@@ -204,11 +217,9 @@ export class KnowledgeRpcService {
   public async listDecisionStates(
     params: KnowledgeListDecisionStatesParams = {},
   ): Promise<KnowledgeListDecisionStatesResult> {
-    const result = await this.rpc.call(
-      'knowledge:listDecisionStates',
-      params,
-      { timeout: KNOWLEDGE_RPC_TIMEOUTS.LIST_MS },
-    );
+    const result = await this.rpc.call('knowledge:listDecisionStates', params, {
+      timeout: KNOWLEDGE_RPC_TIMEOUTS.LIST_MS,
+    });
     if (result.isSuccess() && result.data) return result.data;
     throw new Error(result.error || 'knowledge:listDecisionStates failed');
   }
@@ -242,5 +253,89 @@ export class KnowledgeRpcService {
     );
     if (result.isSuccess() && result.data) return result.data;
     throw new Error(result.error || 'knowledge:coverage failed');
+  }
+
+  /** The host opens the save dialog; `failed` tells a write error from a closed dialog. */
+  public async exportBase(
+    baseId: string,
+    options: {
+      readonly includeMemories?: boolean;
+      readonly workspaceRoot?: string | null;
+    } = {},
+  ): Promise<KnowledgeExportBaseResult> {
+    const { includeMemories, workspaceRoot } = options;
+    const result = await this.rpc.call(
+      'knowledge:exportBase',
+      {
+        baseId,
+        ...(includeMemories !== undefined ? { includeMemories } : {}),
+        // `null` is a scope of its own (the unscoped memories), so it is sent.
+        ...(workspaceRoot !== undefined ? { workspaceRoot } : {}),
+      },
+      { timeout: KNOWLEDGE_RPC_TIMEOUTS.EXPORT_DIALOG_MS },
+    );
+    if (result.isSuccess() && result.data) return result.data;
+    throw new Error(result.error || 'knowledge:exportBase failed');
+  }
+
+  /**
+   * The host opens the file dialog; `imported: false` means the user closed it.
+   * Memories in the file are held for review in `workspaceRoot`.
+   */
+  public async importBase(
+    workspaceRoot: string | null,
+  ): Promise<KnowledgeImportBaseResult> {
+    const result = await this.rpc.call(
+      'knowledge:importBase',
+      { workspaceRoot },
+      { timeout: KNOWLEDGE_RPC_TIMEOUTS.IMPORT_DIALOG_MS },
+    );
+    if (result.isSuccess() && result.data) return result.data;
+    throw new Error(result.error || 'knowledge:importBase failed');
+  }
+
+  /** The memories held for review in one workspace, with their full text. */
+  public async listImportedMemories(
+    workspaceRoot: string | null,
+  ): Promise<KnowledgeListImportedMemoriesResult> {
+    const result = await this.rpc.call(
+      'knowledge:listImportedMemories',
+      { workspaceRoot },
+      { timeout: KNOWLEDGE_RPC_TIMEOUTS.LIST_MS },
+    );
+    if (result.isSuccess() && result.data) return result.data;
+    throw new Error(result.error || 'knowledge:listImportedMemories failed');
+  }
+
+  /** Makes held memories active in the workspace they are held in. */
+  public async acceptImportedMemories(
+    ids: readonly string[],
+    workspaceRoot: string | null,
+  ): Promise<MemoryRestoreQuarantinedResult> {
+    const result = await this.rpc.call(
+      'memory:restoreQuarantined',
+      { workspaceRoot, ids },
+      { timeout: KNOWLEDGE_RPC_TIMEOUTS.SHORT_MS },
+    );
+    if (result.isSuccess() && result.data) return result.data;
+    throw new Error(result.error || 'memory:restoreQuarantined failed');
+  }
+
+  /**
+   * Deletes the given memories that are still held for review in the workspace.
+   * The host takes 1 to 500 ids and leaves any memory accepted since alone, so
+   * `discarded` can be lower than `ids.length`.
+   */
+  public async discardImportedMemories(
+    ids: readonly string[],
+    workspaceRoot: string | null,
+  ): Promise<KnowledgeDiscardImportedMemoriesResult> {
+    const result = await this.rpc.call(
+      'knowledge:discardImportedMemories',
+      { workspaceRoot, ids },
+      { timeout: KNOWLEDGE_RPC_TIMEOUTS.SHORT_MS },
+    );
+    if (result.isSuccess() && result.data) return result.data;
+    throw new Error(result.error || 'knowledge:discardImportedMemories failed');
   }
 }

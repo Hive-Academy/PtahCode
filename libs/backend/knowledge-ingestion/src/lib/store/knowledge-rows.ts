@@ -11,6 +11,7 @@ import { KNOWLEDGE_RELEASE_BRANCHES } from '@ptah-extension/knowledge-contracts'
 import type {
   KnowledgeAgreement,
   KnowledgeBinding,
+  KnowledgeLinkConfirmation,
   KnowledgeLinkRole,
   KnowledgeOrigin,
   KnowledgePipelineStage,
@@ -126,6 +127,45 @@ export interface KnowledgeLinkInsert {
   readonly conditions?: string | null;
 }
 
+export interface KnowledgeConceptRow {
+  readonly id: string;
+  readonly baseId: string;
+  readonly slug: string;
+  readonly concept: string;
+  readonly capability: string;
+  readonly binding: KnowledgeBinding;
+  readonly whenNotToUse: string | null;
+  readonly agreement: KnowledgeAgreement;
+  readonly agreementNote: string | null;
+}
+
+/** The part of a chunk that identifies it inside its document. */
+export interface KnowledgePassageRow {
+  readonly id: string;
+  /** Position in the document, from 0. */
+  readonly ord: number;
+  readonly anchor: string;
+  readonly text: string;
+}
+
+export interface KnowledgeLinkRow {
+  readonly id: string;
+  readonly conceptId: string;
+  readonly sourceId: string;
+  readonly role: KnowledgeLinkRole;
+  readonly documentId: string | null;
+  readonly chunkId: string | null;
+  /** The heading of the linked chunk. `null` for an `implements` link. */
+  readonly chunkHeading: string | null;
+  readonly filePath: string | null;
+  readonly lineStart: number | null;
+  readonly lineEnd: number | null;
+  readonly commitSha: string | null;
+  readonly codeLanguage: string | null;
+  readonly conditions: string | null;
+  readonly confirmationStatus: KnowledgeLinkConfirmation;
+}
+
 /** What a cascade removed, counted before the delete. */
 export interface KnowledgeDeletionCounts {
   readonly documentCount: number;
@@ -179,7 +219,8 @@ export function toBase(row: Row): KnowledgeBaseRow {
   return {
     id: String(row['id']),
     name: String(row['name']),
-    description: row['description'] === null ? null : String(row['description']),
+    description:
+      row['description'] === null ? null : String(row['description']),
     workspaceRoot:
       row['workspace_root'] === null ? null : String(row['workspace_root']),
     embeddingNamespaceId:
@@ -232,8 +273,62 @@ export function toDocument(row: Row): KnowledgeDocumentRow {
         ? null
         : String(row['canonical_document_id']),
     containmentRatio:
-      row['containment_ratio'] === null ? null : Number(row['containment_ratio']),
+      row['containment_ratio'] === null
+        ? null
+        : Number(row['containment_ratio']),
     extractedAt: num(row['extracted_at']),
+  };
+}
+
+function textOrNull(value: unknown): string | null {
+  return value === null || value === undefined ? null : String(value);
+}
+
+function numOrNull(value: unknown): number | null {
+  return value === null || value === undefined ? null : num(value);
+}
+
+export function toConcept(row: Row): KnowledgeConceptRow {
+  return {
+    id: String(row['id']),
+    baseId: String(row['base_id']),
+    slug: String(row['slug']),
+    concept: String(row['concept']),
+    capability: String(row['capability']),
+    binding: String(row['binding']) as KnowledgeBinding,
+    whenNotToUse: textOrNull(row['when_not_to_use']),
+    agreement: String(row['agreement']) as KnowledgeAgreement,
+    agreementNote: textOrNull(row['agreement_note']),
+  };
+}
+
+export function toPassage(row: Row): KnowledgePassageRow {
+  return {
+    id: String(row['id']),
+    ord: num(row['ord']),
+    anchor: String(row['anchor']),
+    text: String(row['text']),
+  };
+}
+
+export function toLink(row: Row): KnowledgeLinkRow {
+  return {
+    id: String(row['id']),
+    conceptId: String(row['concept_id']),
+    sourceId: String(row['source_id']),
+    role: String(row['role']) as KnowledgeLinkRole,
+    documentId: textOrNull(row['document_id']),
+    chunkId: textOrNull(row['chunk_id']),
+    chunkHeading: textOrNull(row['chunk_heading']),
+    filePath: textOrNull(row['file_path']),
+    lineStart: numOrNull(row['line_start']),
+    lineEnd: numOrNull(row['line_end']),
+    commitSha: textOrNull(row['commit_sha']),
+    codeLanguage: textOrNull(row['code_language']),
+    conditions: textOrNull(row['conditions']),
+    confirmationStatus: String(
+      row['confirmation_status'],
+    ) as KnowledgeLinkConfirmation,
   };
 }
 

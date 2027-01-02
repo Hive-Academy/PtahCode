@@ -15,6 +15,7 @@ import { resolveMemoryGraphParams, buildMemoryGraph } from './memory-graph';
  */
 import { inject, injectable } from 'tsyringe';
 import { MEMORY_TOKENS } from './di/tokens';
+import { MEMORY_IMPORT_QUARANTINE_REASON } from './exchange/memory-import-quarantine';
 import type { ISqliteSearchWorker } from './search-worker.port';
 import { ulid } from 'ulid';
 import { blankToNull } from '@ptah-extension/shared';
@@ -651,6 +652,10 @@ export class MemoryStore implements IMemoryLister, IMemoryUsageRecorder {
       concepts_json: JSON.stringify(conceptsArr),
       files_json: JSON.stringify(filesArr),
     };
+    if (insert.quarantine) {
+      params['quarantined_at'] = now;
+      params['quarantine_reason'] = insert.quarantine.reason;
+    }
     return {
       id,
       now,
@@ -707,17 +712,19 @@ export class MemoryStore implements IMemoryLister, IMemoryUsageRecorder {
     embeddings: ChunkEmbeddings,
   ): void {
     const db = this.connection.db;
+    // One statement, so a quarantined row is never active, not even briefly.
+    const quarantined = 'quarantined_at' in row.params;
     db.prepare(
       `INSERT INTO memories (id, owner_bot_id, session_id, workspace_root, tier, kind, subject, content,
          source_message_ids, salience, decay_rate, hits, pinned,
          created_at, updated_at, last_used_at, archived_at, expires_at,
          request, investigated, learned, completed, next_steps,
-         type, concepts_json, files_json)
+         type, concepts_json, files_json${quarantined ? ', quarantined_at, quarantine_reason' : ''})
        VALUES (@id, @owner_bot_id, @session_id, @workspace_root, @tier, @kind, @subject, @content,
          @source_message_ids, @salience, @decay_rate, @hits, @pinned,
          @created_at, @updated_at, @last_used_at, @archived_at, @expires_at,
          @request, @investigated, @learned, @completed, @next_steps,
-         @type, @concepts_json, @files_json)`,
+         @type, @concepts_json, @files_json${quarantined ? ', @quarantined_at, @quarantine_reason' : ''})`,
     ).run(row.params);
     const insertConceptStmt = db.prepare(
       `INSERT INTO memory_concepts_fts(memory_id, concept) VALUES (?, ?)`,
@@ -900,6 +907,37 @@ export class MemoryStore implements IMemoryLister, IMemoryUsageRecorder {
       )
       .all(subject, tier, ...pred.params) as MemoryRow[];
     return rows.map(rowToMemory);
+  }
+
+  /**
+   * The unowned rows of one scope, tier and kind that an import may duplicate,
+   * active or quarantined. `workspaceRoot: null` is the unscoped rows. A `null`
+   * subject matches rows without one; text matches trimmed and without ASCII
+   * case.
+   */
+  listForDuplicateCheck(filter: {
+    readonly workspaceRoot: string | null;
+    readonly tier: MemoryTier;
+    readonly kind: MemoryKind;
+    readonly subjects: readonly (string | null)[];
+  }): ReadonlyArray<{ id: string; subject: string | null; content: string }> {
+    const pred = partitionPredicate(unowned(filter.workspaceRoot), 'exact', '');
+    const named = filter.subjects.filter((s) => s !== null);
+    return this.connection.db
+      .prepare(
+        `SELECT id, subject, content FROM memories
+          WHERE tier = ? AND kind = ? AND (${pred.sql})
+            AND ((? AND subject IS NULL)
+              OR TRIM(LOWER(subject)) IN
+                 (SELECT TRIM(LOWER(value)) FROM json_each(?)))`,
+      )
+      .all(
+        filter.tier,
+        filter.kind,
+        ...pred.params,
+        named.length < filter.subjects.length ? 1 : 0,
+        JSON.stringify(named),
+      ) as Array<{ id: string; subject: string | null; content: string }>;
   }
 
   /**
@@ -1364,8 +1402,7 @@ export class MemoryStore implements IMemoryLister, IMemoryUsageRecorder {
         owner === null ? 0 : 1,
       );
       const existingRow = readSourceIdsStmt.get(id) as
-        | { source_message_ids: string | null }
-        | undefined;
+        { source_message_ids: string | null } | undefined;
       const mergedSourceIds = mergeSourceMessageIds(
         existingRow?.source_message_ids ?? null,
         opts.sourceMessageIds ?? [],
@@ -1508,6 +1545,9 @@ export class MemoryStore implements IMemoryLister, IMemoryUsageRecorder {
    * all-workspaces form). Only the two quarantine columns are cleared, so every
    * other field, the chunks, FTS and vectors come back exactly as they were.
    * Restoring an active row matches nothing, so the call is idempotent.
+   *
+   * An imported memory is another person's text, so only `ids` accepts it: the
+   * `reason` and `all` selectors leave it quarantined.
    */
   restoreQuarantined(
     selector:
@@ -1543,10 +1583,12 @@ export class MemoryStore implements IMemoryLister, IMemoryUsageRecorder {
       selectorSql = 'AND id IN (SELECT value FROM json_each(?))';
       params.push(JSON.stringify(ids));
     } else if ('reason' in selector) {
-      selectorSql = 'AND quarantine_reason = ?';
-      params.push(selector.reason);
+      selectorSql = 'AND quarantine_reason = ? AND quarantine_reason <> ?';
+      params.push(selector.reason, MEMORY_IMPORT_QUARANTINE_REASON);
     } else {
-      selectorSql = '';
+      // `IS NOT` also matches a row without a reason.
+      selectorSql = 'AND quarantine_reason IS NOT ?';
+      params.push(MEMORY_IMPORT_QUARANTINE_REASON);
     }
     const db = this.connection.db;
     const statement = db.prepare(
@@ -1588,6 +1630,47 @@ export class MemoryStore implements IMemoryLister, IMemoryUsageRecorder {
       });
     }
     return { restored };
+  }
+
+  /**
+   * Delete the memories of `ids` that are still imports held for review in
+   * exactly one scope (`null` = the unscoped rows). The conditions are part of
+   * the `DELETE`, so a memory accepted since it was listed stays. At most
+   * {@link RESTORE_ID_CAP} ids are used. Returns how many rows were deleted.
+   */
+  discardQuarantinedImports(
+    ids: readonly string[],
+    workspaceRoot: string | null,
+  ): { discarded: number } {
+    const selected = [...new Set(ids)].slice(0, RESTORE_ID_CAP);
+    if (selected.length === 0) return { discarded: 0 };
+    const pred = partitionPredicate(unowned(workspaceRoot), 'exact', '');
+    const db = this.connection.db;
+    let discarded: number;
+    try {
+      discarded = db.transaction(() => {
+        const removed = db
+          .prepare(
+            `DELETE FROM memories
+              WHERE id IN (SELECT value FROM json_each(?))
+                AND (${pred.sql})
+                AND quarantined_at IS NOT NULL
+                AND quarantine_reason = ?`,
+          )
+          .run(
+            JSON.stringify(selected),
+            ...pred.params,
+            MEMORY_IMPORT_QUARANTINE_REASON,
+          );
+        if (removed.changes) this.markDeletion();
+        return removed.changes;
+      })();
+    } catch (err: unknown) {
+      this.connection.handleFatalWriteError(err);
+      throw err;
+    }
+    if (discarded > 0) this.markWorkspacesChanged([workspaceRoot]);
+    return { discarded };
   }
 
   /** Iterate all memory rows (for the decay job sweep). */

@@ -23,6 +23,22 @@ export type {
 } from './lib/memory.types';
 export { memoryId, chunkId } from './lib/memory.types';
 export { MemoryStore } from './lib/memory.store';
+export {
+  MemoryExchangeError,
+  MemoryExportSectionSchema,
+} from './lib/exchange/memory-exchange-format';
+export type {
+  MemoryExchangeErrorCode,
+  MemoryExportItem,
+  MemoryExportSection,
+} from './lib/exchange/memory-exchange-format';
+export { buildMemoryExportSection } from './lib/exchange/memory-exporter';
+export {
+  MEMORY_IMPORT_QUARANTINE_REASON,
+  assertMemoriesHaveWorkspace,
+  importMemoryExportSection,
+  parseMemoryExportSection,
+} from './lib/exchange/memory-importer';
 export { CodeSymbolStore } from './lib/code-symbol.store';
 export type {
   CodeSymbolInsert,

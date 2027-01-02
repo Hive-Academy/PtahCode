@@ -22,6 +22,14 @@ import type {
   KnowledgeSourceKindWire,
 } from '@ptah-extension/shared';
 import { KnowledgeStateService } from '../services/knowledge-state.service';
+import { KnowledgeExportActionsComponent } from './knowledge-export-actions.component';
+import { KnowledgeImportedMemoriesPanelComponent } from './knowledge-imported-memories-panel.component';
+import {
+  documentsLabel,
+  exportedLabel,
+  memoriesLabel,
+  sourcesLabel,
+} from './knowledge-labels';
 import {
   KnowledgeReviewListComponent,
   type KnowledgeReviewVerdict,
@@ -49,6 +57,9 @@ const SOURCE_KINDS: readonly {
  *     embedding provider (U8).
  *   - English Markdown, HTML and code only in version 1 (U3).
  *
+ * An imported file can also carry memories. They are held for review and shown
+ * here with their full text, because accepting is what makes them active.
+ *
  * Turning a base ON for a project lives in the Setup Hub, not here: that
  * control carries the U8 disclosure about retrieved passages reaching the chat
  * model. This pane only reports whether one is on.
@@ -66,6 +77,8 @@ const SOURCE_KINDS: readonly {
     PtahSectionHeaderComponent,
     PtahSelectDirective,
     PtahStatePanelComponent,
+    KnowledgeExportActionsComponent,
+    KnowledgeImportedMemoriesPanelComponent,
     KnowledgeReviewListComponent,
   ],
   template: `
@@ -118,6 +131,62 @@ const SOURCE_KINDS: readonly {
         </ptah-alert>
       }
 
+      @if (state.exportReceipt(); as receipt) {
+        <ptah-alert tone="success" live="polite">
+          <span data-testid="knowledge-export-receipt">
+            Exported {{ exportedLabel(receipt) }} to {{ receipt.fileName }}.
+          </span>
+        </ptah-alert>
+      }
+
+      @if (state.importReceipt(); as receipt) {
+        <ptah-alert
+          [tone]="receipt.memoryImportIncomplete ? 'warning' : 'success'"
+          live="polite"
+        >
+          <span data-testid="knowledge-import-receipt">
+            Imported {{ receipt.baseName }}: {{ sourcesLabel(receipt) }},
+            {{ documentsLabel(receipt) }}.
+            @if (receipt.memoryImportIncomplete) {
+              The memory import is incomplete. Importing this file again creates
+              another base.
+            }
+            Review each source, then store it. Nothing is searchable until you
+            do.
+            @if (receipt.renamed) {
+              The name was already in use, so this base has a new one.
+            }
+            @if (receipt.droppedLinkCount > 0) {
+              {{ receipt.droppedLinkCount }}
+              {{ receipt.droppedLinkCount === 1 ? 'link' : 'links' }} did not
+              match any passage and
+              {{ receipt.droppedLinkCount === 1 ? 'was' : 'were' }} left out.
+            }
+            @if (receipt.memoriesImported === 1) {
+              1 memory is held for review and is not active until you accept it.
+            } @else if (receipt.memoriesImported > 1) {
+              {{ receipt.memoriesImported }} memories are held for review and
+              are not active until you accept them.
+            }
+            @if (receipt.memoryDuplicateCount > 0) {
+              {{ receipt.memoryDuplicateCount }} already existed.
+            }
+          </span>
+        </ptah-alert>
+      }
+
+      @if (state.memoryReviewReceipt(); as receipt) {
+        <ptah-alert
+          [tone]="receipt.kind === 'accept' ? 'success' : 'info'"
+          live="polite"
+        >
+          <span data-testid="knowledge-memory-review-receipt">
+            {{ receipt.kind === 'accept' ? 'Accepted' : 'Discarded' }}
+            {{ memoriesLabel(receipt.count) }}.
+          </span>
+        </ptah-alert>
+      }
+
       <!-- Bases ------------------------------------------------------- -->
       <section class="space-y-3">
         @if (state.basesState() === 'loading' && state.bases().length === 0) {
@@ -163,15 +232,11 @@ const SOURCE_KINDS: readonly {
             }
           </div>
           @if (state.selectedBase(); as base) {
-            <p
-              class="text-xs text-base-content-muted"
-              data-testid="knowledge-base-counts"
-            >
-              {{ base.sourceCount }}
-              {{ base.sourceCount === 1 ? 'source' : 'sources' }} ·
-              {{ documentsLabel(base) }} · {{ base.chunkCount }} passages ·
-              {{ base.conceptCount }} topics
-            </p>
+            <ptah-knowledge-export-actions
+              class="block space-y-3"
+              [base]="base"
+              [exchangeBusy]="exchangeBusy()"
+            />
           }
         }
 
@@ -202,8 +267,34 @@ const SOURCE_KINDS: readonly {
           >
             Create base
           </button>
+          <button
+            type="button"
+            ptahButton
+            variant="outline"
+            size="sm"
+            [disabled]="exchangeBusy()"
+            [busy]="state.importBusy()"
+            aria-describedby="knowledge-exchange-note"
+            data-testid="knowledge-import-base"
+            (click)="state.importBase()"
+          >
+            Import base
+          </button>
         </form>
+        <p
+          id="knowledge-exchange-note"
+          class="text-xs text-base-content-muted"
+          data-testid="knowledge-exchange-note"
+        >
+          An export file holds the document text, not the search vectors.
+          Vectors are rebuilt on this machine when you store an imported source.
+        </p>
       </section>
+
+      <!-- Imported memories ------------------------------------------- -->
+      @if (state.importedMemoriesTotal() > 0) {
+        <ptah-knowledge-imported-memories-panel class="block" />
+      }
 
       <!-- Sources ----------------------------------------------------- -->
       @if (state.selectedBaseId() !== null) {
@@ -284,21 +375,25 @@ const SOURCE_KINDS: readonly {
                     }
                   </div>
                   <div class="flex shrink-0 flex-wrap justify-end gap-2">
-                    <button
-                      type="button"
-                      ptahButton
-                      variant="secondary"
-                      size="xs"
-                      [disabled]="state.busySourceId() === source.id"
-                      [busy]="state.busySourceId() === source.id"
-                      [attr.data-testid]="'knowledge-prepare-' + source.id"
-                      (click)="
-                        state.prepareSource(source.id, wasPrepared(source))
-                      "
-                    >
-                      {{ wasPrepared(source) ? 'Prepare again' : 'Prepare' }}
-                    </button>
-                    @if (source.syncState === 'running') {
+                    <!-- An imported source has no folder to prepare again. -->
+                    @if (!source.imported) {
+                      <button
+                        type="button"
+                        ptahButton
+                        variant="secondary"
+                        size="xs"
+                        [disabled]="state.busySourceId() === source.id"
+                        [busy]="state.busySourceId() === source.id"
+                        [attr.data-testid]="'knowledge-prepare-' + source.id"
+                        (click)="
+                          state.prepareSource(source.id, wasPrepared(source))
+                        "
+                      >
+                        {{ wasPrepared(source) ? 'Prepare again' : 'Prepare' }}
+                      </button>
+                    }
+                    <!-- An import has no run of its own that Stop could end. -->
+                    @if (source.syncState === 'running' && !source.importing) {
                       <button
                         type="button"
                         ptahButton
@@ -317,7 +412,12 @@ const SOURCE_KINDS: readonly {
                         variant="primary"
                         size="xs"
                         [attr.data-testid]="'knowledge-review-' + source.id"
-                        (click)="state.openReview(source.id)"
+                        (click)="
+                          state.openReview(
+                            source.id,
+                            state.selectedBaseId() ?? undefined
+                          )
+                        "
                       >
                         Review
                       </button>
@@ -328,7 +428,9 @@ const SOURCE_KINDS: readonly {
                       variant="ghost"
                       size="xs"
                       tone="danger"
-                      [disabled]="state.busySourceId() === source.id"
+                      [disabled]="
+                        state.busySourceId() === source.id || source.importing
+                      "
                       [attr.data-testid]="'knowledge-delete-' + source.id"
                       (click)="onDeleteSource(source)"
                     >
@@ -467,6 +569,10 @@ const SOURCE_KINDS: readonly {
 export class KnowledgeLibraryPaneComponent implements OnInit, OnDestroy {
   protected readonly state = inject(KnowledgeStateService);
   protected readonly sourceKinds = SOURCE_KINDS;
+  protected readonly documentsLabel = documentsLabel;
+  protected readonly exportedLabel = exportedLabel;
+  protected readonly memoriesLabel = memoriesLabel;
+  protected readonly sourcesLabel = sourcesLabel;
 
   protected readonly newBaseName = signal('');
   protected readonly newKind =
@@ -477,6 +583,11 @@ export class KnowledgeLibraryPaneComponent implements OnInit, OnDestroy {
 
   protected readonly canAddSource = computed(
     () => this.newTitle().trim() !== '' && this.newRootPath().trim() !== '',
+  );
+
+  /** One host dialog at a time, so either one blocks both buttons. */
+  protected readonly exchangeBusy = computed(
+    () => this.state.exportBusy() || this.state.importBusy(),
   );
 
   protected readonly reviewDescription = computed(() => {
@@ -491,6 +602,7 @@ export class KnowledgeLibraryPaneComponent implements OnInit, OnDestroy {
     this.state.startWatching();
     void this.state.refreshBases();
     void this.state.refreshBinding();
+    void this.state.refreshImportedMemories();
   }
 
   public ngOnDestroy(): void {
@@ -542,6 +654,8 @@ export class KnowledgeLibraryPaneComponent implements OnInit, OnDestroy {
    * row derived from it. It cannot be undone, so it is confirmed first.
    */
   protected onDeleteSource(source: KnowledgeSourceEntry): void {
+    // The host refuses it until the import ends, and the button is disabled.
+    if (source.importing) return;
     const confirmed = window.confirm(
       `Delete "${source.title}" and everything Ptah derived from it? The folder on disk is untouched. This cannot be undone.`,
     );
@@ -566,22 +680,6 @@ export class KnowledgeLibraryPaneComponent implements OnInit, OnDestroy {
       source.syncState === 'review' ||
       source.syncState === 'error'
     );
-  }
-
-  /**
-   * "40 documents (1 excluded)": the count is every document found, so it says
-   * how many of them the commit leaves out. The commit receipt names the
-   * stored number, and the two then add up.
-   */
-  protected documentsLabel(entry: {
-    readonly documentCount: number;
-    readonly excludedDocumentCount?: number;
-  }): string {
-    const noun = entry.documentCount === 1 ? 'document' : 'documents';
-    const excluded = entry.excludedDocumentCount ?? 0;
-    return excluded > 0
-      ? `${entry.documentCount} ${noun} (${excluded} excluded)`
-      : `${entry.documentCount} ${noun}`;
   }
 
   protected syncLabel(source: KnowledgeSourceEntry): string {

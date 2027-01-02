@@ -13,6 +13,7 @@ import * as os from 'node:os';
 import * as path from 'node:path';
 import { container as root, type DependencyContainer } from 'tsyringe';
 import { SDK_TOKENS } from '@ptah-extension/agent-sdk';
+import { PLATFORM_TOKENS } from '@ptah-extension/platform-core';
 import {
   KnowledgeRpcHandlers,
   resolveRpcHandlerPlan,
@@ -58,6 +59,12 @@ describe('Electron boot guard — knowledge RPC capability', () => {
       registerMethod: (name: string, handler: Handler) => {
         methods.set(name, handler);
       },
+    });
+    // The handler requires the workspace provider on every host, because an
+    // import checks the receiving workspace against the open folders. The
+    // production Electron container registers the real one.
+    container.registerInstance(PLATFORM_TOKENS.WORKSPACE_PROVIDER, {
+      getWorkspaceFolders: () => [],
     });
     dir = fs.mkdtempSync(path.join(os.tmpdir(), 'knowledge-boot-guard-'));
   });

@@ -36,3 +36,17 @@ export function redactUrl(url: string): string {
     bare.replace(/^((?:[a-z][a-z0-9+.-]*:)?[\\/]*)[^\\/]*@/i, '$1'),
   );
 }
+
+/**
+ * Replaces absolute local paths in short free text (a name, a title, a reason)
+ * with `[path]`.
+ *
+ * Not for a document body: it would also replace a route such as `/api/users`
+ * in a code sample.
+ */
+export function redactLocalPaths(text: string): string {
+  return text.replace(
+    /(^|[\s("'\x60=<>[{;,]|:(?!\/\/))(?:file:\/+|[a-z]:[\\/]|[\\/])\S*/gi,
+    '$1[path]',
+  );
+}

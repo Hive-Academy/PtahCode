@@ -275,6 +275,7 @@ export {
 } from './plan-limits';
 export {
   containsHiddenCharacterMarker,
+  countHiddenCharacters,
   revealHiddenCharacters,
   type HiddenCharacterOccurrence,
   type RevealHiddenCharactersResult,

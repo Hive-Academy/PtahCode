@@ -7,6 +7,28 @@ import {
 const CEILING = MAX_CHUNK_TOKENS * CHARACTERS_PER_TOKEN;
 
 describe('chunkDocument', () => {
+  it('shortens a very long heading and path, and keeps normal ones', () => {
+    const long = 'Heading '.repeat(700).trim();
+    const nested = Array.from(
+      { length: 6 },
+      (_, index) => `${'#'.repeat(index + 1)} ${long}`,
+    ).join('\n');
+    const text = `${nested}\n\nDeep text.\n\n# Title\n\n## Child\n\nMore text.\n`;
+    const [deep, normal] = chunkDocument(text);
+
+    expect(deep.heading).toHaveLength(1_000);
+    expect(deep.heading.endsWith('…')).toBe(true);
+    expect(deep.sectionPath).toHaveLength(4_000);
+    expect(deep.sectionPath.startsWith('/Heading Heading')).toBe(true);
+    expect(deep.anchor).toMatch(/^heading-heading-[a-z-]+$/);
+    expect(chunkDocument(text)[0]).toEqual(deep);
+    expect(normal).toMatchObject({
+      heading: 'Child',
+      sectionPath: '/Title/Child',
+      anchor: 'child',
+    });
+  });
+
   it('keeps a short section whole', () => {
     const drafts = chunkDocument('# Title\n\nOne short paragraph.\n');
     expect(drafts).toHaveLength(1);

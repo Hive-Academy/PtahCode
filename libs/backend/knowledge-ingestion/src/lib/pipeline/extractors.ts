@@ -51,7 +51,10 @@ export function decodeUtf8(bytes: Uint8Array): {
   readonly valid: boolean;
 } {
   try {
-    return { text: new TextDecoder('utf-8', { fatal: true }).decode(bytes), valid: true };
+    return {
+      text: new TextDecoder('utf-8', { fatal: true }).decode(bytes),
+      valid: true,
+    };
   } catch {
     // Lossy decode keeps whatever was readable. Degrading beats throwing: the
     // quality gate decides what to do with a damaged capture, and it can only
@@ -60,17 +63,19 @@ export function decodeUtf8(bytes: Uint8Array): {
   }
 }
 
+// The rule exists to catch a control character written into a pattern by
+// accident. Here they are the subject: this is the pattern that removes them,
+// and the damaged-capture fixture contains them on purpose.
+// eslint-disable-next-line no-control-regex
+const CONTROL_CHARACTERS = /[\u0000-\u0008\u000B\u000C\u000E-\u001F\u007F]/g;
+
 /** Strips C0/C1 control characters except tab, newline and carriage return. */
-function stripControlCharacters(text: string): {
+export function stripControlCharacters(text: string): {
   readonly text: string;
   readonly removed: number;
 } {
   let removed = 0;
-  // The rule exists to catch a control character written into a pattern by
-  // accident. Here they are the subject: this is the function that removes
-  // them, and the damaged-capture fixture contains them on purpose.
-  // eslint-disable-next-line no-control-regex
-  const cleaned = text.replace(/[\u0000-\u0008\u000B\u000C\u000E-\u001F\u007F]/g, () => {
+  const cleaned = text.replace(CONTROL_CHARACTERS, () => {
     removed += 1;
     return '';
   });
@@ -275,8 +280,14 @@ export function extractHtml(
     .replace(/<!--[\s\S]*?(-->|$)/g, ' ')
     // A block boundary becomes a blank line, so headings and paragraphs do not
     // run into each other once the tags are gone.
-    .replace(/<\/(?:p|div|section|article|main|li|tr|h[1-6]|table)\s*>/gi, '\n\n')
-    .replace(/<(?:p|div|section|article|main|li|tr|h[1-6]|table|br)\b[^>]*>/gi, '\n\n')
+    .replace(
+      /<\/(?:p|div|section|article|main|li|tr|h[1-6]|table)\s*>/gi,
+      '\n\n',
+    )
+    .replace(
+      /<(?:p|div|section|article|main|li|tr|h[1-6]|table|br)\b[^>]*>/gi,
+      '\n\n',
+    )
     .replace(/<[^>]*>/g, ' ')
     .replace(/<[^>]*$/g, ' ');
 
@@ -284,7 +295,8 @@ export function extractHtml(
     text: normaliseWhitespace(decodeEntities(body).replace(/[ \t]{2,}/g, ' ')),
     title: htmlTitle(html, relativePath),
     contentHash,
-    sourceUrl: metaContent(html, 'source_url') ?? metaContent(html, 'canonical'),
+    sourceUrl:
+      metaContent(html, 'source_url') ?? metaContent(html, 'canonical'),
     docDate: coerceDate(metaContent(html, 'date')),
     docVersion: metaContent(html, 'version'),
     origin: coerceOrigin(metaContent(html, 'origin')),

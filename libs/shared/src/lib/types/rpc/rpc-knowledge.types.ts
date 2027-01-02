@@ -26,6 +26,10 @@
  *   - `knowledge:setBinding`        — turn one on or off (U8 disclosure gated)
  *   - `knowledge:search`            — concept cards with citations
  *   - `knowledge:coverage`          — the coverage table of a base
+ *   - `knowledge:exportBase`        — write one base to a file the user shares
+ *   - `knowledge:importBase`        — read such a file into a NEW base
+ *   - `knowledge:listImportedMemories` — memories an import holds for review
+ *   - `knowledge:discardImportedMemories` — delete some of those memories
  *
  * **Wire vocabulary.** `libs/shared` is `scope:shared` and may not import from
  * `scope:extension`, so the unions below are declared here and mirrored by
@@ -36,36 +40,21 @@
  */
 
 export type KnowledgeSourceKindWire =
-  | 'markdown-folder'
-  | 'html-folder'
-  | 'local-repo';
+  'markdown-folder' | 'html-folder' | 'local-repo';
 
 export type KnowledgeSyncStateWire =
-  | 'idle'
-  | 'running'
-  | 'review'
-  | 'ready'
-  | 'error';
+  'idle' | 'running' | 'review' | 'ready' | 'error';
 
 export type KnowledgeQualityStatusWire = 'pass' | 'rejected' | 'flagged';
 
 export type KnowledgeOriginWire =
-  | 'user-authored'
-  | 'third-party'
-  | 'ai-generated'
-  | 'unknown';
+  'user-authored' | 'third-party' | 'ai-generated' | 'unknown';
 
 export type KnowledgeBindingWire =
-  | 'neutral'
-  | 'class-bound'
-  | 'vendor-specific'
-  | 'mixed';
+  'neutral' | 'class-bound' | 'vendor-specific' | 'mixed';
 
 export type KnowledgeCoverageStateWire =
-  | 'both'
-  | 'document-only'
-  | 'code-only'
-  | 'neither';
+  'both' | 'document-only' | 'code-only' | 'neither';
 
 export type KnowledgeReviewDecisionWire = 'keep' | 'exclude';
 
@@ -77,10 +66,7 @@ export type KnowledgeReviewDecisionWire = 'keep' | 'exclude';
  * `KNOWLEDGE_RELEASE_BRANCHES` in `knowledge-contracts`.
  */
 export type KnowledgeReleaseBranchWire =
-  | 'open'
-  | 'proposed'
-  | 'class-accepted'
-  | 'product-accepted';
+  'open' | 'proposed' | 'class-accepted' | 'product-accepted';
 
 export type KnowledgePipelineStageWire =
   | 'discover'
@@ -139,6 +125,10 @@ export interface KnowledgeSourceEntry {
   readonly title: string;
   /** Absolute path on the user's machine. Never leaves the host. */
   readonly rootPath: string;
+  /** It came from a knowledge base file: no folder, so it cannot be prepared. */
+  readonly imported: boolean;
+  /** `true` while the import that created the source still runs. */
+  readonly importing: boolean;
   readonly sourceUrl: string | null;
   /** The date the user states the material was captured, `YYYY-MM-DD`. */
   readonly capturedDate: string;
@@ -220,6 +210,11 @@ export interface KnowledgeReviewDocument {
   readonly containmentRatio: number | null;
   /** Credential-shaped text was found and redacted before storage. */
   readonly redactedSecretCount: number;
+  /**
+   * Invisible characters in the whole text (tag, zero-width, bidirectional and
+   * other format characters). The preview shows them as codes.
+   */
+  readonly hiddenCharacterCount: number;
   /** The user's standing verdict, when one was recorded. */
   readonly decision: KnowledgeReviewDecisionWire | null;
   /** A short extract, so the user can judge without opening the file. */
@@ -480,6 +475,136 @@ export interface KnowledgeCoverageResult {
 }
 
 // ---------------------------------------------------------------------------
+// Export and import
+// ---------------------------------------------------------------------------
+
+/**
+ * `knowledge:exportBase`. The host opens the save dialog, so the renderer never
+ * sees or sends a file path.
+ */
+export interface KnowledgeExportBaseParams {
+  readonly baseId: string;
+  /**
+   * Also write this machine's memories of one scope into the file. Off when
+   * absent. Every imported memory is held back for review on the other side.
+   */
+  readonly includeMemories?: boolean;
+  /**
+   * The scope the memories come from: a workspace root, or `null` for the
+   * unscoped memories. Memories of other workspaces are never exported.
+   * Ignored unless `includeMemories` is set.
+   */
+  readonly workspaceRoot?: string | null;
+}
+
+export interface KnowledgeExportBaseResult {
+  /** `false` when the user closed the save dialog or the write failed. */
+  readonly saved: boolean;
+  /**
+   * `true` only when the host could not write the file; `saved` is then
+   * `false`. A closed dialog is not a failure.
+   */
+  readonly failed: boolean;
+  /** The file name only, never the folder. `null` when nothing was saved. */
+  readonly fileName: string | null;
+  readonly sourceCount: number;
+  readonly documentCount: number;
+  /** Memories written to the file; `0` when they were not asked for. */
+  readonly memoryCount: number;
+  readonly byteSize: number;
+}
+
+/**
+ * `knowledge:importBase`. The host opens the file dialog, reads the file and
+ * validates it. The import always creates a NEW base and always stops at the
+ * review step: nothing is embedded until the user stores each source.
+ */
+export interface KnowledgeImportBaseParams {
+  /**
+   * The receiving workspace. The memories of the file are held for review in
+   * it. Absent or `null` = unscoped.
+   */
+  readonly workspaceRoot?: string | null;
+}
+
+export interface KnowledgeImportBaseResult {
+  /** `false` when the user closed the file dialog. */
+  readonly imported: boolean;
+  readonly base: KnowledgeBaseEntry | null;
+  readonly sourceCount: number;
+  readonly documentCount: number;
+  /** Links in the file that no passage on this machine matched. */
+  readonly droppedLinkCount: number;
+  /** `true` when the base name was taken and a suffix was added. */
+  readonly renamed: boolean;
+  /**
+   * Memories written as held back for review. They are not active, not
+   * listed and not searched until the user accepts them.
+   */
+  readonly memoriesImported: number;
+  /** Duplicates identified before the import finished or stopped. */
+  readonly memoryDuplicateCount: number;
+  /** The base was saved, but memory processing stopped before completion. */
+  readonly memoryImportIncomplete?: boolean;
+}
+
+/**
+ * `knowledge:listImportedMemories`. The memories an import is holding for
+ * review, with the FULL text the user is asked to accept, not an excerpt.
+ * Every text field the import stored is here: the content and its passages are
+ * searched later, and the summary fields, concepts and files reach the model.
+ * Accepting uses `memory:restoreQuarantined` with the same root, discarding
+ * `knowledge:discardImportedMemories`.
+ */
+export interface KnowledgeListImportedMemoriesParams {
+  /**
+   * The receiving workspace; only memories held in it are listed. Absent or
+   * `null` = unscoped.
+   */
+  readonly workspaceRoot?: string | null;
+}
+
+export interface KnowledgeImportedMemoryWire {
+  readonly id: string;
+  readonly tier: 'core' | 'recall' | 'archival';
+  readonly kind: 'fact' | 'preference' | 'event' | 'entity';
+  readonly subject: string | null;
+  readonly content: string;
+  readonly request: string | null;
+  readonly investigated: string | null;
+  readonly learned: string | null;
+  readonly completed: string | null;
+  readonly nextSteps: string | null;
+  readonly concepts: readonly string[];
+  readonly files: readonly string[];
+  /** The passages that would be searched, in order. */
+  readonly passages: readonly string[];
+}
+
+export interface KnowledgeListImportedMemoriesResult {
+  readonly items: readonly KnowledgeImportedMemoryWire[];
+  /** All memories held for review, which can exceed `items.length`. */
+  readonly total: number;
+}
+
+/**
+ * `knowledge:discardImportedMemories`. Deletes the named memories that are
+ * still held for review in the given scope. A memory accepted in the meantime,
+ * or of any other scope, stays.
+ */
+export interface KnowledgeDiscardImportedMemoriesParams {
+  /** From 1 to 500 ids. */
+  readonly ids: readonly string[];
+  /** The scope the memories were listed in. Absent or `null` = unscoped. */
+  readonly workspaceRoot?: string | null;
+}
+
+export interface KnowledgeDiscardImportedMemoriesResult {
+  /** How many memories were deleted, which can be fewer than `ids.length`. */
+  readonly discarded: number;
+}
+
+// ---------------------------------------------------------------------------
 // The method registry
 // ---------------------------------------------------------------------------
 
@@ -565,6 +690,22 @@ export interface KnowledgeRpcMethodRegistry {
   'knowledge:coverage': {
     params: KnowledgeCoverageParams;
     result: KnowledgeCoverageResult;
+  };
+  'knowledge:exportBase': {
+    params: KnowledgeExportBaseParams;
+    result: KnowledgeExportBaseResult;
+  };
+  'knowledge:importBase': {
+    params: KnowledgeImportBaseParams;
+    result: KnowledgeImportBaseResult;
+  };
+  'knowledge:listImportedMemories': {
+    params: KnowledgeListImportedMemoriesParams;
+    result: KnowledgeListImportedMemoriesResult;
+  };
+  'knowledge:discardImportedMemories': {
+    params: KnowledgeDiscardImportedMemoriesParams;
+    result: KnowledgeDiscardImportedMemoriesResult;
   };
 }
 
@@ -661,6 +802,10 @@ export const KNOWLEDGE_RPC_METHOD_NAMES = [
   'knowledge:setDecisionState',
   'knowledge:search',
   'knowledge:coverage',
+  'knowledge:exportBase',
+  'knowledge:importBase',
+  'knowledge:listImportedMemories',
+  'knowledge:discardImportedMemories',
 ] as const;
 
 export type KnowledgeRpcMethodName =

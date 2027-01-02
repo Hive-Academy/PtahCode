@@ -19,6 +19,7 @@ import {
   KNOWLEDGE_DECISION_AREAS,
   type KnowledgeDecisionArea,
 } from '@ptah-extension/knowledge-contracts';
+import { DERIVED_LIMITS, shorten, type ChargeChunk } from './derived-limits';
 
 /** Target tokens per chunk. Mirrors the memory chunker's order of magnitude. */
 export const TARGET_CHUNK_TOKENS = 320;
@@ -29,7 +30,7 @@ export const MAX_CHUNK_TOKENS = 512;
 export interface ChunkDraft {
   readonly ord: number;
   readonly heading: string;
-  /** `/Parent/Child` of the headings above this text. */
+  /** `/Parent/Child` of the headings above this text, shortened when long. */
   readonly sectionPath: string;
   readonly anchor: string;
   readonly text: string;
@@ -66,32 +67,40 @@ interface Section {
   readonly text: string;
 }
 
-/** Splits Markdown-ish text into sections by ATX heading. */
-export function splitSections(text: string): readonly Section[] {
-  const lines = text.split('\n');
-  const sections: Section[] = [];
+/**
+ * Splits Markdown-ish text into sections by ATX heading.
+ *
+ * One section at a time, so a caller that enforces a limit can stop before the
+ * rest of the text is worked on.
+ */
+export function* splitSections(text: string): Generator<Section> {
   const stack: { level: number; heading: string }[] = [];
   let heading = '';
   let buffer: string[] = [];
 
-  const flush = (): void => {
+  // A heading without text of its own is only a parent of what follows.
+  const flush = (): readonly Section[] => {
     const body = buffer.join('\n').trim();
-    if (body.length > 0 || heading.length > 0) {
-      sections.push({
-        heading: heading || '(no heading)',
-        sectionPath: '/' + stack.map((entry) => entry.heading).join('/'),
-        text: body,
-      });
-    }
     buffer = [];
+    if (body.length === 0) return [];
+    return [
+      {
+        heading: heading || '(no heading)',
+        sectionPath: shorten(
+          '/' + stack.map((entry) => entry.heading).join('/'),
+          DERIVED_LIMITS.sectionPathChars,
+        ),
+        text: body,
+      },
+    ];
   };
 
-  for (const line of lines) {
+  for (const line of text.split('\n')) {
     const match = /^(#{1,6})\s+(.*)$/.exec(line);
     if (match) {
-      flush();
+      yield* flush();
       const level = match[1].length;
-      heading = match[2].trim();
+      heading = shorten(match[2].trim(), DERIVED_LIMITS.headingChars);
       while (stack.length > 0 && stack[stack.length - 1].level >= level) {
         stack.pop();
       }
@@ -100,8 +109,7 @@ export function splitSections(text: string): readonly Section[] {
     }
     buffer.push(line);
   }
-  flush();
-  return sections.filter((section) => section.text.length > 0);
+  yield* flush();
 }
 
 /** One piece of a section and the text that joins it to the piece before. */
@@ -162,16 +170,25 @@ function splitLongText(text: string): readonly string[] {
   return parts;
 }
 
-export function chunkDocument(text: string): readonly ChunkDraft[] {
+/** `charge` is called for each chunk before it is kept, and stops by throwing. */
+export function chunkDocument(
+  text: string,
+  charge?: ChargeChunk,
+): readonly ChunkDraft[] {
   const drafts: ChunkDraft[] = [];
   let ord = 0;
   for (const section of splitSections(text)) {
+    const anchor = headingAnchor(section.heading);
+    const labelBytes = Buffer.byteLength(
+      section.heading + section.sectionPath + anchor,
+    );
     for (const part of splitLongText(section.text)) {
+      charge?.(labelBytes, Buffer.byteLength(part));
       drafts.push({
         ord,
         heading: section.heading,
         sectionPath: section.sectionPath,
-        anchor: headingAnchor(section.heading),
+        anchor,
         text: part,
         tokenCount: approximateTokens(part),
       });

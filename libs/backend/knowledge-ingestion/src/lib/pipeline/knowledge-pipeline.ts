@@ -32,6 +32,7 @@ import type {
   KnowledgeSourceRow,
   KnowledgeStore,
 } from '../store/knowledge.store';
+import { isImportedSourceRoot } from '../exchange/exchange-format';
 import {
   extractHtml,
   extractMarkdown,
@@ -46,6 +47,7 @@ import {
   type DedupInput,
 } from './dedup';
 import { chunkDocument, classifyPassage } from './chunker';
+import { DerivedBudget } from './derived-limits';
 import { redactPath, redactUrl } from './display-redaction';
 
 /**
@@ -122,6 +124,11 @@ export interface PrepareOptions {
    * also leaves it unset.
    */
   readonly stopAtReview?: boolean;
+  /**
+   * The size limits of an import that has several sources. An imported source
+   * that is prepared without one, at a commit, gets a budget of its own.
+   */
+  readonly derivedBudget?: DerivedBudget;
 }
 
 export interface PrepareOutcome {
@@ -257,7 +264,7 @@ export class KnowledgePipeline {
       const toChunk = this.shouldRun(sourceId, 'chunk', options.restart)
         ? kept
         : kept.filter((document) => !chunked.has(document.id));
-      this.runChunking(source, toChunk, runId);
+      this.runChunking(source, toChunk, runId, options.derivedBudget);
       outcome.chunkCount = this.deps.store.countChunks(sourceId);
       this.commit(sourceId, 'chunk', outcome.chunkCount);
       this.commit(sourceId, 'classify', outcome.chunkCount);
@@ -523,11 +530,19 @@ export class KnowledgePipeline {
     source: KnowledgeSourceRow,
     documents: readonly KnowledgeDocumentRow[],
     runId: string,
+    importBudget?: DerivedBudget,
   ): void {
+    // A user's own folder has no budget: no limit refuses local material.
+    const budget =
+      importBudget ??
+      (isImportedSourceRoot(source.rootPath) ? new DerivedBudget() : null);
     let done = 0;
     for (const document of documents) {
       const { data } = parseFrontMatter(document.extractedText);
-      const drafts = chunkDocument(document.extractedText);
+      const drafts = chunkDocument(
+        document.extractedText,
+        budget?.forDocument(Buffer.byteLength(document.extractedText)),
+      );
       // Replace, never append: a re-run of the chunk stage for the same
       // document must not double its chunks.
       this.deps.store.replaceChunksOfDocument(

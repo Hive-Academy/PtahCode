@@ -1,26 +1,31 @@
 /**
  * Electron Save Dialog Provider Implementation
  *
- * Implements ISaveDialogProvider using Electron dialog API + Node fs:
- * - showSaveAndWrite: dialog.showSaveDialog() + fs.writeFile()
+ * Implements ISaveDialogProvider using Electron dialog API:
+ * - saveFile: dialog.showSaveDialog() + writeFileReplacing()
+ * - showSaveAndWrite: the same, with null for a cancelled or failed save
  */
 
 import { injectable, inject } from 'tsyringe';
 import { TOKENS } from '@ptah-extension/vscode-core';
 import type { Logger } from '@ptah-extension/vscode-core';
-import type { ISaveDialogProvider } from '@ptah-extension/rpc-handlers';
-import * as fs from 'fs/promises';
+import { writeFileReplacing } from '@ptah-extension/platform-core';
+import type {
+  ISaveDialogProvider,
+  SaveFileOptions,
+  SaveFileResult,
+} from '@ptah-extension/platform-core';
 
 @injectable()
 export class ElectronSaveDialog implements ISaveDialogProvider {
   constructor(@inject(TOKENS.LOGGER) private readonly logger: Logger) {}
 
-  async showSaveAndWrite(options: {
-    defaultFilename: string;
-    filters: Record<string, string[]>;
-    title: string;
-    content: Buffer;
-  }): Promise<string | null> {
+  async showSaveAndWrite(options: SaveFileOptions): Promise<string | null> {
+    const result = await this.saveFile(options);
+    return result.status === 'saved' ? result.path : null;
+  }
+
+  async saveFile(options: SaveFileOptions): Promise<SaveFileResult> {
     try {
       const { dialog } = await import('electron');
       const electronFilters = Object.entries(options.filters).map(
@@ -37,21 +42,25 @@ export class ElectronSaveDialog implements ISaveDialogProvider {
       });
 
       if (result.canceled || !result.filePath) {
-        return null;
+        return { status: 'cancelled' };
       }
 
-      await fs.writeFile(result.filePath, options.content);
+      await writeFileReplacing(
+        result.filePath,
+        options.content,
+        options.private ? { newFileMode: 0o600 } : undefined,
+      );
 
-      this.logger.info('[ElectronSaveDialog] File saved successfully', {
-        filePath: result.filePath,
-      });
+      this.logger.info('[ElectronSaveDialog] File saved successfully');
 
-      return result.filePath;
-    } catch (error) {
+      return { status: 'saved', path: result.filePath };
+    } catch (error: unknown) {
+      // The message of a filesystem error can hold the chosen path.
+      const code = (error as NodeJS.ErrnoException | null)?.code;
       this.logger.error('[ElectronSaveDialog] Failed to save file', {
-        error: error instanceof Error ? error.message : String(error),
+        code: typeof code === 'string' ? code : undefined,
       });
-      return null;
+      return { status: 'failed' };
     }
   }
 }

@@ -7,7 +7,17 @@ import {
   type Logger,
   type RpcHandler,
 } from '@ptah-extension/vscode-core';
+import {
+  MEMORY_TOKENS,
+  type MemoryStore,
+} from '@ptah-extension/memory-curator';
 import { PERSISTENCE_TOKENS } from '@ptah-extension/persistence-sqlite';
+import { PLATFORM_TOKENS } from '@ptah-extension/platform-core';
+import type {
+  IFileDialog,
+  ISaveDialogProvider,
+  IWorkspaceProvider,
+} from '@ptah-extension/platform-core';
 import {
   KNOWLEDGE_CHAT_MODEL_DISCLOSURE,
   KNOWLEDGE_CONTRACT_TOKENS,
@@ -16,13 +26,10 @@ import {
   isKnowledgeDecisionArea,
   type IKnowledgeDecisionResolver,
   type IKnowledgeSearch,
-  type KnowledgeCitation,
-  type KnowledgeConceptCard,
-  type KnowledgeDecisionState,
-  type KnowledgeInjectedPayload,
 } from '@ptah-extension/knowledge-contracts';
 import {
   FsKnowledgeSourceReader,
+  isImportedSourceRoot,
   KnowledgeDecisionGate,
   KnowledgeDecisionResolver,
   KnowledgeEmbedderUnavailableError,
@@ -31,8 +38,6 @@ import {
   KnowledgeStoreDecisionReader,
   KnowledgeVectorIndexUnavailableError,
   ScopeDecisionsAdapter,
-  redactPath,
-  redactUrl,
   type KnowledgeBaseRow,
   type KnowledgeDbProvider,
   type KnowledgeSourceRow,
@@ -40,17 +45,15 @@ import {
 import {
   KNOWLEDGE_RPC_METHOD_NAMES,
   REDACTED,
+  countHiddenCharacters,
+  revealHiddenCharacters,
   type KnowledgeBaseEntry,
-  type KnowledgeCitationWire,
-  type KnowledgeConceptCardWire,
   type KnowledgeCoverageRow,
-  type KnowledgeDecisionStateWire,
   type KnowledgeGetBindingParams,
   type KnowledgeListDecisionStatesParams,
   type KnowledgeListDecisionStatesResult,
   type KnowledgeSetDecisionStateParams,
   type KnowledgeGetReviewResult,
-  type KnowledgeInjectedEventPayload,
   type KnowledgeRpcMethodName,
   type KnowledgeRpcMethodRegistry,
   type KnowledgeSearchParams,
@@ -58,7 +61,17 @@ import {
   type KnowledgeSourceEntry,
   type RpcMethodName,
 } from '@ptah-extension/shared';
+import { KnowledgeExchangeRpc } from './knowledge-exchange.rpc';
 import * as schemas from './knowledge-rpc.schema';
+import {
+  display,
+  publicUrl,
+  relativePath,
+  toWireCard,
+  toWireDecisionState,
+} from './knowledge-rpc.wire';
+
+export { toWireCitation, toWireInjectedPayload } from './knowledge-rpc.wire';
 
 /** The tool name the resolver's gate recognises for an explicit search. */
 const SEARCH_TOOL_NAME = 'ptah_knowledge_search';
@@ -70,101 +83,22 @@ function scopeKey({
   return workspaceRoot ?? (sessionId ? 'session:' + sessionId : 'global');
 }
 
-// Free text can include local paths even when the row's root field is omitted.
-function display(text: string): string {
-  return text.replace(
-    /(^|[\s("'\x60=<>[{;,]|:(?!\/\/))(?:file:\/+|[a-z]:[\\/]|[\\/])\S*/gi,
-    '$1[path]',
-  );
-}
-
-function relativePath(path: string): string {
-  const normalized = path.trim().replaceAll('\\', '/');
-  const relative =
-    /^(?:\/|[a-z]+:)/i.test(normalized) || normalized.split('/').includes('..')
-      ? (normalized
-          .split('/')
-          .filter((part) => part !== '..')
-          .pop() ?? '')
-      : normalized;
-  // The store keeps the raw path as its key, so a credential in a file name is
-  // removed here.
-  return redactPath(relative);
-}
-
-function publicUrl(url: string | null): string | null {
-  if (!url || !URL.canParse(url)) return null;
-  const parsed = new URL(url);
-  return /^https?:$/.test(parsed.protocol) &&
-    !parsed.username &&
-    !parsed.password
-    ? // Source rows keep the URL the user typed, query string included.
-      redactUrl(url)
-    : null;
-}
-
-export function toWireCitation(c: KnowledgeCitation): KnowledgeCitationWire {
-  return {
-    kind: c.kind,
-    chunkId: c.chunkId,
-    relativePath: relativePath(c.relativePath),
-    title: display(c.kind === 'document' ? c.title : c.repository),
-    url: c.kind === 'document' ? publicUrl(c.url) : null,
-    anchor: c.kind === 'document' ? display(c.anchor) : null,
-    origin: c.kind === 'document' ? c.origin : 'unknown',
-    startLine: c.kind === 'code' ? c.startLine : null,
-    endLine: c.kind === 'code' ? c.endLine : null,
-    commitSha: c.kind === 'code' ? c.commitSha : null,
-    language: c.kind === 'code' ? display(c.language) : null,
-    extractedAt: c.extractedAt,
-  };
-}
-
-function toWireCard(card: KnowledgeConceptCard): KnowledgeConceptCardWire {
-  return {
-    conceptId: card.conceptId,
-    slug: display(card.slug),
-    concept: display(card.concept),
-    summary: display(card.summary),
-    coverage: card.coverage,
-    binding: card.binding,
-    passages: card.passages.map((p) => ({
-      chunkId: p.chunkId,
-      heading: display(p.heading),
-      excerpt: display(p.excerpt),
-      score: p.score,
-      binding: p.binding,
-      citation: toWireCitation(p.citation),
-    })),
-  };
-}
-
 /**
- * The `knowledge:injected` push, redacted like every other knowledge payload:
- * the citation goes through the same path and URL rules as a search result,
- * and the free text through the same path masking.
+ * The first 400 characters of a text. A surrogate pair that the cut would
+ * split is left out whole; a lone surrogate stays, so the preview shows it.
  */
-export function toWireInjectedPayload(
-  payload: KnowledgeInjectedPayload,
-): KnowledgeInjectedEventPayload {
-  return {
-    sessionId: payload.sessionId,
-    baseId: payload.baseId,
-    decisionArea: payload.decisionArea,
-    toolName: payload.toolName,
-    tokenCount: payload.tokenCount,
-    injectedAt: payload.injectedAt,
-    passages: payload.passages.map((p) => ({
-      chunkId: p.chunkId,
-      conceptSlug: display(p.conceptSlug),
-      heading: display(p.heading),
-      excerpt: display(p.excerpt),
-      score: p.score,
-      vendors: p.vendors.map(display),
-      classes: p.classes.map(display),
-      citation: toWireCitation(p.citation),
-    })),
-  };
+function previewOf(text: string): string {
+  const head = text.slice(0, 400);
+  const last = head.charCodeAt(head.length - 1);
+  const next = text.charCodeAt(400);
+  const splitsPair =
+    last >= 0xd800 && last <= 0xdbff && next >= 0xdc00 && next <= 0xdfff;
+  return splitsPair ? head.slice(0, -1) : head;
+}
+
+/** Why storing an imported source failed: redacted first, then cut. */
+function storingFailed(error: string): string {
+  return `Storing failed: ${display(error).slice(0, 200)}`;
 }
 
 @injectable()
@@ -174,6 +108,7 @@ export class KnowledgeRpcHandlers {
 
   private readonly runs = new Map<string, { cancelled: boolean }>();
   private readonly decisionResolver: IKnowledgeDecisionResolver;
+  private readonly exchange: KnowledgeExchangeRpc;
 
   constructor(
     @inject(TOKENS.LOGGER) private readonly logger: Logger,
@@ -188,6 +123,10 @@ export class KnowledgeRpcHandlers {
     private readonly decisions: ScopeDecisionsAdapter,
     @inject(PERSISTENCE_TOKENS.SQLITE_CONNECTION)
     private readonly connection: KnowledgeDbProvider,
+    // Required on every host: the export and import checks use it. A host that
+    // does not register it fails at start, not at the first call.
+    @inject(PLATFORM_TOKENS.WORKSPACE_PROVIDER)
+    workspaceProvider: IWorkspaceProvider,
     // The resolver that host injection and `ptah_knowledge_search` use. A host
     // that did not compose one gets the same classes over the same store and
     // adapter, so the rules are the same either way.
@@ -195,6 +134,16 @@ export class KnowledgeRpcHandlers {
       isOptional: true,
     })
     decisionResolver?: IKnowledgeDecisionResolver | null,
+    // The export and import dialogs. A host without them still serves every
+    // other `knowledge:*` method and refuses these two with a clear message.
+    @inject(TOKENS.SAVE_DIALOG_PROVIDER, { isOptional: true })
+    saveDialog?: ISaveDialogProvider | null,
+    @inject(PLATFORM_TOKENS.FILE_DIALOG, { isOptional: true })
+    fileDialog?: IFileDialog | null,
+    // The memory section of an export file. A host without it still exports
+    // and imports the knowledge itself.
+    @inject(MEMORY_TOKENS.MEMORY_STORE, { isOptional: true })
+    memoryStore?: MemoryStore | null,
   ) {
     this.decisionResolver =
       decisionResolver ??
@@ -203,6 +152,16 @@ export class KnowledgeRpcHandlers {
         this.decisions,
         new KnowledgeStoreDecisionReader(this.store),
       );
+    this.exchange = new KnowledgeExchangeRpc(
+      this.logger,
+      this.store,
+      this.pipeline,
+      workspaceProvider,
+      (base) => this.toWireBase(base),
+      saveDialog,
+      fileDialog,
+      memoryStore,
+    );
   }
 
   private method<M extends KnowledgeRpcMethodName>(
@@ -293,6 +252,14 @@ export class KnowledgeRpcHandlers {
       'knowledge:prepareSource',
       schemas.KnowledgePrepareSourceParamsSchema,
       (p) => {
+        // An imported source has no folder. A run would find no files and
+        // remove every document, so it is refused. Storing it (commit) works.
+        if (isImportedSourceRoot(this.requireSource(p.sourceId).rootPath)) {
+          throw new RpcUserError(
+            'An imported source has no folder to read. Import the file again to refresh it.',
+            'INVALID_PARAMS',
+          );
+        }
         const { runId, startedAt, completion } = this.start(
           p.sourceId,
           p.restart,
@@ -354,7 +321,9 @@ export class KnowledgeRpcHandlers {
         // a resume would read and embed them with no second review. Refuse
         // instead: a new preparation resumes the extraction and stops at the
         // review again.
-        this.requireSource(sourceId);
+        // `requireIdle` comes first, so a run or an import that is still going
+        // is named as the reason, and it keeps its state.
+        const source = this.requireIdle(sourceId);
         if (this.store.getStageCursor(sourceId, 'extract')?.state !== 'done') {
           throw new RpcUserError(
             'Extraction did not finish, so some files are not in the review. Prepare the source again, review all documents, and then store them.',
@@ -363,7 +332,19 @@ export class KnowledgeRpcHandlers {
         }
         // Resumes at the review stop instead of restarting: the local stages
         // are already committed, so storing only has to embed what was kept.
-        const outcome = await this.start(sourceId, false, false).completion;
+        const { completion } = this.start(sourceId, false, false);
+        const outcome = await completion.catch((error: unknown) => {
+          // An imported source has no folder to prepare again, so `error` would
+          // be a dead end. Its data is still in review; the reason is kept.
+          if (isImportedSourceRoot(source.rootPath)) {
+            this.store.setSourceState(
+              sourceId,
+              'review',
+              error instanceof Error ? error.message : String(error),
+            );
+          }
+          throw error;
+        });
         if (outcome.cancelled)
           throw new RpcUserError('Commit cancelled', 'INVALID_PARAMS');
         return {
@@ -443,6 +424,26 @@ export class KnowledgeRpcHandlers {
         return { rows: this.coverage(baseId) };
       },
     );
+    this.method(
+      'knowledge:exportBase',
+      schemas.KnowledgeExportBaseParamsSchema,
+      (p) => this.exchange.exportBase(p),
+    );
+    this.method(
+      'knowledge:importBase',
+      schemas.KnowledgeImportBaseParamsSchema,
+      (p) => this.exchange.importBase(p.workspaceRoot ?? null),
+    );
+    this.method(
+      'knowledge:listImportedMemories',
+      schemas.KnowledgeListImportedMemoriesParamsSchema,
+      (p) => this.exchange.listImportedMemories(p.workspaceRoot ?? null),
+    );
+    this.method(
+      'knowledge:discardImportedMemories',
+      schemas.KnowledgeDiscardImportedMemoriesParamsSchema,
+      (p) => this.exchange.discardImportedMemories(p),
+    );
   }
 
   private requireBase(id: string): void {
@@ -462,6 +463,13 @@ export class KnowledgeRpcHandlers {
     if (this.runs.has(id)) {
       throw new RpcUserError(
         'Preparation already running for this source',
+        'INVALID_PARAMS',
+      );
+    }
+    // An import prepares its sources itself, so they are not in `runs`.
+    if (this.exchange.isImporting(id)) {
+      throw new RpcUserError(
+        'This source is still being imported. Wait until the import is finished.',
         'INVALID_PARAMS',
       );
     }
@@ -528,9 +536,28 @@ export class KnowledgeRpcHandlers {
     };
   }
 
+  /**
+   * The state the renderer acts on. A source of an import that still runs is
+   * `running` whatever its stored state, because nothing can be done with it
+   * until the import ends. An imported source cannot be prepared again, so a
+   * failed run, or a `running` left over from a closed app, is shown as
+   * `review`: the step that still works.
+   */
+  private wireSyncState(
+    source: KnowledgeSourceRow,
+  ): KnowledgeSourceRow['syncState'] {
+    if (this.exchange.isImporting(source.id)) return 'running';
+    if (!isImportedSourceRoot(source.rootPath)) return source.syncState;
+    const stuck =
+      source.syncState === 'error' ||
+      (source.syncState === 'running' && !this.runs.has(source.id));
+    return stuck ? 'review' : source.syncState;
+  }
+
   private toWireSource(source: KnowledgeSourceRow): KnowledgeSourceEntry {
     const { documentCount, chunkCount } = this.store.countDerived(source.id);
     const title = display(source.title);
+    const imported = isImportedSourceRoot(source.rootPath);
     return {
       id: source.id,
       baseId: source.baseId,
@@ -541,8 +568,14 @@ export class KnowledgeRpcHandlers {
       capturedDate: source.capturedDate,
       revision: source.revision,
       enabled: source.enabled,
-      syncState: source.syncState,
-      lastError: source.lastError ? 'Source preparation failed' : null,
+      syncState: this.wireSyncState(source),
+      imported,
+      importing: this.exchange.isImporting(source.id),
+      lastError: source.lastError
+        ? imported
+          ? storingFailed(source.lastError)
+          : 'Source preparation failed'
+        : null,
       lastSyncedAt: source.lastSyncedAt,
       documentCount,
       excludedDocumentCount: this.store.countExcludedDocuments(source.id),
@@ -579,11 +612,15 @@ export class KnowledgeRpcHandlers {
       containmentRatio: doc.containmentRatio,
       redactedSecretCount: doc.extractedText.split(REDACTED).length - 1,
       decision: this.store.effectiveDecision(sourceId, doc.id),
-      preview: display(doc.extractedText.slice(0, 400)),
+      // The count covers the whole text; the preview shows its hidden
+      // characters as codes, so the user sees what they accept.
+      hiddenCharacterCount: countHiddenCharacters(doc.extractedText),
+      preview: revealHiddenCharacters(display(previewOf(doc.extractedText)))
+        .text,
     }));
     return {
       sourceId,
-      syncState: source.syncState,
+      syncState: this.wireSyncState(source),
       documents,
       rejectedCount: documents.filter((doc) => doc.qualityStatus === 'rejected')
         .length,
@@ -726,16 +763,4 @@ export class KnowledgeRpcHandlers {
           : 'neither',
     }));
   }
-}
-
-function toWireDecisionState(
-  state: KnowledgeDecisionState,
-): KnowledgeDecisionStateWire {
-  return {
-    area: state.area,
-    branch: state.branch,
-    choice: state.choice,
-    className: state.className,
-    updatedAt: state.updatedAt,
-  };
 }

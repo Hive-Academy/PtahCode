@@ -1,6 +1,7 @@
 /**
  * Exercises decision predicates, score normalisation and cited cards with
- * the real hybrid ranker and recording database and vector fakes.
+ * the real hybrid ranker and recording database and vector fakes. The link
+ * confirmation tests run the SQL itself on a real migrated database.
  */
 import 'reflect-metadata';
 import {
@@ -12,7 +13,15 @@ import {
   KNOWLEDGE_MIN_SCORE,
   type KnowledgeSearchRequest,
 } from '@ptah-extension/knowledge-contracts';
-import type { SqliteDatabase } from '@ptah-extension/persistence-sqlite';
+import * as fs from 'node:fs';
+import * as os from 'node:os';
+import * as path from 'node:path';
+import {
+  MIGRATIONS,
+  SqliteMigrationRunner,
+  type SqliteDatabase,
+} from '@ptah-extension/persistence-sqlite';
+import { KnowledgeStore } from '../store/knowledge.store';
 import {
   CANDIDATE_LIMIT,
   KnowledgeSearchService,
@@ -589,5 +598,181 @@ describe('KnowledgeSearchService', () => {
           expect(value).not.toMatch(/\/home\b|[a-z]:\\/i);
       }
     }
+  });
+});
+
+type DatabaseConstructor = new (file: string) => SqliteDatabase;
+
+/** better-sqlite3 is a native module; skip rather than fail where it is absent. */
+function loadSqlite(): DatabaseConstructor | null {
+  try {
+    const Database: DatabaseConstructor = require('better-sqlite3');
+    new Database(':memory:').close();
+    return Database;
+  } catch {
+    return null;
+  }
+}
+const Database = loadSqlite();
+const maybe = Database ? describe : describe.skip;
+
+maybe('KnowledgeSearchService link confirmation', () => {
+  let folder: string;
+  let db: SqliteDatabase;
+  let store: KnowledgeStore;
+  let service: KnowledgeSearchService;
+  let baseId: string;
+  let sourceId: string;
+  let documentId: string;
+  let chunkId: string;
+
+  beforeEach(async () => {
+    folder = fs.mkdtempSync(path.join(os.tmpdir(), 'knowledge-search-'));
+    db = new (Database as DatabaseConstructor)(':memory:');
+    db.pragma('foreign_keys = ON');
+    const logger = {
+      info: jest.fn(),
+      warn: jest.fn(),
+      debug: jest.fn(),
+      error: jest.fn(),
+    };
+    await new SqliteMigrationRunner(
+      db,
+      logger as never,
+      undefined,
+      folder,
+    ).applyAll(MIGRATIONS, { vecExtensionLoaded: false });
+    store = new KnowledgeStore({ db });
+    baseId = store.createBase({ name: 'Docs' }).id;
+    sourceId = store.addSource({
+      baseId,
+      kind: 'markdown-folder',
+      title: 'Docs',
+      rootPath: '/srv/dev/docs',
+      capturedDate: '2026-01-02',
+    }).id;
+    documentId = store.upsertDocument({
+      sourceId,
+      relativePath: 'guide.md',
+      title: 'Page guide',
+      contentHash: 'hash-guide',
+      extractedText: 'Use pagination with a cursor.',
+      language: 'en',
+      origin: 'user-authored',
+      qualityStatus: 'pass',
+    }).document.id;
+    [chunkId] = store.insertChunks([
+      {
+        documentId,
+        sourceId,
+        baseId,
+        ord: 0,
+        sectionPath: 'Guide > Pages',
+        heading: 'Pages',
+        anchor: 'pages',
+        text: 'Use pagination with a cursor.',
+        tokenCount: 6,
+      },
+    ]);
+    store.setSourceState(sourceId, 'ready');
+    const candidates = store
+      .searchableChunks(sourceId)
+      .map(({ rowid }) => ({ rowid, distance: 0 }));
+    service = new KnowledgeSearchService({
+      db,
+      vectors: {
+        candidates: async () => ({
+          candidates,
+          degraded: false,
+          localFallback: false,
+          available: true,
+        }),
+      },
+      logger,
+    });
+  });
+
+  afterEach(() => {
+    db.close();
+    fs.rmSync(folder, { recursive: true, force: true });
+  });
+
+  /** The store calls the importer makes; a new link starts `pending`. */
+  function insertPendingLink(slug = 'cursor-rules'): {
+    readonly conceptId: string;
+    readonly linkId: string;
+  } {
+    const conceptId = store.insertConcept({
+      baseId,
+      slug,
+      concept: `Concept ${slug}`,
+    });
+    const linkId = store.insertLink({
+      conceptId,
+      sourceId,
+      role: 'explains',
+      documentId,
+      chunkId,
+    });
+    return { conceptId, linkId };
+  }
+
+  async function searchCards(query = request.query) {
+    return (await service.search({ ...request, baseId, query })).cards;
+  }
+
+  /** The passage is released exactly as one with no link at all. */
+  function unlinkedCard() {
+    return expect.objectContaining({
+      conceptId: documentId,
+      slug: 'page-guide',
+      concept: 'Page guide',
+      coverage: 'document-only',
+      passages: [expect.objectContaining({ chunkId })],
+    });
+  }
+
+  // The second query matches no text, so only the vector half can find it.
+  it.each([request.query, 'zzz yyy xxx www'])(
+    'keeps the passage and hides the concept of a pending link for %j',
+    async (query) => {
+      insertPendingLink();
+      expect(await searchCards(query)).toEqual([unlinkedCard()]);
+    },
+  );
+
+  it.each(['rejected', 'stale'] as const)(
+    'keeps the passage and hides the concept of a %s link',
+    async (status) => {
+      const { linkId } = insertPendingLink();
+      store.setLinkConfirmation(linkId, status);
+      expect(await searchCards()).toEqual([unlinkedCard()]);
+    },
+  );
+
+  it('shows the concept of an imported link only after it is confirmed', async () => {
+    const { conceptId, linkId } = insertPendingLink();
+    expect(store.listLinks(conceptId)[0].confirmationStatus).toBe('pending');
+    expect(await searchCards()).toEqual([unlinkedCard()]);
+
+    store.setLinkConfirmation(linkId, 'confirmed');
+    expect(await searchCards()).toEqual([
+      expect.objectContaining({
+        conceptId,
+        slug: 'cursor-rules',
+        concept: 'Concept cursor-rules',
+        coverage: 'document-only',
+        passages: [expect.objectContaining({ chunkId })],
+      }),
+    ]);
+  });
+
+  it('shows only the confirmed concept of a passage with two links', async () => {
+    insertPendingLink('imported');
+    const { conceptId, linkId } = insertPendingLink('checked');
+    store.setLinkConfirmation(linkId, 'confirmed');
+    const cards = await searchCards();
+    expect(cards.map((card) => card.conceptId)).toEqual([conceptId]);
+    expect(cards[0].passages).toHaveLength(1);
   });
 });

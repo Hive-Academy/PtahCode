@@ -249,6 +249,8 @@ export type {
   IPlatformCommands,
   IPlatformAuthProvider,
   ISaveDialogProvider,
+  SaveFileOptions,
+  SaveFileResult,
   IModelDiscovery,
   IFileDialog,
 } from './interfaces/platform-abstractions.interface';
@@ -421,6 +423,10 @@ export type {
 } from './workspace-watch/workspace-watch-protocol';
 export { normalizeWorkspaceRoot } from './utils/normalize-workspace-root';
 export { formatSourceHash } from './utils/source-hash';
+export {
+  writeFileReplacing,
+  type WriteFileReplacingOptions,
+} from './utils/write-file-replacing';
 export {
   PROCESS_TREE_KILL_GRACE_MS,
   killProcessTree,

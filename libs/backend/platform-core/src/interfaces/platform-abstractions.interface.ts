@@ -63,6 +63,27 @@ export interface IPlatformAuthProvider {
   getGitHubUsername(): Promise<string | undefined>;
 }
 
+/** What to save, and what the save dialog shows. */
+export interface SaveFileOptions {
+  defaultFilename: string;
+  filters: Record<string, string[]>;
+  title: string;
+  content: Buffer;
+  /**
+   * The file may hold private material, so a file that is new is created for
+   * its owner only (`0o600`). A file that is replaced keeps its own mode. Not
+   * set: a new file gets the default of the system. A host that cannot set
+   * permission bits (Windows) ignores it.
+   */
+  private?: boolean;
+}
+
+/** The outcome of a save. `failed` = the file was not written; the host logs why. */
+export type SaveFileResult =
+  | { readonly status: 'saved'; readonly path: string }
+  | { readonly status: 'cancelled' }
+  | { readonly status: 'failed' };
+
 /**
  * ISaveDialogProvider - Platform-specific save dialog + file write.
  *
@@ -72,14 +93,16 @@ export interface IPlatformAuthProvider {
 export interface ISaveDialogProvider {
   /**
    * Show a save dialog and write content to the selected path.
-   * Returns the file path or null if cancelled.
+   * Returns the file path, or null if cancelled or if the write failed. Use
+   * `saveFile` to tell these two apart.
    */
-  showSaveAndWrite(options: {
-    defaultFilename: string;
-    filters: Record<string, string[]>;
-    title: string;
-    content: Buffer;
-  }): Promise<string | null>;
+  showSaveAndWrite(options: SaveFileOptions): Promise<string | null>;
+
+  /**
+   * Same as `showSaveAndWrite`, but reports a failed write apart from a
+   * cancelled dialog. Optional: a host without it can only report null.
+   */
+  saveFile?(options: SaveFileOptions): Promise<SaveFileResult>;
 }
 
 /**

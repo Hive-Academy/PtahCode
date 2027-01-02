@@ -7,6 +7,8 @@
  *   3. the Setup Hub base selector before the base is on (the U8 disclosure),
  *   4. the same selector after it is on, with the decision-state control,
  *   5. the "Knowledge used" strip of a settled chat turn, expanded (U9 limit 5).
+ *   6. the library pane with the base export and its memories checkbox,
+ *   7. the "Imported memories" panel, with one long memory open.
  *
  * Every fixture here is synthetic. No real document, repository or path of the
  * user's machine appears in this file (U10).
@@ -17,6 +19,7 @@ import { randomUUID } from 'node:crypto';
 import { mkdirSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import type { Locator, Page } from '@playwright/test';
+import type { KnowledgeListImportedMemoriesResult } from '@ptah-extension/shared';
 import { setTheme } from '../support/axe';
 import { test, expect } from '../support/fixtures';
 
@@ -30,9 +33,11 @@ const PHASE = process.env['PTAH_SHOT_PHASE'] ?? 'after';
 const WORKSPACE = 'C:\\ptah-e2e-ws';
 const BASE_ID = 'base-handbook';
 const SECOND_BASE_ID = 'base-platform';
+const IMPORTED_BASE_ID = 'base-handbook-imported';
 const SOURCE_READY = 'src-handbook-docs';
 const SOURCE_REVIEW = 'src-billing-repo';
 const SOURCE_ERROR = 'src-archive-html';
+const LONG_MEMORY_ID = 'memory-invoice-run';
 
 const jpeg = {
   type: 'jpeg',
@@ -78,6 +83,8 @@ const KNOWLEDGE_MOCKS = {
         kind: 'markdown-folder',
         title: 'Handbook (Markdown)',
         rootPath: 'D:\\knowledge\\handbook',
+        imported: false,
+        importing: false,
         sourceUrl: null,
         capturedDate: '2026-11-02',
         revision: null,
@@ -95,6 +102,8 @@ const KNOWLEDGE_MOCKS = {
         kind: 'local-repo',
         title: 'billing-service',
         rootPath: 'D:\\code\\billing-service',
+        imported: false,
+        importing: false,
         sourceUrl: null,
         capturedDate: '2026-11-14',
         revision: '9f21c4ab77e0d1b3',
@@ -112,6 +121,8 @@ const KNOWLEDGE_MOCKS = {
         kind: 'html-folder',
         title: 'Archived help centre',
         rootPath: 'D:\\knowledge\\help-export',
+        imported: false,
+        importing: false,
         sourceUrl: null,
         capturedDate: '2026-10-21',
         revision: null,
@@ -143,6 +154,7 @@ const KNOWLEDGE_MOCKS = {
         duplicateOfDocumentId: null,
         containmentRatio: null,
         redactedSecretCount: 0,
+        hiddenCharacterCount: 0,
         decision: null,
         preview:
           'Every plan is billed per seat, per month. Annual plans are billed once and carry a two month discount.',
@@ -160,8 +172,10 @@ const KNOWLEDGE_MOCKS = {
         duplicateOfDocumentId: null,
         containmentRatio: null,
         redactedSecretCount: 0,
+        hiddenCharacterCount: 2,
         decision: null,
-        preview: '# Onboarding\n\n## Step one\n\nTODO\n\n## Step two\n\nTODO',
+        preview:
+          '# Onboarding\n\n## Step one\n\nTODO⟦U+E0041⟧\n\n## Step two\n\nTODO',
       },
       {
         id: 'doc-pricing-copy',
@@ -175,6 +189,7 @@ const KNOWLEDGE_MOCKS = {
         duplicateOfDocumentId: 'doc-pricing',
         containmentRatio: 0.97,
         redactedSecretCount: 0,
+        hiddenCharacterCount: 0,
         decision: 'exclude',
         preview:
           'Every plan is billed per seat, per month. Annual plans are billed once and carry a two month discount.',
@@ -191,6 +206,7 @@ const KNOWLEDGE_MOCKS = {
         duplicateOfDocumentId: null,
         containmentRatio: null,
         redactedSecretCount: 2,
+        hiddenCharacterCount: 0,
         decision: null,
         preview:
           'Page the on-call engineer through the rota tool. The staging credentials in this file were redacted before storage.',
@@ -240,6 +256,28 @@ const KNOWLEDGE_MOCKS = {
     codeOnlyCount: 0,
     bothCount: 0,
   },
+  'knowledge:listImportedMemories': { items: [], total: 0 },
+  'knowledge:exportBase': {
+    saved: false,
+    failed: false,
+    fileName: null,
+    sourceCount: 0,
+    documentCount: 0,
+    memoryCount: 0,
+    byteSize: 0,
+  },
+  'knowledge:importBase': {
+    imported: false,
+    base: null,
+    sourceCount: 0,
+    documentCount: 0,
+    droppedLinkCount: 0,
+    renamed: false,
+    memoriesImported: 0,
+    memoryDuplicateCount: 0,
+  },
+  'memory:restoreQuarantined': { restored: 1 },
+  'memory:forget': { success: true },
   // The Memory tab around the pane.
   'memory:stats': {
     core: 3,
@@ -256,6 +294,73 @@ const KNOWLEDGE_MOCKS = {
     pipelineEnabled: true,
   },
 } as const;
+
+/** Memories an import holds for review: each tier once, one of them long. */
+const IMPORTED_MEMORIES: KnowledgeListImportedMemoriesResult = {
+  items: [
+    {
+      id: 'memory-plain-labels',
+      tier: 'core',
+      kind: 'preference',
+      subject: 'Button labels',
+      content: 'Button labels name the action, for example "Export base".',
+      request: null,
+      investigated: null,
+      learned: null,
+      completed: null,
+      nextSteps: null,
+      concepts: [],
+      files: [],
+      passages: ['Button labels name the action, for example "Export base".'],
+    },
+    {
+      id: LONG_MEMORY_ID,
+      tier: 'recall',
+      kind: 'fact',
+      subject: 'How the invoice run works',
+      content: [
+        'The invoice run starts on the first day of each month and reads the seat count from the subscription row, not from the live member table.',
+        '',
+        '1. Close the open usage period of each subscription.',
+        '2. Write one draft invoice per subscription.',
+        '3. Compare the draft totals with the previous month and hold any invoice that changed by more than half.',
+        '4. Send the remaining invoices and store the receipt of each one.',
+        '',
+        'A held invoice stays in draft until dev reviews it. A second run in the same month skips each subscription that already has an invoice, so the run can be repeated after a failure.',
+      ].join('\n'),
+      request: null,
+      investigated: null,
+      learned:
+        'The seat count changes during the month, so the subscription row is the only stable source.',
+      completed: null,
+      nextSteps:
+        'Ask dev whether a held invoice needs a reminder after three days.',
+      concepts: [],
+      files: [],
+      passages: [
+        'The invoice run starts on the first day of each month and reads the seat count from the subscription row, not from the live member table.',
+        'Compare the draft totals with the previous month and hold any invoice that changed by more than half.',
+        'A second run in the same month skips each subscription that already has an invoice, so the run can be repeated after a failure.',
+      ],
+    },
+    {
+      id: 'memory-help-centre',
+      tier: 'archival',
+      kind: 'event',
+      subject: null,
+      content: 'The archived help centre was replaced by the product handbook.',
+      request: null,
+      investigated: null,
+      learned: null,
+      completed: null,
+      nextSteps: null,
+      concepts: [],
+      files: [],
+      passages: [],
+    },
+  ],
+  total: 3,
+};
 
 /** One injected passage, as the host publishes it on `knowledge:injected`. */
 function passage(
@@ -445,6 +550,34 @@ async function capture(
   await target.screenshot({ ...jpeg, path: join(OUT, `${name}-${PHASE}.jpg`) });
 }
 
+/** Moves keyboard focus to one control and captures it with a margin around it. */
+async function captureFocus(
+  page: Page,
+  target: Locator,
+  name: string,
+): Promise<void> {
+  await target.scrollIntoViewIfNeeded();
+  // A key press first, so the browser treats the focus as keyboard focus.
+  await page.keyboard.press('Shift');
+  await target.focus();
+  await settled(page);
+  const box = await target.boundingBox();
+  if (box === null) throw new Error(`No box for ${name}`);
+  const margin = 24;
+  const x = Math.max(0, box.x - margin);
+  const y = Math.max(0, box.y - margin);
+  await page.screenshot({
+    ...jpeg,
+    path: join(OUT, `${name}-${PHASE}.jpg`),
+    clip: {
+      x,
+      y,
+      width: Math.min(box.width + margin * 2, 1200 - x),
+      height: box.height + margin * 2,
+    },
+  });
+}
+
 for (const theme of ['dark', 'light'] as const) {
   test(`captures the knowledge library, the base selector and the used strip, ${theme}`, async ({
     ui,
@@ -560,5 +693,259 @@ for (const theme of ['dark', 'light'] as const) {
     await page.locator('[data-testid="knowledge-turn-on"]').click();
     await expect(page.locator('[data-testid="knowledge-on"]')).toBeVisible();
     await capture(page, selector, `knowledge-selector-on-${theme}`);
+  });
+
+  test(`captures the base export and the imported memories, ${theme}`, async ({
+    ui,
+    mainWindow: page,
+  }) => {
+    test.setTimeout(240_000);
+    mkdirSync(OUT, { recursive: true });
+
+    await ui.mockRpc({
+      ...KNOWLEDGE_MOCKS,
+      'knowledge:listImportedMemories': IMPORTED_MEMORIES,
+    });
+    await ui.prepare({
+      initialView: 'chat',
+      workspaceRoot: WORKSPACE,
+      workspaceName: 'ptah-e2e-ws',
+    });
+
+    await ui.openTab('knowledge');
+    await setTheme(page, theme);
+    await page
+      .locator(
+        '[data-testid="thoth-section-knowledge"] [data-tab-id="library"]',
+      )
+      .click();
+    const pane = page.locator('[data-testid="knowledge-library-pane"]');
+    await expect(pane).toBeVisible();
+
+    // 6. The export row: enabled by the stored source, with memories included.
+    await expect(
+      page.locator('[data-testid="knowledge-export-base"]'),
+    ).toBeEnabled();
+    const includeMemories = page.locator(
+      '[data-testid="knowledge-export-include-memories"]',
+    );
+    await includeMemories.check();
+    await expect(includeMemories).toBeChecked();
+    const imported = page.locator(
+      '[data-testid="knowledge-imported-memories"]',
+    );
+    await expect(
+      imported.locator('[data-testid^="knowledge-accept-memory-"]'),
+    ).toHaveCount(3);
+    await capture(page, pane, `knowledge-exchange-${theme}`);
+
+    // 7. The held memories, with the long one open: full text and passages.
+    const longMemory = imported.locator(
+      `[data-testid="knowledge-imported-memory-${LONG_MEMORY_ID}"]`,
+    );
+    await longMemory.locator('summary').click();
+    await expect(longMemory).toContainText('Passages used in search');
+    await capture(page, imported, `knowledge-imported-memories-${theme}`);
+  });
+
+  test(`captures the export and import receipts, the memory review and the running rows, ${theme}`, async ({
+    ui,
+    mainWindow: page,
+  }) => {
+    test.setTimeout(240_000);
+    mkdirSync(OUT, { recursive: true });
+
+    const importedBase = {
+      id: IMPORTED_BASE_ID,
+      name: 'Product handbook (2)',
+      description: 'Everything the team wrote about the product.',
+      sourceCount: 1,
+      documentCount: 40,
+      chunkCount: 0,
+      conceptCount: 0,
+      lastPreparedAt: null,
+      createdAt: 1_700_100_000_000,
+    };
+    const importedSource = {
+      id: 'src-imported-handbook',
+      baseId: IMPORTED_BASE_ID,
+      kind: 'markdown-folder',
+      title: 'Handbook (Markdown)',
+      rootPath: 'handbook',
+      imported: true,
+      importing: false,
+      sourceUrl: null,
+      capturedDate: '2026-11-02',
+      revision: null,
+      enabled: true,
+      syncState: 'review',
+      lastError: null,
+      lastSyncedAt: null,
+      documentCount: 40,
+      chunkCount: 0,
+    };
+
+    await ui.mockRpc({
+      ...KNOWLEDGE_MOCKS,
+      'knowledge:listImportedMemories': IMPORTED_MEMORIES,
+    });
+    await ui.prepare({
+      initialView: 'chat',
+      workspaceRoot: WORKSPACE,
+      workspaceName: 'ptah-e2e-ws',
+    });
+
+    await ui.openTab('knowledge');
+    await setTheme(page, theme);
+    await page
+      .locator(
+        '[data-testid="thoth-section-knowledge"] [data-tab-id="library"]',
+      )
+      .click();
+    const pane = page.locator('[data-testid="knowledge-library-pane"]');
+    await expect(pane).toBeVisible();
+
+    // 8. The export receipt, with the memories of this workspace in the file.
+    await ui.mockRpc({
+      'knowledge:exportBase': {
+        saved: true,
+        failed: false,
+        fileName: 'product-handbook.ptahkb',
+        sourceCount: 3,
+        documentCount: 128,
+        memoryCount: 5,
+        byteSize: 482_113,
+      },
+    });
+    await page
+      .locator('[data-testid="knowledge-export-include-memories"]')
+      .check();
+    await page.locator('[data-testid="knowledge-export-base"]').click();
+    const exportReceipt = page.locator(
+      '[data-testid="knowledge-export-receipt"]',
+    );
+    await expect(exportReceipt).toContainText('product-handbook.ptahkb');
+    await capture(page, pane, `knowledge-export-receipt-${theme}`);
+    // The whole window, to see how the pane sits in the tab and whether the
+    // right edge of its content is reachable (the pane screenshot above is
+    // cut at the box of the pane).
+    await settled(page);
+    await page.screenshot({
+      ...jpeg,
+      path: join(OUT, `knowledge-export-receipt-window-${theme}-${PHASE}.jpg`),
+    });
+
+    // 9. The import receipt: a renamed base, dropped links and held memories.
+    await ui.mockRpc({
+      'knowledge:listBases': {
+        bases: [...KNOWLEDGE_MOCKS['knowledge:listBases'].bases, importedBase],
+      },
+      'knowledge:listSources': { sources: [importedSource] },
+      'knowledge:importBase': {
+        imported: true,
+        base: importedBase,
+        sourceCount: 1,
+        documentCount: 40,
+        droppedLinkCount: 2,
+        renamed: true,
+        memoriesImported: 3,
+        memoryDuplicateCount: 1,
+      },
+    });
+    await page.locator('[data-testid="knowledge-import-base"]').click();
+    const importReceipt = page.locator(
+      '[data-testid="knowledge-import-receipt"]',
+    );
+    await expect(importReceipt).toContainText('held for review');
+    await expect(
+      page.locator('[data-testid="knowledge-imported-memories"]'),
+    ).toBeVisible();
+    await capture(page, pane, `knowledge-import-receipt-${theme}`);
+    await captureFocus(
+      page,
+      page.locator('[data-testid="knowledge-import-base"]'),
+      `knowledge-focus-import-${theme}`,
+    );
+    await captureFocus(
+      page,
+      page.locator('[data-testid="knowledge-accept-all-memories"]'),
+      `knowledge-focus-accept-all-${theme}`,
+    );
+    await captureFocus(
+      page,
+      page.locator(
+        '[data-testid="knowledge-accept-memory-memory-plain-labels"]',
+      ),
+      `knowledge-focus-accept-${theme}`,
+    );
+
+    // 10. Accept one held memory: the memory review receipt.
+    await ui.mockRpc({
+      'knowledge:listImportedMemories': {
+        items: IMPORTED_MEMORIES.items.slice(1),
+        total: 2,
+      },
+      'memory:restoreQuarantined': { restored: 1 },
+    });
+    await page
+      .locator('[data-testid="knowledge-accept-memory-memory-plain-labels"]')
+      .click();
+    const reviewReceipt = page.locator(
+      '[data-testid="knowledge-memory-review-receipt"]',
+    );
+    await expect(reviewReceipt).toContainText('Accepted');
+    await capture(page, pane, `knowledge-memory-accept-receipt-${theme}`);
+
+    // 11. A source that is running (with Stop) and an import that is still
+    //     being written (no Stop, Delete disabled).
+    await ui.mockRpc({
+      'knowledge:listSources': {
+        sources: [
+          {
+            ...importedSource,
+            id: 'src-running-docs',
+            baseId: IMPORTED_BASE_ID,
+            imported: false,
+            title: 'Handbook (Markdown)',
+            rootPath: 'D:\\knowledge\\handbook',
+            syncState: 'running',
+          },
+          {
+            ...importedSource,
+            id: 'src-importing-docs',
+            title: 'Platform notes (importing)',
+            syncState: 'running',
+            importing: true,
+          },
+        ],
+      },
+    });
+    // Leave the base and come back, so the sources are read again.
+    await page
+      .locator(`[data-testid="knowledge-base-chip-${SECOND_BASE_ID}"]`)
+      .click();
+    await page
+      .locator(`[data-testid="knowledge-base-chip-${IMPORTED_BASE_ID}"]`)
+      .click();
+    const runningRow = page.locator(
+      '[data-testid="knowledge-source-row-src-running-docs"]',
+    );
+    await expect(runningRow).toBeVisible();
+    await expect(
+      page.locator('[data-testid="knowledge-cancel-src-running-docs"]'),
+    ).toBeVisible();
+    await expect(
+      page.locator('[data-testid="knowledge-delete-src-importing-docs"]'),
+    ).toBeDisabled();
+    await capture(
+      page,
+      page.locator('[data-testid="knowledge-source-list"]'),
+      `knowledge-source-running-${theme}`,
+    );
+    await captureFocus(
+      page,
+      page.locator('[data-testid="knowledge-cancel-src-running-docs"]'),
+      `knowledge-focus-stop-${theme}`,
+    );
   });
 }

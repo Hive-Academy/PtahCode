@@ -1,7 +1,39 @@
 import {
   containsHiddenCharacterMarker,
+  countHiddenCharacters,
   revealHiddenCharacters,
 } from './reveal-hidden-characters';
+
+describe('countHiddenCharacters', () => {
+  const total = (text: string): number =>
+    revealHiddenCharacters(text).hidden.reduce((sum, h) => sum + h.count, 0);
+
+  it('counts what revealHiddenCharacters reveals, for every code point', () => {
+    // Every code point once, in blocks, so a skipped class shows as a count gap.
+    const blocks: string[] = [];
+    for (let start = 0; start <= 0x10ffff; start += 0x1000) {
+      let block = '';
+      for (let cp = start; cp < Math.min(start + 0x1000, 0x110000); cp++) {
+        block += String.fromCodePoint(cp);
+      }
+      blocks.push(block);
+    }
+    for (const block of blocks) {
+      expect(countHiddenCharacters(block)).toBe(total(block));
+    }
+  });
+
+  it('counts a lone surrogate and a hangul filler, which are not letters to skip', () => {
+    const text = `a\ud800b\u3164c\u115fd`;
+    expect(countHiddenCharacters(text)).toBe(3);
+    expect(countHiddenCharacters(text)).toBe(total(text));
+  });
+
+  it('counts none in ordinary text in several scripts', () => {
+    const text = 'Hello, world.\n\tمرحبا بالعالم، ١٢٣. 你好，世界。 Привет! 🚀';
+    expect(countHiddenCharacters(text)).toBe(total(text));
+  });
+});
 
 describe('revealHiddenCharacters', () => {
   it('returns plain text and empty hidden array when no hidden characters exist', () => {

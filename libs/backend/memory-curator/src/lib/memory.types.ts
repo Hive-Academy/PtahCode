@@ -96,6 +96,11 @@ export interface MemoryInsert {
   readonly type?: MemoryType;
   readonly concepts?: readonly string[];
   readonly files?: readonly string[];
+  /**
+   * Set only for a memory the user has not reviewed yet: the row is created
+   * quarantined, so it is not listed or searched until it is restored.
+   */
+  readonly quarantine?: { readonly reason: string };
 }
 
 /** Insert payload for a chunk; `id` and `createdAt` auto-filled. */
