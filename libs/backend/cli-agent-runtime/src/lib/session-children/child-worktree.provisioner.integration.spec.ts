@@ -17,7 +17,7 @@ import {
   writeFileSync,
 } from 'fs';
 import { tmpdir } from 'os';
-import { join } from 'path';
+import { dirname, join } from 'path';
 import type { IOutputChannel } from '@ptah-extension/platform-core';
 import {
   addManagedWorktree,
@@ -222,6 +222,110 @@ describe('ChildWorktreeProvisioner (real git)', () => {
       expect(
         existsSync(join(repo, '.claude-worktrees', name, 'README.md')),
       ).toBe(true);
+    });
+  });
+
+  describe('rollback of a start that failed after the checkout', () => {
+    async function createWithHarnessRecords(
+      branch: string,
+      extraFiles: readonly string[] = [],
+    ) {
+      const created = await provisioner.create(root, branch);
+      if (!created.ok) throw new Error(`create refused: ${created.detail}`);
+      const path = created.worktree.worktreePath;
+      // What harness sync leaves in a new root (TASK_2027_052).
+      for (const file of [
+        '.ptah/harness/state.json',
+        '.ptah/harness/claude.manifest.json',
+        ...extraFiles,
+      ]) {
+        mkdirSync(dirname(join(path, file)), { recursive: true });
+        writeFileSync(join(path, file), 'private content');
+      }
+      return created.worktree;
+    }
+
+    async function refusal(
+      worktree: Awaited<ReturnType<typeof createWithHarnessRecords>>,
+    ): Promise<string> {
+      const steps = await provisioner.rollback(worktree);
+      expect(steps).toMatchObject([
+        { phase: 'index-lock', status: 'skipped' },
+        { phase: 'remove', status: 'failed' },
+        { phase: 'branch', status: 'skipped' },
+      ]);
+      expect(existsSync(worktree.worktreePath)).toBe(true);
+      expect(await branches()).toContain(worktree.branch);
+      return steps[1].detail ?? '';
+    }
+
+    afterEach(() => {
+      writeFileSync(join(root, '.git', 'info', 'exclude'), '');
+    });
+
+    it.each(['', '.ptah/**\n', '.ptah/\n'])(
+      'removes a clean checkout that holds harness records (exclude %j)',
+      async (exclude) => {
+        writeFileSync(join(root, '.git', 'info', 'exclude'), exclude);
+        const worktree = await createWithHarnessRecords('feat/failed-start');
+
+        expect(await provisioner.rollback(worktree)).toMatchObject([
+          { phase: 'index-lock', status: 'skipped' },
+          { phase: 'unlink', status: 'done' },
+          { phase: 'remove', status: 'done' },
+          { phase: 'branch', status: 'done' },
+        ]);
+        expect(existsSync(worktree.worktreePath)).toBe(false);
+        expect(await branches()).not.toContain('feat/failed-start');
+      },
+    );
+
+    it('keeps untracked and ignored user files and names only them', async () => {
+      writeFileSync(join(root, '.git', 'info', 'exclude'), '.ptah/**\n');
+      const kept = [
+        '.ptah/harness/.history/note/1/SKILL.md',
+        '.ptah/notes.md',
+        'src/new file.ts',
+      ];
+      const worktree = await createWithHarnessRecords('feat/user-files', kept);
+
+      const detail = await refusal(worktree);
+
+      for (const file of kept) expect(detail).toContain(JSON.stringify(file));
+      expect(detail).not.toContain('state.json');
+      expect(detail).not.toContain('private content');
+      for (const file of kept)
+        expect(existsSync(join(worktree.worktreePath, file))).toBe(true);
+    });
+
+    it('keeps a modified tracked file and limits the named paths', async () => {
+      const worktree = await createWithHarnessRecords(
+        'feat/user-edit',
+        ['a', 'b', 'c', 'd', 'e', 'f'].map((name) => `${name}.txt`),
+      );
+      writeFileSync(join(worktree.worktreePath, 'README.md'), 'edited\n');
+
+      expect(await refusal(worktree)).toBe(
+        'Worktree contains unexpected changes: "README.md", "a.txt", ' +
+          '"b.txt", "c.txt", "d.txt" and 2 more',
+      );
+    });
+
+    it('reports the git error when the status cannot be read', async () => {
+      const worktree = await createWithHarnessRecords('feat/status-error');
+      jest.mocked(execGit).mockImplementation(async (args, cwd, options) =>
+        args.includes('status')
+          ? {
+              exitCode: 128,
+              stdout: '',
+              stderr: 'fatal: dubious ownership\n',
+            }
+          : realGit(args, cwd, options),
+      );
+
+      expect(await refusal(worktree)).toBe(
+        'Cannot read worktree status: git exited 128: fatal: dubious ownership',
+      );
     });
   });
 

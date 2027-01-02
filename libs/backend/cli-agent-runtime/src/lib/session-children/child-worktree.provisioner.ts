@@ -46,6 +46,17 @@ import type {
 
 const LOG_PREFIX = '[ChildWorktreeProvisioner]';
 
+/** Entries named in a rollback refusal; the rest are counted. */
+const MAX_REPORTED_PATHS = 5;
+
+/**
+ * The records harness sync writes when a session starts in a root. They hold
+ * no user work. Other files there are kept: `.history/` has saved user copies,
+ * and a `.lock` means that a sync may still write.
+ */
+const HARNESS_BOOKKEEPING_FILE =
+  /^\.ptah\/harness\/(?:state|[a-z]+\.manifest)\.json$/;
+
 /** A worktree this provisioner created. */
 export interface ChildWorktree {
   /** The repository root the worktree was added from. */
@@ -629,24 +640,23 @@ export class ChildWorktreeProvisioner {
               'status',
               '--porcelain=v1',
               '-z',
+              '--no-renames',
               '--untracked-files=all',
-              '--ignored=matching',
+              // Lists each ignored file, not only the ignored directory.
+              '--ignored=traditional',
               '--',
               '.',
               ':(exclude,top)node_modules',
             ],
             worktreePath,
           );
-          if (
-            status.exitCode !== 0 ||
-            status.stdout
-              .split('\0')
-              .filter(Boolean)
-              .some((line) => !partial || !line.startsWith(' D '))
-          ) {
+          const unexpected = unexpectedStatusPaths(status.stdout, partial);
+          if (status.exitCode !== 0 || unexpected.length > 0) {
             phase = 'remove';
             throw new Error(
-              'Worktree contains unexpected changes or status is unavailable',
+              status.exitCode !== 0
+                ? `Cannot read worktree status: git exited ${status.exitCode}${stderrSuffix(status.stderr)}`
+                : `Worktree contains unexpected changes: ${describePaths(unexpected)}`,
             );
           }
           phase = 'unlink';
@@ -769,6 +779,33 @@ function refuse(
 function stderrSuffix(stderr: string): string {
   const text = stderr.trim();
   return text ? `: ${text}` : '';
+}
+
+/**
+ * Paths of the `status --porcelain=v1 -z --no-renames` entries that the start
+ * did not create. An interrupted checkout (`partial`) also has missing files.
+ */
+function unexpectedStatusPaths(stdout: string, partial: boolean): string[] {
+  return stdout
+    .split('\0')
+    .filter(Boolean)
+    .filter((line) => {
+      const code = line.slice(0, 2);
+      if (code === '!!' || code === '??')
+        return !HARNESS_BOOKKEEPING_FILE.test(line.slice(3));
+      return !(partial && code === ' D');
+    })
+    .map((line) => line.slice(3));
+}
+
+/** JSON-quoted, so a control character in a file name cannot forge a line. */
+function describePaths(paths: readonly string[]): string {
+  const shown = paths
+    .slice(0, MAX_REPORTED_PATHS)
+    .map((path) => JSON.stringify(path))
+    .join(', ');
+  const hidden = paths.length - MAX_REPORTED_PATHS;
+  return hidden > 0 ? `${shown} and ${hidden} more` : shown;
 }
 
 async function pathExists(path: string): Promise<boolean> {
