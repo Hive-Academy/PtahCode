@@ -301,6 +301,10 @@ export class MachinesRpcHandlers {
           ...(p.reason ? { reason: p.reason } : {}),
         });
       }
+      case 'machines:chat':
+        return this.machines.chat(
+          MACHINES_RPC_PARAMS_SCHEMAS[method].parse(params),
+        );
       case 'machines:draft.create':
         return MachineDraftSchema.parse(
           await this.machines.draftCreate(

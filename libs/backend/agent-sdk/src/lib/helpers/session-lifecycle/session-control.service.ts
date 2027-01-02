@@ -14,6 +14,7 @@
  * eagerly by the facade.
  */
 
+import { narrowerChildLevel } from '../../permission/child-limit-record';
 import { resolveSdkPermissionMode } from '../../permission/sdk-permission-mode';
 import type { Logger } from '@ptah-extension/vscode-core';
 import type { SubagentRegistryService } from '@ptah-extension/vscode-core';
@@ -44,7 +45,7 @@ import {
 import { authWorkspaceOf } from '../auth-workspace';
 import { isRootBusy } from './root-quiet';
 import { LEVEL_FROM_SDK_MODE } from './permission-mode-map';
-import { narrowerChildLevel } from '../../permission/child-limit-record';
+import { applyExactEffort } from '../../remote-admission';
 import type { SessionEndCallbackRegistry } from '../session-end-callback-registry';
 import type {
   SessionEndCause,
@@ -72,8 +73,12 @@ export type EndSessionOutcome = 'ended' | 'already-ended';
 /** Upper bound on one session's live auto-compact window change. */
 const AUTO_COMPACT_APPLY_TIMEOUT_MS = 5000;
 
-/** The shared port, and the option the end of a handed-over tab needs. */
+/**
+ * The shared port, the option the end of a handed-over tab needs, and the
+ * notice of a confirmed level change of a remote session.
+ */
 type SessionPermissionHandler = ISdkPermissionHandler & {
+  remoteLevelChanged?(tabId: string): void;
   cleanupPendingPermissions(
     sessionId?: string,
     options?: { readonly keepPlanMode?: boolean },
@@ -81,6 +86,9 @@ type SessionPermissionHandler = ISdkPermissionHandler & {
 };
 
 export class SessionControl {
+  /** The newest level change of each remote session, to tell an older one. */
+  private readonly levelChanges = new WeakMap<object, number>();
+
   constructor(
     private readonly logger: Logger,
     private readonly registry: SessionRegistry,
@@ -912,21 +920,47 @@ export class SessionControl {
       limited:
         this.isLimitedSession?.(session.tabId, sessionId as string) ?? false,
     });
-    // Update the per-session level the canUseTool callback reads (normalized
-    // to the frontend naming) so a live toggle re-gates THIS session only.
-    const previous = session.permissionLevel;
+    const { query, remoteQuery } = session;
     const applied = LEVEL_FROM_SDK_MODE[level] ?? 'ask';
-    session.permissionLevel = applied;
-
+    // The per-session level the canUseTool callback reads (normalized to the
+    // frontend naming), so a live toggle re-gates THIS session only. A lower
+    // level applies at once; a level that is not confirmed never stays wider.
+    const previous = session.permissionLevel;
     try {
-      await session.query.setPermissionMode(sdkMode);
+      if (remoteQuery) {
+        // The answer can be late, and a change can wait for an earlier one.
+        // Until the mode is acknowledged, the stricter level applies.
+        const own = (this.levelChanges.get(session) ?? 0) + 1;
+        this.levelChanges.set(session, own);
+        session.permissionLevel = narrowerChildLevel(previous, applied);
+        await remoteQuery.changeLevel(
+          applied,
+          async () => {
+            session.permissionLevel = narrowerChildLevel(
+              session.permissionLevel,
+              applied,
+            );
+            await query.setPermissionMode(sdkMode);
+          },
+          (outcome) => {
+            if (outcome !== 'acknowledged') return;
+            // A newer change keeps its own level.
+            if (this.levelChanges.get(session) === own)
+              session.permissionLevel = applied;
+            this.permissionHandler.remoteLevelChanged?.(session.tabId);
+          },
+        );
+      } else {
+        session.permissionLevel = applied;
+        await query.setPermissionMode(sdkMode);
+      }
       this.logger.info(
         `[SessionLifecycle] Permission level set for ${sessionId}`,
       );
     } catch (error) {
       // A failed raise must not leave the wider level on the record. A failed
       // lower keeps the stricter one, and a newer change keeps its own.
-      if (session.permissionLevel === applied)
+      if (!remoteQuery && session.permissionLevel === applied)
         session.permissionLevel =
           narrowerChildLevel(previous, applied) ?? 'ask';
       this.logger.error(
@@ -991,8 +1025,9 @@ export class SessionControl {
 
   /**
    * Change reasoning effort mid-session. `undefined` clears the override.
-   * The flag-settings layer has no `max` tier, so `max` is applied as `xhigh`
-   * (the persisted `max` still takes full effect on the next session start).
+   * A local session applies `max` as `xhigh` (the persisted `max` still takes
+   * full effect on the next session start). A remote session sends each tier
+   * unchanged and proves the applied one, or keeps the previous tier.
    *
    * @param sessionId - Session to update
    * @param effort - Effort level, or undefined to clear the override
@@ -1013,10 +1048,14 @@ export class SessionControl {
     }
 
     // A chat turn applies the effort of its tab on every live send. The same
-    // effort must not reach the flag layer again: it has no `max` tier, so a
-    // repeat would lower a session that started with `max` to `xhigh`.
+    // effort must not reach the flag layer again: a repeat would lower a local
+    // session that started with `max` to `xhigh`.
     // `undefined` always goes through: it is an explicit clear.
-    if (effort !== undefined && session.currentEffort === effort) {
+    if (
+      !session.remoteQuery &&
+      effort !== undefined &&
+      session.currentEffort === effort
+    ) {
       return;
     }
 
@@ -1028,7 +1067,9 @@ export class SessionControl {
     );
 
     try {
-      await session.query.applyFlagSettings({ effortLevel: flagEffort });
+      if (session.remoteQuery)
+        await applyExactEffort(session.query, effort, session.currentEffort);
+      else await session.query.applyFlagSettings({ effortLevel: flagEffort });
       session.currentEffort = effort;
     } catch (error) {
       this.logger.error(

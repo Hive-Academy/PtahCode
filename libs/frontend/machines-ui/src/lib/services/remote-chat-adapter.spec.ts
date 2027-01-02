@@ -236,4 +236,69 @@ describe('RemoteChatAdapter', () => {
       'second',
     );
   });
+
+  it('blocks a duplicate send from an adapter that was rebuilt for the draft', async () => {
+    const transport = jest
+      .fn()
+      .mockRejectedValueOnce(new Error('offline'))
+      .mockResolvedValue(delivered);
+    const rebuild = (scope: RemoteChatGrant, use: UITransport = transport) =>
+      new RemoteChatAdapter(scope, () => scope, use);
+    expect((await rebuild(grant).dispatch(send)).state).toBe('unknown');
+    // Reconnect, then a rebind of the same view.
+    const reconnected = { ...grant, connectionGeneration: 8 };
+    const rebound = { ...grant, owner: { ...owner, revision: 2 } };
+    expect((await rebuild(reconnected).dispatch(send)).state).toBe('blocked');
+    expect(
+      (await rebuild(rebound).dispatch({ ...send, owner: rebound.owner }))
+        .state,
+    ).toBe('blocked');
+    expect(transport).toHaveBeenCalledTimes(1);
+    const other = { ...grant, owner: { ...owner, ownerId: 'other' } };
+    await rebuild(other).dispatch({ ...send, owner: other.owner });
+    expect(transport).toHaveBeenCalledTimes(2);
+  });
+
+  it('frees a draft that a released view saw refused, and keeps one whose delivery failed', async () => {
+    let settle: (delivery: Delivery) => void = () => undefined;
+    let fail: (error: Error) => void = () => undefined;
+    const transport = jest
+      .fn()
+      .mockImplementationOnce(
+        () => new Promise<Delivery>((resolve) => (settle = resolve)),
+      )
+      .mockResolvedValueOnce(delivered)
+      .mockImplementationOnce(
+        () => new Promise<Delivery>((_resolve, reject) => (fail = reject)),
+      );
+    const old = new RemoteChatAdapter(grant, () => grant, transport);
+    const pending = old.dispatch(send);
+    old.release();
+    settle({ state: 'blocked', reason: 'offline' });
+    // The stale view cannot confirm the refusal.
+    expect((await pending).state).toBe('unknown');
+    const replacement = new RemoteChatAdapter(grant, () => grant, transport);
+    expect(await replacement.dispatch(send)).toEqual(delivered);
+    expect(transport).toHaveBeenCalledTimes(2);
+
+    const next = { ...send, input: { ...send.input, draftRevision: 4 } };
+    const failing = replacement.dispatch(next);
+    replacement.release();
+    fail(new Error('offline'));
+    expect((await failing).state).toBe('unknown');
+    const third = new RemoteChatAdapter(grant, () => grant, transport);
+    expect((await third.dispatch(next)).state).toBe('blocked');
+    expect(transport).toHaveBeenCalledTimes(3);
+  });
+
+  it('shares submitted drafts between transports of one scope', async () => {
+    const draftScope = {};
+    const make = () =>
+      Object.assign(jest.fn().mockResolvedValue(delivered), { draftScope });
+    const [first, second] = [make(), make()];
+    await new RemoteChatAdapter(grant, () => grant, first).dispatch(send);
+    const adapter = new RemoteChatAdapter(grant, () => grant, second);
+    expect((await adapter.dispatch(send)).state).toBe('blocked');
+    expect(second).not.toHaveBeenCalled();
+  });
 });

@@ -1,5 +1,7 @@
+import { IdSchema } from '@ptah-extension/worker-protocol';
 import { InProcessRpc } from './in-process-rpc';
 import {
+  provedEngineEnd,
   SessionDriver,
   SessionDriverError,
   type SessionDriverOptions,
@@ -576,4 +578,27 @@ describe('turnState (an SDK-interrupted turn has no session:turnEnded)', () => {
     ]);
     expect(driver.driving('s1')).toBe(false);
   });
+});
+
+it('requires explicit no-spawn evidence for an owner without a form', () => {
+  const owner = {
+    ref: {
+      workspaceId: IdSchema.parse('w'),
+      workId: IdSchema.parse('x'),
+      generation: 1,
+    },
+    containerName: 'scope',
+    form: null,
+    records: [],
+  } as Parameters<typeof provedEngineEnd>[0];
+  expect(provedEngineEnd(owner, 'ended')).toBe(false);
+  expect(provedEngineEnd(owner, 'ended', true)).toBe(true);
+  expect(provedEngineEnd(owner, 'unknown', true)).toBe(false);
+  expect(
+    provedEngineEnd(
+      { ...owner, records: [{ pid: 1, startedAt: 1 }] },
+      'ended',
+      true,
+    ),
+  ).toBe(false);
 });

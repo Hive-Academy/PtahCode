@@ -1,9 +1,19 @@
 import { Injectable, signal } from '@angular/core';
+import type { Location, Target } from '@ptah-extension/chat-types';
 import { TabState } from '@ptah-extension/chat-types';
+import { v4 as uuidv4 } from 'uuid';
 import { withTerminalFailureSeq } from './terminal-failure-seq';
 import {
+  createTabOwner,
+  readTabTarget,
+  replaceTabOwner,
+  type TabOwner,
+} from './tab-owner';
+import {
   buildPersistedTabState,
+  isLocalTab,
   persistNeeded,
+  sanitizeRestoredTab,
   sanitizeRestoredTabs,
   type PersistedSnapshot,
 } from './tab-persistence';
@@ -62,6 +72,159 @@ export function insertTabAfter(
   );
 }
 
+function samePlace(a: Location, b: Location): boolean {
+  return (
+    a.machineId === b.machineId &&
+    a.workerId === b.workerId &&
+    a.workspaceId === b.workspaceId
+  );
+}
+
+/**
+ * Which target may follow which.
+ *
+ * Only a draft can change its destination. A start freezes the place; after it
+ * only the binding advances, and a session or a work generation never changes
+ * once it is set. `starting` may return to `draft`: that is a start the worker
+ * definitely refused, and only the caller can know that. A pairing refresh on
+ * the same registration, worker and workspace may change the labels.
+ */
+function mayReplaceTarget(from: Target, to: Target): boolean {
+  if (from.kind === 'quarantined' || to.kind === 'quarantined') return false;
+  // A local session id is written by the local send path, never from here.
+  if (from.kind === 'local' && (from.sessionId !== null || to.kind === 'local'))
+    return false;
+  const isDraft = from.kind !== 'remote' || from.binding.phase === 'draft';
+  if (to.kind === 'local') return isDraft && to.sessionId === null;
+  if (to.kind === 'choosing') return isDraft;
+  if (from.kind !== 'remote' || !samePlace(from.location, to.location)) {
+    return isDraft && to.binding.phase === 'draft';
+  }
+
+  const now = from.binding;
+  const next = to.binding;
+  switch (now.phase) {
+    case 'draft':
+      return next.phase === 'draft' || next.phase === 'starting';
+    case 'starting':
+      return next.phase !== 'starting' || next.operationId === now.operationId;
+    case 'unbound':
+      return (
+        next.phase === 'bound' ||
+        (next.phase === 'unbound' &&
+          next.work.workId === now.work.workId &&
+          next.work.generation === now.work.generation)
+      );
+    case 'bound':
+      return next.phase === 'bound' && next.sessionId === now.sessionId;
+  }
+}
+
+/** A local tab that never sent anything and has no local-only role. */
+function isUnsentLocalTab(tab: TabState): boolean {
+  return (
+    tab.status === 'fresh' &&
+    tab.claudeSessionId === null &&
+    tab.messages.length === 0 &&
+    !tab.queuedContent &&
+    !tab.attachedBinding &&
+    !tab.workflow &&
+    !tab.commandCenterOrigin &&
+    !tab.agentOrigin &&
+    !tab.isChildSession
+  );
+}
+
+/** The tab fields that carry a target. A local tab keeps `target` absent. */
+export function targetPatch(
+  target: Target,
+): Pick<TabState, 'target' | 'claudeSessionId'> {
+  return {
+    target: target.kind === 'local' ? undefined : target,
+    claudeSessionId: null,
+  };
+}
+
+/**
+ * The live owner of each open tab, in every partition.
+ *
+ * Owners are never stored: a restored tab gets a new owner id, so nothing that
+ * was issued before a restart or a close can act on it.
+ */
+export class TabOwners {
+  private readonly entries = new Map<
+    string,
+    {
+      readonly owner: TabOwner;
+      readonly target: Target | undefined;
+      readonly sessionId: string | null;
+    }
+  >();
+
+  /** The current owner of the tab, at a new revision when its identity moved. */
+  of({ tab, workspacePath }: TabLookupResult): TabOwner | null {
+    const sessionId = tab.claudeSessionId ?? null;
+    const known = this.entries.get(tab.id);
+    if (known && known.target === tab.target && known.sessionId === sessionId) {
+      return known.owner;
+    }
+    const target = readTabTarget(
+      { target: tab.target, claudeSessionId: sessionId },
+      workspacePath,
+    );
+    const owner = known
+      ? replaceTabOwner(known.owner, known.owner, target)
+      : createTabOwner(tab.id, uuidv4(), target);
+    if (owner) {
+      this.entries.set(tab.id, { owner, target: tab.target, sessionId });
+    }
+    return owner;
+  }
+
+  /** Record an identity change of a tab whose owner was already handed out. */
+  refresh(lookup: TabLookupResult): void {
+    if (this.entries.has(lookup.tab.id)) this.of(lookup);
+  }
+
+  /**
+   * Compare-and-swap. The caller must write {@link targetPatch} of the returned
+   * owner to the tab before anything else reads it.
+   */
+  replace(
+    lookup: TabLookupResult,
+    expected: TabOwner,
+    target: Target,
+  ): TabOwner | null {
+    const current = this.of(lookup);
+    const next = replaceTabOwner(current, expected, target);
+    if (!current || !next || !mayReplaceTarget(current.target, next.target)) {
+      return null;
+    }
+    if (next.target.kind === 'local') {
+      if (next.target.workspaceKey !== lookup.workspacePath) return null;
+    } else if (isLocalTab(lookup.tab) && !isUnsentLocalTab(lookup.tab)) {
+      return null;
+    }
+    this.entries.set(lookup.tab.id, {
+      owner: next,
+      target: targetPatch(next.target).target,
+      sessionId: null,
+    });
+    return next;
+  }
+
+  forget(tabId: string): void {
+    this.entries.delete(tabId);
+  }
+
+  /** Drop the owners of tabs that are not open any more. */
+  retain(isOpen: (tabId: string) => boolean): void {
+    for (const tabId of [...this.entries.keys()]) {
+      if (!isOpen(tabId)) this.entries.delete(tabId);
+    }
+  }
+}
+
 /**
  * TabWorkspacePartitionService - Manages workspace-partitioned tab state
  *
@@ -98,8 +261,15 @@ export class TabWorkspacePartitionService {
    *
    * Cross-workspace streaming depends on this map containing all
    * workspaces, not just the active one.
+   *
+   * The `null` key is the set that belongs to no workspace. It is kept in the
+   * background only while it holds a tab that is not local: such a tab does not
+   * depend on a local folder, so opening or removing one must not lose it.
    */
-  private readonly _workspaceTabSets = new Map<string, WorkspaceTabSet>();
+  private readonly _workspaceTabSets = new Map<
+    string | null,
+    WorkspaceTabSet
+  >();
 
   /**
    * Currently active workspace path. Null when no workspace is active
@@ -144,7 +314,7 @@ export class TabWorkspacePartitionService {
    * workspace tabs.
    */
   private readonly _backgroundSaveTimers = new Map<
-    string,
+    string | null,
     ReturnType<typeof setTimeout>
   >();
   private readonly BG_SAVE_DEBOUNCE_MS = 500;
@@ -155,13 +325,13 @@ export class TabWorkspacePartitionService {
    * a busy background workspace is only persisted in the gaps.
    */
   private readonly _backgroundMaxWaitTimers = new Map<
-    string,
+    string | null,
     ReturnType<typeof setTimeout>
   >();
   private readonly BG_SAVE_MAX_WAIT_MS = 5000;
 
   /** Last bytes actually written per workspace — see `tab-persistence.ts`. */
-  private readonly _lastPersisted = new Map<string, PersistedSnapshot>();
+  private readonly _lastPersisted = new Map<string | null, PersistedSnapshot>();
 
   private _panelId: string | undefined;
 
@@ -200,12 +370,17 @@ export class TabWorkspacePartitionService {
   ): { tabs: TabState[]; activeTabId: string | null } | null {
     const current = this._activeWorkspacePath();
     if (current === workspacePath) return null;
-    if (current) {
+    if (current || !currentTabs.every(isLocalTab)) {
       this._workspaceTabSets.set(current, {
         tabs: currentTabs,
         activeTabId: currentActiveTabId,
       });
+    } else {
+      this._workspaceTabSets.delete(null);
     }
+    // The set leaves the background: a save that is still pending holds the old
+    // tabs and would later overwrite what the active workspace wrote.
+    this.flushBackgroundSave(workspacePath);
     this._activeWorkspacePath.set(workspacePath);
     this._backgroundRevision.update((revision) => revision + 1);
     const targetTabSet = this._workspaceTabSets.get(workspacePath);
@@ -240,7 +415,10 @@ export class TabWorkspacePartitionService {
    * @param workspacePath - Workspace path to query
    * @param activeTabs - Current active workspace tabs (from signal) for active workspace fast path
    */
-  getWorkspaceTabs(workspacePath: string, activeTabs?: TabState[]): TabState[] {
+  getWorkspaceTabs(
+    workspacePath: string | null,
+    activeTabs?: TabState[],
+  ): TabState[] {
     if (workspacePath === this._activeWorkspacePath() && activeTabs) {
       return activeTabs;
     }
@@ -300,7 +478,7 @@ export class TabWorkspacePartitionService {
       if (wsPath === activePath) continue;
       const found = tabSet.tabs.find((t) => t.claudeSessionId === sessionId);
       if (found) {
-        this._sessionToWorkspace.set(sessionId, wsPath);
+        if (wsPath) this._sessionToWorkspace.set(sessionId, wsPath);
         return { tab: found, workspacePath: wsPath };
       }
     }
@@ -398,7 +576,7 @@ export class TabWorkspacePartitionService {
    */
   removeBackgroundTab(
     tabId: string,
-    workspacePath: string,
+    workspacePath: string | null,
   ): TabState | null {
     if (workspacePath === this._activeWorkspacePath()) return null;
     const tabSet = this._workspaceTabSets.get(workspacePath);
@@ -410,7 +588,10 @@ export class TabWorkspacePartitionService {
     // (e.g. an in-flight `getWorkspaceTabs` result) keep a stable view.
     tabSet.tabs = tabSet.tabs.filter((_, i) => i !== index);
     if (tabSet.activeTabId === tabId) {
-      tabSet.activeTabId = tabSet.tabs[Math.min(index, tabSet.tabs.length - 1)]?.id ?? null;
+      // No other tab takes the place of a tab that is not local.
+      tabSet.activeTabId = isLocalTab(removed)
+        ? (tabSet.tabs[Math.min(index, tabSet.tabs.length - 1)]?.id ?? null)
+        : null;
     }
     if (removed.claudeSessionId) {
       this._sessionToWorkspace.delete(removed.claudeSessionId);
@@ -449,7 +630,7 @@ export class TabWorkspacePartitionService {
           ...updates,
           lastActivityAt: Date.now(),
         };
-        if (updates.claudeSessionId) {
+        if (updates.claudeSessionId && wsPath) {
           this._sessionToWorkspace.set(updates.claudeSessionId, wsPath);
         }
 
@@ -503,11 +684,17 @@ export class TabWorkspacePartitionService {
    * Called when a workspace folder is removed from the layout.
    * Cleans up in-memory state and localStorage.
    *
+   * Tabs that are not local do not belong to the folder. They move to the set
+   * without a workspace, and keep their identity.
+   *
    * @param workspacePath - The workspace folder path to clean up
    * @returns true if the removed workspace was the active one
    */
   removeWorkspaceState(workspacePath: string): boolean {
     const tabSet = this._workspaceTabSets.get(workspacePath);
+    const kept =
+      tabSet?.tabs.filter((tab) => !isLocalTab(tab)) ??
+      this._storedNonLocalTabs(workspacePath);
     if (tabSet) {
       for (const tab of tabSet.tabs) {
         if (tab.claudeSessionId) {
@@ -532,10 +719,14 @@ export class TabWorkspacePartitionService {
     this._backendEncodedPaths.delete(workspacePath);
     const storageKey = this._getWorkspaceStorageKey(workspacePath);
 
+    const source = kept.length > 0 ? localStorage.getItem(storageKey) : null;
     localStorage.removeItem(storageKey);
+    if (kept.length > 0 && !this._keepWithoutWorkspace(kept) && source !== null)
+      this._restoreRecord(storageKey, source);
     const wasActive = this._activeWorkspacePath() === workspacePath;
     if (wasActive) {
       this._activeWorkspacePath.set(null);
+      this.flushBackgroundSave(null);
     }
     this._removedWorkspace.set({
       path: workspacePath,
@@ -589,13 +780,21 @@ export class TabWorkspacePartitionService {
    * @param activeTabId - Current active tab ID from _activeTabId signal
    */
   syncActiveWorkspaceState(tabs: TabState[], activeTabId: string | null): void {
-    const activePath = this._activeWorkspacePath();
-    if (activePath) {
-      this._workspaceTabSets.set(activePath, {
-        tabs,
-        activeTabId,
-      });
-    }
+    this._workspaceTabSets.set(this._activeWorkspacePath(), {
+      tabs,
+      activeTabId,
+    });
+  }
+
+  /** Write a pending background save now. Does nothing when none is pending. */
+  flushBackgroundSave(workspacePath: string | null): void {
+    const timer = this._backgroundSaveTimers.get(workspacePath);
+    const tabSet = this._workspaceTabSets.get(workspacePath);
+    if (!timer || !tabSet) return;
+    clearTimeout(timer);
+    this._backgroundSaveTimers.delete(workspacePath);
+    this._clearBackgroundMaxWait(workspacePath);
+    this._saveWorkspaceTabsToStorage(workspacePath, tabSet);
   }
 
   /**
@@ -619,8 +818,12 @@ export class TabWorkspacePartitionService {
   /**
    * Get the localStorage key for a specific workspace.
    * Format: ptah.tabs.ws.{encodedPath} or ptah.tabs.ws.{encodedPath}.{panelId}
+   * The set without a workspace has the key TabManagerService loads at startup.
    */
-  private _getWorkspaceStorageKey(workspacePath: string): string {
+  private _getWorkspaceStorageKey(workspacePath: string | null): string {
+    if (workspacePath === null) {
+      return this._panelId ? `ptah.tabs.${this._panelId}` : 'ptah.tabs';
+    }
     const encodedPath = this._encodeWorkspacePath(workspacePath);
     return this._panelId
       ? `ptah.tabs.ws.${encodedPath}.${this._panelId}`
@@ -632,7 +835,7 @@ export class TabWorkspacePartitionService {
    * Returns null if no persisted state exists.
    */
   private _loadWorkspaceTabsFromStorage(
-    workspacePath: string,
+    workspacePath: string | null,
   ): WorkspaceTabSet | null {
     try {
       const key = this._getWorkspaceStorageKey(workspacePath);
@@ -645,7 +848,10 @@ export class TabWorkspacePartitionService {
       }
 
       // The workspace path lets dropped legacy Setup tabs be handed off (D6).
-      const tabs = sanitizeRestoredTabs(state.tabs as TabState[], workspacePath);
+      const tabs = sanitizeRestoredTabs(
+        state.tabs as TabState[],
+        workspacePath ?? undefined,
+      );
       const activeTabId: string | null = state.activeTabId ?? null;
       return {
         tabs,
@@ -665,13 +871,76 @@ export class TabWorkspacePartitionService {
   }
 
   /**
+   * The tabs that are not local in a workspace this run never opened. Only
+   * these are read: restoring the local ones would hand its legacy Setup tabs
+   * to the Setup store.
+   */
+  private _storedNonLocalTabs(workspacePath: string): TabState[] {
+    try {
+      const stored = localStorage.getItem(
+        this._getWorkspaceStorageKey(workspacePath),
+      );
+      const state = stored ? JSON.parse(stored) : null;
+      if (state?.version !== 2 || !Array.isArray(state.tabs)) return [];
+      return (state.tabs as TabState[])
+        .filter((tab) => tab?.target !== undefined)
+        .map((tab) => sanitizeRestoredTab(tab, workspacePath))
+        .filter((tab) => !isLocalTab(tab));
+    } catch (error: unknown) {
+      // degradation-audit: reported - logged at warn here; the folder is
+      // removed as before and an unreadable record has no tab to keep.
+      console.warn(
+        '[TabWorkspacePartition] Failed to read the tabs of a removed workspace',
+        { errorName: error instanceof Error ? error.name : typeof error },
+      );
+      return [];
+    }
+  }
+
+  /**
+   * Put back the stored record of a removed workspace whose kept tabs could
+   * not be stored elsewhere, so they are not lost.
+   */
+  private _restoreRecord(storageKey: string, record: string): void {
+    try {
+      localStorage.setItem(storageKey, record);
+    } catch (error: unknown) {
+      // degradation-audit: reported - logged at warn here; storage refused
+      // both writes, and the kept tabs stay in memory for this session.
+      console.warn(
+        '[TabWorkspacePartition] Failed to restore the tabs of a removed workspace',
+        { errorName: error instanceof Error ? error.name : typeof error },
+      );
+    }
+  }
+
+  /**
+   * Add tabs to the set without a workspace and store it at once.
+   * @returns false when storage refused the write
+   */
+  private _keepWithoutWorkspace(tabs: readonly TabState[]): boolean {
+    // What storage holds under that key would otherwise be overwritten.
+    const rest = this._workspaceTabSets.get(null) ??
+      this._loadWorkspaceTabsFromStorage(null) ?? {
+        tabs: [],
+        activeTabId: null,
+      };
+    const present = new Set(rest.tabs.map((tab) => tab.id));
+    // In place: a save that is already pending holds this object.
+    rest.tabs = [...rest.tabs, ...tabs.filter((tab) => !present.has(tab.id))];
+    this._workspaceTabSets.set(null, rest);
+    return this._saveWorkspaceTabsToStorage(null, rest);
+  }
+
+  /**
    * Save a specific workspace's tab set to localStorage.
    * Used for background workspace updates (streaming in background).
+   * @returns false when storage refused the write
    */
   private _saveWorkspaceTabsToStorage(
-    workspacePath: string,
+    workspacePath: string | null,
     tabSet: WorkspaceTabSet,
-  ): void {
+  ): boolean {
     try {
       const key = this._getWorkspaceStorageKey(workspacePath);
       // Same projection + skip-if-unchanged rule as the active-workspace path.
@@ -685,7 +954,7 @@ export class TabWorkspacePartitionService {
           tabSet.activeTabId,
         )
       ) {
-        return;
+        return true;
       }
       localStorage.setItem(
         key,
@@ -696,11 +965,14 @@ export class TabWorkspacePartitionService {
         tabs: new WeakRef(tabSet.tabs),
         activeTabId: tabSet.activeTabId,
       });
+      return true;
     } catch (error) {
+      // degradation-audit: reported - logged at warn here; returns false, which the removal path uses to restore the source record.
       console.warn(
         `[TabWorkspacePartition] Failed to save background workspace tab state:`,
         error,
       );
+      return false;
     }
   }
 
@@ -710,7 +982,7 @@ export class TabWorkspacePartitionService {
    * this prevents hammering localStorage by coalescing saves per workspace.
    */
   private _debouncedBackgroundSave(
-    workspacePath: string,
+    workspacePath: string | null,
     tabSet: WorkspaceTabSet,
   ): void {
     const existingTimer = this._backgroundSaveTimers.get(workspacePath);
@@ -742,7 +1014,7 @@ export class TabWorkspacePartitionService {
     }
   }
 
-  private _clearBackgroundMaxWait(workspacePath: string): void {
+  private _clearBackgroundMaxWait(workspacePath: string | null): void {
     const timer = this._backgroundMaxWaitTimers.get(workspacePath);
     if (timer) {
       clearTimeout(timer);

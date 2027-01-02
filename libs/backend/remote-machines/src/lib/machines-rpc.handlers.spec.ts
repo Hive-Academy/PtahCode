@@ -14,11 +14,16 @@ import {
   MACHINES_RPC_METHOD_NAMES,
   MACHINES_RPC_PARAMS_SCHEMAS,
   type MachineSecurityProfile,
+  type ChatIPC,
   type MachinesRpcMethodName,
 } from '@ptah-extension/shared';
-import { WorkerClientError } from '@ptah-extension/worker-protocol';
+import {
+  V2_METHOD_SCHEMAS,
+  WorkerClientError,
+} from '@ptah-extension/worker-protocol';
 import { MachinesRpcHandlers, mapMachineError } from './machines-rpc.handlers';
 import { SshWorkerCommandError } from './ssh-worker-commands';
+import { unavailableChat } from './chat-ipc';
 import { MachineServiceError, type MachinesService } from './machines-service';
 import { SshHostTrustError } from './ssh-host-trust';
 import type { RpcHandler } from '@ptah-extension/vscode-core';
@@ -123,6 +128,174 @@ function register(service: object) {
   };
 }
 
+const connection = { machineId: 'm', workerId: 'w', connectionGeneration: 1 };
+const scope = { workspaceId: 'ws' };
+const session = { ...scope, sessionId: 's' };
+const work = { ...scope, workId: 'k', generation: 0 };
+const command = { operationId: 'op' };
+const turn = {
+  ...command,
+  ...scope,
+  prompt: 'hello',
+  wait: { questionMs: null, hookMs: 3_570_000 },
+  settings: { mode: 'ask', model: 'model', effort: null, catalogRevision: 0 },
+};
+const view = { ownerId: 'o', leaseId: 'l' };
+function chat(call: object, extra: object = {}) {
+  return { ...connection, call, ...extra };
+}
+const chatCalls = {
+  'session.start': turn,
+  'session.continue': { ...turn, ...session },
+  'session.attach': {
+    ...session,
+    cursor: 'c',
+    cursorPosition: { epoch: 'e', afterSeq: 0 },
+  },
+  'session.detach': session,
+  'models.list': scope,
+  'session.mode.set': { ...command, target: work, revision: 0, mode: 'plan' },
+  'operation.get': { ...command, workspaceId: null },
+  'work.list': {},
+  'work.watch': { epoch: 'e', revision: 0 },
+  'work.get': work,
+  'work.policy.set': { ...command, ...work, questionMs: 1 },
+  'work.stop': { ...command, ...work },
+  'permission.respond': {
+    ...command,
+    ...work,
+    requestId: 'r',
+    value: { decision: 'deny', reason: 'no' },
+  },
+  'question.respond': {
+    ...command,
+    ...work,
+    requestId: 'r',
+    answers: { question: 'answer' },
+  },
+  'capacity.get': {},
+  'capacity.set': { ...command, limit: 1 },
+} satisfies Record<ChatIPC['call']['method'], object>;
+const chatInputs = Object.entries(chatCalls).map(
+  ([method, params]) =>
+    [
+      method,
+      params,
+      method === 'session.attach' || method === 'session.detach'
+        ? { view }
+        : {},
+    ] as const,
+);
+
+describe('machines:chat without a bound chat connection', () => {
+  const { invoke } = register({ chat: unavailableChat });
+  const refused = { errorCode: 'INVALID_PARAMS' };
+
+  it.each(chatInputs)(
+    'answers %s with unavailable',
+    async (method, params, extra) => {
+      const input = chat({ method, params }, extra);
+      expect(MACHINES_RPC_PARAMS_SCHEMAS['machines:chat'].parse(input)).toEqual(
+        input,
+      );
+      await expect(invoke('machines:chat', input)).resolves.toEqual({
+        method,
+        response: {
+          ok: false,
+          error: { code: 'UNSUPPORTED', reason: 'Remote chat is unavailable.' },
+        },
+      });
+    },
+  );
+
+  it('has one call for each worker method that a renderer may use', () => {
+    const { 'controller.bind': _bind, ...methods } = V2_METHOD_SCHEMAS;
+    expect(Object.keys(chatCalls).sort()).toEqual(Object.keys(methods).sort());
+    for (const [method, params] of Object.entries(chatCalls)) {
+      const { params: schema } = methods[method as keyof typeof chatCalls];
+      const input =
+        'operationId' in params
+          ? { ...params, controllerId: 'controller' }
+          : params;
+      expect(schema.parse(input)).toEqual(input);
+    }
+  });
+
+  it.each(chatInputs)(
+    'rejects a controller, profile or secret supplied to %s',
+    async (method, params, extra) => {
+      for (const key of ['controllerId', 'profile', 'token', 'adminKey']) {
+        const added = { [key]: 'private-material' };
+        for (const input of [
+          chat({ method, params: { ...params, ...added } }, extra),
+          chat({ method, params, ...added }, extra),
+          chat({ method, params }, { ...extra, ...added }),
+        ])
+          await expect(invoke('machines:chat', input)).rejects.toMatchObject({
+            ...refused,
+            message: 'Invalid machine parameters',
+          });
+      }
+    },
+  );
+
+  it.each([
+    ['controller.bind', { method: 'controller.bind', params: {} }],
+    [
+      'controller.bind with an ID',
+      { method: 'controller.bind', params: { controllerId: 'c' } },
+    ],
+    ['an admin method', { method: 'admin.work.list', params: {} }],
+    ['an inherited method', { method: 'auth', params: { token: 't' } }],
+    ['an unknown method', { method: 'work.unknown', params: {} }],
+    ['missing params', { method: 'capacity.get' }],
+    ['a missing work ref', { method: 'work.stop', params: command }],
+    [
+      'a nested controllerId',
+      {
+        method: 'session.mode.set',
+        params: {
+          ...chatCalls['session.mode.set'],
+          target: { ...work, controllerId: 'c' },
+        },
+      },
+    ],
+    [
+      'an unknown mode',
+      {
+        method: 'session.start',
+        params: { ...turn, settings: { ...turn.settings, mode: 'root' } },
+      },
+    ],
+    [
+      'an overlong hook wait',
+      {
+        method: 'session.start',
+        params: { ...turn, wait: { questionMs: null, hookMs: 3_570_001 } },
+      },
+    ],
+    ['an attach without a view', { method: 'session.attach', params: session }],
+  ])('rejects %s', async (_name, call) => {
+    await expect(invoke('machines:chat', chat(call))).rejects.toMatchObject(
+      refused,
+    );
+  });
+
+  it('rejects a view on other calls and a malformed connection', async () => {
+    const call = { method: 'capacity.get', params: {} };
+    for (const input of [
+      null,
+      {},
+      chat(call, { view }),
+      chat(call, { workerId: '' }),
+      chat(call, { connectionGeneration: -1 }),
+    ])
+      await expect(invoke('machines:chat', input)).rejects.toMatchObject(
+        refused,
+      );
+  });
+});
+
 describe('validated machine dispatch', () => {
   it('passes the proposed observation profile and maps paste mismatch to a public outcome', async () => {
     const proposedProfile = {
@@ -222,6 +395,7 @@ describe('validated machine dispatch', () => {
         async (_id: string, method: keyof typeof callResults) =>
           callResults[method],
       ),
+      chat: jest.fn(unavailableChat),
       attach: jest.fn(async () => attached),
       detach: jest.fn(async () => ({ detached: true })),
       draftCreate: jest.fn(async () => draft),
@@ -307,6 +481,19 @@ describe('validated machine dispatch', () => {
           decision: 'deny',
         },
         callResults['permission.respond'],
+      ],
+      'machines:chat': [
+        chat({ method: 'capacity.get', params: {} }),
+        {
+          method: 'capacity.get',
+          response: {
+            ok: false,
+            error: {
+              code: 'UNSUPPORTED',
+              reason: 'Remote chat is unavailable.',
+            },
+          },
+        },
       ],
       'machines:draft.create': [{ alias: 'host', profile }, draft],
       'machines:draft.update': [

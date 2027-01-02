@@ -17,7 +17,9 @@ import type {
   ReadinessReport,
   WorkerGrant,
 } from '@ptah-extension/worker-protocol';
+import type { ComposeHostEngine } from './engine-port';
 import type { RemoteSessions } from './remote-sessions';
+import type { HostEngine } from './work-watch';
 
 export interface ServeChecks {
   nodeVersion(): string;
@@ -26,8 +28,11 @@ export interface ServeChecks {
 }
 
 export interface ServeOptions {
-  /** Supplied only by a complete engine composition. */
-  remoteEngine?: import('./work-watch').HostEngine;
+  /**
+   * Supplied only by a complete engine composition. A function is called once
+   * the worker's own services exist; see `createRemoteEngine`.
+   */
+  remoteEngine?: HostEngine | ComposeHostEngine;
   port: number;
   maxActiveTurns: number;
   paths: WorkerPaths;
@@ -336,9 +341,17 @@ export async function serveCommand(options: ServeOptions): Promise<void> {
         return sessions.handle(method, params, effective, peer);
       };
       let service!: InstanceType<typeof runtime.WorkerService>;
-      const watch = options.remoteEngine
+      const remoteEngine =
+        typeof options.remoteEngine === 'function'
+          ? await options.remoteEngine({
+              container,
+              registry,
+              log: logger.error,
+            })
+          : options.remoteEngine;
+      const watch = remoteEngine
         ? await sessions.install({
-            ...options.remoteEngine,
+            ...remoteEngine,
             paths: options.paths,
             allowed: (tokenId, workspaceId) =>
               registry.has(workspaceId) &&

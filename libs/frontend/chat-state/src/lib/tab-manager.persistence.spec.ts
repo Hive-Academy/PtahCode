@@ -15,8 +15,10 @@ import {
   type ModelRefreshControl,
 } from './model-refresh-control';
 import { TabManagerService } from './tab-manager.service';
+import { sanitizeRestoredTabs } from './tab-persistence';
 import { TabWorkspacePartitionService } from './tab-workspace-partition.service';
 import { createEmptyStreamingState } from '@ptah-extension/chat-types';
+import type { TabState } from '@ptah-extension/chat-types';
 import type {
   ExecutionChatMessage,
   ExecutionNode,
@@ -139,9 +141,17 @@ describe('TabManagerService — persistence payload + write cadence', () => {
     localStorage.setItem(STORAGE_KEY, JSON.stringify(stored));
     service.loadTabState();
     expect(service.tabs()[0].providerId).toBe('openrouter');
-    service.rebindTabSession(id, SessionId.from('b5399ba8-e06d-417c-bac4-aba5add0555c'), 'Other');
+    service.rebindTabSession(
+      id,
+      SessionId.from('b5399ba8-e06d-417c-bac4-aba5add0555c'),
+      'Other',
+    );
     expect(service.tabs()[0].providerId).toBeUndefined();
-    service.setSessionProvider(id, SessionId.from('b5399ba8-e06d-417c-bac4-aba5add0555c'), 'anthropic');
+    service.setSessionProvider(
+      id,
+      SessionId.from('b5399ba8-e06d-417c-bac4-aba5add0555c'),
+      'anthropic',
+    );
     expect(service.tabs()[0].providerId).toBe('anthropic');
     service.resetTabToFresh(id);
     expect(service.tabs()[0].providerId).toBeUndefined();
@@ -707,4 +717,101 @@ describe('TabManagerService — persistence payload + write cadence', () => {
       expect(setItem).toHaveBeenCalledTimes(1);
     });
   });
+});
+
+describe('sanitizeRestoredTabs - tab identity', () => {
+  const SESSION = '11111111-1111-4111-8111-111111111111';
+  const remote = {
+    kind: 'remote',
+    location: {
+      machineId: 'machine-1',
+      workerId: 'worker-1',
+      label: 'Box',
+      workspaceId: 'workspace-1',
+      workspaceLabel: 'Project',
+    },
+    binding: { phase: 'bound', sessionId: SESSION },
+  };
+
+  function restore(record: Record<string, unknown>): TabState {
+    const stored = {
+      id: 'tab-1',
+      title: 'Chat',
+      name: 'Chat',
+      status: 'loaded',
+      messages: [],
+      ...record,
+    } as unknown as TabState;
+    return sanitizeRestoredTabs([stored], '/ws')[0];
+  }
+
+  it('restores a record from before targets as a local tab', () => {
+    expect(restore({ claudeSessionId: SESSION })).toMatchObject({
+      claudeSessionId: SESSION,
+      target: undefined,
+    });
+    expect(restore({})).toMatchObject({
+      claudeSessionId: null,
+      target: undefined,
+    });
+  });
+
+  it('keeps one home for the session id of a stored local target', () => {
+    const target = { kind: 'local', workspaceKey: '/ws', sessionId: SESSION };
+    expect(restore({ claudeSessionId: SESSION, target })).toMatchObject({
+      claudeSessionId: SESSION,
+      target: undefined,
+    });
+  });
+
+  it('restores a remote target without a local session', () => {
+    expect(restore({ claudeSessionId: null, target: remote })).toMatchObject({
+      claudeSessionId: null,
+      target: remote,
+    });
+  });
+
+  it('drops a Command Center origin from a tab that is not local', () => {
+    const commandCenterOrigin = {
+      workspaceId: '/ws',
+      createdAt: 1,
+      version: 1,
+    };
+    expect(
+      restore({ claudeSessionId: null, commandCenterOrigin })
+        .commandCenterOrigin,
+    ).toEqual(commandCenterOrigin);
+    expect(
+      restore({ claudeSessionId: null, commandCenterOrigin, target: remote })
+        .commandCenterOrigin,
+    ).toBeUndefined();
+  });
+
+  it.each([
+    ['a remote target with a local session', SESSION, remote],
+    ['an unknown kind', SESSION, { kind: 'cloud' }],
+    ['a null target', SESSION, null],
+    [
+      'a local target of another session',
+      SESSION,
+      { kind: 'local', workspaceKey: '/ws', sessionId: 'other' },
+    ],
+    [
+      'a local target of another folder',
+      SESSION,
+      { kind: 'local', workspaceKey: '/other', sessionId: SESSION },
+    ],
+  ])(
+    'quarantines %s, keeps it readable and drops the session id',
+    (_name, claudeSessionId, target) => {
+      const messages = [makeMessage('m1')];
+      const once = restore({ claudeSessionId, target, messages });
+      expect(once.target?.kind).toBe('quarantined');
+      expect(once.claudeSessionId).toBeNull();
+      expect(once.messages).toEqual(messages);
+
+      const twice = restore({ ...once });
+      expect(twice.target).toEqual(once.target);
+    },
+  );
 });

@@ -136,6 +136,7 @@ const EXPECTED_ABSENT_METHOD_NAMES: readonly string[] = [
   // Remote machines (TASK_2026_858) — `remoteMachines` capability is
   // Electron-only, see expected-absent.ts.
   'machines:add',
+  'machines:chat',
   'machines:list',
   'machines:pair',
   'machines:pairViaSsh',

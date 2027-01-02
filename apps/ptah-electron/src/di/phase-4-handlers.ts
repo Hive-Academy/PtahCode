@@ -111,6 +111,7 @@ import {
   SshTunnelKeyProvisioner,
   type MachinesBroadcaster,
 } from '@ptah-extension/remote-machines';
+import { currentMachinesDocument } from '../ipc/ipc-bridge';
 import { registerRemoteAccess } from '../remote-access/register-remote-access';
 
 /**
@@ -322,6 +323,12 @@ export function registerPhase4Handlers(
           ),
           ptahVersion: app.getVersion(),
           logger: { error: (message) => logger.error(message) },
+          // Dormant: without a protocol range that has profile 2, no chat
+          // connection opens and the ledger file is not created.
+          chat: {
+            ledgerPath: join(controllerRoot, 'controller-receipts.json'),
+            document: currentMachinesDocument,
+          },
         }),
     ),
   });

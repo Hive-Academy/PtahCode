@@ -929,3 +929,20 @@ export type {
   SpawnFailureCause,
 } from './lib/delegate-first/delegate-first.types';
 export { classifyShellCommand } from './lib/delegate-first/shell-write-classifier';
+
+// Remote chat engine (TASK_2026_2589). Plain factories with explicit wiring;
+// nothing composes them in production yet.
+export { createRemoteAdmission, withRemoteQuery } from './lib/remote-admission';
+export { decideRemoteEdit } from './lib/permission/prompt-settlement';
+export type {
+  Admission as RemoteEngineAdmission,
+  Answer as RemoteEngineAnswer,
+  EngineHandle as RemoteEngineHandle,
+  EngineItem as RemoteEngineItem,
+  EnginePort as RemoteEnginePort,
+  RecoveryOwner as RemoteEngineRecoveryOwner,
+  Respondent as RemoteEngineRespondent,
+  RemoteAdmissionWiring,
+  RemoteQueryBinding,
+} from './lib/remote-admission.types';
+export type { ProcessHost } from './lib/helpers/session-lifecycle/process-ownership';

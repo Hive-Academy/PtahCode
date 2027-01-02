@@ -76,9 +76,19 @@ export type Emit = (item: EngineItem) => Promise<void>;
 export type RecoveryOwner = OwnerRecord;
 type Proof = 'ended' | 'unknown';
 export interface EngineHandle {
+  /** False certifies no spawn was attempted; inspect only after stop completes. */
+  readonly spawnAttempted: boolean | undefined;
   ready: Promise<Live>;
   submit(text: string): Promise<void>;
-  change(mode: Mode, operationId: Id): Promise<Live>;
+  /**
+   * The engine awaits `confirm` with the new revision before the new mode
+   * releases any decision, also when it can do so only after this call rejected.
+   */
+  change(
+    mode: Mode,
+    operationId: Id,
+    confirm?: (live: Live) => Promise<void>,
+  ): Promise<Live>;
   answer(requestId: Id, value: Answer, by: Respondent): Promise<Card>;
   setQuestionWait(ms: number | null): Promise<void>;
   /** Ended certifies the container or every recorded PID/start pair, including children. */
@@ -360,7 +370,15 @@ export class EngineAdmission {
           await this.finish(
             route,
             'interrupted',
-            'Engine admission interrupted',
+            route.handle?.spawnAttempted === false &&
+              typeof error === 'object' &&
+              error !== null &&
+              'code' in error &&
+              error.code === 'named-unavailable' &&
+              'summary' in error &&
+              typeof error.summary === 'string'
+              ? error.summary
+              : 'Engine admission interrupted',
           );
         else this.unknown(route.ref);
       });
@@ -508,9 +526,13 @@ export class EngineAdmission {
     route.stopping = true;
     const stop = async (): Promise<Proof> => {
       try {
+        // After stop completes the engine rejects new spawns, so no-spawn evidence is final.
         const proof = await route.handle?.stop();
         const owner = this.registry.getOwnerRecord(route.ref);
-        return !route.unsafe && owner && proof && provedEngineEnd(owner, proof)
+        return !route.unsafe &&
+          owner &&
+          proof &&
+          provedEngineEnd(owner, proof, route.handle?.spawnAttempted === false)
           ? 'ended'
           : 'unknown';
       } catch (error) {
@@ -671,23 +693,40 @@ export class EngineAdmission {
       context,
       async (route, handle, work) => {
         if (work.live?.revision !== p.revision) return;
-        const live = await handle.change(p.mode, p.operationId);
-        if (
-          live.confirmed.mode !== p.mode ||
-          live.revision <= p.revision ||
-          live.generation !== route.ref.generation
-        )
-          throw new Error('Unverified mode change');
-        await this.events.run(refKey(route.ref), async () => {
-          if (this.route(p.target) !== route || route.stopping)
-            throw new Error('Mode target changed');
-          if (context.actorKey)
-            this.actors.set(
-              JSON.stringify([live.generation, live.revision]),
-              context.actorKey,
-            );
-          await this.confirm(route.ref, live);
-        });
+        let recorded = 0;
+        const confirm = async (live: Live): Promise<void> => {
+          if (
+            live.confirmed.mode !== p.mode ||
+            live.revision <= p.revision ||
+            live.generation !== route.ref.generation
+          )
+            throw new Error('Unverified mode change');
+          await this.events.run(refKey(route.ref), async () => {
+            if (this.route(p.target) !== route || route.stopping)
+              throw new Error('Mode target changed');
+            // `confirm` skips a number it already holds. For this change that
+            // is a record only when the number holds the same mode.
+            const stored = this.registry.getWork(route.ref)?.live;
+            if (
+              stored &&
+              stored.revision >= live.revision &&
+              (stored.revision !== live.revision ||
+                stored.confirmed.mode !== live.confirmed.mode ||
+                stored.planning !== live.planning)
+            )
+              throw new Error('Mode change was not recorded');
+            if (context.actorKey)
+              this.actors.set(
+                JSON.stringify([live.generation, live.revision]),
+                context.actorKey,
+              );
+            await this.confirm(route.ref, live);
+          });
+          recorded = live.revision;
+        };
+        const live = await handle.change(p.mode, p.operationId, confirm);
+        // Covers an engine that holds no decisions and did not call it.
+        if (recorded !== live.revision) await confirm(live);
         return live;
       },
     );

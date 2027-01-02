@@ -22,11 +22,7 @@ import {
   type RecoveryOwner,
 } from './engine-admission';
 import { ProfileFailure } from './worker-methods';
-import {
-  workerDirectoryLockPath,
-  workerPaths,
-  workJournalPath,
-} from './paths';
+import { workerDirectoryLockPath, workerPaths, workJournalPath } from './paths';
 import { FileLockBusyError } from './file-lock';
 import { WorkerSessionIndex } from './worker-session-index';
 import type { ProfileContext } from './profile-dispatch';
@@ -88,14 +84,19 @@ function permission(ref: Ref): Card {
 }
 function gate<T>() {
   let resolve!: (value: T) => void;
-  const promise = new Promise<T>((done) => (resolve = done));
-  return { promise, resolve };
+  let reject!: (error: unknown) => void;
+  const promise = new Promise<T>((done, fail) => {
+    resolve = done;
+    reject = fail;
+  });
+  return { promise, resolve, reject };
 }
 let directory: string;
 let runtime: EngineAdmission;
 let service: WorkerService;
 let submitted: string[];
 let errors: unknown[];
+let spawnAttempted: boolean | undefined;
 let proof: 'ended' | 'unknown';
 let prepared: Admission[];
 let emit: Emit;
@@ -103,6 +104,10 @@ let ready: ReturnType<typeof gate<Live>>;
 let stopped: Ref[];
 let recovered: RecoveryOwner[];
 let answered: Array<{ ref: Ref; requestId: Id; value: Answer }>;
+/** Runs where the engine opens its gate for edits under the new mode. */
+let onGateOpen: ((mode: Live['confirmed']['mode']) => void) | undefined;
+/** Runs between the acknowledgement of a change and its record. */
+let beforeRecord: ((next: Live) => Promise<void>) | undefined;
 let submitGate: ReturnType<typeof gate<void>> | undefined;
 let submitEntered: ReturnType<typeof gate<void>> | undefined;
 const unavailable = async (): Promise<never> => {
@@ -149,6 +154,9 @@ async function boot(limit = 1) {
         );
         const handle: EngineHandle = {
           ready: ready.promise,
+          get spawnAttempted() {
+            return spawnAttempted;
+          },
           submit: async (text) => {
             submitted.push(text);
             submitEntered?.resolve();
@@ -158,14 +166,20 @@ async function boot(limit = 1) {
             stopped.push(input.ref);
             return proof;
           },
-          async change(mode) {
+          async change(mode, _operationId, confirm) {
             const current = work(input.ref).live ?? live(input.ref);
-            return {
+            const next: Live = {
               ...current,
               confirmed: { ...current.confirmed, mode },
               revision: current.revision + 1,
               changedBy: { mine: false, displayName: 'Controller' },
             };
+            await beforeRecord?.(next);
+            if (onGateOpen) {
+              await confirm?.(next);
+              onGateOpen(mode);
+            }
+            return next;
           },
           async answer(requestId, value, by) {
             answered.push({ ref: input.ref, requestId, value });
@@ -231,6 +245,7 @@ async function boot(limit = 1) {
 beforeEach(async () => {
   directory = await mkdtemp(join(tmpdir(), 'admit-'));
   proof = 'ended';
+  spawnAttempted = undefined;
   submitted = [];
   errors = [];
   prepared = [];
@@ -238,6 +253,8 @@ beforeEach(async () => {
   recovered = [];
   answered = [];
   ready = gate<Live>();
+  onGateOpen = undefined;
+  beforeRecord = undefined;
   submitGate = undefined;
   submitEntered = undefined;
   await boot();
@@ -359,6 +376,110 @@ it('confirms exact settings, supports pre-ID and idle mode changes, and spools d
   ).toMatchObject({ state: 'refused' });
   expect(log.canonicalHead).toBe(4);
   expect(errors).toEqual([]);
+});
+
+describe('the record of a mode change', () => {
+  async function changing(record: () => Promise<void>) {
+    const ref = await start();
+    await emit({ kind: 'ownership', form: 'windows-job' });
+    await submit(ref);
+    const { registry } = runtime;
+    const confirmLive = registry.confirmLive.bind(registry);
+    const entered = gate<void>();
+    const spy = jest
+      .spyOn(registry, 'confirmLive')
+      .mockImplementation(async (target, value) => {
+        entered.resolve();
+        await record();
+        return confirmLive(target, value);
+      });
+    const opened: unknown[] = [];
+    onGateOpen = (mode) => opened.push([mode, work(ref).live?.confirmed.mode]);
+    const change = handlers()['session.mode.set'](
+      { ...command('mode'), target: ref, mode: 'auto-edit', revision: 1 },
+      peer,
+    );
+    return { ref, spy, opened, change, entered: entered.promise };
+  }
+
+  it('ends before the engine opens its gate and runs once', async () => {
+    const recording = gate<void>();
+    const { spy, opened, change, entered } = await changing(
+      () => recording.promise,
+    );
+    await Promise.race([entered, change]);
+    await new Promise((resolve) => setImmediate(resolve));
+    expect(opened).toEqual([]);
+    recording.resolve();
+    expect(await change).toMatchObject({
+      state: 'applied',
+      result: { revision: 2 },
+    });
+    expect(opened).toEqual([['auto-edit', 'auto-edit']]);
+    expect(spy).toHaveBeenCalledTimes(1);
+  });
+
+  it('keeps the gate closed and the old revision when it fails', async () => {
+    const { ref, opened, change } = await changing(async () => {
+      throw new Error('disk full');
+    });
+    await expect(change).rejects.toThrow('disk full');
+    expect(opened).toEqual([]);
+    expect(work(ref).live).toMatchObject({
+      revision: 1,
+      confirmed: { mode: 'ask' },
+    });
+  });
+
+  /** Another state of the engine arrives while the client's change runs. */
+  async function overtaken(state: (next: Live) => Live) {
+    const ref = await start();
+    await emit({ kind: 'ownership', form: 'windows-job' });
+    await submit(ref);
+    const opened: string[] = [];
+    onGateOpen = (mode) => opened.push(mode);
+    beforeRecord = (next) => emit(state(next));
+    const change = handlers()['session.mode.set'](
+      { ...command('mode'), target: ref, mode: 'auto-edit', revision: 1 },
+      peer,
+    );
+    return { ref, opened, change };
+  }
+
+  // Each state differs from the change in one field only.
+  it.each<[string, (next: Live) => Live]>([
+    [
+      'the same number with another mode',
+      (next) => ({ ...next, confirmed: { ...next.confirmed, mode: 'ask' } }),
+    ],
+    [
+      'the same number with another planning flag',
+      (next) => ({ ...next, planning: !next.planning }),
+    ],
+    [
+      'a later number with the same settings',
+      (next) => ({ ...next, revision: next.revision + 1 }),
+    ],
+  ])('fails when another state holds %s', async (_name, state) => {
+    let stored: Live | undefined;
+    const { ref, opened, change } = await overtaken(
+      (next) => (stored = state(next)),
+    );
+    await expect(change).rejects.toThrow('was not recorded');
+    expect(opened).toEqual([]);
+    expect(stored).toBeDefined();
+    expect(work(ref).live).toEqual(stored);
+  });
+
+  it('accepts a state that the engine already published', async () => {
+    const { ref, opened, change } = await overtaken((next) => next);
+    expect(await change).toMatchObject({
+      state: 'applied',
+      result: { revision: 2 },
+    });
+    expect(opened).toEqual(['auto-edit']);
+    expect(work(ref).live).toMatchObject({ confirmed: { mode: 'auto-edit' } });
+  });
 });
 
 it('counts newer wakes once above capacity and retains uncertain children until exact operator force', async () => {
@@ -784,7 +905,8 @@ it('aborts before engine submit if workspace access is removed between session.s
   };
   const receipt = await runtime.admit(turn('mid-remove'), livePeer);
   expect(receipt).toMatchObject({ state: 'accepted' });
-  if (receipt.state !== 'accepted') throw new Error('Expected accepted receipt');
+  if (receipt.state !== 'accepted')
+    throw new Error('Expected accepted receipt');
   const ref = receipt.work;
   await emit({ kind: 'ownership', form: 'systemd' });
 
@@ -890,4 +1012,39 @@ it('blocks permission and question delivery when workspace access is removed bet
   expect(
     runtime.registry.getWorkEntry(ref)?.cards.get(id('question'))?.card.outcome,
   ).toBeNull();
+});
+
+it.each([false, true])(
+  'keeps open refusal proof safe when spawnAttempted=%s',
+  async (attempted) => {
+    spawnAttempted = attempted;
+    const ref = await start();
+    const state = attempted ? 'unknown' : 'interrupted';
+    const done = gate<void>();
+    const off = runtime.registry.onPublish(() => {
+      if (work(ref).state === state) done.resolve();
+    });
+    const summary =
+      'Remote chat cannot use a named Claude account yet. Choose Existing Claude login.';
+    const finish = jest.spyOn(runtime.registry, 'recordEnded');
+    ready.reject({ code: 'named-unavailable', summary });
+    await done.promise;
+    off();
+    expect(work(ref).state).toBe(state);
+    expect(used()).toBe(attempted ? 1 : 0);
+    if (!attempted)
+      expect(finish).toHaveBeenCalledWith(ref, 'interrupted', summary, {
+        submitInFlight: false,
+      });
+    else expect(finish).not.toHaveBeenCalled();
+  },
+);
+
+it('ends an operator stop before any spawn without process proof', async () => {
+  spawnAttempted = false;
+  const ref = await start();
+  await handlers()['work.stop']({ ...ref, ...command('operator-stop') }, admin);
+  expect(work(ref).state).toBe('interrupted');
+  expect(used()).toBe(0);
+  expect(submitted).toEqual([]);
 });

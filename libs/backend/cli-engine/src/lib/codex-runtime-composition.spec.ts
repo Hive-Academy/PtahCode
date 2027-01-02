@@ -38,7 +38,9 @@ function composeCliChat() {
   return { container, legacyAdapter };
 }
 
-function productionSources(directory: string): Array<{ path: string; source: string }> {
+function productionSources(
+  directory: string,
+): Array<{ path: string; source: string }> {
   return readdirSync(directory, { withFileTypes: true }).flatMap((entry) => {
     const path = join(directory, entry.name);
     if (entry.isDirectory()) return productionSources(path);
@@ -92,13 +94,24 @@ describe('CLI legacy Codex composition (Batch 8e)', () => {
 
   it('keeps chat alias wiring and registers native Codex only in the lane composition', () => {
     const source = readFileSync(join(__dirname, 'container.ts'), 'utf8');
-    expect(source).toContain('registerSdkServices(container, logger)');
+    const sdkRegistration =
+      /registerCliSdkServices\(\s*container,\s*logger,\s*appPath,\s*container\.resolve<IWorkspaceProvider>\(PLATFORM_TOKENS\.WORKSPACE_PROVIDER\),?\s*\);/;
+    expect(source).toMatch(sdkRegistration);
     expect(source).toContain('wireAgentAdapterAliases(container)');
-    expect(
-      source.indexOf('registerSdkServices(container, logger)'),
-    ).toBeLessThan(source.indexOf('wireAgentAdapterAliases(container)'));
+    expect(source.search(sdkRegistration)).toBeLessThan(
+      source.indexOf('wireAgentAdapterAliases(container)'),
+    );
+    const sdkServices = readFileSync(
+      join(__dirname, 'cli-sdk-services.ts'),
+      'utf8',
+    );
+    expect(sdkServices).toMatch(
+      /registerSdkServices\(container, logger, \{\s*windowsJobs: \{\s*assigner,\s*binaryPath,\s*setting: /,
+    );
     for (const { path, source: production } of productionSources(__dirname)) {
-      expect(production).not.toMatch(/readCodexDevRouteOverride|\bdevRoute\s*:/);
+      expect(production).not.toMatch(
+        /readCodexDevRouteOverride|\bdevRoute\s*:/,
+      );
       if (path === join(__dirname, 'codex-lane-runtime-composition.ts')) {
         expect(production).toContain('CODEX_RUNTIME_TOKENS.SelectionSnapshot');
         expect(production).toContain('registerCodexRuntime(scope, ports)');

@@ -67,10 +67,14 @@ describe('TabWorkspacePartitionService', () => {
     const activeTabs = [makeTab('tab-1', 'session-1')];
     expect(svc.activeWorkspacePath).toBeNull();
     expect(svc.findTabByIdAcrossWorkspaces('tab-1', activeTabs)).toEqual({
-      tab: activeTabs[0], workspacePath: null,
+      tab: activeTabs[0],
+      workspacePath: null,
     });
-    expect(svc.findTabBySessionIdAcrossWorkspaces('session-1', activeTabs)).toEqual({
-      tab: activeTabs[0], workspacePath: null,
+    expect(
+      svc.findTabBySessionIdAcrossWorkspaces('session-1', activeTabs),
+    ).toEqual({
+      tab: activeTabs[0],
+      workspacePath: null,
     });
   });
 
@@ -170,9 +174,12 @@ describe('TabWorkspacePartitionService', () => {
       expect(
         svc.findBackgroundTabs((tab) => tab.id === 'a-2').map((t) => t.id),
       ).toEqual(['a-2']);
-      expect(svc.findBackgroundTabs(() => true).map((t) => t.id).sort()).toEqual(
-        ['a-1', 'a-2'],
-      );
+      expect(
+        svc
+          .findBackgroundTabs(() => true)
+          .map((t) => t.id)
+          .sort(),
+      ).toEqual(['a-1', 'a-2']);
     });
   });
 
@@ -183,7 +190,11 @@ describe('TabWorkspacePartitionService', () => {
       svc.removeBackgroundTab('a-1', '/ws/a');
       const restored = svc.switchWorkspace('/ws/a', [], null);
       expect(restored?.activeTabId).toBe('a-2');
-      svc.switchWorkspace('/ws/b', restored?.tabs ?? [], restored?.activeTabId ?? null);
+      svc.switchWorkspace(
+        '/ws/b',
+        restored?.tabs ?? [],
+        restored?.activeTabId ?? null,
+      );
       svc.removeBackgroundTab('a-2', '/ws/a');
       expect(svc.switchWorkspace('/ws/a', [], null)?.activeTabId).toBeNull();
     });
@@ -194,23 +205,19 @@ describe('TabWorkspacePartitionService', () => {
         [makeTab('a-1', 'sess-a'), makeTab('a-2', 'sess-b')],
         'a-1',
       );
-      expect(
-        svc.findTabBySessionIdAcrossWorkspaces('sess-a', [])?.tab.id,
-      ).toBe('a-1');
+      expect(svc.findTabBySessionIdAcrossWorkspaces('sess-a', [])?.tab.id).toBe(
+        'a-1',
+      );
 
       const removed = svc.removeBackgroundTab('a-1', '/ws/a');
 
       expect(removed?.id).toBe('a-1');
-      expect(
-        svc.findBackgroundTabs((tab) => tab.id === 'a-1'),
-      ).toEqual([]);
-      expect(
-        svc.findBackgroundTabIds((tab) => true),
-      ).toEqual(['a-2']);
+      expect(svc.findBackgroundTabs((tab) => tab.id === 'a-1')).toEqual([]);
+      expect(svc.findBackgroundTabIds((tab) => true)).toEqual(['a-2']);
       expect(svc.findTabBySessionIdAcrossWorkspaces('sess-a', [])).toBeNull();
-      expect(
-        svc.findTabBySessionIdAcrossWorkspaces('sess-b', [])?.tab.id,
-      ).toBe('a-2');
+      expect(svc.findTabBySessionIdAcrossWorkspaces('sess-b', [])?.tab.id).toBe(
+        'a-2',
+      );
     });
 
     it('refuses the active workspace, an unknown workspace and a missing tab', () => {
@@ -232,6 +239,53 @@ describe('TabWorkspacePartitionService', () => {
       const wasActive = svc.removeWorkspaceState('/ws/a');
       expect(wasActive).toBe(true);
       expect(svc.activeWorkspacePath).toBeNull();
+    });
+
+    it('keeps the stored record of a removed ws when its kept tabs cannot be stored', () => {
+      const kept: TabState = {
+        ...makeTab('r-1'),
+        target: {
+          kind: 'remote',
+          location: {
+            machineId: 'machine-1',
+            workerId: 'worker-1',
+            label: 'Box',
+            workspaceId: 'workspace-1',
+            workspaceLabel: 'Project',
+          },
+          binding: { phase: 'draft' },
+        },
+      };
+      svc.switchWorkspace('/ws/a', [], null);
+      svc.switchWorkspace('/ws/b', [kept], 'r-1');
+      const sourceKey = svc.getStorageKeyForWorkspace('/ws/a');
+      // The tab manager stored the tabs of /ws/a before the switch.
+      const record = JSON.stringify({
+        version: 2,
+        tabs: [kept],
+        activeTabId: 'r-1',
+      });
+      localStorage.setItem(sourceKey, record);
+      // The key of the tabs without a workspace (no panel ID).
+      const destinationKey = 'ptah.tabs';
+      const realSetItem = Storage.prototype.setItem;
+      const setItem = jest
+        .spyOn(Storage.prototype, 'setItem')
+        .mockImplementation(function (this: Storage, key, value) {
+          if (key === destinationKey) throw new Error('QuotaExceededError');
+          realSetItem.call(this, key, value);
+        });
+      const warn = jest
+        .spyOn(console, 'warn')
+        .mockImplementation(() => undefined);
+      try {
+        svc.removeWorkspaceState('/ws/a');
+        expect(localStorage.getItem(sourceKey)).toBe(record);
+        expect(localStorage.getItem(destinationKey)).toBeNull();
+      } finally {
+        setItem.mockRestore();
+        warn.mockRestore();
+      }
     });
 
     it('reports active==false when removing a background ws', () => {
@@ -458,10 +512,16 @@ describe('TabWorkspacePartitionService', () => {
       svc.switchWorkspace('/ws/b', [makeTab('a-1')], 'a-1');
       const before = svc.backgroundRevision$();
 
-      expect(svc.updateBackgroundTab('a-1', { status: 'streaming' })).toBe(true);
+      expect(svc.updateBackgroundTab('a-1', { status: 'streaming' })).toBe(
+        true,
+      );
       expect(svc.backgroundRevision$()).toBe(before + 1);
-      expect(svc.updateBackgroundTab('a-1', { streamingState: null })).toBe(true);
-      expect(svc.updateBackgroundTab('missing', { status: 'streaming' })).toBe(false);
+      expect(svc.updateBackgroundTab('a-1', { streamingState: null })).toBe(
+        true,
+      );
+      expect(svc.updateBackgroundTab('missing', { status: 'streaming' })).toBe(
+        false,
+      );
       expect(svc.backgroundRevision$()).toBe(before + 1);
     });
 
@@ -470,10 +530,16 @@ describe('TabWorkspacePartitionService', () => {
       svc.switchWorkspace('/ws/b', [makeTab('parent')], 'parent');
       const before = svc.backgroundRevision$();
 
-      expect(svc.addTabToWorkspace('/ws/a', makeTab('child'), 'parent')).toBe(true);
+      expect(svc.addTabToWorkspace('/ws/a', makeTab('child'), 'parent')).toBe(
+        true,
+      );
       expect(svc.backgroundRevision$()).toBe(before + 1);
-      expect(svc.addTabToWorkspace('/ws/a', makeTab('child'), 'parent')).toBe(false);
-      expect(svc.addTabToWorkspace('/ws/b', makeTab('other'), 'parent')).toBe(false);
+      expect(svc.addTabToWorkspace('/ws/a', makeTab('child'), 'parent')).toBe(
+        false,
+      );
+      expect(svc.addTabToWorkspace('/ws/b', makeTab('other'), 'parent')).toBe(
+        false,
+      );
       expect(svc.backgroundRevision$()).toBe(before + 1);
     });
 

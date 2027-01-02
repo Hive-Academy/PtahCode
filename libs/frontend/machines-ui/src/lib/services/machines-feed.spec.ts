@@ -55,6 +55,56 @@ describe('MachinesFeed', () => {
     expect(onState).not.toHaveBeenCalled();
   });
 
+  it('relays chat pushes only to chat listeners and drops unexpected ones', () => {
+    const [onChat, onEvent, onState] = [jest.fn(), jest.fn(), jest.fn()];
+    const stop = feed.onChat(onChat);
+    feed.onEvent(onEvent);
+    feed.onState(onState);
+    const origin = { workerId: 'w', connectionGeneration: 1, profile: 2 };
+    const view = {
+      ...origin,
+      workspaceId: 'ws',
+      sessionId: 's',
+      ownerId: 'o',
+      leaseId: 'l',
+    };
+    const event = {
+      kind: 'event',
+      ...view,
+      epoch: 'e',
+      seq: 1,
+      type: 'chat:chunk',
+      payload: {},
+    };
+    const state = {
+      ...origin,
+      kind: 'state',
+      connected: true,
+      workspaceIds: ['ws'],
+    };
+    const send = (type: string, chat: unknown) =>
+      feed.handleMessage({ type, payload: { machineId: 'm', chat } });
+    send(MESSAGE_TYPES.MACHINES_EVENT, event);
+    send(MESSAGE_TYPES.MACHINES_STATE, state);
+    expect(onChat.mock.calls).toEqual([
+      [{ machineId: 'm', chat: event }],
+      [{ machineId: 'm', chat: state }],
+    ]);
+    onChat.mockClear();
+    send(MESSAGE_TYPES.MACHINES_STATE, event);
+    send(MESSAGE_TYPES.MACHINES_EVENT, state);
+    send(MESSAGE_TYPES.MACHINES_EVENT, { ...event, profile: 1 });
+    send(MESSAGE_TYPES.MACHINES_EVENT, { ...event, leaseId: undefined });
+    send(MESSAGE_TYPES.MACHINES_EVENT, { ...event, controllerId: 'c' });
+    send(MESSAGE_TYPES.MACHINES_EVENT, null);
+    expect(onChat).not.toHaveBeenCalled();
+    stop();
+    send(MESSAGE_TYPES.MACHINES_EVENT, event);
+    expect(onChat).not.toHaveBeenCalled();
+    expect(onEvent).not.toHaveBeenCalled();
+    expect(onState).not.toHaveBeenCalled();
+  });
+
   it('stops relaying after unsubscribe', () => {
     const onState = jest.fn();
     const stop = feed.onState(onState);

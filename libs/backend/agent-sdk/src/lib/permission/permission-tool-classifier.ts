@@ -49,7 +49,8 @@ export const SUBAGENT_TOOLS = ['Task'];
 
 /**
  * File editing tools that are auto-approved in 'auto-edit' mode
- * and for background sub-agents (matching SDK acceptEdits semantics)
+ * and for background sub-agents (matching SDK acceptEdits semantics).
+ * The edit fence of remote turns matches these tools too (`remote-admission.ts`).
  */
 export const AUTO_EDIT_TOOLS = ['Write', 'Edit', 'NotebookEdit'];
 

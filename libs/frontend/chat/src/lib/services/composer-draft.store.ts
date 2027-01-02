@@ -1,5 +1,6 @@
 import { DestroyRef, Injectable, inject, signal } from '@angular/core';
 import { TabManagerService } from '@ptah-extension/chat-state';
+import type { DraftRef } from '@ptah-extension/chat-types';
 import { VSCodeService } from '@ptah-extension/core';
 import type { ChatFile } from './file-picker.service';
 import { PromptDeliveryStore } from './prompt-delivery.store';
@@ -23,6 +24,42 @@ export interface ComposerDraft {
   text: string;
   files: ChatFile[];
   images: ComposerDraftImage[];
+}
+
+/**
+ * Desktop host only: the key prefix of a protected draft, one key per tab, so
+ * a keystroke never writes another tab's text.
+ */
+export const TARGET_DRAFTS_KEY_PREFIX = 'ptah.target-draft.';
+
+interface ProtectedDraft {
+  readonly tabId: string;
+  readonly text: string;
+  readonly revision: number;
+}
+
+function parseProtectedDraft(
+  key: string,
+  stored: string | null,
+): ProtectedDraft | null {
+  if (stored === null) return null;
+  const value: unknown = JSON.parse(stored);
+  if (typeof value !== 'object' || value === null) return null;
+  const { version, text, revision } = value as Record<string, unknown>;
+  if (
+    version !== 1 ||
+    typeof text !== 'string' ||
+    typeof revision !== 'number' ||
+    !Number.isSafeInteger(revision) ||
+    revision < 0
+  ) {
+    return null;
+  }
+  return { tabId: key.slice(TARGET_DRAFTS_KEY_PREFIX.length), text, revision };
+}
+
+function sameItems<T>(a: readonly T[], b: readonly T[]): boolean {
+  return a === b || (a.length === b.length && a.every((v, i) => v === b[i]));
 }
 
 /**
@@ -67,6 +104,21 @@ export interface LiveComposer {
   saveEdit(): void;
 }
 
+/**
+ * Unsent composer content for each tab.
+ *
+ * On the desktop host, a local draft lives in memory only. The text of a tab
+ * that is not a local chat is protected: it is written to `localStorage` on
+ * each change and read back at startup, before its tab is restored. Files and
+ * images are not: such a chat cannot send them.
+ *
+ * A paired phone or browser keeps no protected copy. It stores its unsent text
+ * only through `RemoteDraftStorage`, which an unpairing purges.
+ *
+ * Every change of a draft gives it a new content revision (`draftRef`), so a
+ * late confirmation of an older text can never clear a newer one. That number
+ * is not `revisionOf`, which changes with every save, also one without a change.
+ */
 @Injectable({ providedIn: 'root' })
 export class ComposerDraftStore {
   private readonly tabManager = inject(TabManagerService);
@@ -80,8 +132,9 @@ export class ComposerDraftStore {
    */
   private readonly liveComposers = new Set<LiveComposer>();
   /**
-   * Only a paired phone or browser stores its unsent text: the system can
-   * discard its page at any time. The desktop app keeps drafts in memory only.
+   * Paired phone or browser only: the system can discard its page at any
+   * time, so its unsent text is stored here. The desktop host protects the
+   * text of non-local chats instead (`protect`).
    */
   private readonly remoteDrafts = inject(VSCodeService).isRemoteClient
     ? new RemoteDraftStorage()
@@ -94,8 +147,12 @@ export class ComposerDraftStore {
     string,
     ReturnType<typeof setTimeout>
   >();
-  /** The number of the last save per tab; it only grows. */
-  private readonly revisions = new Map<string, number>();
+  /** The number of the last save per tab; it only grows (`revisionOf`). */
+  private readonly saveRevisions = new Map<string, number>();
+  /** The number of the last change per tab, kept across a restart (`draftRef`). */
+  private readonly contentRevisions = new Map<string, number>();
+  /** Desktop host only: tabs with a protected copy. */
+  private readonly protectedTabs = new Set<string>();
   /**
    * Remote client only: the text of each send in flight, per tab, trimmed. Its
    * stored copy is marked "being sent", so a reload after a refused send brings
@@ -112,10 +169,14 @@ export class ComposerDraftStore {
   readonly notKept = this.notKeptTabs.asReadonly();
 
   constructor() {
-    const unsubscribe = this.tabManager.onTabClosed(({ tabId }) => {
+    this.recover();
+    const unsubscribe = this.tabManager.onTabClosed(({ tabId, kind }) => {
       // A closed chat is gone with its text, also text that no composer read.
       this.remoteDrafts?.discard(tabId);
       this.clear(tabId);
+      if (kind === 'reset') return;
+      this.discardProtected(tabId);
+      this.contentRevisions.delete(tabId);
     });
     const destroyRef = inject(DestroyRef);
     destroyRef.onDestroy(unsubscribe);
@@ -198,6 +259,74 @@ export class ComposerDraftStore {
       : draft;
   }
 
+  /** The draft as an exit or a send refers to it. */
+  draftRef(tabId: string): DraftRef {
+    const draft = this.drafts().get(tabId);
+    return {
+      tabId,
+      revision: this.contentRevisions.get(tabId) ?? 0,
+      dirty:
+        draft !== undefined &&
+        (draft.text !== '' ||
+          draft.files.length > 0 ||
+          draft.images.length > 0),
+    };
+  }
+
+  /**
+   * Make the current draft survive a restart if the tab needs that. Every
+   * change of a draft calls it (`advance`). False means that no protected copy
+   * holds the text: always on a paired client, which keeps its text only in
+   * `RemoteDraftStorage`.
+   */
+  protect(tabId: string): boolean {
+    // A store that is gone must not write the storage of a new one. A paired
+    // client must not keep text that an unpairing does not purge.
+    if (this.destroyed || this.remoteDrafts) return false;
+    const tab = this.tabManager.findTabByIdAcrossWorkspaces(tabId)?.tab;
+    // A tab of a workspace that is not open yet keeps what is stored.
+    if (!tab)
+      return this.protectedTabs.has(tabId) || !this.draftRef(tabId).dirty;
+    const kind = tab.target?.kind;
+    if (kind === undefined || kind === 'local') {
+      // An old copy must not come back into a local chat.
+      this.discardProtected(tabId);
+      return true;
+    }
+    try {
+      // An empty text is stored too: it keeps the revision across a restart.
+      localStorage.setItem(
+        TARGET_DRAFTS_KEY_PREFIX + tabId,
+        JSON.stringify({
+          version: 1,
+          text: this.drafts().get(tabId)?.text ?? '',
+          revision: this.contentRevisions.get(tabId) ?? 0,
+        }),
+      );
+      this.protectedTabs.add(tabId);
+      return true;
+    } catch (error: unknown) {
+      // degradation-audit: reported - logged at warn and returned as false; the
+      // text stays in memory and the next change tries again.
+      console.warn('[ComposerDraftStore] Failed to protect a draft', {
+        errorName: error instanceof Error ? error.name : typeof error,
+      });
+      return false;
+    }
+  }
+
+  /**
+   * Clear a draft that was submitted. False, and no change, when the draft
+   * changed after `submitted` was read.
+   */
+  clearSubmitted(submitted: Pick<DraftRef, 'tabId' | 'revision'>): boolean {
+    const { tabId, revision } = submitted;
+    if (!this.drafts().has(tabId)) return false;
+    if (this.contentRevisions.get(tabId) !== revision) return false;
+    this.clear(tabId);
+    return true;
+  }
+
   save(tabId: string, draft: ComposerDraft): void {
     this.setDraft(tabId, draft);
     if (draft.text.trim()) {
@@ -215,6 +344,7 @@ export class ComposerDraftStore {
   }
 
   clear(tabId: string): void {
+    const existed = this.drafts().has(tabId);
     this.drafts.update((current) => {
       const next = new Map(current);
       next.delete(tabId);
@@ -222,11 +352,16 @@ export class ComposerDraftStore {
     });
     // Also the marked copy of a send in flight: the newest state wins.
     this.forgetStored(tabId);
+    if (existed) this.advance(tabId);
   }
 
-  /** Changes with every save, so a caller can tell a newer edit from an old one. */
+  /**
+   * The save counter: changes with every save, also one without a change, so a
+   * caller can tell a newer edit from an old one. Not the content revision of
+   * `draftRef`.
+   */
   revisionOf(tabId: string): number {
-    return this.revisions.get(tabId) ?? 0;
+    return this.saveRevisions.get(tabId) ?? 0;
   }
 
   /**
@@ -338,12 +473,84 @@ export class ComposerDraftStore {
   }
 
   private setDraft(tabId: string, draft: ComposerDraft): void {
-    this.revisions.set(tabId, this.revisionOf(tabId) + 1);
+    const previous = this.drafts().get(tabId);
+    const changed =
+      previous?.text !== draft.text ||
+      !sameItems(previous.files, draft.files) ||
+      !sameItems(previous.images, draft.images);
+    this.saveRevisions.set(tabId, this.revisionOf(tabId) + 1);
     this.drafts.update((current) => {
       const next = new Map(current);
       next.set(tabId, draft);
       return next;
     });
+    if (changed) this.advance(tabId);
+  }
+
+  /** A new draft revision, and a protected copy when the tab needs one. */
+  private advance(tabId: string): void {
+    this.contentRevisions.set(
+      tabId,
+      (this.contentRevisions.get(tabId) ?? 0) + 1,
+    );
+    this.protect(tabId);
+  }
+
+  private discardProtected(tabId: string): void {
+    if (this.remoteDrafts || this.destroyed || !this.protectedTabs.has(tabId))
+      return;
+    try {
+      localStorage.removeItem(TARGET_DRAFTS_KEY_PREFIX + tabId);
+      this.protectedTabs.delete(tabId);
+    } catch (error: unknown) {
+      // degradation-audit: reported - logged at warn; the tab stays tracked, so
+      // the next discard tries again.
+      console.warn('[ComposerDraftStore] Failed to discard a protected draft', {
+        errorName: error instanceof Error ? error.name : typeof error,
+      });
+    }
+  }
+
+  /** Desktop host only: a paired client has no protected copies to read. */
+  private recover(): void {
+    if (this.remoteDrafts) return;
+    const recovered = new Map<string, ComposerDraft>();
+    try {
+      for (let index = 0; index < localStorage.length; index++) {
+        const key = localStorage.key(index);
+        if (key?.startsWith(TARGET_DRAFTS_KEY_PREFIX)) {
+          this.recoverDraft(key, recovered);
+        }
+      }
+    } catch (error: unknown) {
+      // degradation-audit: reported - logged at warn; drafts read before the
+      // failure are kept and the composer continues in memory.
+      console.warn('[ComposerDraftStore] Failed to list protected drafts', {
+        errorName: error instanceof Error ? error.name : typeof error,
+      });
+    }
+    if (recovered.size > 0) this.drafts.set(recovered);
+  }
+
+  private recoverDraft(
+    key: string,
+    recovered: Map<string, ComposerDraft>,
+  ): void {
+    try {
+      const draft = parseProtectedDraft(key, localStorage.getItem(key));
+      if (!draft) return;
+      this.protectedTabs.add(draft.tabId);
+      this.contentRevisions.set(draft.tabId, draft.revision);
+      if (draft.text) {
+        recovered.set(draft.tabId, { text: draft.text, files: [], images: [] });
+      }
+    } catch (error: unknown) {
+      // degradation-audit: reported - logged at warn; the unreadable record
+      // stays in storage and the other drafts still load.
+      console.warn('[ComposerDraftStore] Failed to read a protected draft', {
+        errorName: error instanceof Error ? error.name : typeof error,
+      });
+    }
   }
 
   /**
@@ -410,6 +617,8 @@ export class ComposerDraftStore {
    */
   private forgetStored(tabId: string): void {
     this.cancelPersist(tabId);
+    // A store that is gone must not remove what a new one stored.
+    if (this.destroyed) return;
     this.remoteDrafts?.remove(tabId);
     this.setNotKept(tabId, false);
   }

@@ -27,6 +27,8 @@ import type { SessionId } from '@ptah-extension/shared';
  *     offline-parent-delivery resume to target.
  *   - A bot tab takes the same path: the host reads `tab-close` as a release
  *     of the tab, so the bot keeps working.
+ *   - A tab that was not a local chat (`remoteOwner`) has no session on this
+ *     host. Its close sends nothing, whatever id the event carries.
  *
  * Root singleton, instantiated eagerly by the shells. Both RPCs are
  * fire-and-forget: `closeTab` never waits for them and a failure is logged,
@@ -49,6 +51,7 @@ export class ClosedTabSessionEnderService {
   }
 
   private endSessionIfOrphaned(closed: ClosedTabEvent): void {
+    if (closed.remoteOwner) return;
     if (closed.kind === 'forceClose') return;
     if (closed.streamAbortDispatched === true) return;
     if (typeof closed.sessionId !== 'string' || closed.sessionId.length === 0)

@@ -18,6 +18,7 @@
  * This matches the VS Code WebviewMessageHandlerService pattern exactly.
  */
 
+import { AsyncLocalStorage } from 'node:async_hooks';
 import { mkdir, mkdtemp, rm } from 'node:fs/promises';
 import { join } from 'node:path';
 import { getHeapStatistics, writeHeapSnapshot } from 'node:v8';
@@ -28,6 +29,7 @@ import {
   clientIdReference,
 } from '@ptah-extension/rpc-handlers';
 import type { RemotePushSink } from '@ptah-extension/remote-access';
+import type { ChatDocument } from '@ptah-extension/remote-machines';
 import {
   RendererMessageDispatcher,
   type PromptAnswerLog,
@@ -41,7 +43,10 @@ import { PLATFORM_TOKENS } from '@ptah-extension/platform-core';
 import type { IStateStorage } from '@ptah-extension/platform-core';
 import { MESSAGE_TYPES } from '@ptah-extension/shared';
 import { isTrustedIpcSender } from './ipc-sender-policy';
-import { ChildWindowRegistry, type ChildViewKind } from '../windows/child-window-registry';
+import {
+  ChildWindowRegistry,
+  type ChildViewKind,
+} from '../windows/child-window-registry';
 import {
   createReplayRecorderIfEnabled,
   isReplayExcludedRpc,
@@ -165,6 +170,22 @@ export const DISPLAY_WINDOW_ALLOWED_METHODS: ReadonlySet<string> = new Set([
 ]);
 
 /**
+ * The main window document that sent the `machines:*` call in progress. It is
+ * captured when the message arrives, so a reload during the call cannot give
+ * the call to the next document.
+ */
+const machinesCaller = new AsyncLocalStorage<ChatDocument>();
+
+/** Null outside a `machines:*` call of the main window. */
+export function currentMachinesDocument(): ChatDocument | null {
+  return machinesCaller.getStore() ?? null;
+}
+
+interface RendererDocument extends ChatDocument {
+  gone(): void;
+}
+
+/**
  * IPC Bridge -- Routes messages between the Angular renderer and the
  * Electron main process via ipcMain/ipcRenderer channels.
  *
@@ -180,10 +201,11 @@ export class IpcBridge {
   readonly dispatcher: RendererMessageDispatcher;
   private remoteSink: RemotePushSink | null = null;
 
-  private readonly documentSenders = new WeakMap<
+  private readonly rendererDocuments = new WeakMap<
     Electron.WebContents,
-    (message: unknown) => boolean
+    RendererDocument
   >();
+  private lastDocument = 0;
 
   private readonly stateStorage: IStateStorage;
   // Synchronous get-state must see a route received before the worker-backed
@@ -224,7 +246,10 @@ export class IpcBridge {
     recorder?: ReplayRecorder | null,
     logger?: PromptAnswerLog,
   ) {
-    this.childWindows.registerView('display', { singleton: true, allowedMethods: DISPLAY_WINDOW_ALLOWED_METHODS });
+    this.childWindows.registerView('display', {
+      singleton: true,
+      allowedMethods: DISPLAY_WINDOW_ALLOWED_METHODS,
+    });
     this.dispatcher = new RendererMessageDispatcher(
       container,
       container.resolve<RpcHandler>(TOKENS.RPC_HANDLER),
@@ -262,26 +287,57 @@ export class IpcBridge {
   }
 
   /** Capture before queuing work. A reload requires a new document sender. */
-  captureWindowSender(windowId: number): ((message: unknown) => boolean) | null {
+  captureWindowSender(
+    windowId: number,
+  ): ((message: unknown) => boolean) | null {
+    return this.captureDocument(windowId)?.send ?? null;
+  }
+
+  /** The document that the main window shows now. Reload and crash end it. */
+  private captureDocument(windowId: number): RendererDocument | null {
     const contents = this.ownerContents(windowId);
     if (!contents) return null;
-    const existing = this.documentSenders.get(contents);
+    const existing = this.rendererDocuments.get(contents);
     if (existing) return existing;
 
-    const send = (message: unknown): boolean => {
-      if (
-        this.documentSenders.get(contents) !== send ||
-        this.mainWindowId() !== windowId ||
-        contents.isDestroyed()
-      ) {
-        return false;
-      }
-      contents.send('to-renderer', message);
-      return true;
+    const listeners = new Set<() => void>();
+    const isCurrent = () => this.rendererDocuments.get(contents) === document;
+    const document: RendererDocument = {
+      webContentsId: windowId,
+      document: ++this.lastDocument,
+      send: (message) => {
+        if (
+          !isCurrent() ||
+          this.mainWindowId() !== windowId ||
+          contents.isDestroyed()
+        ) {
+          return false;
+        }
+        contents.send('to-renderer', message);
+        return true;
+      },
+      onGone: (listener) => {
+        if (isCurrent()) listeners.add(listener);
+        else listener();
+      },
+      gone: () => {
+        if (!isCurrent()) return;
+        this.rendererDocuments.delete(contents);
+        for (const event of [
+          'did-navigate',
+          'render-process-gone',
+          'destroyed',
+        ])
+          contents.removeListener(event as 'destroyed', document.gone);
+        for (const listener of listeners) listener();
+        listeners.clear();
+      },
     };
-    this.documentSenders.set(contents, send);
-    contents.once('did-navigate', () => this.documentSenders.delete(contents));
-    return send;
+    this.rendererDocuments.set(contents, document);
+    contents.once('did-navigate', document.gone);
+    contents.once('render-process-gone', document.gone);
+    contents.once('destroyed', document.gone);
+    return document;
   }
 
   setRemotePushSink(sink: RemotePushSink | null): void {
@@ -431,10 +487,7 @@ export class IpcBridge {
       return;
     }
     this.streamQueue.push(event);
-    if (
-      this.streamFlushTimer !== null ||
-      this.streamFlushImmediate !== null
-    ) {
+    if (this.streamFlushTimer !== null || this.streamFlushImmediate !== null) {
       return;
     }
     const delay =
@@ -499,7 +552,10 @@ export class IpcBridge {
       }
     } catch (error: unknown) {
       // degradation-audit: reported - the failed batch is discarded; the queue continues.
-      console.error('[IpcBridge] stream send failed:', error instanceof Error ? error : new Error(String(error)));
+      console.error(
+        '[IpcBridge] stream send failed:',
+        error instanceof Error ? error : new Error(String(error)),
+      );
     }
     if (this.streamQueue.length > 0) {
       this.scheduleStreamQueueDrain();
@@ -516,7 +572,10 @@ export class IpcBridge {
           this.sendDirectMessage(next.message);
         } catch (error: unknown) {
           // degradation-audit: reported - a failed direct send cannot strand later stream events.
-          console.error('[IpcBridge] deferred send failed:', error instanceof Error ? error : new Error(String(error)));
+          console.error(
+            '[IpcBridge] deferred send failed:',
+            error instanceof Error ? error : new Error(String(error)),
+          );
         }
         continue;
       }
@@ -569,7 +628,7 @@ export class IpcBridge {
     if (trusted && senderId !== undefined) {
       return senderId === this.getWindow()?.webContents.id
         ? 'main'
-        : this.childWindows.sender(senderId)?.viewKind ?? null;
+        : (this.childWindows.sender(senderId)?.viewKind ?? null);
     }
     // A sender with no readable id is not remembered, so each such drop warns.
     if (senderId === undefined || !this.warnedSenderIds.has(senderId)) {
@@ -586,7 +645,10 @@ export class IpcBridge {
    * Refuse a channel the detached Display window may not use. Logged without
    * the payload; the window has no legitimate caller for these.
    */
-  private refuseChildWindow(channel: string, role: Exclude<IpcSenderRole, 'main'>): void {
+  private refuseChildWindow(
+    channel: string,
+    role: Exclude<IpcSenderRole, 'main'>,
+  ): void {
     console.warn(
       `[IpcBridge] Refused '${channel}' from the ${role} window: not in its IPC allowlist.`,
     );
@@ -645,7 +707,10 @@ export class IpcBridge {
           }
           return;
         }
-        const refusal = role === 'main' ? null : this.childWindows.refusal(event.sender.id, method, params);
+        const refusal =
+          role === 'main'
+            ? null
+            : this.childWindows.refusal(event.sender.id, method, params);
         if (role !== 'main' && refusal !== null) {
           this.refuseChildWindow(`rpc ${method}`, role);
           if (correlationId && !event.sender.isDestroyed()) {
@@ -669,16 +734,29 @@ export class IpcBridge {
             r.recordRpcCall(method, params, reference),
           );
         }
-        const response = await runWithRpcSource(source, () =>
-          this.dispatcher.dispatchRpc(
-            { method, params, correlationId: reference },
-            { source, diagnostics: 'default' },
-          ),
-        );
+        const caller =
+          role === 'main' && method.startsWith('machines:')
+            ? this.captureDocument(event.sender.id)
+            : null;
+        const dispatch = () =>
+          runWithRpcSource(source, () =>
+            this.dispatcher.dispatchRpc(
+              { method, params, correlationId: reference },
+              { source, diagnostics: 'default' },
+            ),
+          );
+        const response = await (caller
+          ? machinesCaller.run(caller, dispatch)
+          : dispatch());
         if (role !== 'main') {
           // A failed call is observed too (with no data): it is the end of its operation.
           const data: unknown = response.success ? response.data : undefined;
-          this.childWindows.observeResult(event.sender.id, method, params, data);
+          this.childWindows.observeResult(
+            event.sender.id,
+            method,
+            params,
+            data,
+          );
         }
         this.flushStreamQueue();
         // The renderer can be torn down (app quitting / window closed) while an
@@ -695,7 +773,9 @@ export class IpcBridge {
           error: response.error,
           errorCode: response.errorCode,
           ...(response.cause !== undefined ? { cause: response.cause } : {}),
-          ...(response.blockingCell !== undefined ? { blockingCell: response.blockingCell } : {}),
+          ...(response.blockingCell !== undefined
+            ? { blockingCell: response.blockingCell }
+            : {}),
         });
         if (__PTAH_REPLAY_RECORDER__ && this.recorder && !replayExcluded) {
           tapReplayRecorder(this.recorder, (r) =>
@@ -876,7 +956,9 @@ export class IpcBridge {
         }
         if (role !== 'main') {
           this.refuseChildWindow('diag:cpu-profile', role);
-          throw new Error(`diag:cpu-profile refused: ${role === 'display' ? 'Display' : 'Git'} window`);
+          throw new Error(
+            `diag:cpu-profile refused: ${role === 'display' ? 'Display' : 'Git'} window`,
+          );
         }
         const capture = this.container.resolve<{
           captureFor(durationMs?: number): Promise<string>;
@@ -906,9 +988,14 @@ export class IpcBridge {
           return { path, memoryUsage, heapStatistics };
         } catch (error) {
           // Preserve the capture error even if removing a partial dump fails.
-          await rm(dir, { recursive: true, force: true }).catch((cleanupError: unknown) => {
-            console.warn('[IpcBridge] Failed to remove partial heap snapshot directory', cleanupError);
-          });
+          await rm(dir, { recursive: true, force: true }).catch(
+            (cleanupError: unknown) => {
+              console.warn(
+                '[IpcBridge] Failed to remove partial heap snapshot directory',
+                cleanupError,
+              );
+            },
+          );
           throw error;
         }
       } finally {

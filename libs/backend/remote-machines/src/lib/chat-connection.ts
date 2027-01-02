@@ -66,7 +66,8 @@ export interface ViewProgress {
   readonly received: Cursor | null;
 }
 
-export type ViewGapReason = 'attach-buffer-overflow' | 'held-frames-overflow';
+export type ViewGapReason =
+  'attach-buffer-overflow' | 'held-frames-overflow' | 'shared-attach-failed';
 
 export interface ViewGapEvent {
   readonly reason: ViewGapReason;
@@ -134,7 +135,10 @@ export interface ChatViewHandle {
   readonly generation: number;
   getProgress(): ViewProgress;
   attach(options?: ChatAttachOptions): Promise<ChatAttachResult>;
+  /** Releases the session. The handle can attach again. */
   detach(): Promise<void>;
+  /** Releases the session for good and forgets this view and its callbacks. */
+  close(): Promise<void>;
 }
 
 export interface ChatConnectionOptions {
@@ -1010,6 +1014,9 @@ export class ChatConnection {
         }
         throw error;
       }
+      // The pending entry stays as it is, so operation.get can settle it.
+      if (isForeignReceipt(result, operationId))
+        return unknownReceipt(operationId) as V2[K][1];
       if (
         this.ledger instanceof ControllerReceiptsLedger &&
         isReceiptValue(result)
@@ -1081,10 +1088,13 @@ export class ChatConnection {
       controllerId: this.ledger.installation,
       workspaceId: target.workspaceId,
     });
+    if (isForeignReceipt(receipt, operationId)) {
+      this.requireCurrent(attempt);
+      return unknownReceipt(operationId);
+    }
     if (
       this.ledger instanceof ControllerReceiptsLedger &&
-      isReceiptValue(receipt) &&
-      receipt.operationId === operationId
+      isReceiptValue(receipt)
     ) {
       const existing = this.ledger.get(operationId);
       const locationMatches =
@@ -1164,7 +1174,8 @@ export class ChatConnection {
       previous.inFlightBufferOverflowed = false;
       previous.inFlightAttemptGeneration = null;
       previous.gapReattachFrom = undefined;
-      this.wireRefs.get(target.sessionId)?.delete(key);
+      // The new owner keeps the wire reference of the old one. The worker is
+      // still subscribed, so the last detach must reach it.
     }
 
     const owner: ViewOwnerState = {
@@ -1210,6 +1221,7 @@ export class ChatConnection {
         return this.attachView(owner.ownerId, owner.sessionId, options);
       },
       detach: () => this.detachView(owner.ownerId, owner.sessionId, openGen),
+      close: () => this.closeView(owner),
     };
   }
 
@@ -1302,6 +1314,7 @@ export class ChatConnection {
     const sessionRefs = this.getOrCreateWireRefs(owner.sessionId);
     const hadRef = sessionRefs.has(owner.key);
     sessionRefs.add(owner.key);
+    let subscribed = false;
 
     try {
       let attachResult: ChatAttachResult;
@@ -1335,6 +1348,7 @@ export class ChatConnection {
         }
         attachResult = { profile: 1, result };
       }
+      subscribed = true;
 
       // Fence stale sockets and superseded owner generations before committing.
       if (
@@ -1343,7 +1357,6 @@ export class ChatConnection {
         owner.disposed ||
         owner.generation !== targetGen
       ) {
-        if (!hadRef) sessionRefs.delete(owner.key);
         throw new WorkerClientError('NOT_CONNECTED');
       }
 
@@ -1428,10 +1441,31 @@ export class ChatConnection {
         owner.inFlightBufferOverflowed = false;
         owner.inFlightAttemptGeneration = null;
       }
-      if (!hadRef && !owner.attached) {
+      // A fenced attach that the worker accepted keeps its reference for the
+      // next attach or detach. A replaced owner has passed its reference on.
+      if (
+        !hadRef &&
+        !subscribed &&
+        !owner.attached &&
+        this.owners.get(owner.key) === owner
+      ) {
         sessionRefs.delete(owner.key);
-        if (sessionRefs.size === 0) this.wireRefs.delete(owner.sessionId);
+        if (
+          sessionRefs.size === 0 &&
+          this.wireRefs.get(owner.sessionId) === sessionRefs
+        )
+          this.wireRefs.delete(owner.sessionId);
       }
+      // The worker holds one subscription per session. A failed attach may
+      // have replaced the subscription of the other views and then dropped
+      // it, so they reattach on the same connection. A local fence (this
+      // owner detached, superseded or disposed) leaves the worker
+      // subscription in place, so the other views keep it.
+      const ownerFenced =
+        error instanceof WorkerClientError &&
+        error.code === 'NOT_CONNECTED' &&
+        (owner.disposed || owner.generation !== targetGen);
+      if (this.active === attempt && !ownerFenced) this.gapSessionPeers(owner);
       if (isHistoryFailureError(error)) {
         owner.attached = false;
         owner.wantAutoAttach = false;
@@ -1515,6 +1549,23 @@ export class ChatConnection {
     } catch {
       // Detach best-effort when connection closes concurrently.
     }
+  }
+
+  /**
+   * Detach a view and forget it. A view that replaced it under the same key
+   * stays. The owner goes at once, so a slow detach cannot remove a later one.
+   */
+  private async closeView(owner: ViewOwnerState): Promise<void> {
+    const { key, openGeneration } = owner;
+    if (this.owners.get(key)?.openGeneration !== openGeneration) return;
+    const detached = this.detachView(
+      owner.ownerId,
+      owner.sessionId,
+      openGeneration,
+    );
+    owner.disposed = true;
+    this.owners.delete(key);
+    await detached;
   }
 
   private getOrCreateWireRefs(sessionId: Id): Set<string> {
@@ -1667,6 +1718,22 @@ export class ChatConnection {
       isCursorStrictlyAfter(owner.applied, owner.gapReattachFrom)
     ) {
       owner.gapReattachFrom = undefined;
+    }
+  }
+
+  private gapSessionPeers(owner: ViewOwnerState): void {
+    for (const peer of [...this.owners.values()]) {
+      if (
+        peer !== owner &&
+        peer.sessionId === owner.sessionId &&
+        peer.attached &&
+        !peer.disposed
+      ) {
+        // This gap does not come from the peer's own stream, so an earlier
+        // gap guard must not suppress its reattach.
+        peer.gapReattachFrom = undefined;
+        this.handleViewGap(peer, 'shared-attach-failed');
+      }
     }
   }
 
@@ -1869,6 +1936,15 @@ function extractReceiptWork(value: unknown): Ref | null {
     return value.work;
   }
   return null;
+}
+
+/** A receipt that answers for another operation proves nothing about this one. */
+function isForeignReceipt(value: unknown, operationId: Id): boolean {
+  return isReceiptValue(value) && value.operationId !== operationId;
+}
+
+function unknownReceipt(operationId: Id): Receipt {
+  return { operationId, state: 'unknown', work: null };
 }
 
 function isReceiptValue(value: unknown): value is Receipt {

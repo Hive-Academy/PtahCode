@@ -65,6 +65,41 @@ import type {
 } from '@ptah-extension/chat-types';
 import { DEFAULT_SESSION_NAME_PATTERN } from './session-identity';
 import { restoredHandoffLineage } from './tab-handoff-lineage';
+import { readTabTarget } from './tab-owner';
+
+/** A tab without a target is a local tab. Every other kind is not. */
+export function isLocalTab(tab: Pick<TabState, 'target'>): boolean {
+  return tab.target === undefined || tab.target.kind === 'local';
+}
+
+/**
+ * The identity fields of one stored tab.
+ *
+ * A local tab keeps `target` absent, so its session id has one home. For every
+ * other tab the session id is null: the record can never match a local session.
+ */
+function restoredIdentity(
+  tab: TabState,
+  workspaceKey: string | null,
+): Pick<TabState, 'target' | 'claudeSessionId'> {
+  // A record written with an undefined session id has no such key.
+  const claudeSessionId = tab.claudeSessionId ?? null;
+  const target = readTabTarget(
+    { target: tab.target, claudeSessionId },
+    workspaceKey,
+  );
+  if (target.kind !== 'local') return { target, claudeSessionId: null };
+  if (target.workspaceKey !== workspaceKey) {
+    return {
+      target: {
+        kind: 'quarantined',
+        reason: 'The saved chat location does not match its folder.',
+      },
+      claudeSessionId: null,
+    };
+  }
+  return { target: undefined, claudeSessionId };
+}
 
 function legacyTitleOrigin(tab: TabState): 'default' | 'history' {
   const isRecognizedDefaultName = (value: string): boolean =>
@@ -393,7 +428,14 @@ export function validCommandCenterOrigin(
  * `streamingState` and `attachedBinding` are dropped on the way out and nulled
  * on the way back in, so neither can arrive from an older blob either.
  */
-export function sanitizeRestoredTab(tab: TabState): TabState {
+export function sanitizeRestoredTab(
+  tab: TabState,
+  workspaceKey: string | null = null,
+): TabState {
+  const identity = restoredIdentity(tab, workspaceKey);
+  // Command Center records name local sessions only.
+  const commandCenter =
+    isLocalTab(identity) && validCommandCenterOrigin(tab.commandCenterOrigin);
   const providerId = z
     .string()
     .trim()
@@ -403,6 +445,7 @@ export function sanitizeRestoredTab(tab: TabState): TabState {
   const bot = restoredBotBinding(tab);
   const sanitized: TabState & { compactHeightUnits?: unknown } = {
     ...tab,
+    ...identity,
     providerId: providerId.success ? providerId.data : undefined,
     workflow: isWorkflowKind(tab.workflow) ? tab.workflow : undefined,
     firstMessagePreamble:
@@ -419,12 +462,8 @@ export function sanitizeRestoredTab(tab: TabState): TabState {
     hasLiveSession: bot ? false : tab.hasLiveSession,
     isChildSession: tab.isChildSession === true ? true : undefined,
     handoffFrom: restoredHandoffLineage(tab.handoffFrom),
-    commandCenterOrigin: validCommandCenterOrigin(tab.commandCenterOrigin)
-      ? tab.commandCenterOrigin
-      : undefined,
-    commandCenterHandsOn:
-      validCommandCenterOrigin(tab.commandCenterOrigin) &&
-      tab.commandCenterHandsOn === true,
+    commandCenterOrigin: commandCenter ? tab.commandCenterOrigin : undefined,
+    commandCenterHandsOn: commandCenter && tab.commandCenterHandsOn === true,
     delegateFirst:
       !validCommandCenterOrigin(tab.commandCenterOrigin) &&
       !restoredAgentOrigin(tab) &&
@@ -482,7 +521,9 @@ export function sanitizeRestoredTabs(
   tabs: readonly TabState[],
   workspacePath?: string,
 ): TabState[] {
-  return dropLegacySetupTabs(tabs, workspacePath).map(sanitizeRestoredTab);
+  return dropLegacySetupTabs(tabs, workspacePath).map((tab) =>
+    sanitizeRestoredTab(tab, workspacePath ?? null),
+  );
 }
 
 /**

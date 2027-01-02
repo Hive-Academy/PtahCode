@@ -193,6 +193,7 @@ it.each([
   'harness:start-new-project',
   'harness:extract-facts',
   'harness:get-project-state',
+  'machines:chat',
   'machines:inventory',
   'machines:retry',
   'mcpDirectory:disconnectOAuth',
@@ -229,10 +230,10 @@ it('classifies every catalog method once and preserves the expected totals', () 
     // because a base is built from the user's own documents and local paths.
     // Plus seven host-only bot conversation methods (Bots phase 2b), the
     // three host-only skill draft methods, bots:open, which creates the bot
-    // chat tab link on the host, the six host-only bot draft methods and the
-    // two host-only MCP import methods.
+    // chat tab link on the host, the six host-only bot draft methods, the
+    // two host-only MCP import methods and machines:chat.
     // Minus the 23 chat work methods and the 45 settings and key methods.
-    HOST_ONLY: 162,
+    HOST_ONLY: 163,
     // Every remoteAccess method except the two device-management ones.
     REMOTE_FORBIDDEN: REMOTE_ACCESS_RPC_METHOD_NAMES.length - 2,
   });

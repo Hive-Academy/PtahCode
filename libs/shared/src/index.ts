@@ -144,6 +144,14 @@ export type {
 export { SCOPED_SETTING_KEYS } from './lib/types/rpc/rpc-auth.types';
 
 export type {
+  ChatIPC,
+  ChatReply,
+  MachineCall,
+  PublicMethod,
+  Result2,
+} from './lib/types/rpc/remote-chat.types';
+
+export type {
   ApiLaneSpend,
   AppliedModelRate,
   LaneModelRate,

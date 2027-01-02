@@ -215,6 +215,13 @@ export interface HostEngine {
   port: EnginePort;
   catalog(workspaceId: Id): Promise<Catalog>;
   legacySettings(workspaceId: Id): Promise<Picked>;
+  /**
+   * Refuse one card whose request ID the worker cannot hold. Call it
+   * synchronously, before the emit promise of that card resolves. A late call
+   * for a question leaves its ID in the refused set: the question stays open
+   * until its deadline, abort or Stop, and the outcome delivery then fails. A
+   * permission card is denied at once.
+   */
   denyOverflow(input: Admission, card: Card): void;
 }
 
@@ -413,10 +420,14 @@ function admissionChecks(
     const catalog = await options.catalog(turn.workspaceId);
     const { model, effort, catalogRevision } = turn.settings;
     const choice = catalog.models.find((m) => m.id === model);
+    // `null` means "no effort tier", valid only for a model without tiers:
+    // the engine proves the applied effort and would end such a turn later.
     if (
       !choice ||
       catalog.revision !== catalogRevision ||
-      (effort !== null && !choice.efforts.includes(effort))
+      (effort === null
+        ? choice.efforts.length > 0
+        : !choice.efforts.includes(effort))
     )
       return {
         code: 'SETTINGS_REFUSED',
@@ -546,6 +557,9 @@ function captureEngine(
         await emit(item);
       });
       return {
+        get spawnAttempted() {
+          return handle.spawnAttempted;
+        },
         ready: handle.ready.then(async (live) => {
           if (input.sessionId && routes.has(input.tabId))
             await bind(input.sessionId);

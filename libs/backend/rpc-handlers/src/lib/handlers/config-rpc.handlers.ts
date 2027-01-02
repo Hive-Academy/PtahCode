@@ -71,9 +71,11 @@ import {
   getModelPricingDescription,
   getPricingMap,
   getProviderSessionProfile,
+  providerRuntimeFor,
   normalizeAuthMethod,
   isDirectAnthropic,
   type AuthEnv,
+  type EffortLevel,
   type PermissionChangeSource,
   type PermissionLevel,
   type SessionId,
@@ -98,6 +100,20 @@ import {
 } from '../bots/bot-session-ownership.guard';
 import { CHAT_TOKENS } from '../chat/tokens';
 import type { ChatSessionService } from '../chat/session/chat-session.service';
+
+/**
+ * The models that a worker turn can name for one workspace. The worker adds the
+ * revision to get the catalog of its protocol; this library cannot import it.
+ */
+export interface WorkerTurnCatalog {
+  readonly defaultModel: string | null;
+  readonly models: readonly {
+    readonly id: string;
+    readonly label: string;
+    readonly efforts: readonly EffortLevel[];
+    readonly defaultEffort: EffortLevel | null;
+  }[];
+}
 
 /**
  * RPC handlers for configuration operations
@@ -182,17 +198,7 @@ export class ConfigRpcHandlers {
     this.registerEffortGet();
     this.registerEffortSet();
     this.registerPricingGet();
-    const autopilotEnabled = this.configManager.getWithDefault<boolean>(
-      'autopilot.enabled',
-      false,
-    );
-    const savedLevel = parsePermissionLevel(
-      this.configManager.getWithDefault<string>(
-        'autopilot.permissionLevel',
-        'ask',
-      ),
-    );
-    const effectiveLevel = autopilotEnabled ? savedLevel : 'ask';
+    const effectiveLevel = this.effectivePermissionLevel();
     this.permissionHandler.setPermissionLevel(effectiveLevel);
 
     this.logger.debug('Config RPC handlers registered', {
@@ -209,6 +215,93 @@ export class ConfigRpcHandlers {
       ],
       initialPermissionLevel: effectiveLevel,
     });
+  }
+
+  /**
+   * The level that this machine gives a turn that names none, read again on
+   * each call. With autopilot off it is Ask, whatever level is still saved.
+   */
+  effectivePermissionLevel(): PermissionLevel {
+    return this.configManager.getWithDefault<boolean>(
+      'autopilot.enabled',
+      false,
+    )
+      ? parsePermissionLevel(
+          this.configManager.getWithDefault<string>(
+            'autopilot.permissionLevel',
+            'ask',
+          ),
+        )
+      : 'ask';
+  }
+
+  /**
+   * The model catalog of a worker turn: only names that a session keeps
+   * unchanged at launch, each with the efforts that the SDK reports for it.
+   * Aliases and the default are resolved to those names. It is not an RPC.
+   */
+  async workerTurnCatalog(workspacePath: string): Promise<WorkerTurnCatalog> {
+    const { providerId, savedModel, resolutionEnv } =
+      this.captureModelsListScope(workspacePath);
+    if (providerRuntimeFor(providerId) !== 'claude-sdk')
+      throw new RpcUserError(
+        'Remote chat does not support the provider of this workspace.',
+        'PROVIDER_SESSION_UNSUPPORTED_OPTION',
+      );
+    // The SDK reports the models of the active provider only.
+    if (providerId !== this.providerModels.resolveActiveProviderId())
+      throw new RpcUserError(
+        'The provider of this workspace is not active on this machine.',
+        'PROVIDER_SESSION_UNSUPPORTED_OPTION',
+      );
+    const savedEffort = parseEffortLevel(this.reasoningSettings.effort.get());
+    const supported = await this.sdkAdapter.getSupportedModels();
+    const resolve = (model: string): string =>
+      this.modelResolver.resolve(model, resolutionEnv);
+
+    const rows = supported.map((model) => {
+      const id = resolve(model.resolvedModel ?? model.value);
+      const efforts = model.supportsEffort
+        ? [...(model.supportedEffortLevels ?? [])]
+        : [];
+      return {
+        value: model.value,
+        isDefault: model.value.toLowerCase() === 'default',
+        entry: {
+          id,
+          label: model.displayName,
+          efforts,
+          defaultEffort:
+            efforts.find((effort) => effort === savedEffort) ??
+            efforts.find((effort) => effort === 'high') ??
+            efforts.at(-1) ??
+            null,
+        },
+      };
+    });
+    const exact = rows.filter(
+      ({ entry: { id } }) =>
+        id.toLowerCase() !== 'default' &&
+        !isTierAlias(id) &&
+        resolve(id) === id,
+    );
+    // The default row repeats a named model, or names one that has no own row.
+    const listed = [
+      ...exact.filter((row) => !row.isDefault).map(({ entry }) => entry),
+      ...exact
+        .filter((row) => row.isDefault)
+        .map(({ entry }) => ({ ...entry, label: entry.id })),
+    ].filter(
+      ({ id }, index, all) =>
+        all.findIndex((other) => other.id === id) === index,
+    );
+    const wanted =
+      rows.find((row) => row.value === savedModel)?.entry.id ??
+      resolve(savedModel);
+    return {
+      defaultModel: listed.find((model) => model.id === wanted)?.id ?? null,
+      models: listed,
+    };
   }
 
   /**

@@ -149,6 +149,8 @@ import {
   type PermissionDisposition,
 } from './false-cancellation-guard';
 import { resolveCliDebugFile } from './cli-debug-file';
+import { bindRemoteQuery, readRemoteQuery } from '../../remote-admission';
+import { SdkError } from '../../errors';
 
 const HOST_PERMISSION_ORIGINS: readonly PermissionDecisionOrigin[] = [
   'host-timeout',
@@ -764,10 +766,22 @@ export type NamedRefusalReason =
   | 'storage-unavailable'
   | 'project-path-invalid'
   | 'shutting-down'
+  | 'remote-unsupported'
   | 'step-failed'
   | 'unclassified';
 
 const refusalReasons = new WeakMap<object, NamedRefusalReason>();
+
+/**
+ * User-facing copy for the refusals the user can fix. Every other reason
+ * keeps the fixed `NAMED_REFUSAL_SUMMARY`.
+ */
+const NAMED_REFUSAL_REASON_SUMMARIES: Partial<
+  Record<NamedRefusalReason, string>
+> = {
+  'remote-unsupported':
+    'Remote chat cannot use a named Claude account yet. Choose Existing Claude login.',
+};
 
 /** Fixed, path-free typed refusal. A refusal with no stated code is `identity-unproved`. */
 export function namedAccountRefusal(
@@ -776,7 +790,7 @@ export function namedAccountRefusal(
 ): ProviderAccountPortRefusal {
   const refusal: ProviderAccountPortRefusal = {
     code,
-    summary: NAMED_REFUSAL_SUMMARY,
+    summary: NAMED_REFUSAL_REASON_SUMMARIES[reason] ?? NAMED_REFUSAL_SUMMARY,
   };
   refusalReasons.set(refusal, reason);
   return refusal;
@@ -1692,6 +1706,11 @@ export class SessionQueryExecutor {
       },
     );
 
+    // The exact effort can only be proved on a running query, so a remote query
+    // starts without input.
+    if (readRemoteQuery(sessionConfig) && initialPrompt)
+      throw new SdkError('A remote query must start without an initial prompt');
+
     const abortController = new AbortController();
 
     // Cost authority, pricing env and context-capacity route (U-1): a
@@ -1765,6 +1784,11 @@ export class SessionQueryExecutor {
     let namedQueryFn: QueryFunction | undefined;
     if (selection?.kind === 'named') {
       try {
+        // A remote query starts without input, but named admission waits for
+        // `system/init`, which the CLI sends only after the first turn. Refuse
+        // before anything is reserved or spawned instead of timing out.
+        if (readRemoteQuery(sessionConfig))
+          throw namedAccountRefusal('named-unavailable', 'remote-unsupported');
         if (
           authEnvOverride &&
           (authEnvOverride.ANTHROPIC_API_KEY ||
@@ -2217,6 +2241,8 @@ export class SessionQueryExecutor {
           })),
         };
       }
+      const { remoteQuery } = rec;
+      if (remoteQuery) bindRemoteQuery(sdkOptions, remoteQuery);
       // Evidence for a cancellation Ptah did not cause (phantom "doesn't want
       // to take this action"). A named account's stderr is never kept: it can
       // carry account details.
@@ -2225,7 +2251,8 @@ export class SessionQueryExecutor {
       // explicit level does not opt out: a restarted main chat passes its own
       // level, and the redelivery resume starts no looser than the level the
       // session ended at.
-      rec.redeliversContinuation = continuationRedelivery === true && !named;
+      rec.redeliversContinuation =
+        continuationRedelivery === true && !named && !remoteQuery;
       if (!named) {
         const stderr = sdkOptions.stderr;
         sdkOptions.stderr = (data: string) => {
@@ -2298,6 +2325,7 @@ export class SessionQueryExecutor {
             sdkOptions,
           );
       const sdkQuery: Query = runResult.sdkQuery;
+      remoteQuery?.attachQuery(sdkQuery);
       compactionTap.attachQuery(sdkQuery);
       const initialModel = queryOptions.options.model ?? '';
       rec.currentModel = initialModel;
@@ -2346,6 +2374,7 @@ export class SessionQueryExecutor {
         // listener above stays for a run whose stream never reached the
         // transformer; release() is idempotent, so both paths are safe.
         onMessage: (message: SDKMessage) => {
+          remoteQuery?.observe(message);
           if (message.type === 'assistant') {
             if (
               abortController.signal.aborted ||
@@ -2377,7 +2406,7 @@ export class SessionQueryExecutor {
             ).isInterruptedResult;
           const isBotSession = getSessionBotMarker(rec) !== undefined;
           const automaticContinuation =
-            !lateInterruptResult && !isBotSession
+            !lateInterruptResult && !isBotSession && !remoteQuery
               ? cancellationGuard.observe(rec, message, (text) =>
                   this.reportCancellationBackstop?.(
                     rec.tabId,
@@ -2433,7 +2462,10 @@ export class SessionQueryExecutor {
           ]).then(() => undefined);
         },
         beforeLiveStatsDispose: releaseStreamTaps,
-        onStreamEnd: releaseStreamTaps,
+        onStreamEnd: () => {
+          releaseStreamTaps();
+          remoteQuery?.streamEnded();
+        },
         sessionToken: rec.token,
         usageCostSource: rec.usageCostSource,
         accountingAuthEnv: rec.accountingAuthEnv,

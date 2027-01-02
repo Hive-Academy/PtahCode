@@ -4693,6 +4693,7 @@ const RPC_METHOD_ENTRIES: Record<RpcMethodName, true> = {
   'machines:session.continue': true,
   'machines:session.stop': true,
   'machines:permission.respond': true,
+  'machines:chat': true,
   'machines:draft.create': true,
   'machines:draft.update': true,
   'machines:draft.cancel': true,

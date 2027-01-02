@@ -814,10 +814,12 @@ export function exactWorkRef({ workspaceId, workId, generation }: Ref): Ref {
 export function provedEngineEnd(
   owner: OwnerRecord,
   proof: 'ended' | 'unknown',
+  noSpawn = false,
 ): boolean {
   return (
     proof === 'ended' &&
-    (owner.form === 'systemd' ||
+    ((noSpawn && owner.form === null && owner.records.length === 0) ||
+      owner.form === 'systemd' ||
       owner.form === 'windows-job' ||
       (owner.form === 'tree' && owner.records.length > 0))
   );

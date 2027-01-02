@@ -1,6 +1,7 @@
 import { TestBed } from '@angular/core/testing';
 import { ClaudeRpcService, RpcResult } from '@ptah-extension/core';
-import { MachinesApi } from './machines-api';
+import type { Binding, Intent, Op, Owner } from '@ptah-extension/chat-types';
+import { MachinesApi, type RemoteChatContext } from './machines-api';
 
 const profile = { preset: 'trusted-lan', overrides: {} } as const;
 const strictProfile = { preset: 'strict', overrides: {} } as const;
@@ -235,5 +236,226 @@ describe('MachinesApi', () => {
     );
     call.mockResolvedValueOnce(error);
     expect(await api.hostKeyObserve(machine)).toBe(error);
+  });
+
+  describe('chat transport', () => {
+    const work = { workspaceId: 'ws', workId: 'k', generation: 1 };
+    const turn = {
+      settings: { mode: 'ask', model: 'x', effort: null, catalogRevision: 1 },
+      wait: { questionMs: null, hookMs: 60_000 },
+    } as const;
+    const context: RemoteChatContext = {
+      connectionGeneration: 3,
+      leaseId: 'lease',
+      operationId: 'op',
+      turn,
+      liveRevision: 4,
+    };
+    const bound: Binding = { phase: 'bound', sessionId: 's' };
+    const ownerWith = (binding: Binding): Owner => ({
+      ownerId: 'o',
+      revision: 1,
+      target: {
+        kind: 'remote',
+        location: {
+          machineId: 'm',
+          workerId: 'w',
+          label: 'Box',
+          workspaceId: 'ws',
+          workspaceLabel: 'Project',
+        },
+        binding,
+      },
+    });
+    const run = (
+      op: Op,
+      input: unknown,
+      binding: Binding = bound,
+      extra: Partial<RemoteChatContext> = {},
+    ) => {
+      const owner = ownerWith(binding);
+      const publish = jest.fn();
+      const transport = api.createChatTransport({
+        context: () => ({ ...context, ...extra }),
+        publish,
+      });
+      return {
+        publish,
+        done: transport(owner, { owner, op, input } as Intent),
+      };
+    };
+    const answer = (method: string, response: object) =>
+      call.mockResolvedValue(new RpcResult(true, { method, response }));
+
+    it('stays blocked without ports or a current context', async () => {
+      const owner = ownerWith(bound);
+      const intent: Intent = { owner, op: 'list', input: null };
+      for (const ports of [
+        undefined,
+        { context: () => null, publish: jest.fn() },
+      ])
+        await expect(
+          api.createChatTransport(ports)(owner, intent),
+        ).resolves.toMatchObject({ state: 'blocked' });
+      expect(call).not.toHaveBeenCalled();
+    });
+
+    const draft: Binding = { phase: 'draft' };
+    const send = { text: 'hello', draftRevision: 1 };
+    const first = { operationId: 'op', workspaceId: 'ws', prompt: 'hello' };
+    const answers = { why: 'yes' };
+    const allow = { decision: 'allow' };
+    it.each([
+      ['send', send, draft, 'session.start', { ...first, ...turn }],
+      [
+        'send',
+        send,
+        bound,
+        'session.continue',
+        { ...first, ...turn, sessionId: 's' },
+      ],
+      [
+        'selectMode',
+        { mode: 'plan' },
+        bound,
+        'session.mode.set',
+        {
+          operationId: 'op',
+          target: { workspaceId: 'ws', sessionId: 's' },
+          revision: 4,
+          mode: 'plan',
+        },
+      ],
+      [
+        'stop',
+        { work },
+        { phase: 'unbound', work },
+        'work.stop',
+        { operationId: 'op', ...work },
+      ],
+      [
+        'permission',
+        { requestId: 'r', work, value: allow },
+        bound,
+        'permission.respond',
+        { operationId: 'op', ...work, requestId: 'r', value: allow },
+      ],
+      [
+        'question',
+        { requestId: 'r', work, answers },
+        bound,
+        'question.respond',
+        { operationId: 'op', ...work, requestId: 'r', answers },
+      ],
+      ['open', null, { phase: 'unbound', work }, 'work.get', work],
+      ['list', null, bound, 'work.list', {}],
+      ['catalog', null, bound, 'models.list', { workspaceId: 'ws' }],
+    ] as const)(
+      'maps %s to one strict call',
+      async (op, input, binding, method, params) => {
+        answer(method, { ok: true, result: {} });
+        const { publish, done } = run(op, input, binding as Binding);
+        await expect(done).resolves.toEqual({ state: 'done' });
+        expect(call.mock.calls).toEqual([
+          [
+            'machines:chat',
+            {
+              machineId: 'm',
+              workerId: 'w',
+              connectionGeneration: 3,
+              call: { method, params },
+            },
+          ],
+        ]);
+        expect(publish).toHaveBeenCalledTimes(1);
+      },
+    );
+
+    it.each([
+      ['open', null, {}],
+      [
+        'replay',
+        { epoch: 'e', afterSeq: 2 },
+        { cursorPosition: { epoch: 'e', afterSeq: 2 } },
+      ],
+    ] as const)('attaches for %s with its lease', async (op, input, extra) => {
+      answer('session.attach', { ok: true, result: {} });
+      await expect(run(op, input).done).resolves.toEqual({ state: 'done' });
+      expect(call.mock.calls[0][1]).toMatchObject({
+        view: { ownerId: 'o', leaseId: 'lease' },
+        call: {
+          method: 'session.attach',
+          params: { workspaceId: 'ws', sessionId: 's', ...extra },
+        },
+      });
+    });
+
+    it('reports a definite refusal, and never a lost or repeated command', async () => {
+      const error = { code: 'FULL', reason: 'The machine is full.' };
+      const work = null;
+      for (const [response, state] of [
+        [{ ok: false, error }, 'blocked'],
+        [
+          { ok: true, result: { operationId: 'op', state: 'refused', error } },
+          'blocked',
+        ],
+        [
+          { ok: true, result: { operationId: 'op', state: 'unknown', work } },
+          'unknown',
+        ],
+        [
+          { ok: false, error: { code: 'ID_CONFLICT', reason: 'Again.' } },
+          'unknown',
+        ],
+      ] as const) {
+        answer('session.continue', response);
+        await expect(run('send', send).done).resolves.toMatchObject({ state });
+      }
+      call.mockResolvedValue(new RpcResult(false, undefined, 'timeout'));
+      await expect(run('send', send).done).resolves.toMatchObject({
+        state: 'unknown',
+      });
+      await expect(run('list', null).done).resolves.toMatchObject({
+        state: 'blocked',
+      });
+    });
+
+    it('accepts only a model and effort of the machine', async () => {
+      answer('models.list', {
+        ok: true,
+        result: { models: [{ id: 'x', efforts: ['low'] }] },
+      });
+      for (const [input, state] of [
+        [{ model: 'x', effort: 'low' }, 'done'],
+        [{ model: 'x', effort: 'max' }, 'blocked'],
+        [{ model: 'x', effort: null }, 'blocked'],
+        [{ model: 'y', effort: 'low' }, 'blocked'],
+      ] as const)
+        await expect(run('selectModel', input).done).resolves.toMatchObject({
+          state,
+        });
+    });
+
+    it('makes no call that it cannot complete', async () => {
+      const starting: Binding = { phase: 'starting', operationId: 'op' };
+      for (const { done } of [
+        run('send', send, starting),
+        run('send', send, bound, { turn: null }),
+        run('send', { ...send, text: '' }),
+        run('selectMode', { mode: 'ask' }, bound, { liveRevision: null }),
+        run('stop', { work: null }),
+        run('open', null, draft),
+      ])
+        await expect(done).resolves.toMatchObject({ state: 'blocked' });
+      await expect(
+        run('selectMode', { mode: 'ask' }, draft).done,
+      ).resolves.toEqual({ state: 'done' });
+      expect(call).not.toHaveBeenCalled();
+      call.mockResolvedValue(new RpcResult(true, {}));
+      await expect(run('retryConnection', null).done).resolves.toEqual({
+        state: 'done',
+      });
+      expect(call).toHaveBeenCalledWith('machines:retry', { machineId: 'm' });
+    });
   });
 });

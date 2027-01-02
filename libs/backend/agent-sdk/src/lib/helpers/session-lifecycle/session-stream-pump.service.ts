@@ -693,13 +693,24 @@ export class SessionStreamPump {
       botRunId?: AIMessageOptions['botRunId'];
     },
   ): Promise<void> {
-    const requireIdle = options?.admission === 'require-idle';
+    const session = this.registry.find(sessionId as string);
+    const remote = session?.remoteQuery !== undefined;
+    if (
+      remote &&
+      (options?.queueIntent ||
+        options?.background ||
+        options?.automaticContinuation)
+    ) {
+      // Remote work admits each input itself: no queue and no host redelivery.
+      options.automaticContinuation?.veto('record');
+      throw new SessionAdmissionRefusedError('busy', sessionId as string);
+    }
+    const requireIdle = remote || options?.admission === 'require-idle';
     if (options?.queueIntent && !options.clientMessageId)
       throw new SdkError('Queued follow-up requires clientMessageId');
     const markActive = (): void => {
       if (!options?.background) this.registry.markActive(sessionId as string);
     };
-    const session = this.registry.find(sessionId as string);
     if (!session) {
       if (requireIdle) {
         throw new SessionAdmissionRefusedError(

@@ -1,11 +1,13 @@
 # Remote machine sessions in the normal chat window
 
 ## User request (2026-12-22)
+
 "Why not I am able to start a session on a machine from our normal chat window? Why I have to deal with it in our machine's
 tab?" The user finds the Machines tab chat old, without the features of the normal chat, and without any way to change the
 permission. The user then approved writing a plan for the first version, and wants to approve that plan before any code.
 
 ## Proposal the user accepted for planning
+
 - A "Run on: This PC / <machine>" choice on the normal new-chat screen.
 - First version: remote sessions open in normal chat tabs, with model and permission mode chosen per session.
 - Later: images, file links, changes view, Codex sessions.
@@ -13,6 +15,7 @@ permission. The user then approved writing a plan for the first version, and wan
 - Both computers need the new Ptah version. This must not hold up v2.1.5.
 
 ## Facts found before planning (verify against code)
+
 - `session.start` in `libs/worker-protocol/src/lib/methods.ts` takes only workspaceId, prompt and name. `session.continue` takes
   sessionId and prompt. `permission.respond` allows only allow or deny.
 - Remote turns use the worker machine's saved autopilot level (`libs/backend/worker-host/docs/worker.md`,
@@ -26,12 +29,15 @@ permission. The user then approved writing a plan for the first version, and wan
 - Memory records a rule for the separate remote browser access feature: a remote device can never select yolo.
 
 ## Real setup for validation
+
 local-pc (controller) and remote-pc (Ubuntu 26.04, Ptah 2.1.4 worker), paired with the Remote / VPS profile.
 
 ## Program relation
+
 Follow-up to TASK_2026_858_f7b9 (remote workers).
 
 ## Strategy
+
 - FEATURE, depth Full. Flow: plan (requirements and parity inventory) -> cross-side review -> Gate 1 (user) -> design and
   prototype -> review -> Gate 1.7 -> architecture -> review -> Gate 2 -> batches.
 - Gate 0.1: lanes enabled (no stored preference; codex has confirmed room at 44% weekly). Approval mode: `user` for Gate 1,
@@ -45,6 +51,6 @@ Source of the batch counts: `implementation-plan.md`, "Schedule and validation w
 | Phase | PR | State | Batches |
 |---|---|---|---|
 | PR 1 | #2003 | merged | 13 |
-| PR 2: host contracts | - | not started | 7 (T1, D1, S1, B1, M2, S2, C1) |
+| PR 2: host contracts | - | in progress (branch `feat/remote-run-on-machine`, not pushed) | 7 (T1, D1, S1, B1, M2, S2, C1) |
 | PR 3: Run on machine picker in new chats | - | not started | 16 |
 | PR 4: remove approved parity items (LAST) | - | not started | 1 |

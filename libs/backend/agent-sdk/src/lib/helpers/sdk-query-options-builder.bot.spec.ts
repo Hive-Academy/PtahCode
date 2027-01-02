@@ -196,7 +196,8 @@ function makeBuilder(
     options.botRunPolicies,
     metadataStore,
     memoryOwnerResolver,
-    undefined,
+    undefined, // runtimeState
+    undefined, // delegateFirst
     options.callerCapProvider,
     options.botRunAttendance,
   );

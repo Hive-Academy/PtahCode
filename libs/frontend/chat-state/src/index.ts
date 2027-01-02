@@ -74,6 +74,14 @@ export {
 } from './lib/conversation-registry.service';
 export { TabSessionBinding } from './lib/tab-session-binding.service';
 export {
+  createTabOwner,
+  readTabTarget,
+  replaceTabOwner,
+  type ResolveOwner,
+  type TabOwner,
+  type TabTargetRecord,
+} from './lib/tab-owner';
+export {
   SessionLivenessRegistry,
   type LivenessStatus,
 } from './lib/session-liveness.registry';

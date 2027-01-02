@@ -8,6 +8,7 @@ import {
   type QuestionItem,
   attentionRequestKey,
 } from '@ptah-extension/shared';
+import type { Card, Question } from '../remote-admission.types';
 import type { HostAttentionCoordinator } from './host-attention-coordinator';
 import type { PermissionResult } from '../types/sdk-types/claude-sdk.types';
 import { generateRequestId } from './permission-description';
@@ -28,6 +29,24 @@ export interface WebviewManagerLike {
 }
 
 export const ASK_USER_QUESTION_IDLE_TIMEOUT_MS = 5 * 60 * 1000;
+
+/**
+ * First option of every question, keyed by question text. The SDK lists the
+ * recommended option first, so a question that nobody answers gets this set.
+ */
+export function recommendedAnswers(
+  questions: readonly {
+    readonly question: string;
+    readonly options?: readonly { readonly label: string }[];
+  }[],
+): Record<string, string> {
+  const answers: Record<string, string> = {};
+  for (const q of questions) {
+    const recommended = q.options?.[0]?.label;
+    if (recommended) answers[q.question] = recommended;
+  }
+  return answers;
+}
 
 export class AskUserQuestionService {
   /** Questions of bot runs: only an answer delivered by the host applies. */
@@ -63,6 +82,8 @@ export class AskUserQuestionService {
       requireUserAnswer?: boolean;
       /** Accept only an answer the host delivered (bot runs). */
       hostOnly?: boolean;
+      /** Asks through a remote work item instead of the webview. */
+      remoteAsk?: (questions: readonly Question[]) => Promise<Card>;
     } = {},
   ): Promise<PermissionResult> {
     if (options.requireUserAnswer && signal?.aborted)
@@ -75,6 +96,22 @@ export class AskUserQuestionService {
         behavior: 'deny' as const,
         message: 'Invalid AskUserQuestion input format',
       };
+    }
+
+    if (options.remoteAsk) {
+      const { outcome } = await options.remoteAsk(input.questions);
+      return outcome?.kind === 'question'
+        ? {
+            behavior: 'allow' as const,
+            updatedInput: { ...input, answers: outcome.answers },
+          }
+        : {
+            behavior: 'deny' as const,
+            message:
+              outcome?.kind === 'overflow' || outcome?.kind === 'unknown'
+                ? `The question was not answered. ${outcome.reason}.`
+                : 'Question request was aborted',
+          };
     }
 
     const requestId = generateRequestId();
@@ -230,7 +267,7 @@ export class AskUserQuestionService {
         idleTimer = setTimeout(() => {
           const pending = this.registry.getPending(requestId);
           if (!pending) return;
-          const answers = this.recommendedAnswers(questions);
+          const answers = recommendedAnswers(questions);
           this.logger.warn(
             '[SdkPermissionHandler] AskUserQuestion idle-timeout reached — auto-picking recommended options',
             {
@@ -293,22 +330,6 @@ export class AskUserQuestionService {
   }
 
   /**
-   * First option of every question, keyed by question text. The SDK lists the
-   * recommended option first, so this is the same answer set the idle timeout
-   * picks.
-   */
-  private recommendedAnswers(
-    questions: readonly QuestionItem[],
-  ): Record<string, string> {
-    const answers: Record<string, string> = {};
-    for (const q of questions) {
-      const recommended = q.options?.[0]?.label;
-      if (recommended) answers[q.question] = recommended;
-    }
-    return answers;
-  }
-
-  /**
    * Non-delivery escape hatch, mirroring `SdkPermissionHandler`'s deny-on-
    * undelivered-prompt path. A question the webview never received can never
    * be answered, and `awaitQuestionResponse` runs with no deadline other than
@@ -322,7 +343,7 @@ export class AskUserQuestionService {
     if (!this.registry.getPending(requestId)) return;
     this.registry.resolve(requestId, {
       id: requestId,
-      answers: this.recommendedAnswers(questions),
+      answers: recommendedAnswers(questions),
     });
   }
 
