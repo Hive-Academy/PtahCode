@@ -145,9 +145,14 @@ main agent, every subagent and every CLI lane. Repeat them in any task prompt yo
   `git worktree remove .claude-worktrees/<short-name>`. Delete the local branch with
   `git branch -d <branch>` and the remote branch with `git push origin --delete <branch>`. Delete
   only the task's own merged branch: never `main` or a `release/*` branch, and for a program task
-  never while a phase row is open. If `git branch -d` refuses, skip it and report. Skip a
-  worktree that has uncommitted changes, an open PR or a live session other than the one doing
-  the cleanup, and report it.
+  never while a phase row is open. Run `git fetch origin` first, and delete a branch only if
+  `git merge-base --is-ancestor <branch> origin/main` and
+  `git merge-base --is-ancestor origin/<branch> origin/main` both pass. If a check or
+  `git branch -d` fails, skip the deletion and report it. `git worktree remove` also deletes
+  git-ignored files. Before it, run `git status --short --ignored .ptah/specs` in the worktree and
+  copy any ignored task file that is worth keeping (evidence, transcripts, `HANDOFF.md`) to the
+  same path in the main checkout. Skip a worktree that has uncommitted changes, an open PR or a
+  live session other than the one doing the cleanup, and report it.
 
   Before removing a worktree, verify that its `node_modules` entry is the link to the primary checkout. Remove only the link. On Windows use a nonrecursive `rmdir` on the junction without `/s`. On other platforms use `unlink` on the symlink. Stop if the entry is a real directory or the link target cannot be verified. Once the link is gone, remove the worktree with Git. Verify that the primary checkout's `node_modules/.bin` still contains its entries. Never recursively delete through the link.
 
