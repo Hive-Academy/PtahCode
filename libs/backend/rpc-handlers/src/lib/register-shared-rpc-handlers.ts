@@ -57,6 +57,7 @@ import { HARNESS_SYNC_TOKENS } from '@ptah-extension/harness-sync';
 import { ProviderAccountRpcHandlers } from './handlers/provider-account-rpc.handlers';
 import { CliSetupRpcHandlers } from './handlers/cli-setup-rpc.handlers';
 import { BrowserProfileRpcHandlers } from './handlers/browser-profile-rpc.handlers';
+import { LocalProviderHealthRpcHandlers } from './handlers/local-provider-health-rpc.handlers';
 import { GithubSetupRpcHandlers } from './handlers/github-setup-rpc.handlers';
 import { SpaceRpcHandlers } from './handlers/space-rpc.handlers';
 import { RoutingEvidenceRpcHandlers } from './handlers/routing-evidence-rpc.handlers';
@@ -193,6 +194,9 @@ export function registerSharedRpcHandlers(
   // Real browser profiles. Resolved through the manifest only when the profile
   // enables `browserProfiles` (Electron).
   container.registerSingleton(BrowserProfileRpcHandlers);
+  // Local model server health (TASK_2027_049_93ca). Stateless; every host
+  // serves it (CONFIG_MANAGER and AUTH_SECRETS_SERVICE are bound everywhere).
+  container.registerSingleton(LocalProviderHealthRpcHandlers);
   // GitHub setup of the Project step. Resolved through the manifest only when
   // the profile enables `githubSetup` (Electron).
   container.registerSingleton(GithubSetupRpcHandlers);

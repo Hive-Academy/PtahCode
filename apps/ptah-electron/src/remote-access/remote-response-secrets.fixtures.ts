@@ -61,6 +61,9 @@ const settings: Record<string, unknown> = {
   'provider.openrouter.baseUrl':
     'https://user:password-sentinel@example.invalid/v1',
   'provider.z-ai.baseUrl': 'https://example.invalid/v1?token=query-sentinel',
+  // Not on this computer: the health check echoes only scheme://host:port.
+  'provider.unsloth-studio.baseUrl':
+    'https://canary-user:CANARY_TOKEN@example.invalid:8443/v1?token=query-sentinel',
   'webSearch.providers': ['tavily'],
   'webSearch.maxResults': 7,
   'canvas.maxRunningSessions': 15,
@@ -313,6 +316,10 @@ function auth(h: SweepHarness) {
     ambient,
   );
   if (h.method === route && h.mode !== 'missing-provider') llm(h);
+}
+
+function localHealth(h: SweepHarness) {
+  h.register(handlers.LocalProviderHealthRpcHandlers, h.config, authSecrets);
 }
 
 function webSearch(h: SweepHarness) {
@@ -2016,6 +2023,15 @@ export const REMOTE_LEAK_FIXTURES: Record<RemoteReachableMethod, LeakFixture> =
     }),
     'provider:listCustomEntries': drive(providers, { entries: [custom] }),
     'provider:testCustomEntry': drive(providers, ok, { id: custom.id }),
+    'provider:localHealth': drive(
+      localHealth,
+      {
+        state: 'unavailable',
+        notLocal: true,
+        address: 'https://example.invalid:8443',
+      },
+      { providerId: 'unsloth-studio' },
+    ),
     'ptahCli:list': drive(ptahCli, { agents: [cli] }),
     'ptahCli:listModels': drive(
       ptahCli,

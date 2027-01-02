@@ -135,6 +135,7 @@ export * from './rpc/rpc-config.types';
 export * from './rpc/rpc-auth.types';
 export * from './rpc/rpc-cli-setup.types';
 export * from './rpc/rpc-providers.types';
+export * from './rpc/rpc-local-providers.types';
 
 export interface ProviderGetBackgroundEligibilityParams {
   workspaceRoot?: string;
@@ -1883,6 +1884,11 @@ export interface RpcMethodRegistry
   'provider:getBackgroundEligibility': {
     params: ProviderGetBackgroundEligibilityParams;
     result: BackgroundEligibilityResult;
+  };
+  /** Health of a built-in local model server (TASK_2027_049_93ca). */
+  'provider:localHealth': {
+    params: import('./rpc/rpc-local-providers.types').ProviderLocalHealthParams;
+    result: import('./rpc/rpc-local-providers.types').ProviderLocalHealthResult;
   };
   'chat:subagent-query': {
     params: SubagentQueryParams;
@@ -4248,6 +4254,7 @@ const RPC_METHOD_ENTRIES: Record<RpcMethodName, true> = {
   'provider:getAccountUsage': true,
   'provider:getPlanLimits': true,
   'provider:getBackgroundEligibility': true,
+  'provider:localHealth': true,
   // TASK_2026_712 provider accounts (registry merged via `extends`). `provider:`
   // is already in `ALLOWED_METHOD_PREFIXES`. Capability-gated to Electron in
   // RPC_HANDLER_MANIFEST (`providerAccounts`).
