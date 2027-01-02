@@ -146,10 +146,11 @@ main agent, every subagent and every CLI lane. Repeat them in any task prompt yo
   1. In the main checkout run `git fetch --prune origin` and `git merge --ff-only origin/main`
      first: the learning step waits until the task folder is in the main checkout. Then read
      `ptah_task_close_out_status { runId }` until the `learning` outcome is `succeeded`
-     or `skipped`. While it is `running`, wait. If it is `failed`, `blocked` or `pending` after
-     the fast-forward, call `ptah_task_close_out` once (with `branch` and `prNumber` if the task
-     has no session link), then read the status again once neither `memory` nor `learning` is
-     `running`. Wait at most 30 minutes in total. If `learning` is then still not `succeeded`
+     or `skipped`. While `memory` or `learning` is `running`, wait: the host ignores a start for
+     a run that is still active, although it answers `accepted`. If neither is `running` and
+     `learning` is `failed`, `blocked` or `pending` after the fast-forward, call
+     `ptah_task_close_out` once (with `branch` and `prNumber` if the task has no session link),
+     then read the status again once neither `memory` nor `learning` is `running`. Wait at most 30 minutes in total. If `learning` is then still not `succeeded`
      or `skipped`, skip the whole cleanup and report its state and `reason`, and the `memory`
      state. The status does not show the attempt count, so do not infer from it that retries
      are used up. Removal while the learning step runs can delete files that it reads.
