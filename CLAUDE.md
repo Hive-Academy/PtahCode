@@ -138,15 +138,59 @@ main agent, every subagent and every CLI lane. Repeat them in any task prompt yo
 - Recovery only, not a normal step: if task changes already exist in the main checkout, move
   them before more work starts. Create the worktree, copy the changed files, confirm they are
   identical (`cmp`), and only then revert them in the main checkout.
-- The worktree and its branch stay until the user says to remove them. After the PR merges
-  and the user authorizes cleanup, use `git worktree remove .claude-worktrees/<short-name>`.
+- Cleanup is a standing rule. Never ask the user about it. Once the task PR is merged, its
+  reviews are done, and `ptah_task_close_out` has run, the coordinating session removes the task
+  worktree, deletes the local branch and deletes the merged remote branch, in this order. The
+  session that merged the PR does it (the parent, if a child session delivered the PR), with the
+  main checkout as its working directory.
+  1. In the main checkout run `git fetch --prune origin` and `git merge --ff-only origin/main`
+     first: the learning step waits until the task folder is in the main checkout. Then read
+     `ptah_task_close_out_status { runId }` until the `learning` outcome is `succeeded`
+     or `skipped`. While `memory` or `learning` is `running`, wait: the host ignores a start for
+     a run that is still active, although it answers `accepted`. If neither is `running` and
+     `learning` is `failed`, `blocked` or `pending` after the fast-forward, call
+     `ptah_task_close_out` once (with `branch` and `prNumber` if the task has no session link),
+     then read the status again once neither `memory` nor `learning` is `running`. Wait at most 30 minutes in total. If `learning` is then still not `succeeded`
+     or `skipped`, skip the whole cleanup and report its state and `reason`, and the `memory`
+     state. The status does not show the attempt count, so do not infer from it that retries
+     are used up. Removal while the learning step runs can delete files that it reads.
+  2. Skip the whole cleanup and report it if the worktree has uncommitted changes or a live
+     session other than the one doing the cleanup, if the task PR is still open, or if another
+     PR from the same branch, or one that targets it as its base, is open.
+  3. `git worktree remove` also deletes git-ignored files. Run
+     `git status --ignored --untracked-files=all --porcelain` in the worktree (without
+     `--untracked-files=all` an ignored directory shows as one entry) and list the ignored
+     files that are not build output or the `node_modules` link. Move anything worth keeping
+     (evidence, screenshots, transcripts, `.ptah/tmp` reports, `HANDOFF.md`) to
+     `.ptah/tmp/archive/<yyyymmdd>/<worktree>/` in the main checkout (git-ignored).
+     If you cannot decide or cannot move it, skip the worktree and report it.
+  4. Follow the `node_modules` paragraph after this list, then run
+     `git worktree remove .claude-worktrees/<short-name>`.
+  5. In the main checkout run `git fetch --prune origin` again.
+     Delete only the task's own merged branch: never `main` or a
+     `release/*` branch, and for a program task never while a phase row is open. Record
+     `git rev-parse origin/<branch>` as `<checked-sha>` first. Delete a branch only if
+     `git merge-base --is-ancestor <branch> origin/main` and
+     `git merge-base --is-ancestor <checked-sha> origin/main` both pass. If `origin/<branch>`
+     is gone after the fetch, the remote branch is already deleted: run only the first check
+     and skip the remote deletion. Delete the local branch with
+     `git branch -d <branch>`. Delete the remote branch with
+     `git push --force-with-lease=refs/heads/<branch>:<checked-sha> origin :refs/heads/<branch>`.
+     The lease makes the deletion fail if the remote branch moved after the check. It is only for
+     deletion: force pushes of content stay forbidden. If a check, `git branch -d` or the push
+     fails, skip that deletion and report it. A remote branch that is already gone counts as done.
+     This remote deletion does not need the front desk's "push <branch>" word from "Working
+     under full load", but a hold in `.ptah/tmp/factory-state.md` still applies.
 
   Before removing a worktree, verify that its `node_modules` entry is the link to the primary checkout. Remove only the link. On Windows use a nonrecursive `rmdir` on the junction without `/s`. On other platforms use `unlink` on the symlink. Stop if the entry is a real directory or the link target cannot be verified. Once the link is gone, remove the worktree with Git. Verify that the primary checkout's `node_modules/.bin` still contains its entries. Never recursively delete through the link.
 
   The setting `taskCloseOut.autoRemoveMergedWorktreeAndBranch` is explicit opt-in authorization
   (default `false`) for the host close-out workflow. It removes only a clean task worktree whose
-  branch is merged; otherwise cleanup reports `pending-user-approval`. Agents never remove
-  worktrees without user authorization.
+  branch is merged; otherwise cleanup reports `pending-user-approval`. The setting stays as it
+  is. The cleanup rule above is the user's standing authorization for the coordinating session,
+  so that session does not wait for the setting or for a reply from the user. A child session
+  leaves cleanup to its parent, which does it after the child session has ended. Other agents
+  and lanes never remove worktrees or branches.
 
 ## Git: complete the task through PR checks and review
 
@@ -218,12 +262,15 @@ main agent, every subagent and every CLI lane. Repeat them in any task prompt yo
   `ptah_task_close_out { taskId, workspaceRoot, branch?, prNumber? }` and read it with
   `ptah_task_close_out_status { runId }`. The manual cleanup hook
   `ptah_task_cleanup_completed { runId, taskId, workspaceRoot }` retries the cleanup steps; it
-  returns `pending-user-approval` unless the opt-in setting below allows removal.
+  returns `pending-user-approval` unless the opt-in setting above allows removal. In that case
+  the coordinating session does the cleanup itself under the cleanup rule in "Git: start every
+  task in its own worktree".
 - This is also standing authorization for the coordinating session of a worktree to merge
   its task pull request with a merge commit on its exact head
-  (`gh pr merge <n> --merge --admin --match-head-commit <sha>`; `--admin` is needed because
-  the `main` ruleset wants an approval that the author account cannot give). All of these
-  must be true for that `<sha>`:
+  (`gh pr merge <n> --merge --admin --match-head-commit <sha>`; `--admin` stays in the command
+  by the user's choice for the exact-head merge; it does not replace or waive any merge condition
+  below, and the `main` ruleset bullet below says how approvals work). All of these must be true
+  for that `<sha>`:
   - Every check run and every workflow job on `<sha>` ended and passed, in all workflows
     (CI, privacy, task carrier, Semgrep, e2e, GitGuardian and the others). Only the cases
     under "CI results that do not block" are exceptions. A cancelled job is not a pass. A
@@ -243,10 +290,16 @@ main agent, every subagent and every CLI lane. Repeat them in any task prompt yo
     Follow a merge order that the user or a program task set. A child session started with
     `ptah_session_start` does not use this authorization: it reports to its parent that the
     pull request is ready, and the parent merges.
-- It does not permit force pushes, history rewrites, branch deletion, or worktree removal.
-  Keep the branch and worktree until the user authorizes cleanup. A public release or a store
-  submission, such as a merge to `release/electron`, needs the explicit approval of the user
-  every time. Never bypass a permission denial through another tool or agent.
+- The `main` ruleset requires zero approving reviews (`required_approving_review_count` is 0;
+  checked in the ruleset "main"). This stays so until the user says otherwise. No session
+  changes the ruleset, and no session asks the user about approvals. If a merge is blocked by a
+  missing approval, report the blocker and do not change the ruleset. The release ruleset is not
+  changed by this rule.
+- It does not permit force pushes of content or history rewrites. It permits branch deletion
+  and worktree removal only under the cleanup rule in "Git: start every task in its own
+  worktree". A public release or a store submission, such as a merge to `release/electron`,
+  needs the explicit approval of the user every time. Never bypass a permission denial through
+  another tool or agent.
 
 ### CI results that do not block
 
@@ -273,8 +326,8 @@ main agent, every subagent and every CLI lane. Repeat them in any task prompt yo
   above. No coordinating session asks the user to repeat these authorizations. Lanes and
   subagents keep their limits: they never merge, and they commit or push only when the
   coordinator delegates that step to them explicitly.
-- Ask the user for a public release or store submission, a destructive action from the list
-  above, a real secret, a cost in money, an action outside the repository that other people
+- Ask the user for a public release or store submission, a destructive action (a force
+  push or a history rewrite; post-merge cleanup under the cleanup rule is not one), a real secret, a cost in money, an action outside the repository that other people
   see, a security or privacy trade-off, or a change of the agreed scope. Put all open
   questions in one message. Do not ask a question again while it is still open.
 
