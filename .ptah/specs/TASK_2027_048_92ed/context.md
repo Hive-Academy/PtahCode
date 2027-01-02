@@ -53,7 +53,7 @@ ID, never this program ID. Phase-table rules follow the orchestration skill's
 
 | Phase | PR | State | Batches |
 | --- | --- | --- | --- |
-| P1 Unsloth setup and health (TASK_2027_049_93ca) | - | in progress | - |
+| P1 Unsloth setup and health (TASK_2027_049_93ca) | #2291 | in review | - |
 | P2 Codex in Pi commands (child task TBD) | - | planned | - |
 | P3 Magnitude provider entry (child task TBD) | - | planned | - |
 | P4 Magnitude as a Pi source (child task TBD) | - | planned | - |
