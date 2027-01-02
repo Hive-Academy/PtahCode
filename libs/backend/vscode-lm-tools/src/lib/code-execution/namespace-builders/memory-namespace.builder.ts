@@ -68,6 +68,10 @@ export const MEMORY_SEARCH_MAX_RESULTS = 50;
 export const MEMORY_SEARCH_WORKSPACE_ONLY_NOTE =
   'Searched the active workspace: searching all workspaces needs a privileged caller.';
 
+/** Added to a `ptah.memory.list` result whose `global: true` was not applied. */
+export const MEMORY_LIST_WORKSPACE_ONLY_NOTE =
+  'Listed the active workspace: listing all workspaces needs a privileged caller.';
+
 /**
  * Added to a `ptah_memory_search` result whose explicit `workspaceRoot` was not
  * applied; names the active root that was searched instead, if one is open.
@@ -146,6 +150,8 @@ export type MemoryListResult =
       reason?: 'no_workspace';
       /** Explains `reason` and how to list all workspaces on purpose. */
       message?: string;
+      /** Present when `global: true` was ignored for a non-privileged caller. */
+      note?: string;
     }
   | { memories: []; total: 0; error: string };
 
@@ -329,8 +335,15 @@ export function buildMemoryNamespace(
         };
       }
       // The store reads a blank root as "every workspace", so only an explicit
-      // `global: true` may reach it without a root.
-      const allWorkspaces = options?.global === true;
+      // `global: true` from a privileged caller may reach it without a root,
+      // the same gate that `resolveSearchScope` applies to search.
+      const globalRequested = options?.global === true;
+      const allWorkspaces =
+        globalRequested && getCallerCapability() === 'privileged';
+      const noteInfo =
+        globalRequested && !allWorkspaces
+          ? { note: MEMORY_LIST_WORKSPACE_ONLY_NOTE }
+          : {};
       const open = allWorkspaces
         ? undefined
         : openMemoryScope(getWorkspaceRoot());
@@ -340,10 +353,11 @@ export function buildMemoryNamespace(
           total: 0,
           reason: 'no_workspace',
           message: NO_WORKSPACE_LIST_MESSAGE,
+          ...noteInfo,
         };
       }
       try {
-        return lister.listAll(
+        const listed = lister.listAll(
           open?.root,
           options?.tier,
           options?.limit ?? 50,
@@ -352,6 +366,7 @@ export function buildMemoryNamespace(
             ? []
             : [{ kind: 'unowned' as const, ...open }]),
         );
+        return { ...listed, ...noteInfo };
       } catch (err) {
         return {
           memories: [] as [],

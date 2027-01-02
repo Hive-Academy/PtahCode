@@ -28,6 +28,7 @@ import type { IMemoryWriter } from '@ptah-extension/platform-core';
 import { runWithMcpRequestContext } from '../mcp-core/mcp-request-context';
 import {
   buildMemoryNamespace,
+  MEMORY_LIST_WORKSPACE_ONLY_NOTE,
   MEMORY_SEARCH_WORKSPACE_ONLY_NOTE,
   memorySearchActiveRootNote,
   type MemoryNamespaceDependencies,
@@ -756,6 +757,66 @@ describe('buildMemoryNamespace — list', () => {
     await ns.list({ global: 'yes' } as unknown as { global: boolean });
 
     expect(lister.listAll).toHaveBeenCalledWith('D:/ws', undefined, 50, 0);
+  });
+
+  it.each(['read-only', 'lane-report'] as const)(
+    '{ global: true } from a %s caller → only the active workspace, with a note',
+    async (callerCapability) => {
+      const lister = makeLister([makeRecord()]);
+      const ns = buildMemoryNamespace(
+        makeDeps({ getMemoryStore: () => lister }),
+      );
+
+      const result = await runWithMcpRequestContext({ callerCapability }, () =>
+        ns.list({ global: true, tier: 'core', limit: 20, offset: 5 }),
+      );
+
+      expect(lister.listAll).toHaveBeenCalledWith('D:/ws', 'core', 20, 5);
+      expect(lister.listAll).not.toHaveBeenCalledWith(
+        undefined,
+        expect.anything(),
+        expect.anything(),
+        expect.anything(),
+      );
+      expect(result).toEqual({
+        memories: [makeRecord()],
+        total: 1,
+        note: MEMORY_LIST_WORKSPACE_ONLY_NOTE,
+      });
+    },
+  );
+
+  it('{ global: true } from a read-only caller with no workspace open → no_workspace, store not called', async () => {
+    const lister = makeLister([makeRecord()]);
+    const ns = buildMemoryNamespace(
+      makeDeps({ getMemoryStore: () => lister, getWorkspaceRoot: () => '' }),
+    );
+
+    const result = await runWithMcpRequestContext(
+      { callerCapability: 'read-only' },
+      () => ns.list({ global: true }),
+    );
+
+    expect(lister.listAll).not.toHaveBeenCalled();
+    expect(result).toMatchObject({
+      memories: [],
+      total: 0,
+      reason: 'no_workspace',
+      note: MEMORY_LIST_WORKSPACE_ONLY_NOTE,
+    });
+  });
+
+  it('{ global: true } from a privileged caller → all workspaces, no note', async () => {
+    const lister = makeLister([makeRecord()]);
+    const ns = buildMemoryNamespace(makeDeps({ getMemoryStore: () => lister }));
+
+    const result = await runWithMcpRequestContext(
+      { callerCapability: 'privileged' },
+      () => ns.list({ global: true }),
+    );
+
+    expect(lister.listAll).toHaveBeenCalledWith(undefined, undefined, 50, 0);
+    expect(result).toEqual({ memories: [makeRecord()], total: 1 });
   });
 });
 

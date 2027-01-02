@@ -1189,6 +1189,13 @@ export class MemoryStore implements IMemoryLister, IMemoryUsageRecorder {
     workspaceRoot?: string | null,
     legacyRoot?: string,
   ): number {
+    // Without a root the partition widens to every workspace, so a legacy root
+    // on its own would purge all unowned rows instead of one worktree's rows.
+    if (legacyRoot !== undefined && !workspaceRoot?.trim()) {
+      throw new Error(
+        'purgeBySubjectPattern: legacyRoot requires a workspaceRoot',
+      );
+    }
     if (pattern.trim() === '') {
       return 0;
     }
