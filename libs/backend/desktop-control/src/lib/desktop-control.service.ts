@@ -369,9 +369,7 @@ export class DesktopControlService implements DesktopControlPort {
               signal,
             ),
         );
-        if (res.ok) {
-          const postError = this.revalidateGrant(auth);
-          if (postError) return fail(postError, 'movePointer');
+        if (res.ok && !this.revalidateGrant(auth)) {
           auth.confirmPointerTarget?.(prepared.targetMonitorId);
         }
         return res;
@@ -469,9 +467,7 @@ export class DesktopControlService implements DesktopControlPort {
               signal,
             ),
         );
-        if (res.ok) {
-          const postError = this.revalidateGrant(auth);
-          if (postError) return fail(postError, 'drag');
+        if (res.ok && !this.revalidateGrant(auth)) {
           auth.confirmPointerTarget?.(prepared.lastTargetMonitorId);
         }
         return res;

@@ -1534,6 +1534,80 @@ describe('DesktopControlService', () => {
       };
     }
 
+    it.each([
+      'movePointer',
+      'drag',
+      'click',
+      'scroll',
+      'pressKeys',
+      'typeText',
+    ] as const)(
+      'reports completed %s as successful after the idle deadline without confirming the pointer',
+      async (operation) => {
+        let nowMs = 0;
+        const session = toSessionHandle('completed-input');
+        const completeInput = jest.fn(async () => {
+          nowMs = 101;
+          return { ok: true as const, value: undefined };
+        });
+        const backend = createFakeBackend({ [operation]: completeInput });
+        const grantService = new DesktopGrantService({
+          backend,
+          approvalGuardProbe: READY_PROBE,
+          auditLog: createNoopAuditLog(),
+          now: () => nowMs,
+          idleTimeoutMs: 100,
+        });
+        grantSession(grantService, session, ['input']);
+        const confirmPointerTarget = jest.fn();
+        const authorize = grantGateModule.authorizeGateOperation;
+        const authSpy = jest
+          .spyOn(grantGateModule, 'authorizeGateOperation')
+          .mockImplementation(async (...args) => {
+            const auth = await authorize(...args);
+            return auth.ok ? { ...auth, confirmPointerTarget } : auth;
+          });
+        const service = new DesktopControlService(
+          backend,
+          'linux',
+          grantService.asGate(),
+          {
+            getSessionGeneration: (s) => grantService.getSessionGeneration(s),
+            auditLog: createNoopAuditLog(),
+            now: () => nowMs,
+          },
+        );
+        try {
+          const operations = {
+            movePointer: () =>
+              service.movePointer(session, { point: { x: 10, y: 10 } }),
+            drag: () =>
+              service.drag(session, {
+                button: 'left',
+                path: [
+                  { x: 10, y: 10 },
+                  { x: 20, y: 20 },
+                ],
+              }),
+            click: () =>
+              service.click(session, { button: 'left', clickCount: 1 }),
+            scroll: () => service.scroll(session, { deltaX: 0, deltaY: 10 }),
+            pressKeys: () => service.pressKeys(session, { keys: ['Enter'] }),
+            typeText: () => service.typeText(session, { text: 'hello' }),
+          };
+          await expect(operations[operation]()).resolves.toEqual({
+            ok: true,
+            value: undefined,
+          });
+          expect(completeInput).toHaveBeenCalledTimes(1);
+          expect(confirmPointerTarget).not.toHaveBeenCalled();
+        } finally {
+          authSpy.mockRestore();
+          await grantService.revoke('user-stop');
+        }
+      },
+    );
+
     it('keeps an operation valid when another one renewed the grant while it waited', async () => {
       let nowMs = 1_000_000;
       const session = toSessionHandle('sess-renew');

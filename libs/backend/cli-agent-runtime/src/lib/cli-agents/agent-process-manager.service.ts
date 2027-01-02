@@ -290,11 +290,10 @@ function isPreTurnRefusal(error: unknown): boolean {
 
 /**
  * The queue-failure entry of a message dropped by a stop or a release. A
- * message whose started turn a grant refused ends for good (`held_stopped`):
- * nothing resends it to a new process; the user can retry it. Any other
- * message keeps the reason of the teardown, which the reconciler may recover:
- * a queued message that a grant refused in the pre-flight never started a
- * turn, so it is treated like any other queued message.
+ * message held by a grant, including a router-held pre-flight refusal, ends
+ * for good (`held_stopped`): nothing resends it to a new process; the user can
+ * retry it. Other queued messages keep the teardown reason, which the
+ * reconciler may recover.
  */
 function stoppedQueueFailure(
   messageId: string,
@@ -4773,6 +4772,16 @@ export class AgentProcessManager {
     return this.agents.get(agentId)?.heldMessageIds?.has(messageId) ?? false;
   }
 
+  /** Include router preflight refusals, which never started a manager turn. */
+  private grantHeldMessageIds(tracked: TrackedAgent): Set<string> {
+    return new Set([
+      ...(tracked.heldMessageIds ?? []),
+      ...tracked.pendingMessages
+        .filter((entry) => entry.heldByGrant)
+        .map((entry) => entry.messageId),
+    ]);
+  }
+
   /** Drops the held ids whose queue entry has ended. */
   private pruneHeldMessageIds(tracked: TrackedAgent): void {
     const held = tracked.heldMessageIds;
@@ -4899,7 +4908,7 @@ export class AgentProcessManager {
     tracked.stopInProgress = true;
     this.clearInactivityTimers(tracked);
     const droppedIds = tracked.pendingMessages.map((entry) => entry.messageId);
-    const heldIds = tracked.heldMessageIds;
+    const heldIds = this.grantHeldMessageIds(tracked);
     this.messageRouter.discardPending(agentId, tracked);
     tracked.heldMessageIds = undefined;
     this.captureReportedSession(tracked);
@@ -5326,6 +5335,7 @@ export class AgentProcessManager {
     const waiting =
       isLanePaused(tracked) ||
       desktopApprovalGuard.isGrantActive() ||
+      tracked.pendingMessages.some((entry) => entry.heldByGrant) ||
       [...(tracked.heldMessageIds ?? [])].some((id) =>
         tracked.pendingMessages.some((entry) => entry.messageId === id),
       );
@@ -5453,7 +5463,8 @@ export class AgentProcessManager {
     const droppedIds = tracked.pendingMessages.map((entry) => entry.messageId);
     // An explicit Stop ends the messages that a grant held; an idle release
     // or a process exit keeps them recoverable.
-    const heldIds = reason === 'stopped' ? tracked.heldMessageIds : undefined;
+    const heldIds =
+      reason === 'stopped' ? this.grantHeldMessageIds(tracked) : undefined;
     this.messageRouter.discardPending(agentId, tracked);
     tracked.heldMessageIds = undefined;
     this.events.emit('agent:queue-updated', {

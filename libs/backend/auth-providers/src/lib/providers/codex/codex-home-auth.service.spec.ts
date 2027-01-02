@@ -327,6 +327,40 @@ describe('Codex payer admission', () => {
     expect((await owner.snapshot(home)).ptahActivated).toBe(true);
   });
 
+  it('preserves the admission refusal when a transition replaces the snapshot', async () => {
+    const { owner, probe } = setup();
+    const before = await owner.snapshot(home);
+    const refusal = new Error('DESKTOP_GRANT_ACTIVE');
+    let finishProbe!: (result: CodexAccountProbeResult) => void;
+    let started!: () => void;
+    const probing = new Promise<void>((resolve) => {
+      started = resolve;
+    });
+    probe.mockImplementationOnce(() => {
+      started();
+      return new Promise((resolve) => {
+        finishProbe = resolve;
+      });
+    });
+    const admission = owner.admit(home, 'openai-codex');
+    await probing;
+    const transition = owner.transition(
+      home,
+      before.revision,
+      'chatgpt',
+      async () => true,
+    );
+    const rejected = expect(admission).rejects.toBe(refusal);
+    finishProbe({
+      ...metadata,
+      status: 'unavailable',
+      stage: 'start',
+      refusal,
+    });
+    await rejected;
+    await transition;
+  });
+
   it('passes a spawn gate refusal on from admit and keeps the later answer', async () => {
     const { owner, probe } = setup();
     const release = bindCodexSpawnGate(() => {

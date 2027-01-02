@@ -1772,6 +1772,67 @@ describe('ACP chat tool cards', () => {
       expect(JSON.stringify(started)).not.toContain('SECRET42');
     });
 
+    it.each(['completed', 'failed', 'release'] as const)(
+      'remembers permission names before cards, preserves desktop redaction, and clears on %s',
+      (terminal) => {
+        let active = true;
+        const release = bindDesktopGrantActivityProbe(() => active);
+        try {
+          const mapper = createEventMapper();
+          const frame = frameOf(mapper);
+          const rawInput = { Arguments: { query: 'ordinary search' } };
+          const unnamed = () =>
+            mapper.observePermission(
+              permission({ title: 'Calling tool', rawInput }),
+            );
+          expect(unnamed().identity?.isUnresolvedWrapper).toBe(true);
+          active = false;
+          expect(
+            mapper.observePermission(
+              permission({ name: 'mcp__other__search', rawInput }),
+            ).identity?.isUnresolvedWrapper,
+          ).toBeUndefined();
+          expect(unnamed().identity?.isUnresolvedWrapper).toBeUndefined();
+          active = true;
+          expect(unnamed().identity?.isUnresolvedWrapper).toBeUndefined();
+          expect(
+            frame({
+              sessionUpdate: 'tool_call',
+              title: 'Calling tool',
+              rawInput,
+            }),
+          ).toEqual([
+            expect.objectContaining({ type: 'toolStarted', input: rawInput }),
+          ]);
+
+          // Desktop identity wins even after a permission named an ordinary tool.
+          const desktop = mapper.observePermission(
+            permission({ name: TYPE_TEXT, rawInput: { text: 'SECRET42' } }),
+          );
+          expect(desktop.identity?.desktopToolName).toBe(TYPE_TEXT);
+          expect(JSON.stringify(desktop.events)).not.toContain('SECRET42');
+          const later = frame({
+            sessionUpdate: 'tool_call_update',
+            rawInput: { text: 'SECRET43' },
+          });
+          expect(later).toEqual([
+            expect.objectContaining({
+              presentation: expect.objectContaining({
+                input: { redacted: '[redacted]', text: '[redacted]' },
+              }),
+            }),
+          ]);
+          expect(JSON.stringify(later)).not.toContain('SECRET43');
+
+          if (terminal === 'release') mapper.releaseTools();
+          else frame({ sessionUpdate: 'tool_call_update', status: terminal });
+          expect(unnamed().identity).toEqual({ isUnresolvedWrapper: true });
+        } finally {
+          release();
+        }
+      },
+    );
+
     it('F2: a request that first names the desktop tool masks the card already shown', () => {
       // An unnamed wrapper is hidden only while a grant is active.
       const release = bindDesktopGrantActivityProbe(() => true);

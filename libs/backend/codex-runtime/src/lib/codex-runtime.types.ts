@@ -82,7 +82,7 @@ export interface CodexExecutionProfile {
   readonly providerId: string;
   readonly workspaceId: string;
   readonly cwd: string;
-    readonly model?: string;
+  readonly model?: string;
   readonly effort?: string;
   readonly permissionLevel: CodexPermissionLevel;
   readonly approvalPolicy: CodexApprovalPolicy;
@@ -139,6 +139,8 @@ export interface CodexThreadIdentity {
   readonly profileFingerprint: string;
 }
 export interface CodexTurnInput {
+  /** Recheck host admission after queued payer admission, before submitting input. */
+  readonly beforeSubmit?: () => void;
   readonly text: string;
   /** Correlates a live steer with the native user item emitted when Codex consumes it. */
   readonly clientUserMessageId?: string;
@@ -264,7 +266,10 @@ export interface CodexRuntimeError {
   readonly message: string;
   readonly retryable: boolean;
   /** Safe, normalized usage-limit cause; resetsAt is Unix milliseconds. */
-  readonly limitReached?: { readonly reachedType: string; readonly resetsAt?: number };
+  readonly limitReached?: {
+    readonly reachedType: string;
+    readonly resetsAt?: number;
+  };
 }
 interface CodexEventIdentity {
   readonly contextId: string;
@@ -381,9 +386,13 @@ export type CodexRuntimeEvent = CodexEventIdentity &
     | {
         readonly type: 'terminal';
         readonly status: 'completed' | 'interrupted' | 'failed';
-        readonly native?: { readonly agentThreadId: string; readonly activityId: string;
-          readonly cycleId: string; readonly cycleOrdinal: number;
-          readonly kind: 'started' | 'interacted' | 'completed' | 'interrupted' };
+        readonly native?: {
+          readonly agentThreadId: string;
+          readonly activityId: string;
+          readonly cycleId: string;
+          readonly cycleOrdinal: number;
+          readonly kind: 'started' | 'interacted' | 'completed' | 'interrupted';
+        };
         readonly usage?: CodexReportedUsage;
         readonly evidence?: CodexUsageEvidence;
         readonly error?: CodexRuntimeError;
@@ -474,10 +483,16 @@ export interface CodexContext {
     command: string,
     options?: { readonly forceReload?: boolean; readonly timeoutMs?: number },
   ): Promise<CodexSkillInput | undefined>;
-  listSkillCommands?(cwd?: string, timeoutMs?: number): Promise<readonly string[]>;
+  listSkillCommands?(
+    cwd?: string,
+    timeoutMs?: number,
+  ): Promise<readonly string[]>;
   startTurn(input: CodexTurnInput): Promise<CodexTurnReceipt>;
   /** When supplied, admit steer only while this exact turn is active. */
-  steer(input: CodexTurnInput, expectedTurnId?: string): Promise<CodexTurnReceipt>;
+  steer(
+    input: CodexTurnInput,
+    expectedTurnId?: string,
+  ): Promise<CodexTurnReceipt>;
   interrupt(turnId: string): Promise<boolean>;
   updateNextTurn(patch: CodexTurnSettings): Promise<AppliedSettings>;
   compact(): Promise<void>;

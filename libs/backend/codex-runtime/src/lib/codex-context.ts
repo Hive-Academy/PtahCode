@@ -1548,6 +1548,7 @@ class RuntimeContext implements CodexContext {
       permission: level,
       network: levelPolicy.sandboxPolicy.networkAccess,
     });
+    input.beforeSubmit?.();
     const previousWirePermissionLevel = this.wirePermissionLevel;
     const previousTurnController = this.turnController;
     const previousTurnRevision = this.turnRevision;
@@ -1881,6 +1882,7 @@ class RuntimeContext implements CodexContext {
             'codexTurnNoLongerActive',
           );
       }
+      input.beforeSubmit?.();
       try {
         const result = await this.process.request('turn/steer', {
           threadId: this.identity.threadId,

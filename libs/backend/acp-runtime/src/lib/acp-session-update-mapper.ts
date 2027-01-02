@@ -376,6 +376,7 @@ export function createAcpSessionUpdateMapper(
    * grant that ends later does not lift the mask of that call.
    */
   const maskedPermissionCalls = new Set<string>();
+  const namedPermissionCalls = new Set<string>();
   /** Shared by updates and permission requests of this session only. */
   const desktopCalls = createAcpDesktopCallIdentities();
   /**
@@ -457,6 +458,7 @@ export function createAcpSessionUpdateMapper(
     const isDesktopSecret = desktopIdentity !== undefined;
     const isToolNamed =
       remembered?.isToolNamed === true ||
+      namedPermissionCalls.has(toolCallId) ||
       acpFrameNamesTool({ title, name, input: candidateInput }) ||
       acpFrameNamesTool({ input: update['rawInput'] });
     // While a desktop grant is active, wrapper arguments that arrive before
@@ -570,6 +572,7 @@ export function createAcpSessionUpdateMapper(
     // The final update: its metadata has no further use.
     tools.delete(toolCallId);
     maskedPermissionCalls.delete(toolCallId);
+    namedPermissionCalls.delete(toolCallId);
     desktopCalls.release(toolCallId);
     const isCommand = status === 'completed' && kind === 'execute';
     // A shell card reads only the command in its input. Put a reported patch
@@ -733,8 +736,12 @@ export function createAcpSessionUpdateMapper(
           input: call['rawInput'],
         };
         const remembered = tools.get(toolCallId);
-        if (remembered && acpFrameNamesTool(labels))
-          tools.set(toolCallId, { ...remembered, isToolNamed: true });
+        if (acpFrameNamesTool(labels)) {
+          namedPermissionCalls.add(toolCallId);
+          maskedPermissionCalls.delete(toolCallId);
+          if (remembered)
+            tools.set(toolCallId, { ...remembered, isToolNamed: true });
+        }
         const current = tools.get(toolCallId);
         const identity = desktopCalls.identityOf(toolCallId);
         // A card that was masked stays masked, also when the grant has
@@ -742,6 +749,7 @@ export function createAcpSessionUpdateMapper(
         const isUnresolvedWrapper =
           identity.desktopToolName === undefined &&
           !current?.isToolNamed &&
+          !namedPermissionCalls.has(toolCallId) &&
           !acpFrameNamesTool(labels) &&
           (current?.isUnresolvedWrapper === true ||
             maskedPermissionCalls.has(toolCallId) ||
@@ -769,6 +777,7 @@ export function createAcpSessionUpdateMapper(
     releaseTools() {
       tools.clear();
       maskedPermissionCalls.clear();
+      namedPermissionCalls.clear();
       desktopCalls.clear();
     },
   };

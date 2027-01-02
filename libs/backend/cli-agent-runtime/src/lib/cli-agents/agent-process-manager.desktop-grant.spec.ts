@@ -748,6 +748,108 @@ describe('AgentProcessManager desktop grant check at launch', () => {
     },
   );
 
+  it.each(['direct', 'flush'] as const)(
+    'LUXSF Stop ends a router-only %s hold instead of offering cold delivery',
+    async (delivery) => {
+      const lane = idleLane();
+      const prepareContinuation = jest.fn(async () => {
+        grantActive = true;
+        throw lane.refusal;
+      });
+      lane.tracked.sdkHandle = { ...lane.handle, prepareContinuation };
+      if (delivery === 'direct') {
+        await lane.internals.messageRouter.route(
+          lane.ticket.agentId,
+          lane.tracked as never,
+          'held body',
+          lane.manager,
+          'queue',
+          'router-held',
+        );
+      } else {
+        lane.tracked.pendingMessages = [
+          {
+            messageId: 'router-held',
+            cliSessionId: 's1',
+            text: 'held body',
+          },
+        ];
+        await lane.internals.messageRouter.flushPending(
+          lane.ticket.agentId,
+          lane.tracked as never,
+          lane.manager,
+        );
+      }
+      expect(lane.manager.isTurnHeld(lane.ticket.agentId, 'router-held')).toBe(
+        false,
+      );
+      expect(lane.tracked.pendingMessages).toMatchObject([
+        { heldByGrant: true },
+      ]);
+      const failures: Array<{ messageId: string; reason: string }> = [];
+      lane.manager.events.on(
+        'agent:queue-updated',
+        (update: { failures?: typeof failures }) =>
+          failures.push(...(update.failures ?? [])),
+      );
+      await lane.manager.stop(lane.ticket.agentId);
+      expect(failures).toContainEqual(
+        expect.objectContaining({
+          messageId: 'router-held',
+          reason: 'held_stopped',
+        }),
+      );
+      expect(failures).not.toContainEqual(
+        expect.objectContaining({
+          messageId: 'router-held',
+          reason: 'subprocess_released',
+        }),
+      );
+      grantActive = false;
+      desktopApprovalGuard.notifyGrantEnded();
+      await lane.microtasks();
+      expect(lane.next).not.toHaveBeenCalled();
+      expect(lane.tracked.pendingMessages).toEqual([]);
+    },
+  );
+
+  it('LUXR- keeps a router-only hold alive when no grant remains at idle release', async () => {
+    const lane = idleLane();
+    lane.tracked.sdkAbortController = new AbortController();
+    lane.tracked.sdkHandle = {
+      ...lane.handle,
+      prepareContinuation: jest.fn(async () => {
+        grantActive = true;
+        throw lane.refusal;
+      }),
+    };
+    await lane.internals.messageRouter.route(
+      lane.ticket.agentId,
+      lane.tracked as never,
+      'held body',
+      lane.manager,
+      'queue',
+      'router-idle',
+    );
+    expect(lane.manager.isTurnHeld(lane.ticket.agentId, 'router-idle')).toBe(
+      false,
+    );
+    grantActive = false;
+    // Keep the retry pending to observe the idle decision independently.
+    jest
+      .spyOn(lane.internals.messageRouter, 'flushPending')
+      .mockResolvedValue(undefined);
+    (
+      lane.internals as unknown as {
+        scheduleIdleRelease: (agentId: string) => void;
+      }
+    ).scheduleIdleRelease(lane.ticket.agentId);
+    await jest.advanceTimersByTimeAsync(60 * 60 * 1000);
+    expect(lane.tracked.subprocessReleased).toBeFalsy();
+    expect(lane.handle.abort.signal.aborted).toBe(false);
+    expect(lane.tracked.pendingMessages).toHaveLength(1);
+  });
+
   it('ends a message that a grant held when the lane is stopped, and keeps the others recoverable', async () => {
     const lane = idleLane();
     await lane.internals.messageRouter.route(

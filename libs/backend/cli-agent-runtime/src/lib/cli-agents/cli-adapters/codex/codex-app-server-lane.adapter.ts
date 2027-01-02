@@ -1342,12 +1342,17 @@ export class CodexAppServerLaneAdapter implements CliAdapter {
      * await it only while a reopen is pending, so the normal path adds no
      * async hop before `turn/start`.
      */
-    const ensureOpen = async (): Promise<void> => {
-      if (!pendingReopen) return;
+    let reopening: Promise<void> | undefined;
+    const ensureOpen = (): Promise<void> => {
+      if (!pendingReopen) return Promise.resolve();
       const again = pendingReopen;
-      opened = await openContext(again.identity, again.method);
-      pendingReopen = undefined;
-      void pump(opened, eventAbort.signal);
+      return (reopening ??= (async () => {
+        opened = await openContext(again.identity, again.method);
+        pendingReopen = undefined;
+        void pump(opened, eventAbort.signal);
+      })().finally(() => {
+        reopening = undefined;
+      }));
     };
     const runTurn = (
       text: string,
@@ -1367,7 +1372,7 @@ export class CodexAppServerLaneAdapter implements CliAdapter {
         const start = async (): Promise<void> => {
           try {
             // The account read awaits, so the check runs in the dispatch
-            // itself, with no await before turn/start. It also covers a later
+            // itself and again after queued runtime admission. It covers a later
             // turn on a live context: a grant that began during the read
             // refuses the turn.
             const startTurn = () =>
@@ -1376,6 +1381,7 @@ export class CodexAppServerLaneAdapter implements CliAdapter {
                 return opened.startTurn({
                   text,
                   signal: abort.signal,
+                  beforeSubmit: checkSpawn,
                   ...(attachments && { attachments }),
                   ...(skill && { skill }),
                 });
@@ -1853,11 +1859,12 @@ export class CodexAppServerLaneAdapter implements CliAdapter {
           if (active?.receipt.turnId !== expectedTurnId)
             throw new Error('Codex active turn changed');
           // As for a turn: a grant that began during the awaits above
-          // refuses the steer, with no await before it is sent.
+          // refuses the steer. The callback also covers runtime admission.
           checkSpawn();
           return source.steer(
             {
               text: message,
+              beforeSubmit: checkSpawn,
               ...(attachments && { attachments }),
               ...(skill && { skill }),
             },

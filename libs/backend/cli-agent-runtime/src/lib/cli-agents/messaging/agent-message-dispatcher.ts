@@ -424,13 +424,14 @@ export class AgentMessageDispatcher {
       return this.failed(attempt, dispatching, error);
     }
     if (result.mode === 'unsupported') {
-      // The router's contract: `unsupported` means nothing was delivered.
+      // The new message was not delivered; an interrupted turn may still be lost.
       const queueFull = result.reasonCode === 'queue-full';
       const reason = result.reasonCode ?? 'delivery-refused';
-      // A settings or turn-input refusal's detail is fixed adapter or host text, kept as `lastError`.
+      // Preserve fixed host refusal text, including any interrupted turn loss.
       const shownError =
         (reason === 'turn-options-refused' ||
-          reason === 'turn-input-unsupported') &&
+          reason === 'turn-input-unsupported' ||
+          result.partialTurnLost === true) &&
         result.detail
           ? result.detail.slice(0, 200)
           : undefined;
@@ -441,12 +442,21 @@ export class AgentMessageDispatcher {
           ...(queueFull ? {} : { mode: 'unsupported' as const }),
           reason,
           everDispatched: envelope.everDispatched ?? false,
+          ...(result.partialTurnLost === undefined
+            ? {}
+            : { partialTurnLost: result.partialTurnLost }),
           ...(shownError ? { lastError: shownError } : {}),
         },
         ['dispatching'],
       );
       const outcome = this.unsupported(attempt, next ?? dispatching, reason);
-      return shownError ? { ...outcome, detail: shownError } : outcome;
+      return {
+        ...outcome,
+        ...(result.partialTurnLost === undefined
+          ? {}
+          : { partialTurnLost: result.partialTurnLost }),
+        ...(shownError ? { detail: shownError } : {}),
+      };
     }
     if (result.mode === 'queue-next-turn')
       return this.parked(attempt, dispatching, result);
@@ -500,25 +510,44 @@ export class AgentMessageDispatcher {
       false;
     // The router may already have returned a held direct send to
     // `not-started`; its attempt is undone here all the same.
-    const next = parked
-      ? await this.deps.store.transition(
-          envelope.id,
-          {
-            state: 'not-started',
-            mode: 'queue-next-turn',
-            route: 'live',
-            everDispatched: envelope.everDispatched ?? false,
-            attemptCount: envelope.attemptCount,
-          },
-          ['dispatching', 'not-started'],
-        )
-      : undefined;
-    return this.outcome(
-      attempt,
-      'queue-next-turn',
-      next ?? dispatching,
-      result.detail,
-    );
+    const interruption = {
+      ...(result.partialTurnLost === undefined
+        ? {}
+        : { partialTurnLost: result.partialTurnLost }),
+      ...(result.partialTurnLost && result.detail
+        ? { lastError: result.detail.slice(0, 200) }
+        : {}),
+    };
+    const next =
+      parked || result.partialTurnLost !== undefined
+        ? await this.deps.store.transition(
+            envelope.id,
+            {
+              ...interruption,
+              ...(parked
+                ? {
+                    state: 'not-started' as const,
+                    mode: 'queue-next-turn' as const,
+                    route: 'live' as const,
+                    everDispatched: envelope.everDispatched ?? false,
+                    attemptCount: envelope.attemptCount,
+                  }
+                : {}),
+            },
+            ['dispatching', 'not-started'],
+          )
+        : undefined;
+    return {
+      ...this.outcome(
+        attempt,
+        'queue-next-turn',
+        next ?? dispatching,
+        result.detail,
+      ),
+      ...(result.partialTurnLost === undefined
+        ? {}
+        : { partialTurnLost: result.partialTurnLost }),
+    };
   }
 
   private async failed(

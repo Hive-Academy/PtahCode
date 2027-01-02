@@ -71,6 +71,8 @@ import { resolveEffectiveLaneCapabilities } from './messaging/agent-effective-ca
  */
 export const MAX_PENDING_MESSAGES = 8;
 
+export type { AgentMessageOutcome } from '@ptah-extension/shared';
+
 /**
  * The queued outcome's detail when `delivery:'now'` asked for an interrupt on
  * a lane that still owes a declared deliverable.
@@ -134,6 +136,8 @@ export interface MessageRoutableAgent {
 }
 
 export interface PendingAgentMessage {
+  /** This entry was refused by a desktop grant and must end on Stop. */
+  readonly heldByGrant?: boolean;
   readonly messageId: string;
   readonly cliSessionId: string;
   readonly text: string;
@@ -330,6 +334,8 @@ export class AgentMessageRouter {
     string,
     Map<string, PendingAgentMessage>
   >();
+  /** A direct attempt can be held and redispatched before its caller returns. */
+  private readonly heldDirect = new Set<string>();
   private readonly flushing = new Set<string>();
   private readonly inFlight = new Map<string, string>();
   private readonly interrupting = new Set<string>();
@@ -600,6 +606,7 @@ export class AgentMessageRouter {
     }
 
     let resubmitted = false;
+    let held = false;
     let sentId: string | undefined;
     try {
       await this.awaitTurnSettled(tracked);
@@ -608,30 +615,47 @@ export class AgentMessageRouter {
       await continueWith(dispatcher, agentId, message, sentId, input);
       resubmitted = true;
       // The manager held the message after it accepted it: not delivered.
-      if (tracked.pendingMessages.some((entry) => entry.messageId === sentId))
-        return this.heldByManager(tracked, sentId);
+      held = this.heldDirect.delete(`${agentId}:${sentId}`);
+      if (held) {
+        const outcome = this.heldByManager(tracked, sentId);
+        return {
+          ...outcome,
+          partialTurnLost: true,
+          detail: `The ${tracked.info.cli} turn was interrupted; its partial work was discarded. ${outcome.detail}`,
+        };
+      }
       echoDelivered(dispatcher, agentId, input, sentAt);
     } catch (error: unknown) {
-      if (error instanceof AgentLanePausedError)
-        return this.hold(agentId, tracked, message, messageId, input);
-      // A grant that began while the interrupt settled refused the new turn
-      // before the lane ran anything: the message waits for the grant to end.
-      if (isDesktopGrantRefusal(error))
-        return this.holdForGrant(
-          agentId,
-          tracked,
-          message,
-          messageId,
-          input,
-          error,
-        );
+      if (
+        error instanceof AgentLanePausedError ||
+        isDesktopGrantRefusal(error)
+      ) {
+        const outcome =
+          error instanceof AgentLanePausedError
+            ? this.hold(agentId, tracked, message, messageId, input)
+            : this.holdForGrant(
+                agentId,
+                tracked,
+                message,
+                messageId,
+                input,
+                error,
+              );
+        return {
+          ...outcome,
+          partialTurnLost: true,
+          detail: `The ${tracked.info.cli} turn was interrupted; its partial work was discarded. ${outcome.detail}`,
+        };
+      }
       throw new AgentInterruptedDeliveryError(
         `The ${tracked.info.cli} turn was interrupted but the message could not be re-submitted: ${describeError(error)}.`,
       );
     } finally {
       if (sentId !== undefined) this.settleDirect(agentId, sentId, resubmitted);
       this.interrupting.delete(agentId);
-      if (!resubmitted) await this.flushPending(agentId, tracked, dispatcher);
+      if (sentId !== undefined) this.heldDirect.delete(`${agentId}:${sentId}`);
+      if (!resubmitted || (held && !desktopApprovalGuard.isGrantActive()))
+        await this.flushPending(agentId, tracked, dispatcher);
     }
 
     return {
@@ -808,7 +832,7 @@ export class AgentMessageRouter {
     return {
       ...outcome,
       // The refusal is fixed host text, so it is safe to show.
-      detail: `${error instanceof Error ? error.message : 'A desktop grant is active.'} ${outcome.detail} It dispatches once the agent stops controlling the desktop.`,
+      detail: `${error instanceof Error ? error.message : 'A desktop grant is active.'} ${outcome.detail} ${desktopApprovalGuard.isGrantActive() ? 'It dispatches once the agent stops controlling the desktop.' : 'The grant has ended; the message is being offered again now.'}`,
     };
   }
 
@@ -817,14 +841,13 @@ export class AgentMessageRouter {
     tracked: MessageRoutableAgent,
     messageId: string,
   ): AgentMessageOutcome {
-    const position =
-      tracked.pendingMessages.findIndex(
-        (entry) => entry.messageId === messageId,
-      ) + 1;
+    const index = tracked.pendingMessages.findIndex(
+      (entry) => entry.messageId === messageId,
+    );
     return {
       mode: 'queue-next-turn',
       messageId,
-      detail: `A desktop grant refused the turn. Message ${messageId} is pending at position ${position} and dispatches once the agent stops controlling the desktop.`,
+      detail: `A desktop grant refused the turn. Message ${messageId} ${index < 0 || !desktopApprovalGuard.isGrantActive() ? 'is being offered again now' : `is pending at position ${index + 1} and dispatches once the agent stops controlling the desktop`}.`,
     };
   }
 
@@ -845,13 +868,14 @@ export class AgentMessageRouter {
       this.settleDirect(agentId, sentId, true);
     } catch (error: unknown) {
       this.settleDirect(agentId, sentId, false);
+      this.heldDirect.delete(`${agentId}:${sentId}`);
       if (error instanceof AgentLanePausedError)
         return this.hold(agentId, tracked, message, messageId, input);
       // A grant that began after the routing check refused the turn before
       // the lane ran anything: the message waits in the queue, with the
       // refusal text.
-      if (isDesktopGrantRefusal(error))
-        return this.holdForGrant(
+      if (isDesktopGrantRefusal(error)) {
+        const outcome = this.holdForGrant(
           agentId,
           tracked,
           message,
@@ -859,6 +883,13 @@ export class AgentMessageRouter {
           input,
           error,
         );
+        if (
+          outcome.mode === 'queue-next-turn' &&
+          !desktopApprovalGuard.isGrantActive()
+        )
+          void this.flushPending(agentId, tracked, dispatcher);
+        return outcome;
+      }
       // A settings refusal carries fixed text from the adapter, safe to show.
       const refused = classifyContinuationFailureDetail(error);
       if (refused.reasonCode && refused.lastError)
@@ -876,7 +907,7 @@ export class AgentMessageRouter {
 
     // The manager held the message after it accepted it (a grant refused the
     // turn): it is pending again, so it is not delivered and not echoed.
-    if (tracked.pendingMessages.some((entry) => entry.messageId === sentId))
+    if (this.heldDirect.delete(`${agentId}:${sentId}`))
       return this.heldByManager(tracked, sentId);
     echoDelivered(dispatcher, agentId, input, sentAt);
     return {
@@ -1188,6 +1219,7 @@ export class AgentMessageRouter {
       pending?.get(messageId) ??
       (last?.messageId === messageId ? last : undefined);
     if (entry === undefined) return false;
+    if (pending?.has(messageId)) this.heldDirect.add(`${agentId}:${messageId}`);
     pending?.delete(messageId);
     if (pending?.size === 0) this.pendingDirect.delete(agentId);
     if (last === entry) this.lastDelivered.delete(agentId);
@@ -1219,6 +1251,7 @@ export class AgentMessageRouter {
     return {
       ...entry,
       dispatchReserved: false,
+      heldByGrant: true,
       heldWrite: write,
       heldTurnSeq: turnSeq,
     };
@@ -1228,6 +1261,8 @@ export class AgentMessageRouter {
   forgetAgent(agentId: string): void {
     this.pendingDirect.delete(agentId);
     this.lastDelivered.delete(agentId);
+    for (const key of this.heldDirect)
+      if (key.startsWith(`${agentId}:`)) this.heldDirect.delete(key);
     for (const key of this.terminal.keys())
       if (key.startsWith(`${agentId}:`)) this.terminal.delete(key);
     this.inFlight.delete(agentId);

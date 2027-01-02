@@ -165,7 +165,11 @@ export class CodexHomeAuthService implements CodexHomeAuthReader {
     return this.queue.run(async () => {
       if (this.queue.pending) return this.unknown(true);
       const { snapshot } = await this.reconcile(home, withSlot);
-      return this.queue.pending ? this.unknown(true) : snapshot;
+      if (!this.queue.pending) return snapshot;
+      const busy = this.unknown(true);
+      const refusal = refusals.get(snapshot);
+      if (refusal) refusals.set(busy, refusal);
+      return busy;
     });
   }
 

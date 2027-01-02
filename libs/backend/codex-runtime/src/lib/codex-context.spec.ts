@@ -2216,6 +2216,95 @@ describe('CodexContext thread frame boundary', () => {
     },
   );
 
+  it.each(['startTurn', 'steer'] as const)(
+    'refuses %s after delayed payer admission without closing the context',
+    async (operation) => {
+      const { context, admitChatDispatch, request } = apiFixture();
+      await context.open();
+      if (operation === 'steer') await context.startTurn({ text: 'initial' });
+      request.mockClear();
+      let releasePayer!: (admitted: boolean) => void;
+      let payerEntered!: () => void;
+      const entered = new Promise<void>((resolve) => {
+        payerEntered = resolve;
+      });
+      admitChatDispatch.mockImplementationOnce(() => {
+        payerEntered();
+        return new Promise<boolean>((resolve) => {
+          releasePayer = resolve;
+        });
+      });
+      const refusal = Object.assign(new Error('Desktop grant active'), {
+        code: 'DESKTOP_GRANT_ACTIVE',
+      });
+      let grantActive = false;
+      const beforeSubmit = jest.fn(() => {
+        if (grantActive) throw refusal;
+      });
+      const pending = context[operation]({ text: 'refused', beforeSubmit });
+      await entered;
+      expect(beforeSubmit).not.toHaveBeenCalled();
+      expect(request).not.toHaveBeenCalled();
+      grantActive = true;
+      releasePayer(true);
+      await expect(pending).rejects.toBe(refusal);
+      await expect(pending).rejects.toMatchObject({
+        code: 'DESKTOP_GRANT_ACTIVE',
+      });
+      expect(beforeSubmit).toHaveBeenCalledTimes(1);
+      expect(request).not.toHaveBeenCalled();
+      expect(context['process'].close).not.toHaveBeenCalled();
+      request.mockResolvedValueOnce(
+        operation === 'steer'
+          ? { turnId: 'turn' }
+          : { turn: { id: 'turn', status: 'inProgress', items: [] } },
+      );
+      await expect(
+        context[operation]({ text: 'retry' }),
+      ).resolves.toMatchObject({ turnId: 'turn' });
+      await context.close();
+    },
+  );
+
+  it.each(['startTurn', 'steer'] as const)(
+    'submits %s normally after delayed payer admission without a callback',
+    async (operation) => {
+      const { context, admitChatDispatch, request } = apiFixture();
+      await context.open();
+      if (operation === 'steer') await context.startTurn({ text: 'initial' });
+      request.mockClear();
+      let releasePayer!: (admitted: boolean) => void;
+      let payerEntered!: () => void;
+      const entered = new Promise<void>((resolve) => {
+        payerEntered = resolve;
+      });
+      admitChatDispatch.mockImplementationOnce(() => {
+        payerEntered();
+        return new Promise<boolean>((resolve) => {
+          releasePayer = resolve;
+        });
+      });
+      if (operation === 'steer')
+        request.mockResolvedValueOnce({ turnId: 'turn' });
+      const pending = context[operation]({ text: 'accepted' });
+      await entered;
+      expect(request).not.toHaveBeenCalled();
+      releasePayer(true);
+      await expect(pending).resolves.toMatchObject({ turnId: 'turn' });
+      expect(request).toHaveBeenCalledTimes(1);
+      expect(request).toHaveBeenCalledWith(
+        operation === 'steer' ? 'turn/steer' : 'turn/start',
+        expect.objectContaining({
+          input: expect.arrayContaining([
+            expect.objectContaining({ text: 'accepted' }),
+          ]),
+        }),
+      );
+      expect(context['process'].close).not.toHaveBeenCalled();
+      await context.close();
+    },
+  );
+
   it.each(['model', 'permission', 'revocation'])(
     'refuses %s drift during native payer admission',
     async (field) => {
