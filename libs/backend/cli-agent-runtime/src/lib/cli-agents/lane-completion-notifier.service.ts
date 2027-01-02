@@ -1484,6 +1484,9 @@ export class LaneCompletionNotifier {
           hasNotice: subject.hasNotice ?? false,
           pendingInput: subject.pendingInput ?? false,
           rollbackFailed: subject.rollback?.some((step) => !step.ok) ?? false,
+          foundOutsideTaskFolder: checks.some(
+            (check) => check.foundOutsideTaskFolder,
+          ),
           cause: latestSettle.cause,
           turnRecap: subject.turnRecap,
           facts,

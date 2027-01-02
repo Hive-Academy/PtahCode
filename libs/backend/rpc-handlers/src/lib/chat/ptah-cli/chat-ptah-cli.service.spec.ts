@@ -56,7 +56,10 @@ interface Suite {
     Pick<CodeExecutionMCP, 'ensureRegisteredForSubagents'>
   >;
   registry: jest.Mocked<
-    Pick<PtahCliRegistry, 'getProfile' | 'releaseProfile' | 'listAgents'>
+    Pick<
+      PtahCliRegistry,
+      'getProfile' | 'releaseProfile' | 'listAgents' | 'acceptsImageInput'
+    >
   >;
   agentAdapter: jest.Mocked<
     Pick<
@@ -103,6 +106,7 @@ function makeSuite(pins?: ReturnType<typeof createPinFixture>): Suite {
   const registry = {
     getProfile: jest.fn().mockResolvedValue(profile),
     releaseProfile: jest.fn().mockResolvedValue(undefined),
+    acceptsImageInput: jest.fn().mockResolvedValue(true),
     listAgents: jest.fn().mockResolvedValue([
       {
         id: AGENT_ID,
@@ -117,7 +121,10 @@ function makeSuite(pins?: ReturnType<typeof createPinFixture>): Suite {
       },
     ]),
   } as unknown as jest.Mocked<
-    Pick<PtahCliRegistry, 'getProfile' | 'releaseProfile' | 'listAgents'>
+    Pick<
+      PtahCliRegistry,
+      'getProfile' | 'releaseProfile' | 'listAgents' | 'acceptsImageInput'
+    >
   >;
 
   const stream: AsyncIterable<unknown> = {
@@ -275,6 +282,44 @@ describe('ChatPtahCliService', () => {
           sessionName: s.service.getSessionName(TAB_UUID),
         }),
       );
+    });
+
+    it('passes the inline images of the first turn to startChatSession', async () => {
+      const s = makeSuite();
+      const images = [{ data: 'aGk=', mediaType: 'image/png' }];
+
+      await s.service.handleStart({
+        prompt: 'describe this',
+        tabId: TAB_UUID,
+        workspacePath: '/tmp/ws',
+        ptahCliId: AGENT_ID,
+        options: { images },
+      } as ChatStartParams);
+
+      expect(s.agentAdapter.startChatSession).toHaveBeenCalledWith(
+        expect.objectContaining({ images }),
+      );
+    });
+
+    it('refuses images for a provider that is not known to read them, before any lease', async () => {
+      const s = makeSuite();
+      s.registry.acceptsImageInput.mockResolvedValueOnce(false);
+
+      const out = await s.service.handleStart({
+        prompt: 'describe this',
+        tabId: TAB_UUID,
+        workspacePath: '/tmp/ws',
+        ptahCliId: AGENT_ID,
+        options: { images: [{ data: 'aGk=', mediaType: 'image/png' }] },
+      } as ChatStartParams);
+
+      expect(out.result).toMatchObject({
+        success: false,
+        attachmentsNeverAdmitted: true,
+        error: expect.stringContaining('does not report which of its models'),
+      });
+      expect(s.registry.getProfile).not.toHaveBeenCalled();
+      expect(s.agentAdapter.startChatSession).not.toHaveBeenCalled();
     });
 
     it('retains the exact conversation name passed to startChatSession', async () => {
@@ -609,6 +654,46 @@ describe('ChatPtahCliService', () => {
         SESSION_UUID,
         'more',
         { files: [] },
+      );
+      expect(out.success).toBe(true);
+    });
+
+    it('refuses a follow-up with images for a provider that is not known to read them', async () => {
+      const s = makeSuite();
+      s.service.registerResumedSession(SESSION_UUID, AGENT_ID, TAB_UUID, '/ws');
+      s.registry.acceptsImageInput.mockResolvedValueOnce(false);
+
+      const out = await s.service.handleContinue({
+        prompt: 'and this one',
+        tabId: TAB_UUID,
+        sessionId: SESSION_UUID as SessionId,
+        images: [{ data: 'aGk=', mediaType: 'image/png' }],
+      } as ChatContinueParams);
+
+      expect(out).toMatchObject({
+        success: false,
+        attachmentsNeverAdmitted: true,
+        error: expect.stringContaining('does not report which of its models'),
+      });
+      expect(s.agentAdapter.sendMessageToSession).not.toHaveBeenCalled();
+    });
+
+    it('forwards inline images of a follow-up turn to the session', async () => {
+      const s = makeSuite();
+      s.service.registerResumedSession(SESSION_UUID, AGENT_ID, TAB_UUID, '/ws');
+      const images = [{ data: 'aGk=', mediaType: 'image/png' }];
+
+      const out = await s.service.handleContinue({
+        prompt: 'and this one',
+        tabId: TAB_UUID,
+        sessionId: SESSION_UUID as SessionId,
+        images,
+      } as ChatContinueParams);
+
+      expect(s.agentAdapter.sendMessageToSession).toHaveBeenCalledWith(
+        SESSION_UUID,
+        'and this one',
+        { files: [], images },
       );
       expect(out.success).toBe(true);
     });

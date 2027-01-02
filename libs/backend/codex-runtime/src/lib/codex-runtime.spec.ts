@@ -3,6 +3,7 @@ import { realpathSync } from 'node:fs';
 import { PassThrough, Writable } from 'node:stream';
 import type { SpawnedProcessHandle } from '@ptah-extension/platform-core';
 import {
+  CODEX_OUTBOUND_FRAME_BYTES,
   CodexAppServerProcess,
   CodexHomeMismatchError,
   CodexProcessFailureError,
@@ -18,6 +19,7 @@ import {
 } from './codex-runtime';
 import { CodexActiveSkillCatalog } from './codex-active-skill-catalog';
 import { CodexContextStateError } from './codex-context-state-error';
+import { CodexTurnTooLargeError } from './codex-turn-too-large-error';
 import {
   codexProfileFingerprint,
   resolveCodexLevelPolicy,
@@ -44,7 +46,8 @@ import {
 const profile: CodexExecutionProfile = {
   contextId: 'chat',
   consumer: 'chat',
-  normalizedHome: process.platform === 'win32' ? 'C:\\home\\codex' : '/home/codex',
+  normalizedHome:
+    process.platform === 'win32' ? 'C:\\home\\codex' : '/home/codex',
   providerId: 'codex',
   workspaceId: 'workspace',
   cwd: '/work',
@@ -78,7 +81,12 @@ function profileAtLevel(
     ...profile,
     permissionLevel,
     codexSandboxMode: 'workspace-write-no-network',
-    ...resolveCodexLevelPolicy(profile.consumer, permissionLevel, profile.cwd, 'workspace-write-no-network'),
+    ...resolveCodexLevelPolicy(
+      profile.consumer,
+      permissionLevel,
+      profile.cwd,
+      'workspace-write-no-network',
+    ),
     profileFingerprint,
   };
 }
@@ -153,7 +161,8 @@ class FakeChild extends EventEmitter implements SpawnedProcessHandle {
   steerResultTurnId?: string;
   modelPages: unknown[] = [{ data: [catalogModel] }, { data: [catalogModel] }];
   historyThread?: Record<string, unknown>;
-  reportedCodexHome = process.platform === 'win32' ? 'C:\\home\\codex' : '/home/codex';
+  reportedCodexHome =
+    process.platform === 'win32' ? 'C:\\home\\codex' : '/home/codex';
   completeBeforeReply = false;
   turnNumber = 0;
   readonly fixtureErrors: string[] = [];
@@ -230,17 +239,35 @@ class FakeChild extends EventEmitter implements SpawnedProcessHandle {
     if (method === this.failMethod) {
       this.send({
         id: frame['id'],
-        error: { code: this.failCode, message: this.failMessage ?? 'secret raw error' },
+        error: {
+          code: this.failCode,
+          message: this.failMessage ?? 'secret raw error',
+        },
       });
       return;
     }
     let result: unknown;
     switch (method) {
       case 'skills/list':
-        result = { data: [{ skills: [
-          { name: 'orchestration', path: '/skills/orchestration/SKILL.md', enabled: true, pluginId: 'ptah-core@local' },
-          { name: 'disabled', path: '/skills/disabled/SKILL.md', enabled: false },
-        ] }] };
+        result = {
+          data: [
+            {
+              skills: [
+                {
+                  name: 'orchestration',
+                  path: '/skills/orchestration/SKILL.md',
+                  enabled: true,
+                  pluginId: 'ptah-core@local',
+                },
+                {
+                  name: 'disabled',
+                  path: '/skills/disabled/SKILL.md',
+                  enabled: false,
+                },
+              ],
+            },
+          ],
+        };
         break;
       case 'model/list':
         result = this.modelPages.shift();
@@ -284,13 +311,23 @@ class FakeChild extends EventEmitter implements SpawnedProcessHandle {
         };
         break;
       case 'thread/read':
-        result = { thread: this.historyThread ?? {
-          id: this.threadId, cliVersion: '0.165.0', createdAt: 1,
-          updatedAt: 1, cwd: '/work', ephemeral: false,
-          modelProvider: 'openai', preview: '', projectId: null,
-          sessionId: 'session', source: 'appServer', status: { type: 'idle' },
-          turns: [],
-        } };
+        result = {
+          thread: this.historyThread ?? {
+            id: this.threadId,
+            cliVersion: '0.165.0',
+            createdAt: 1,
+            updatedAt: 1,
+            cwd: '/work',
+            ephemeral: false,
+            modelProvider: 'openai',
+            preview: '',
+            projectId: null,
+            sessionId: 'session',
+            source: 'appServer',
+            status: { type: 'idle' },
+            turns: [],
+          },
+        };
         break;
       case 'thread/list':
       case 'thread/turns/list':
@@ -305,7 +342,9 @@ class FakeChild extends EventEmitter implements SpawnedProcessHandle {
         break;
       }
       case 'turn/steer':
-        result = { turnId: this.steerResultTurnId ?? `turn-${this.turnNumber}` };
+        result = {
+          turnId: this.steerResultTurnId ?? `turn-${this.turnNumber}`,
+        };
         break;
       default:
         result = {};
@@ -350,12 +389,18 @@ describe('CodexRuntime', () => {
       },
       selectionSnapshot: {
         selectForOpen: jest.fn(async () => ({
-          selected: { path: realpathSync(process.execPath), version: '0.165.0',
-            source: 'installed' as const, reason: 'Using installed Codex 0.165.0.' },
+          selected: {
+            path: realpathSync(process.execPath),
+            version: '0.165.0',
+            source: 'installed' as const,
+            reason: 'Using installed Codex 0.165.0.',
+          },
         })),
         current: jest.fn(() => undefined),
         markUnsupported: jest.fn(),
-        activateFallback: jest.fn(async () => { throw new Error('No fallback'); }),
+        activateFallback: jest.fn(async () => {
+          throw new Error('No fallback');
+        }),
       },
       store: { persist, markInactive: inactive, read: async () => undefined },
       sink: { request: jest.fn(async () => 'decline' as const) },
@@ -390,17 +435,25 @@ describe('CodexRuntime', () => {
   describe('API runtime boundary', () => {
     const key = 'SENTINEL_KEY_9f8a7b';
     const api = {
-      ...profile, providerId: 'codex-api',
+      ...profile,
+      providerId: 'codex-api',
       apiProvider: {
-        id: 'ptah-api', baseUrl: 'https://api.openai.com/v1', envKey: 'PTAH_CODEX_API_KEY',
+        id: 'ptah-api',
+        baseUrl: 'https://api.openai.com/v1',
+        envKey: 'PTAH_CODEX_API_KEY',
       },
     } as const;
     const selected = {
-      path: realpathSync(process.execPath), version: '0.177.3',
-      source: 'installed', reason: 'fixture',
+      path: realpathSync(process.execPath),
+      version: '0.177.3',
+      source: 'installed',
+      reason: 'fixture',
     } as const;
     const bundledFallback = { ...selected, source: 'bundled' as const };
-    const apiCredential = { revision: 1, materializeEnv: jest.fn(() => ({ PTAH_CODEX_API_KEY: key })) };
+    const apiCredential = {
+      revision: 1,
+      materializeEnv: jest.fn(() => ({ PTAH_CODEX_API_KEY: key })),
+    };
 
     afterEach(() => {
       jest.restoreAllMocks();
@@ -408,28 +461,55 @@ describe('CodexRuntime', () => {
 
     it('refuses an old executable before accessing the credential', async () => {
       const read = jest.fn(() => apiCredential);
-      await expect(runtime.open(api, undefined, undefined, undefined, {
-        get apiCredential() { return read(); },
-      })).rejects.toThrow('Installed Codex 0.165.0 does not support Codex (API)');
+      await expect(
+        runtime.open(api, undefined, undefined, undefined, {
+          get apiCredential() {
+            return read();
+          },
+        }),
+      ).rejects.toThrow('Installed Codex 0.165.0 does not support Codex (API)');
       expect(read).not.toHaveBeenCalled();
       expect(options.spawner.spawnProcess).not.toHaveBeenCalled();
     });
 
     it('checks the advertised fallback before reading the handle and refuses missing credentials', async () => {
-      const gate = jest.spyOn(selection, 'assertCodexApiExecutableSupported')
-        .mockRejectedValueOnce(new Error('unsupported fallback')).mockResolvedValue(undefined);
+      const gate = jest
+        .spyOn(selection, 'assertCodexApiExecutableSupported')
+        .mockRejectedValueOnce(new Error('unsupported fallback'))
+        .mockResolvedValue(undefined);
       const read = jest.fn(() => apiCredential);
-      await expect(runtime.open(api, undefined, undefined, { selected, bundledFallback }, {
-        get apiCredential() { return read(); },
-      })).rejects.toThrow('unsupported fallback');
+      await expect(
+        runtime.open(
+          api,
+          undefined,
+          undefined,
+          { selected, bundledFallback },
+          {
+            get apiCredential() {
+              return read();
+            },
+          },
+        ),
+      ).rejects.toThrow('unsupported fallback');
       expect(gate).toHaveBeenCalledWith(selected, bundledFallback);
       expect(read).not.toHaveBeenCalled();
-      await expect(runtime.open(api, undefined, undefined, { selected }))
-        .rejects.toMatchObject({ code: 'codexApiKeyUnavailable' });
-      const failed = runtime.open(api, undefined, undefined, { selected }, {
-        get apiCredential(): never { throw new Error(key, { cause: new Error(key) }); },
+      await expect(
+        runtime.open(api, undefined, undefined, { selected }),
+      ).rejects.toMatchObject({ code: 'codexApiKeyUnavailable' });
+      const failed = runtime.open(
+        api,
+        undefined,
+        undefined,
+        { selected },
+        {
+          get apiCredential(): never {
+            throw new Error(key, { cause: new Error(key) });
+          },
+        },
+      );
+      await expect(failed).rejects.toMatchObject({
+        message: 'codexApiKeyUnavailable',
       });
-      await expect(failed).rejects.toMatchObject({ message: 'codexApiKeyUnavailable' });
       await expect(failed).rejects.not.toHaveProperty('cause');
       expect(options.spawner.spawnProcess).not.toHaveBeenCalled();
     });
@@ -439,34 +519,65 @@ describe('CodexRuntime', () => {
       [api, 'codex-api', undefined],
       [profile, 'codex-api', 'env-key'],
       [profile, profile.providerId, 'env-key'],
-    ] as const)('rejects an incompatible provider or transport before selection %#',
+    ] as const)(
+      'rejects an incompatible provider or transport before selection %#',
       async (target, providerId, apiTransport) => {
-        await expect(runtime.open(target, {
-          ...profile, providerId, apiTransport, threadId: 'thread', processGeneration: 1,
-        })).rejects.toThrow('different Codex provider or legacy login. Start a new thread');
+        await expect(
+          runtime.open(target, {
+            ...profile,
+            providerId,
+            apiTransport,
+            threadId: 'thread',
+            processGeneration: 1,
+          }),
+        ).rejects.toThrow(
+          'different Codex provider or legacy login. Start a new thread',
+        );
         expect(options.selectionSnapshot.selectForOpen).not.toHaveBeenCalled();
         expect(options.spawner.spawnProcess).not.toHaveBeenCalled();
-      });
+      },
+    );
 
     it('passes the same API selection and isolated config on retry and skips usage hooks', async () => {
-      const gate = jest.spyOn(selection, 'assertCodexApiExecutableSupported').mockResolvedValue(undefined);
+      const gate = jest
+        .spyOn(selection, 'assertCodexApiExecutableSupported')
+        .mockResolvedValue(undefined);
       const actual = { ...bundledFallback, path: '/fixture/bundle' };
-      jest.mocked(options.selectionSnapshot.activateFallback).mockResolvedValue(actual);
-      const opening = jest.spyOn(RuntimeContext.prototype, 'open')
-        .mockRejectedValueOnce(new CodexUnsupportedMethodError('thread/start', selected.version, 'installed'))
+      jest
+        .mocked(options.selectionSnapshot.activateFallback)
+        .mockResolvedValue(actual);
+      const opening = jest
+        .spyOn(RuntimeContext.prototype, 'open')
+        .mockRejectedValueOnce(
+          new CodexUnsupportedMethodError(
+            'thread/start',
+            selected.version,
+            'installed',
+          ),
+        )
         .mockResolvedValue(undefined);
       jest.spyOn(RuntimeContext.prototype, 'listModels').mockResolvedValue([]);
       const usage = {
-        onContextOpened: jest.fn(), onContextClosed: jest.fn(), onRateLimitsUpdated: jest.fn(),
+        onContextOpened: jest.fn(),
+        onContextClosed: jest.fn(),
+        onRateLimitsUpdated: jest.fn(),
       };
       runtime = new CodexRuntime({ ...options, usage });
-      const context = await runtime.open(api, undefined, undefined, { selected, bundledFallback }, { apiCredential });
+      const context = await runtime.open(
+        api,
+        undefined,
+        undefined,
+        { selected, bundledFallback },
+        { apiCredential },
+      );
       expect(gate.mock.calls).toEqual([[selected, bundledFallback], [actual]]);
       expect(opening).toHaveBeenCalledTimes(2);
       for (const instance of opening.mock.contexts) {
         expect(instance).toMatchObject({
           options: { apiCredential, modelProvider: 'ptah-api' },
-          threadConfig: { model_providers: { 'ptah-api': { env_key: 'PTAH_CODEX_API_KEY' } } },
+          threadConfig: {
+            model_providers: { 'ptah-api': { env_key: 'PTAH_CODEX_API_KEY' } },
+          },
         });
       }
       await context.close();
@@ -476,30 +587,73 @@ describe('CodexRuntime', () => {
     });
 
     it('gates the first-turn bundle retry and hands off the original credential separately', async () => {
-      const gate = jest.spyOn(selection, 'assertCodexApiExecutableSupported').mockResolvedValue(undefined);
-      jest.mocked(options.selectionSnapshot.activateFallback).mockResolvedValue(bundledFallback);
-      const opening = jest.spyOn(RuntimeContext.prototype, 'open').mockResolvedValue(undefined);
+      const gate = jest
+        .spyOn(selection, 'assertCodexApiExecutableSupported')
+        .mockResolvedValue(undefined);
+      jest
+        .mocked(options.selectionSnapshot.activateFallback)
+        .mockResolvedValue(bundledFallback);
+      const opening = jest
+        .spyOn(RuntimeContext.prototype, 'open')
+        .mockResolvedValue(undefined);
       jest.spyOn(RuntimeContext.prototype, 'listModels').mockResolvedValue([]);
-      const context = await runtime.open(api, undefined, undefined, { selected, bundledFallback }, { apiCredential });
-      const retry = await runtime.retryFirstTurnOnBundle(context, api, undefined, 'turn/start');
-      expect(gate.mock.calls).toEqual([[selected, bundledFallback], [bundledFallback, undefined]]);
+      const context = await runtime.open(
+        api,
+        undefined,
+        undefined,
+        { selected, bundledFallback },
+        { apiCredential },
+      );
+      const retry = await runtime.retryFirstTurnOnBundle(
+        context,
+        api,
+        undefined,
+        'turn/start',
+      );
+      expect(gate.mock.calls).toEqual([
+        [selected, bundledFallback],
+        [bundledFallback, undefined],
+      ]);
       expect(opening.mock.contexts[1]).toMatchObject({
-        options: { executable: bundledFallback, apiCredential, modelProvider: 'ptah-api' },
+        options: {
+          executable: bundledFallback,
+          apiCredential,
+          modelProvider: 'ptah-api',
+        },
       });
       await retry.close();
     });
 
     it('omits rejected keys and nested causes from API diagnostics', async () => {
-      jest.spyOn(selection, 'assertCodexApiExecutableSupported').mockResolvedValue(undefined);
-      jest.spyOn(RuntimeContext.prototype, 'open').mockRejectedValue(
-        new CodexProcessFailureError(key, 'thread/start', { cause: new Error(key) }),
+      jest
+        .spyOn(selection, 'assertCodexApiExecutableSupported')
+        .mockResolvedValue(undefined);
+      jest
+        .spyOn(RuntimeContext.prototype, 'open')
+        .mockRejectedValue(
+          new CodexProcessFailureError(key, 'thread/start', {
+            cause: new Error(key),
+          }),
+        );
+      jest
+        .spyOn(RuntimeContext.prototype, 'stderrTail')
+        .mockReturnValue('invalid configuration in `' + key + '`');
+      const opening = runtime.open(
+        api,
+        undefined,
+        undefined,
+        { selected },
+        { apiCredential },
       );
-      jest.spyOn(RuntimeContext.prototype, 'stderrTail').mockReturnValue('invalid configuration in `' + key + '`');
-      const opening = runtime.open(api, undefined, undefined, { selected }, { apiCredential });
-      await expect(opening).rejects.toMatchObject({ code: 'codexApiConfigRejected', message: 'codexApiConfigRejected' });
+      await expect(opening).rejects.toMatchObject({
+        code: 'codexApiConfigRejected',
+        message: 'codexApiConfigRejected',
+      });
       await expect(opening).rejects.not.toHaveProperty('cause');
       await expect(opening).rejects.not.toHaveProperty('rejectedKey');
-      expect(JSON.stringify(jest.mocked(options.logger.error).mock.calls)).not.toContain(key);
+      expect(
+        JSON.stringify(jest.mocked(options.logger.error).mock.calls),
+      ).not.toContain(key);
     });
   });
 
@@ -507,14 +661,19 @@ describe('CodexRuntime', () => {
     const selected = await options.selectionSnapshot.selectForOpen();
     let finishLookup!: (selection: typeof selected) => void;
     jest.mocked(options.selectionSnapshot.selectForOpen).mockReturnValueOnce(
-      new Promise((resolve) => { finishLookup = resolve; }),
+      new Promise((resolve) => {
+        finishLookup = resolve;
+      }),
     );
-    const opening = expect(runtime.open(profile)).rejects.toBeInstanceOf(CodexRuntimeClosedError);
+    const opening = expect(runtime.open(profile)).rejects.toBeInstanceOf(
+      CodexRuntimeClosedError,
+    );
     const settled = jest.fn();
     const closing = runtime.close().then(settled);
 
-    await expect(runtime.open(profile, undefined, undefined, selected))
-      .rejects.toBeInstanceOf(CodexRuntimeClosedError);
+    await expect(
+      runtime.open(profile, undefined, undefined, selected),
+    ).rejects.toBeInstanceOf(CodexRuntimeClosedError);
     expect(settled).not.toHaveBeenCalled();
     expect(options.spawner.spawnProcess).not.toHaveBeenCalled();
 
@@ -530,9 +689,13 @@ describe('CodexRuntime', () => {
       children.push(child);
       return child;
     });
-    const opening = expect(runtime.open(profile)).rejects.toBeInstanceOf(CodexRuntimeClosedError);
+    const opening = expect(runtime.open(profile)).rejects.toBeInstanceOf(
+      CodexRuntimeClosedError,
+    );
     const child = await waitForSpawnedChild();
-    expect(child.frames).toContainEqual(expect.objectContaining({ method: 'initialize' }));
+    expect(child.frames).toContainEqual(
+      expect.objectContaining({ method: 'initialize' }),
+    );
 
     await Promise.all([runtime.close(), opening]);
     expect(child.exitCode).toBe(0);
@@ -543,13 +706,18 @@ describe('CodexRuntime', () => {
   it('fences a caller-aborted open after executable selection', async () => {
     const selected = await options.selectionSnapshot.selectForOpen();
     const controller = new AbortController();
-    jest.mocked(options.selectionSnapshot.selectForOpen).mockImplementationOnce(async () => {
-      controller.abort();
-      return selected;
-    });
+    jest
+      .mocked(options.selectionSnapshot.selectForOpen)
+      .mockImplementationOnce(async () => {
+        controller.abort();
+        return selected;
+      });
 
-    await expect(runtime.open(profile, undefined, undefined, undefined, { signal: controller.signal }))
-      .rejects.toBeInstanceOf(CodexRuntimeClosedError);
+    await expect(
+      runtime.open(profile, undefined, undefined, undefined, {
+        signal: controller.signal,
+      }),
+    ).rejects.toBeInstanceOf(CodexRuntimeClosedError);
     expect(options.spawner.spawnProcess).not.toHaveBeenCalled();
     await expect(runtime.open(profile)).resolves.toBeDefined();
   });
@@ -561,8 +729,11 @@ describe('CodexRuntime', () => {
     });
     runtime = new CodexRuntime({ ...options, usage: { onContextOpened } });
 
-    await expect(runtime.open(profile, undefined, undefined, undefined, { signal: controller.signal }))
-      .rejects.toBeInstanceOf(CodexRuntimeClosedError);
+    await expect(
+      runtime.open(profile, undefined, undefined, undefined, {
+        signal: controller.signal,
+      }),
+    ).rejects.toBeInstanceOf(CodexRuntimeClosedError);
 
     expect(children).toHaveLength(1);
     expect(children[0].exitCode).toBe(0);
@@ -572,7 +743,9 @@ describe('CodexRuntime', () => {
   it.each(['failed', 'aborted'] as const)(
     'reports the observed exit at acquisition for a %s open even after the close deadline',
     async (outcome) => {
-      jest.useFakeTimers({ doNotFake: ['queueMicrotask', 'setImmediate', 'nextTick'] });
+      jest.useFakeTimers({
+        doNotFake: ['queueMicrotask', 'setImmediate', 'nextTick'],
+      });
       try {
         jest.mocked(options.spawner.spawnProcess).mockImplementation(() => {
           const child = new FakeChild('opening-thread');
@@ -587,10 +760,14 @@ describe('CodexRuntime', () => {
         const onProcessAcquired = jest.fn<void, [Promise<void>]>();
         runtime = new CodexRuntime({ ...options, onProcessAcquired });
         const controller = new AbortController();
-        const opening = expect(runtime.open(profile, undefined, undefined, undefined, {
-          signal: controller.signal,
-        })).rejects.toThrow(
-          outcome === 'failed' ? 'Codex context could not be opened' : CodexRuntimeClosedError,
+        const opening = expect(
+          runtime.open(profile, undefined, undefined, undefined, {
+            signal: controller.signal,
+          }),
+        ).rejects.toThrow(
+          outcome === 'failed'
+            ? 'Codex context could not be opened'
+            : CodexRuntimeClosedError,
         );
         const child = await waitForSpawnedChild();
         expect(onProcessAcquired).toHaveBeenCalledTimes(1);
@@ -613,15 +790,22 @@ describe('CodexRuntime', () => {
   );
 
   it('drains executable fallback without spawning the bundle after shutdown', async () => {
-    const { selected: installed } = await options.selectionSnapshot.selectForOpen();
+    const { selected: installed } =
+      await options.selectionSnapshot.selectForOpen();
     const bundled = { ...installed, source: 'bundled' as const };
     let fallbackStarted!: () => void;
-    const started = new Promise<void>((resolve) => { fallbackStarted = resolve; });
-    let finishFallback!: (selection: typeof bundled) => void;
-    jest.mocked(options.selectionSnapshot.activateFallback).mockImplementationOnce(() => {
-      fallbackStarted();
-      return new Promise((resolve) => { finishFallback = resolve; });
+    const started = new Promise<void>((resolve) => {
+      fallbackStarted = resolve;
     });
+    let finishFallback!: (selection: typeof bundled) => void;
+    jest
+      .mocked(options.selectionSnapshot.activateFallback)
+      .mockImplementationOnce(() => {
+        fallbackStarted();
+        return new Promise((resolve) => {
+          finishFallback = resolve;
+        });
+      });
     jest.mocked(options.spawner.spawnProcess).mockImplementation(() => {
       const child = new FakeChild('installed-thread');
       child.failMethod = 'model/list';
@@ -629,7 +813,9 @@ describe('CodexRuntime', () => {
       children.push(child);
       return child;
     });
-    const opening = expect(runtime.open(profile)).rejects.toBeInstanceOf(CodexRuntimeClosedError);
+    const opening = expect(runtime.open(profile)).rejects.toBeInstanceOf(
+      CodexRuntimeClosedError,
+    );
     await started;
     const settled = jest.fn();
     const closing = runtime.close().then(settled);
@@ -638,34 +824,53 @@ describe('CodexRuntime', () => {
 
     finishFallback(bundled);
     await Promise.all([opening, closing]);
-    expect(options.selectionSnapshot.activateFallback).toHaveBeenCalledWith(installed, 'model/list');
+    expect(options.selectionSnapshot.activateFallback).toHaveBeenCalledWith(
+      installed,
+      'model/list',
+    );
     expect(children).toHaveLength(1);
   });
 
   it('sends a native skill input only for an enabled skill advertised for the thread cwd', async () => {
     const context = await runtime.open(profile);
     await expect(context.listSkillCommands?.()).resolves.toEqual([
-      'orchestration', 'ptah-core@local:orchestration', 'ptah-core:orchestration',
+      'orchestration',
+      'ptah-core@local:orchestration',
+      'ptah-core:orchestration',
     ]);
-    await expect(context.resolveSkillCommand?.('plain message')).resolves.toBeUndefined();
-    await expect(context.resolveSkillCommand?.('/DISABLED')).resolves.toBeUndefined();
-    await expect(context.resolveSkillCommand?.('/unknown')).resolves.toBeUndefined();
+    await expect(
+      context.resolveSkillCommand?.('plain message'),
+    ).resolves.toBeUndefined();
+    await expect(
+      context.resolveSkillCommand?.('/DISABLED'),
+    ).resolves.toBeUndefined();
+    await expect(
+      context.resolveSkillCommand?.('/unknown'),
+    ).resolves.toBeUndefined();
     const text = '/PTAH-CORE:ORCHESTRATION summarize';
     const skill = await context.resolveSkillCommand?.(text);
     await context.startTurn({ text, skill });
-    expect(children[0].frames).toContainEqual(expect.objectContaining({
-      method: 'skills/list',
-      params: { cwds: [profile.cwd] },
-    }));
-    expect(children[0].frames).toContainEqual(expect.objectContaining({
-      method: 'turn/start',
-      params: expect.objectContaining({
-        input: [
-          { type: 'text', text },
-          { type: 'skill', name: 'orchestration', path: '/skills/orchestration/SKILL.md' },
-        ],
+    expect(children[0].frames).toContainEqual(
+      expect.objectContaining({
+        method: 'skills/list',
+        params: { cwds: [profile.cwd] },
       }),
-    }));
+    );
+    expect(children[0].frames).toContainEqual(
+      expect.objectContaining({
+        method: 'turn/start',
+        params: expect.objectContaining({
+          input: [
+            { type: 'text', text },
+            {
+              type: 'skill',
+              name: 'orchestration',
+              path: '/skills/orchestration/SKILL.md',
+            },
+          ],
+        }),
+      }),
+    );
   });
 
   it('registers the enabled skill catalog only while its chat context is open', async () => {
@@ -693,20 +898,37 @@ describe('CodexRuntime', () => {
   );
 
   it('switches to the bundled executable once for a missing required catalog method', async () => {
-    const installed = { path: realpathSync(process.execPath), version: '0.165.0',
-      source: 'installed' as const, reason: 'Using installed Codex 0.165.0.' };
-    const bundled = { ...installed, source: 'bundled' as const,
-      reason: 'Installed Codex 0.165.0 lacks required method model/list; using bundled Codex 0.165.0.' };
+    const installed = {
+      path: realpathSync(process.execPath),
+      version: '0.165.0',
+      source: 'installed' as const,
+      reason: 'Using installed Codex 0.165.0.',
+    };
+    const bundled = {
+      ...installed,
+      source: 'bundled' as const,
+      reason:
+        'Installed Codex 0.165.0 lacks required method model/list; using bundled Codex 0.165.0.',
+    };
     const activateFallback = jest.fn(async () => bundled);
-    options = { ...options, selectionSnapshot: {
-      selectForOpen: async () => ({ selected: installed, bundledFallback: bundled }),
-      current: () => bundled,
-      markUnsupported: jest.fn(),
-      activateFallback,
-    } };
+    options = {
+      ...options,
+      selectionSnapshot: {
+        selectForOpen: async () => ({
+          selected: installed,
+          bundledFallback: bundled,
+        }),
+        current: () => bundled,
+        markUnsupported: jest.fn(),
+        activateFallback,
+      },
+    };
     jest.mocked(options.spawner.spawnProcess).mockImplementation(() => {
       const child = new FakeChild(`thread-${children.length + 1}`);
-      if (children.length === 0) { child.failMethod = 'model/list'; child.failCode = -32601; }
+      if (children.length === 0) {
+        child.failMethod = 'model/list';
+        child.failCode = -32601;
+      }
       children.push(child);
       return child;
     });
@@ -719,56 +941,105 @@ describe('CodexRuntime', () => {
   });
 
   it('keeps bundled identity after installed model/list fallback and reports bundled turn/start failure', async () => {
-    const installed = { path: realpathSync(process.execPath), version: '0.166.0',
-      source: 'installed' as const, reason: 'Using installed Codex 0.166.0.' };
-    const bundled = { ...installed, version: '0.165.0', source: 'bundled' as const,
-      reason: 'Using bundled Codex 0.165.0.' };
+    const installed = {
+      path: realpathSync(process.execPath),
+      version: '0.166.0',
+      source: 'installed' as const,
+      reason: 'Using installed Codex 0.166.0.',
+    };
+    const bundled = {
+      ...installed,
+      version: '0.165.0',
+      source: 'bundled' as const,
+      reason: 'Using bundled Codex 0.165.0.',
+    };
     const activateFallback = jest.fn(async () => bundled);
-    options = { ...options, selectionSnapshot: {
-      selectForOpen: async () => ({ selected: installed, bundledFallback: bundled }),
-      current: () => bundled,
-      markUnsupported: jest.fn(),
-      activateFallback,
-    }, spawner: { spawnProcess: jest.fn(() => {
-      const child = new FakeChild(`thread-${children.length + 1}`);
-      child.failMethod = children.length === 0 ? 'model/list' : 'turn/start';
-      child.failCode = -32601;
-      children.push(child);
-      return child;
-    }) } };
+    options = {
+      ...options,
+      selectionSnapshot: {
+        selectForOpen: async () => ({
+          selected: installed,
+          bundledFallback: bundled,
+        }),
+        current: () => bundled,
+        markUnsupported: jest.fn(),
+        activateFallback,
+      },
+      spawner: {
+        spawnProcess: jest.fn(() => {
+          const child = new FakeChild(`thread-${children.length + 1}`);
+          child.failMethod =
+            children.length === 0 ? 'model/list' : 'turn/start';
+          child.failCode = -32601;
+          children.push(child);
+          return child;
+        }),
+      },
+    };
     runtime = new CodexRuntime(options);
     const context = await runtime.open(laneProfile);
     await expect(context.startTurn({ text: 'go' })).rejects.toMatchObject({
-      code: 'codexUnsupportedMethod', method: 'turn/start', source: 'bundled',
+      code: 'codexUnsupportedMethod',
+      method: 'turn/start',
+      source: 'bundled',
     });
-    await expect(runtime.retryFirstTurnOnBundle(context, laneProfile, undefined, 'turn/start'))
-      .rejects.toThrow('Codex bundled retry is unavailable');
+    await expect(
+      runtime.retryFirstTurnOnBundle(
+        context,
+        laneProfile,
+        undefined,
+        'turn/start',
+      ),
+    ).rejects.toThrow('Codex bundled retry is unavailable');
     expect(activateFallback).toHaveBeenCalledTimes(1);
     expect(children).toHaveLength(2);
   });
 
   it('starts a new bundled thread after a zero-turn installed context rejects turn/start', async () => {
-    const installed = { path: realpathSync(process.execPath), version: '0.166.0',
-      source: 'installed' as const, reason: 'Using installed Codex.' };
-    const bundled = { ...installed, source: 'bundled' as const,
-      reason: 'Using bundled Codex.' };
-    options = { ...options, selectionSnapshot: {
-      selectForOpen: async () => ({ selected: installed, bundledFallback: bundled }),
-      current: () => bundled,
-      markUnsupported: jest.fn(),
-      activateFallback: jest.fn(async () => bundled),
-    } };
+    const installed = {
+      path: realpathSync(process.execPath),
+      version: '0.166.0',
+      source: 'installed' as const,
+      reason: 'Using installed Codex.',
+    };
+    const bundled = {
+      ...installed,
+      source: 'bundled' as const,
+      reason: 'Using bundled Codex.',
+    };
+    options = {
+      ...options,
+      selectionSnapshot: {
+        selectForOpen: async () => ({
+          selected: installed,
+          bundledFallback: bundled,
+        }),
+        current: () => bundled,
+        markUnsupported: jest.fn(),
+        activateFallback: jest.fn(async () => bundled),
+      },
+    };
     runtime = new CodexRuntime(options);
     const context = await runtime.open(profile);
     children[0].failMethod = 'turn/start';
     children[0].failCode = -32601;
     await expect(context.startTurn({ text: 'go' })).rejects.toMatchObject({
-      method: 'turn/start', source: 'installed',
+      method: 'turn/start',
+      source: 'installed',
     });
-    const replacement = await runtime.retryFirstTurnOnBundle(context, profile, undefined, 'turn/start');
+    const replacement = await runtime.retryFirstTurnOnBundle(
+      context,
+      profile,
+      undefined,
+      'turn/start',
+    );
     expect(replacement.identity.threadId).toBe('thread-2');
-    expect(children[1].frames.map((frame) => frame['method'])).toContain('thread/start');
-    expect(children[1].frames.map((frame) => frame['method'])).not.toContain('thread/resume');
+    expect(children[1].frames.map((frame) => frame['method'])).toContain(
+      'thread/start',
+    );
+    expect(children[1].frames.map((frame) => frame['method'])).not.toContain(
+      'thread/resume',
+    );
   });
 
   it('attaches the child-budget observer without replacing the opened context', async () => {
@@ -792,20 +1063,28 @@ describe('CodexRuntime', () => {
   it('opens the context when the child-budget settings cannot be read', async () => {
     runtime = new CodexRuntime({
       ...options,
-      childBudget: { readSetting: () => { throw new Error('no workspace'); } },
+      childBudget: {
+        readSetting: () => {
+          throw new Error('no workspace');
+        },
+      },
     });
     await expect(runtime.open(profile)).resolves.toBeDefined();
     expect(options.logger.warn).toHaveBeenCalledWith(
-      '[Codex budget] Child budget observer unavailable', { errorClass: 'Error' },
+      '[Codex budget] Child budget observer unavailable',
+      { errorClass: 'Error' },
     );
   });
 
   it('records an unsupported installed turn for the context selection', async () => {
     const markUnsupported = jest.fn();
-    options = { ...options, selectionSnapshot: {
-      ...options.selectionSnapshot,
-      markUnsupported,
-    } };
+    options = {
+      ...options,
+      selectionSnapshot: {
+        ...options.selectionSnapshot,
+        markUnsupported,
+      },
+    };
     runtime = new CodexRuntime(options);
     const context = await runtime.open(profile);
     expect(runtime.markUnsupported(context, 'turn/start')).toBe(false);
@@ -816,18 +1095,31 @@ describe('CodexRuntime', () => {
   });
 
   it('resumes the saved thread on bundled retry when the context has turn history', async () => {
-    const installed = { path: realpathSync(process.execPath), version: '0.166.0',
-      source: 'installed' as const, reason: 'Using installed Codex.' };
-    const bundled = { ...installed, source: 'bundled' as const,
-      reason: 'Using bundled Codex.' };
-    options = { ...options,
-      spawner: { spawnProcess: jest.fn(() => {
-        const child = new FakeChild('thread-1');
-        children.push(child);
-        return child;
-      }) },
+    const installed = {
+      path: realpathSync(process.execPath),
+      version: '0.166.0',
+      source: 'installed' as const,
+      reason: 'Using installed Codex.',
+    };
+    const bundled = {
+      ...installed,
+      source: 'bundled' as const,
+      reason: 'Using bundled Codex.',
+    };
+    options = {
+      ...options,
+      spawner: {
+        spawnProcess: jest.fn(() => {
+          const child = new FakeChild('thread-1');
+          children.push(child);
+          return child;
+        }),
+      },
       selectionSnapshot: {
-        selectForOpen: async () => ({ selected: installed, bundledFallback: bundled }),
+        selectForOpen: async () => ({
+          selected: installed,
+          bundledFallback: bundled,
+        }),
         current: () => bundled,
         markUnsupported: jest.fn(),
         activateFallback: jest.fn(async () => bundled),
@@ -835,43 +1127,76 @@ describe('CodexRuntime', () => {
     };
     runtime = new CodexRuntime(options);
     const resume: CodexThreadIdentity = {
-      threadId: 'thread-1', contextId: profile.contextId, processGeneration: 1,
-      normalizedHome: profile.normalizedHome, workspaceId: profile.workspaceId,
-      providerId: profile.providerId, profileFingerprint: profile.profileFingerprint,
+      threadId: 'thread-1',
+      contextId: profile.contextId,
+      processGeneration: 1,
+      normalizedHome: profile.normalizedHome,
+      workspaceId: profile.workspaceId,
+      providerId: profile.providerId,
+      profileFingerprint: profile.profileFingerprint,
     };
     const context = await runtime.open(profile, resume);
     children[0].failMethod = 'turn/start';
     children[0].failCode = -32601;
     await expect(context.startTurn({ text: 'go' })).rejects.toMatchObject({
-      method: 'turn/start', source: 'installed',
+      method: 'turn/start',
+      source: 'installed',
     });
-    const replacement = await runtime.retryFirstTurnOnBundle(context, profile, undefined, 'turn/start');
+    const replacement = await runtime.retryFirstTurnOnBundle(
+      context,
+      profile,
+      undefined,
+      'turn/start',
+    );
     expect(replacement.identity.threadId).toBe('thread-1');
-    expect(children[1].frames.map((frame) => frame['method'])).toContain('thread/resume');
-    expect(children[1].frames.map((frame) => frame['method'])).not.toContain('thread/start');
+    expect(children[1].frames.map((frame) => frame['method'])).toContain(
+      'thread/resume',
+    );
+    expect(children[1].frames.map((frame) => frame['method'])).not.toContain(
+      'thread/start',
+    );
   });
 
   it('opens two lanes while their executable probes complete out of order', async () => {
     let firstStarted: (() => void) | undefined;
     let releaseFirst: (() => void) | undefined;
-    const started = new Promise<void>((resolve) => { firstStarted = resolve; });
-    const blocked = new Promise<void>((resolve) => { releaseFirst = resolve; });
-    const selected = { path: realpathSync(process.execPath), version: '0.166.0',
-      source: 'installed' as const, reason: 'Using installed Codex 0.166.0.' };
+    const started = new Promise<void>((resolve) => {
+      firstStarted = resolve;
+    });
+    const blocked = new Promise<void>((resolve) => {
+      releaseFirst = resolve;
+    });
+    const selected = {
+      path: realpathSync(process.execPath),
+      version: '0.166.0',
+      source: 'installed' as const,
+      reason: 'Using installed Codex 0.166.0.',
+    };
     let probes = 0;
-    options = { ...options, selectionSnapshot: {
-      selectForOpen: async () => {
-        if (++probes === 1) { firstStarted?.(); await blocked; }
-        return { selected: { ...selected } };
+    options = {
+      ...options,
+      selectionSnapshot: {
+        selectForOpen: async () => {
+          if (++probes === 1) {
+            firstStarted?.();
+            await blocked;
+          }
+          return { selected: { ...selected } };
+        },
+        current: () => undefined,
+        markUnsupported: jest.fn(),
+        activateFallback: async () => {
+          throw new Error('No fallback');
+        },
       },
-      current: () => undefined,
-      markUnsupported: jest.fn(),
-      activateFallback: async () => { throw new Error('No fallback'); },
-    } };
+    };
     runtime = new CodexRuntime(options);
     const firstOpen = runtime.open({ ...laneProfile, contextId: 'lane-one' });
     await started;
-    const second = await runtime.open({ ...laneProfile, contextId: 'lane-two' });
+    const second = await runtime.open({
+      ...laneProfile,
+      contextId: 'lane-two',
+    });
     releaseFirst?.();
     const first = await firstOpen;
     expect(first.identity.contextId).toBe('lane-one');
@@ -882,35 +1207,60 @@ describe('CodexRuntime', () => {
   it('opens a lane while a concurrent history read resolves another executable probe', async () => {
     let laneProbeStarted: (() => void) | undefined;
     let releaseLaneProbe: (() => void) | undefined;
-    const started = new Promise<void>((resolve) => { laneProbeStarted = resolve; });
-    const blocked = new Promise<void>((resolve) => { releaseLaneProbe = resolve; });
-    const selected = { path: realpathSync(process.execPath), version: '0.166.0',
-      source: 'installed' as const, reason: 'Using installed Codex 0.166.0.' };
+    const started = new Promise<void>((resolve) => {
+      laneProbeStarted = resolve;
+    });
+    const blocked = new Promise<void>((resolve) => {
+      releaseLaneProbe = resolve;
+    });
+    const selected = {
+      path: realpathSync(process.execPath),
+      version: '0.166.0',
+      source: 'installed' as const,
+      reason: 'Using installed Codex 0.166.0.',
+    };
     let probes = 0;
-    options = { ...options, selectionSnapshot: {
-      selectForOpen: async () => {
-        if (++probes === 1) { laneProbeStarted?.(); await blocked; }
-        return { selected: { ...selected } };
+    options = {
+      ...options,
+      selectionSnapshot: {
+        selectForOpen: async () => {
+          if (++probes === 1) {
+            laneProbeStarted?.();
+            await blocked;
+          }
+          return { selected: { ...selected } };
+        },
+        current: () => undefined,
+        markUnsupported: jest.fn(),
+        activateFallback: async () => {
+          throw new Error('No fallback');
+        },
       },
-      current: () => undefined,
-      markUnsupported: jest.fn(),
-      activateFallback: async () => { throw new Error('No fallback'); },
-    }, spawner: { spawnProcess: jest.fn(() => {
-      const child = new FakeChild(children.length === 0 ? 'saved-thread' : 'lane-thread');
-      children.push(child);
-      return child;
-    }) } };
+      spawner: {
+        spawnProcess: jest.fn(() => {
+          const child = new FakeChild(
+            children.length === 0 ? 'saved-thread' : 'lane-thread',
+          );
+          children.push(child);
+          return child;
+        }),
+      },
+    };
     runtime = new CodexRuntime(options);
     const laneOpen = runtime.open(laneProfile);
     await started;
     const historyIdentity: CodexThreadIdentity = {
-      threadId: 'saved-thread', contextId: laneProfile.contextId,
-      processGeneration: 1, normalizedHome: laneProfile.normalizedHome,
-      providerId: laneProfile.providerId, workspaceId: laneProfile.workspaceId,
+      threadId: 'saved-thread',
+      contextId: laneProfile.contextId,
+      processGeneration: 1,
+      normalizedHome: laneProfile.normalizedHome,
+      providerId: laneProfile.providerId,
+      workspaceId: laneProfile.workspaceId,
       profileFingerprint: laneProfile.profileFingerprint,
     };
-    await expect(runtime.readHistory(laneProfile, historyIdentity))
-      .resolves.toMatchObject({ rootThreadId: 'saved-thread' });
+    await expect(
+      runtime.readHistory(laneProfile, historyIdentity),
+    ).resolves.toMatchObject({ rootThreadId: 'saved-thread' });
     releaseLaneProbe?.();
     await expect(laneOpen).resolves.toMatchObject({
       identity: expect.objectContaining({ contextId: laneProfile.contextId }),
@@ -930,9 +1280,15 @@ describe('CodexRuntime', () => {
     const snapshot = await runtime.readHistory(profile, context.identity);
     expect(snapshot.rootThreadId).toBe(context.identity.threadId);
     expect(snapshot.threads).toHaveLength(1);
-    expect(children[1].frames.map((frame) => frame['method'])).toContain('thread/read');
-    expect(children[1].frames.map((frame) => frame['method'])).not.toContain('thread/resume');
-    expect(children[1].frames.map((frame) => frame['method'])).not.toContain('turn/start');
+    expect(children[1].frames.map((frame) => frame['method'])).toContain(
+      'thread/read',
+    );
+    expect(children[1].frames.map((frame) => frame['method'])).not.toContain(
+      'thread/resume',
+    );
+    expect(children[1].frames.map((frame) => frame['method'])).not.toContain(
+      'turn/start',
+    );
     expect(persist).toHaveBeenCalledTimes(persisted);
     expect(inactive).toHaveBeenCalledTimes(inactiveBefore);
     await context.close();
@@ -942,8 +1298,9 @@ describe('CodexRuntime', () => {
     const context = await runtime.open(profile);
     const identity = context.identity;
     await context.close();
-    await expect(runtime.readHistory({ ...profile, normalizedHome: '/other' }, identity))
-      .rejects.toMatchObject({ code: 'homeMismatch' });
+    await expect(
+      runtime.readHistory({ ...profile, normalizedHome: '/other' }, identity),
+    ).rejects.toMatchObject({ code: 'homeMismatch' });
     expect(children).toHaveLength(1);
   });
 
@@ -953,11 +1310,13 @@ describe('CodexRuntime', () => {
     await context.close();
     runtime = new CodexRuntime({
       ...options,
-      spawner: { spawnProcess: () => {
-        const child = new FakeChild(identity.threadId);
-        children.push(child);
-        return child;
-      } },
+      spawner: {
+        spawnProcess: () => {
+          const child = new FakeChild(identity.threadId);
+          children.push(child);
+          return child;
+        },
+      },
     });
     const snapshot = await runtime.readHistory(profile, identity);
     expect(snapshot.rootThreadId).toBe(identity.threadId);
@@ -966,9 +1325,12 @@ describe('CodexRuntime', () => {
 
   it('aborts and closes an in-flight history process when its signal fires', async () => {
     const identity: CodexThreadIdentity = {
-      threadId: 'saved-thread', contextId: profile.contextId,
-      processGeneration: 1, normalizedHome: profile.normalizedHome,
-      providerId: profile.providerId, workspaceId: profile.workspaceId,
+      threadId: 'saved-thread',
+      contextId: profile.contextId,
+      processGeneration: 1,
+      normalizedHome: profile.normalizedHome,
+      providerId: profile.providerId,
+      workspaceId: profile.workspaceId,
       profileFingerprint: profile.profileFingerprint,
     };
     jest.mocked(options.spawner.spawnProcess).mockImplementation(() => {
@@ -987,9 +1349,12 @@ describe('CodexRuntime', () => {
 
   it('aborts in-flight history reads when the runtime closes', async () => {
     const identity: CodexThreadIdentity = {
-      threadId: 'saved-thread', contextId: profile.contextId,
-      processGeneration: 1, normalizedHome: profile.normalizedHome,
-      providerId: profile.providerId, workspaceId: profile.workspaceId,
+      threadId: 'saved-thread',
+      contextId: profile.contextId,
+      processGeneration: 1,
+      normalizedHome: profile.normalizedHome,
+      providerId: profile.providerId,
+      workspaceId: profile.workspaceId,
       profileFingerprint: profile.profileFingerprint,
     };
     jest.mocked(options.spawner.spawnProcess).mockImplementation(() => {
@@ -1010,9 +1375,12 @@ describe('CodexRuntime', () => {
 
   it('rejects a history process whose verified Codex home differs', async () => {
     const identity: CodexThreadIdentity = {
-      threadId: 'saved-thread', contextId: profile.contextId,
-      processGeneration: 1, normalizedHome: profile.normalizedHome,
-      providerId: profile.providerId, workspaceId: profile.workspaceId,
+      threadId: 'saved-thread',
+      contextId: profile.contextId,
+      processGeneration: 1,
+      normalizedHome: profile.normalizedHome,
+      providerId: profile.providerId,
+      workspaceId: profile.workspaceId,
       profileFingerprint: profile.profileFingerprint,
     };
     jest.mocked(options.spawner.spawnProcess).mockImplementation(() => {
@@ -1021,62 +1389,90 @@ describe('CodexRuntime', () => {
       children.push(child);
       return child;
     });
-    await expect(runtime.readHistory(profile, identity))
-      .rejects.toMatchObject({ code: 'homeMismatch' });
-    expect(children[0].frames.map((frame) => frame['method'])).not.toContain('thread/read');
+    await expect(runtime.readHistory(profile, identity)).rejects.toMatchObject({
+      code: 'homeMismatch',
+    });
+    expect(children[0].frames.map((frame) => frame['method'])).not.toContain(
+      'thread/read',
+    );
   });
 
   it('reports an unavailable binary as a typed process failure', async () => {
     const context = await runtime.open(profile);
     const identity = context.identity;
     await context.close();
-    runtime = new CodexRuntime({ ...options,
-      selectionSnapshot: { ...options.selectionSnapshot,
-        selectForOpen: async () => ({ selected: {
-          path: '/missing/codex', version: '0.165.0', source: 'installed', reason: 'unavailable',
-        } }),
+    runtime = new CodexRuntime({
+      ...options,
+      selectionSnapshot: {
+        ...options.selectionSnapshot,
+        selectForOpen: async () => ({
+          selected: {
+            path: '/missing/codex',
+            version: '0.165.0',
+            source: 'installed',
+            reason: 'unavailable',
+          },
+        }),
       },
     });
-    await expect(runtime.readHistory(profile, identity))
-      .rejects.toMatchObject({ code: 'processFailure' });
+    await expect(runtime.readHistory(profile, identity)).rejects.toMatchObject({
+      code: 'processFailure',
+    });
   });
 
   it('keeps an unclassified read rejection distinct from missing thread', async () => {
     const context = await runtime.open(profile);
-    runtime = new CodexRuntime({ ...options, spawner: { spawnProcess: () => {
-      const child = new FakeChild(context.identity.threadId);
-      child.failMethod = 'thread/read';
-      children.push(child);
-      return child;
-    } } });
-    await expect(runtime.readHistory(profile, context.identity))
-      .rejects.toMatchObject({ code: 'requestRejected' });
+    runtime = new CodexRuntime({
+      ...options,
+      spawner: {
+        spawnProcess: () => {
+          const child = new FakeChild(context.identity.threadId);
+          child.failMethod = 'thread/read';
+          children.push(child);
+          return child;
+        },
+      },
+    });
+    await expect(
+      runtime.readHistory(profile, context.identity),
+    ).rejects.toMatchObject({ code: 'requestRejected' });
     await context.close();
   });
 
   it('classifies only an explicit thread-not-found response', async () => {
     const context = await runtime.open(profile);
-    runtime = new CodexRuntime({ ...options, spawner: { spawnProcess: () => {
-      const child = new FakeChild(context.identity.threadId);
-      child.failMethod = 'thread/read';
-      child.failMessage = 'Thread not found';
-      children.push(child);
-      return child;
-    } } });
-    await expect(runtime.readHistory(profile, context.identity))
-      .rejects.toMatchObject({ code: 'threadNotFound' });
+    runtime = new CodexRuntime({
+      ...options,
+      spawner: {
+        spawnProcess: () => {
+          const child = new FakeChild(context.identity.threadId);
+          child.failMethod = 'thread/read';
+          child.failMessage = 'Thread not found';
+          children.push(child);
+          return child;
+        },
+      },
+    });
+    await expect(
+      runtime.readHistory(profile, context.identity),
+    ).rejects.toMatchObject({ code: 'threadNotFound' });
     await context.close();
   });
 
   describe('readHistoryTail', () => {
     const tailBound = { maxTurns: 200, maxTurnPages: 8, maxItemPages: 16 };
     const tailIdentity = (): CodexThreadIdentity => ({
-      threadId: 'saved-thread', contextId: profile.contextId,
-      processGeneration: 1, normalizedHome: profile.normalizedHome,
-      providerId: profile.providerId, workspaceId: profile.workspaceId,
+      threadId: 'saved-thread',
+      contextId: profile.contextId,
+      processGeneration: 1,
+      normalizedHome: profile.normalizedHome,
+      providerId: profile.providerId,
+      workspaceId: profile.workspaceId,
       profileFingerprint: profile.profileFingerprint,
     });
-    const spawnTailChild = (configure: (child: FakeChild) => void = () => undefined) => {
+    const spawnTailChild = (
+      configure: (child: FakeChild) => void = () => undefined,
+    ) => {
       jest.mocked(options.spawner.spawnProcess).mockImplementation(() => {
         const child = new FakeChild('saved-thread');
         configure(child);
@@ -1084,39 +1480,75 @@ describe('CodexRuntime', () => {
         return child;
       });
     };
-    const closed = (child: FakeChild) => child.killed || child.exitCode !== null;
-    const methods = (child: FakeChild) => child.frames.map((frame) => frame['method']);
+    const closed = (child: FakeChild) =>
+      child.killed || child.exitCode !== null;
+    const methods = (child: FakeChild) =>
+      child.frames.map((frame) => frame['method']);
 
     it('reads the root tail through read methods only and closes the process', async () => {
       spawnTailChild();
-      const tail = await runtime.readHistoryTail(profile, tailIdentity(), tailBound);
-      expect(tail).toMatchObject({ thread: { id: 'saved-thread', turns: [] }, coversWholeHistory: true });
-      expect(methods(children[0])).toEqual(expect.arrayContaining(['thread/read', 'thread/turns/list']));
-      for (const method of ['thread/list', 'thread/resume', 'turn/start', 'thread/compact'])
+      const tail = await runtime.readHistoryTail(
+        profile,
+        tailIdentity(),
+        tailBound,
+      );
+      expect(tail).toMatchObject({
+        thread: { id: 'saved-thread', turns: [] },
+        coversWholeHistory: true,
+      });
+      expect(methods(children[0])).toEqual(
+        expect.arrayContaining(['thread/read', 'thread/turns/list']),
+      );
+      for (const method of [
+        'thread/list',
+        'thread/resume',
+        'turn/start',
+        'thread/compact',
+      ])
         expect(methods(children[0])).not.toContain(method);
-      const turnList = children[0].frames.find((frame) => frame['method'] === 'thread/turns/list');
-      expect(turnList?.['params']).toMatchObject({ sortDirection: 'desc', itemsView: 'full', limit: 25 });
+      const turnList = children[0].frames.find(
+        (frame) => frame['method'] === 'thread/turns/list',
+      );
+      expect(turnList?.['params']).toMatchObject({
+        sortDirection: 'desc',
+        itemsView: 'full',
+        limit: 25,
+      });
       expect(closed(children[0])).toBe(true);
     });
 
     it('closes the process when a turn page is rejected', async () => {
-      spawnTailChild((child) => { child.failMethod = 'thread/turns/list'; });
-      await expect(runtime.readHistoryTail(profile, tailIdentity(), tailBound))
-        .rejects.toMatchObject({ code: 'requestRejected' });
+      spawnTailChild((child) => {
+        child.failMethod = 'thread/turns/list';
+      });
+      await expect(
+        runtime.readHistoryTail(profile, tailIdentity(), tailBound),
+      ).rejects.toMatchObject({ code: 'requestRejected' });
       expect(closed(children[0])).toBe(true);
     });
 
     it('closes the process when nothing fits inside the bound', async () => {
       spawnTailChild();
-      await expect(runtime.readHistoryTail(profile, tailIdentity(), { ...tailBound, maxTurnPages: 0 }))
-        .rejects.toMatchObject({ code: 'pageLimitExceeded' });
+      await expect(
+        runtime.readHistoryTail(profile, tailIdentity(), {
+          ...tailBound,
+          maxTurnPages: 0,
+        }),
+      ).rejects.toMatchObject({ code: 'pageLimitExceeded' });
       expect(closed(children[0])).toBe(true);
     });
 
     it('aborts and closes an in-flight tail read when its signal fires', async () => {
-      spawnTailChild((child) => { child.holdMethod = 'thread/turns/list'; });
+      spawnTailChild((child) => {
+        child.holdMethod = 'thread/turns/list';
+      });
       const controller = new AbortController();
-      const pending = runtime.readHistoryTail(profile, tailIdentity(), tailBound, controller.signal);
+      const pending = runtime.readHistoryTail(
+        profile,
+        tailIdentity(),
+        tailBound,
+        controller.signal,
+      );
       const rejection = expect(pending).rejects.toBeDefined();
       await flush();
       controller.abort();
@@ -1126,14 +1558,25 @@ describe('CodexRuntime', () => {
 
     it('refuses a tail read under a different home before spawning', async () => {
       spawnTailChild();
-      await expect(runtime.readHistoryTail({ ...profile, normalizedHome: '/other' }, tailIdentity(), tailBound))
-        .rejects.toMatchObject({ code: 'homeMismatch' });
+      await expect(
+        runtime.readHistoryTail(
+          { ...profile, normalizedHome: '/other' },
+          tailIdentity(),
+          tailBound,
+        ),
+      ).rejects.toMatchObject({ code: 'homeMismatch' });
       expect(children).toHaveLength(0);
     });
 
     it('aborts an in-flight tail read when the runtime closes', async () => {
-      spawnTailChild((child) => { child.holdMethod = 'thread/read'; });
-      const pending = runtime.readHistoryTail(profile, tailIdentity(), tailBound);
+      spawnTailChild((child) => {
+        child.holdMethod = 'thread/read';
+      });
+      const pending = runtime.readHistoryTail(
+        profile,
+        tailIdentity(),
+        tailBound,
+      );
       const rejection = expect(pending).rejects.toBeDefined();
       await flush();
       await runtime.close();
@@ -1169,46 +1612,69 @@ describe('CodexRuntime', () => {
 
   it('binds model-less native usage to the accepted model after a mid-session switch', async () => {
     const context = await runtime.open(profile);
-    const iterator = context.events(new AbortController().signal)[Symbol.asyncIterator]();
+    const events = context.events(new AbortController().signal);
+    const iterator = events[Symbol.asyncIterator]();
     const nativeCounts = (inputTokens: number, outputTokens: number) => ({
-      inputTokens, cachedInputTokens: 0, outputTokens,
-      reasoningOutputTokens: 0, totalTokens: inputTokens + outputTokens,
+      inputTokens,
+      cachedInputTokens: 0,
+      outputTokens,
+      reasoningOutputTokens: 0,
+      totalTokens: inputTokens + outputTokens,
     });
     await context.startTurn({ text: 'first' });
     children[0].notify('thread/tokenUsage/updated', {
-      threadId: context.identity.threadId, turnId: 'turn-1',
+      threadId: context.identity.threadId,
+      turnId: 'turn-1',
       tokenUsage: { last: nativeCounts(8, 2), total: nativeCounts(8, 2) },
     });
     expect((await iterator.next()).value).toMatchObject({
-      type: 'usage', evidence: { modelId: 'model' },
+      type: 'usage',
+      evidence: { modelId: 'model' },
     });
     children[0].complete();
     await iterator.next();
     await context.updateNextTurn({ model: 'gpt-4o' });
     await context.startTurn({ text: 'second' });
     children[0].notify('thread/tokenUsage/updated', {
-      threadId: context.identity.threadId, turnId: 'turn-2',
+      threadId: context.identity.threadId,
+      turnId: 'turn-2',
       tokenUsage: { last: nativeCounts(8, 2), total: nativeCounts(16, 4) },
     });
     expect((await iterator.next()).value).toMatchObject({
-      type: 'usage', evidence: { modelId: 'gpt-4o' },
+      type: 'usage',
+      evidence: { modelId: 'gpt-4o' },
     });
     await iterator.return?.();
   });
 
   it('seeds model-less native usage from the validated thread/resume result', async () => {
     const { resumed, child } = await resumeWithProfile('ask');
-    const iterator = resumed.events(new AbortController().signal)[Symbol.asyncIterator]();
+    const events = resumed.events(new AbortController().signal);
+    const iterator = events[Symbol.asyncIterator]();
     await resumed.startTurn({ text: 'resumed' });
     child.notify('thread/tokenUsage/updated', {
-      threadId: resumed.identity.threadId, turnId: 'turn-1',
-      tokenUsage: { last: { inputTokens: 8, cachedInputTokens: 0,
-        outputTokens: 2, reasoningOutputTokens: 0, totalTokens: 10 },
-        total: { inputTokens: 8, cachedInputTokens: 0,
-          outputTokens: 2, reasoningOutputTokens: 0, totalTokens: 10 } },
+      threadId: resumed.identity.threadId,
+      turnId: 'turn-1',
+      tokenUsage: {
+        last: {
+          inputTokens: 8,
+          cachedInputTokens: 0,
+          outputTokens: 2,
+          reasoningOutputTokens: 0,
+          totalTokens: 10,
+        },
+        total: {
+          inputTokens: 8,
+          cachedInputTokens: 0,
+          outputTokens: 2,
+          reasoningOutputTokens: 0,
+          totalTokens: 10,
+        },
+      },
     });
     expect((await iterator.next()).value).toMatchObject({
-      type: 'usage', evidence: { modelId: 'model' },
+      type: 'usage',
+      evidence: { modelId: 'model' },
     });
     await iterator.return?.();
   });
@@ -1307,9 +1773,7 @@ describe('CodexRuntime', () => {
     });
     const child = await waitForSpawnedChild();
     child.failMethod = 'thread/start';
-    child.stderr.write(
-      'Authorization: Bearer secret-key\nstartup failed\n',
-    );
+    child.stderr.write('Authorization: Bearer secret-key\nstartup failed\n');
     const failure: unknown = await opening.catch((error: unknown) => error);
     expect(failure).toBeInstanceOf(Error);
     if (!(failure instanceof Error)) throw new Error('Expected open failure');
@@ -1396,11 +1860,18 @@ describe('CodexRuntime', () => {
 
   it('normalizes display metadata and preserves omitted effort fields', async () => {
     const context = await runtime.open(profile);
-    children[0].modelPages = [{ data: [{ id: 'future', model: 'future-model' }] }];
-    await expect(context.listModels()).resolves.toStrictEqual([{
-      id: 'future', model: 'future-model', displayName: 'future-model',
-      description: undefined, isDefault: false,
-    }]);
+    children[0].modelPages = [
+      { data: [{ id: 'future', model: 'future-model' }] },
+    ];
+    await expect(context.listModels()).resolves.toStrictEqual([
+      {
+        id: 'future',
+        model: 'future-model',
+        displayName: 'future-model',
+        description: undefined,
+        isDefault: false,
+      },
+    ]);
   });
 
   // TASK_2026_714 8j: codex-cli 0.155.1 additive protocol strips unknown keys;
@@ -1422,7 +1893,9 @@ describe('CodexRuntime', () => {
     async (response) => {
       const context = await runtime.open(profile);
       children[0].modelPages = [response];
-      await expect(context.listModels()).rejects.toThrow('Codex model listing failed');
+      await expect(context.listModels()).rejects.toThrow(
+        'Codex model listing failed',
+      );
       expect(children[0].stdin.writableEnded).toBe(false);
       children[0].modelPages = [{ data: [catalogModel] }];
       await expect(context.listModels()).resolves.toMatchObject([
@@ -1472,18 +1945,31 @@ describe('CodexRuntime', () => {
     const context = await runtime.open(profile);
     const child = children[0];
     child.holdMethod = 'account/read';
-    jest.useFakeTimers({ doNotFake: ['queueMicrotask', 'setImmediate', 'nextTick'] });
+    jest.useFakeTimers({
+      doNotFake: ['queueMicrotask', 'setImmediate', 'nextTick'],
+    });
     try {
-      const billing = expect(context.readBillingMode?.()).rejects.toThrow('timed out');
-      const requestId = child.frames.find((frame) => frame['method'] === 'account/read')?.['id'];
+      const billing = expect(context.readBillingMode?.()).rejects.toThrow(
+        'timed out',
+      );
+      const requestId = child.frames.find(
+        (frame) => frame['method'] === 'account/read',
+      )?.['id'];
       expect(requestId).toEqual(expect.any(Number));
       await jest.advanceTimersByTimeAsync(10_000);
       await billing;
 
-      await expect(context.startTurn({ text: 'first' })).resolves.toMatchObject({ turnId: 'turn-1' });
-      child.send({ id: requestId, result: { account: { type: 'apiKey' }, requiresOpenaiAuth: true } });
+      await expect(context.startTurn({ text: 'first' })).resolves.toMatchObject(
+        { turnId: 'turn-1' },
+      );
+      child.send({
+        id: requestId,
+        result: { account: { type: 'apiKey' }, requiresOpenaiAuth: true },
+      });
       child.complete();
-      await expect(context.startTurn({ text: 'next' })).resolves.toMatchObject({ turnId: 'turn-2' });
+      await expect(context.startTurn({ text: 'next' })).resolves.toMatchObject({
+        turnId: 'turn-2',
+      });
       expect(child.stdin.writableEnded).toBe(false);
     } finally {
       jest.useRealTimers();
@@ -1504,25 +1990,33 @@ describe('CodexRuntime', () => {
 
   it('rejects model listing on a closed context without sending a request', async () => {
     const context = await runtime.open(profile);
-    const requestsBeforeClose = children[0].frames.filter((frame) => frame['method'] === 'model/list').length;
+    const requestsBeforeClose = children[0].frames.filter(
+      (frame) => frame['method'] === 'model/list',
+    ).length;
     await context.close();
     await expect(context.listModels()).rejects.toThrow(
       'Codex context is not ready',
     );
-    await expect(context.updateNextTurn({ permissionLevel: 'plan' })).rejects.toMatchObject({
+    await expect(
+      context.updateNextTurn({ permissionLevel: 'plan' }),
+    ).rejects.toMatchObject({
       name: 'CodexContextStateError',
       state: 'closed',
     });
-    expect(children[0].frames.filter((frame) => frame['method'] === 'model/list')).toHaveLength(requestsBeforeClose);
+    expect(
+      children[0].frames.filter((frame) => frame['method'] === 'model/list'),
+    ).toHaveLength(requestsBeforeClose);
   });
 
   it('distinguishes an opening context from a closed context by type and state', () => {
     expect(new CodexContextStateError('opening')).toMatchObject({
-      name: 'CodexContextStateError', state: 'opening',
+      name: 'CodexContextStateError',
+      state: 'opening',
       message: 'Codex context is not ready',
     });
     expect(new CodexContextStateError('closed')).toMatchObject({
-      name: 'CodexContextStateError', state: 'closed',
+      name: 'CodexContextStateError',
+      state: 'closed',
       message: 'Codex context is not ready',
     });
   });
@@ -1635,7 +2129,9 @@ describe('CodexRuntime', () => {
     expect(inactive).toHaveBeenCalledWith(identity);
     await expect(
       runtime.open({ ...profile, providerId: 'other' }, identity),
-    ).rejects.toThrow('different Codex provider or legacy login. Start a new thread');
+    ).rejects.toThrow(
+      'different Codex provider or legacy login. Start a new thread',
+    );
     const resumedRuntime = new CodexRuntime({
       ...options,
       spawner: {
@@ -1680,9 +2176,7 @@ describe('CodexRuntime', () => {
     expect(options.sink.request).not.toHaveBeenCalled();
     expect(
       child.frames.find((frame) => frame['id'] === 'file-approval'),
-    ).toEqual(
-      { id: 'file-approval', result: { decision: 'accept' } },
-    );
+    ).toEqual({ id: 'file-approval', result: { decision: 'accept' } });
     expect(child.fixtureErrors).toEqual([]);
   });
 
@@ -1709,9 +2203,7 @@ describe('CodexRuntime', () => {
     expect(options.sink.request).toHaveBeenCalledTimes(1);
     expect(
       child.frames.find((frame) => frame['id'] === 'file-approval'),
-    ).toEqual(
-      { id: 'file-approval', result: { decision: 'decline' } },
-    );
+    ).toEqual({ id: 'file-approval', result: { decision: 'decline' } });
     expect(child.fixtureErrors).toEqual([]);
   });
 
@@ -1734,9 +2226,7 @@ describe('CodexRuntime', () => {
     expect(options.sink.request).not.toHaveBeenCalled();
     expect(
       child.frames.find((frame) => frame['id'] === 'file-approval'),
-    ).toEqual(
-      { id: 'file-approval', result: { decision: 'decline' } },
-    );
+    ).toEqual({ id: 'file-approval', result: { decision: 'decline' } });
     expect(child.fixtureErrors).toEqual([]);
   });
 
@@ -1757,7 +2247,11 @@ describe('CodexRuntime', () => {
         .catch((error: unknown) => error);
       expect(failure).toBeInstanceOf(CodexResumeProfileChangedError);
       expect(isCodexResumeProfileChangedError(failure)).toBe(true);
-      expect(isCodexResumeProfileChangedError(new Error('wrapper', { cause: failure }))).toBe(false);
+      expect(
+        isCodexResumeProfileChangedError(
+          new Error('wrapper', { cause: failure }),
+        ),
+      ).toBe(false);
       expect(failure).toMatchObject({
         name: 'CodexResumeProfileChangedError',
         code: CODEX_RESUME_PROFILE_CHANGED_CODE,
@@ -1808,6 +2302,66 @@ describe('CodexRuntime', () => {
       },
     });
     expect(children[0].fixtureErrors).toEqual([]);
+  });
+
+  it('refuses an oversized output schema before writing and returns to idle on the same thread', async () => {
+    const context = await runtime.open(profile);
+    const child = children[0];
+    const before = child.frames.length;
+    const refused = context.startTurn({
+      text: 'hi',
+      attachments: [{ type: 'image', mediaType: 'image/png', data: 'AA==' }],
+      outputSchema: {
+        type: 'string',
+        description: 'x'.repeat(CODEX_OUTBOUND_FRAME_BYTES),
+      },
+    });
+    await expect(refused).rejects.toBeInstanceOf(CodexTurnTooLargeError);
+    await expect(refused).rejects.toMatchObject({ reason: 'frame' });
+    expect(child.frames.length).toBe(before);
+    await expect(context.startTurn({ text: 'retry' })).resolves.toMatchObject({
+      threadId: child.threadId,
+      turnId: 'turn-1',
+    });
+    expect(child.frames.slice(before).map((frame) => frame['method'])).toEqual([
+      'turn/start',
+    ]);
+    expect(children.length).toBe(1);
+    child.complete();
+  });
+
+  it('refuses an oversized steer ID before writing and keeps the active turn steerable', async () => {
+    const context = await runtime.open(profile);
+    const active = await context.startTurn({ text: 'first' });
+    const child = children[0];
+    const before = child.frames.length;
+    const refused = context.steer(
+      {
+        text: 'hi',
+        clientUserMessageId: 'x'.repeat(CODEX_OUTBOUND_FRAME_BYTES),
+      },
+      active.turnId,
+    );
+    await expect(refused).rejects.toBeInstanceOf(CodexTurnTooLargeError);
+    await expect(refused).rejects.toMatchObject({ reason: 'frame' });
+    expect(child.frames.length).toBe(before);
+    await expect(
+      context.steer(
+        { text: 'retry', clientUserMessageId: 'small' },
+        active.turnId,
+      ),
+    ).resolves.toEqual(active);
+    child.complete();
+    await expect(context.startTurn({ text: 'next' })).resolves.toMatchObject({
+      threadId: child.threadId,
+      turnId: 'turn-2',
+    });
+    expect(child.frames.slice(before).map((frame) => frame['method'])).toEqual([
+      'turn/steer',
+      'turn/start',
+    ]);
+    expect(children.length).toBe(1);
+    child.complete();
   });
 
   it('serializes admission, steers the expected in-flight turn, and starts a new turn when idle', async () => {
@@ -1866,57 +2420,60 @@ describe('CodexRuntime', () => {
     });
   });
 
-  it.each([-1, -32601])('reports a refused follow-up for steer code %i and keeps the turn alive', async (rpcCode) => {
-    runtime = new CodexRuntime({
-      ...options,
-      sink: {
-        request: async () => ({
-          decision: 'decline',
-          editNotSupported: true,
-          followUpMessage: 'Try again',
-        }),
-      },
-    });
-    const context = await runtime.open(profile);
-    await context.startTurn({ text: 'go' });
-    const events = context.events(new AbortController().signal);
-    const iterator = events[Symbol.asyncIterator]();
-    children[0].failMethod = 'turn/steer';
-    children[0].failCode = rpcCode;
-    children[0].approval();
-    await flush();
-    await flush();
-    expect((await iterator.next()).value).toMatchObject({
-      type: 'error',
-      turnId: 'turn-1',
-      error: {
-        code: 'codexFollowUpRejected',
-        message: 'Codex rejected the follow-up instruction.',
-        retryable: true,
-      },
-    });
-    const frames = children[0].frames;
-    expect(frames.filter((frame) => frame['id'] === 'approval')).toEqual([
-      { id: 'approval', result: { decision: 'decline' } },
-    ]);
-    expect(
-      frames.findIndex((frame) => frame['id'] === 'approval'),
-    ).toBeLessThan(
-      frames.findIndex((frame) => frame['method'] === 'turn/steer'),
-    );
-    expect(children[0].stdin.writableEnded).toBe(false);
-    children[0].failMethod = undefined;
-    await expect(context.steer({ text: 'retry' })).resolves.toMatchObject({
-      turnId: 'turn-1',
-    });
-    children[0].complete();
-    expect((await iterator.next()).value).toMatchObject({
-      type: 'terminal',
-      status: 'completed',
-    });
-    await context.close();
-    expect((await iterator.next()).done).toBe(true);
-  });
+  it.each([-1, -32601])(
+    'reports a refused follow-up for steer code %i and keeps the turn alive',
+    async (rpcCode) => {
+      runtime = new CodexRuntime({
+        ...options,
+        sink: {
+          request: async () => ({
+            decision: 'decline',
+            editNotSupported: true,
+            followUpMessage: 'Try again',
+          }),
+        },
+      });
+      const context = await runtime.open(profile);
+      await context.startTurn({ text: 'go' });
+      const events = context.events(new AbortController().signal);
+      const iterator = events[Symbol.asyncIterator]();
+      children[0].failMethod = 'turn/steer';
+      children[0].failCode = rpcCode;
+      children[0].approval();
+      await flush();
+      await flush();
+      expect((await iterator.next()).value).toMatchObject({
+        type: 'error',
+        turnId: 'turn-1',
+        error: {
+          code: 'codexFollowUpRejected',
+          message: 'Codex rejected the follow-up instruction.',
+          retryable: true,
+        },
+      });
+      const frames = children[0].frames;
+      expect(frames.filter((frame) => frame['id'] === 'approval')).toEqual([
+        { id: 'approval', result: { decision: 'decline' } },
+      ]);
+      expect(
+        frames.findIndex((frame) => frame['id'] === 'approval'),
+      ).toBeLessThan(
+        frames.findIndex((frame) => frame['method'] === 'turn/steer'),
+      );
+      expect(children[0].stdin.writableEnded).toBe(false);
+      children[0].failMethod = undefined;
+      await expect(context.steer({ text: 'retry' })).resolves.toMatchObject({
+        turnId: 'turn-1',
+      });
+      children[0].complete();
+      expect((await iterator.next()).value).toMatchObject({
+        type: 'terminal',
+        status: 'completed',
+      });
+      await context.close();
+      expect((await iterator.next()).done).toBe(true);
+    },
+  );
 
   it('steers a typed deny reason after the unchanged decline', async () => {
     const reason = 'say "no"';
@@ -1954,9 +2511,9 @@ describe('CodexRuntime', () => {
         input: [{ type: 'text', text: feedback }],
       },
     });
-    expect(JSON.stringify(jest.mocked(options.logger.warn).mock.calls)).not.toContain(
-      reason,
-    );
+    expect(
+      JSON.stringify(jest.mocked(options.logger.warn).mock.calls),
+    ).not.toContain(reason);
   });
 
   it('asks async chat questions through the shared port and steers one answer on the live turn', async () => {
@@ -1965,36 +2522,79 @@ describe('CodexRuntime', () => {
     const context = await runtime.open(profile);
     await context.startTurn({ text: 'go' });
     children[0].notify('item/completed', {
-      threadId: 'thread-1', turnId: 'turn-1', completedAtMs: 2,
-      item: { type: 'agentMessage', id: 'question', text: 'Choose one',
-        delivery: 'async', questions: [{ title: 'Which?', options: ['A', 'B'] }] },
+      threadId: 'thread-1',
+      turnId: 'turn-1',
+      completedAtMs: 2,
+      item: {
+        type: 'agentMessage',
+        id: 'question',
+        text: 'Choose one',
+        delivery: 'async',
+        questions: [{ title: 'Which?', options: ['A', 'B'] }],
+      },
     });
     await flush();
     await flush();
-    expect(ask).toHaveBeenCalledWith(expect.objectContaining({
-      kind: 'userInput', requestId: 'question',
-      details: { questions: [{ id: 'question:0', header: '', question: 'Which?',
-        options: [{ label: 'A', description: '' }, { label: 'B', description: '' }] }] },
-    }), expect.any(AbortSignal));
-    expect(children[0].frames.filter((frame) => frame['method'] === 'turn/steer'))
-      .toHaveLength(1);
-    expect(children[0].frames.find((frame) => frame['method'] === 'turn/steer')?.['params'])
-      .toMatchObject({ expectedTurnId: 'turn-1', input: [{ type: 'text',
-        text: 'User has answered your questions: "Which?"="A". You can now continue with the user\'s answers in mind.' }] });
+    expect(ask).toHaveBeenCalledWith(
+      expect.objectContaining({
+        kind: 'userInput',
+        requestId: 'question',
+        details: {
+          questions: [
+            {
+              id: 'question:0',
+              header: '',
+              question: 'Which?',
+              options: [
+                { label: 'A', description: '' },
+                { label: 'B', description: '' },
+              ],
+            },
+          ],
+        },
+      }),
+      expect.any(AbortSignal),
+    );
+    expect(
+      children[0].frames.filter((frame) => frame['method'] === 'turn/steer'),
+    ).toHaveLength(1);
+    expect(
+      children[0].frames.find((frame) => frame['method'] === 'turn/steer')?.[
+        'params'
+      ],
+    ).toMatchObject({
+      expectedTurnId: 'turn-1',
+      input: [
+        {
+          type: 'text',
+          text: 'User has answered your questions: "Which?"="A". You can now continue with the user\'s answers in mind.',
+        },
+      ],
+    });
   });
 
   it('presents a question as text when no card port is registered', async () => {
     runtime = new CodexRuntime(options);
     const context = await runtime.open(profile);
     await context.startTurn({ text: 'go' });
-    const iterator = context.events(new AbortController().signal)[Symbol.asyncIterator]();
+    const events = context.events(new AbortController().signal);
+    const iterator = events[Symbol.asyncIterator]();
     children[0].notify('item/completed', {
-      threadId: 'thread-1', turnId: 'turn-1', completedAtMs: 2,
-      item: { type: 'agentMessage', id: 'question', text: 'Choose one',
-        delivery: 'async', questions: [{ title: 'Which?' }] },
+      threadId: 'thread-1',
+      turnId: 'turn-1',
+      completedAtMs: 2,
+      item: {
+        type: 'agentMessage',
+        id: 'question',
+        text: 'Choose one',
+        delivery: 'async',
+        questions: [{ title: 'Which?' }],
+      },
     });
     expect((await iterator.next()).value).toMatchObject({
-      type: 'userInputAsync', presentation: 'text', text: 'Choose one',
+      type: 'userInputAsync',
+      presentation: 'text',
+      text: 'Choose one',
     });
     expect(options.logger.warn).toHaveBeenCalledWith(
       'Codex async question used text presentation or was already presented.',
@@ -2008,17 +2608,25 @@ describe('CodexRuntime', () => {
     const context = await runtime.open(profile);
     await context.startTurn({ text: 'go' });
     const completion = {
-      threadId: 'thread-1', turnId: 'turn-1', completedAtMs: 2,
-      item: { type: 'agentMessage', id: 'question', text: 'Choose one',
-        delivery: 'async', questions: [{ title: 'Which?' }] },
+      threadId: 'thread-1',
+      turnId: 'turn-1',
+      completedAtMs: 2,
+      item: {
+        type: 'agentMessage',
+        id: 'question',
+        text: 'Choose one',
+        delivery: 'async',
+        questions: [{ title: 'Which?' }],
+      },
     };
     children[0].notify('item/completed', completion);
     children[0].notify('item/completed', completion);
     await flush();
     await flush();
     expect(ask).toHaveBeenCalledTimes(1);
-    expect(children[0].frames.filter((frame) => frame['method'] === 'turn/steer'))
-      .toHaveLength(1);
+    expect(
+      children[0].frames.filter((frame) => frame['method'] === 'turn/steer'),
+    ).toHaveLength(1);
   });
 
   it('keeps visible deltas as text when completion first reveals async delivery', async () => {
@@ -2026,20 +2634,40 @@ describe('CodexRuntime', () => {
     runtime = new CodexRuntime({ ...options, requestUserInput: ask });
     const context = await runtime.open(profile);
     await context.startTurn({ text: 'go' });
-    const iterator = context.events(new AbortController().signal)[Symbol.asyncIterator]();
-    children[0].notify('item/started', { threadId: 'thread-1', turnId: 'turn-1', startedAtMs: 1,
-      item: { type: 'agentMessage', id: 'question', text: '' } });
+    const events = context.events(new AbortController().signal);
+    const iterator = events[Symbol.asyncIterator]();
+    children[0].notify('item/started', {
+      threadId: 'thread-1',
+      turnId: 'turn-1',
+      startedAtMs: 1,
+      item: { type: 'agentMessage', id: 'question', text: '' },
+    });
     children[0].notify('item/agentMessage/delta', {
-      threadId: 'thread-1', turnId: 'turn-1', itemId: 'question', delta: 'Choose',
+      threadId: 'thread-1',
+      turnId: 'turn-1',
+      itemId: 'question',
+      delta: 'Choose',
     });
     children[0].notify('item/completed', {
-      threadId: 'thread-1', turnId: 'turn-1', completedAtMs: 2,
-      item: { type: 'agentMessage', id: 'question', text: 'Choose one',
-        delivery: 'async', questions: [{ title: 'Which?' }] },
+      threadId: 'thread-1',
+      turnId: 'turn-1',
+      completedAtMs: 2,
+      item: {
+        type: 'agentMessage',
+        id: 'question',
+        text: 'Choose one',
+        delivery: 'async',
+        questions: [{ title: 'Which?' }],
+      },
     });
-    expect((await iterator.next()).value).toMatchObject({ type: 'textDelta', delta: 'Choose' });
     expect((await iterator.next()).value).toMatchObject({
-      type: 'userInputAsync', presentation: 'text', text: 'Choose one',
+      type: 'textDelta',
+      delta: 'Choose',
+    });
+    expect((await iterator.next()).value).toMatchObject({
+      type: 'userInputAsync',
+      presentation: 'text',
+      text: 'Choose one',
     });
     expect(ask).not.toHaveBeenCalled();
   });
@@ -2053,18 +2681,35 @@ describe('CodexRuntime', () => {
     const context = await runtime.open(profile);
     await context.startTurn({ text: 'go' });
     children[0].notify('item/completed', {
-      threadId: 'thread-1', turnId: 'turn-1', completedAtMs: 2,
-      item: { type: 'agentMessage', id: 'question', text: 'Two questions',
-        delivery: 'async', questions: [{ title: 'Say "yes"?' }, { title: 'Continue?' }] },
+      threadId: 'thread-1',
+      turnId: 'turn-1',
+      completedAtMs: 2,
+      item: {
+        type: 'agentMessage',
+        id: 'question',
+        text: 'Two questions',
+        delivery: 'async',
+        questions: [{ title: 'Say "yes"?' }, { title: 'Continue?' }],
+      },
     });
     await flush();
     await flush();
     expect(ask).toHaveBeenCalledTimes(1);
-    expect(children[0].frames.filter((frame) => frame['method'] === 'turn/steer'))
-      .toHaveLength(1);
-    expect(children[0].frames.find((frame) => frame['method'] === 'turn/steer')?.['params'])
-      .toMatchObject({ input: [{ type: 'text', text:
-        'User has answered your questions: "Say \\"yes\\"?"="Line 1\\nLine 2", "Continue?"="Yes". You can now continue with the user\'s answers in mind.' }] });
+    expect(
+      children[0].frames.filter((frame) => frame['method'] === 'turn/steer'),
+    ).toHaveLength(1);
+    expect(
+      children[0].frames.find((frame) => frame['method'] === 'turn/steer')?.[
+        'params'
+      ],
+    ).toMatchObject({
+      input: [
+        {
+          type: 'text',
+          text: 'User has answered your questions: "Say \\"yes\\"?"="Line 1\\nLine 2", "Continue?"="Yes". You can now continue with the user\'s answers in mind.',
+        },
+      ],
+    });
   });
 
   it('logs a dismissed or empty async answer without steering', async () => {
@@ -2073,17 +2718,25 @@ describe('CodexRuntime', () => {
     const context = await runtime.open(profile);
     await context.startTurn({ text: 'go' });
     children[0].notify('item/completed', {
-      threadId: 'thread-1', turnId: 'turn-1', completedAtMs: 2,
-      item: { type: 'agentMessage', id: 'question', text: 'Choose one',
-        delivery: 'async', questions: [{ title: 'Which?' }] },
+      threadId: 'thread-1',
+      turnId: 'turn-1',
+      completedAtMs: 2,
+      item: {
+        type: 'agentMessage',
+        id: 'question',
+        text: 'Choose one',
+        delivery: 'async',
+        questions: [{ title: 'Which?' }],
+      },
     });
     await flush();
     expect(options.logger.warn).toHaveBeenCalledWith(
       'Codex user answer was not delivered.',
       { code: 'codex-user-input-undelivered', cause: 'dismissed' },
     );
-    expect(children[0].frames.filter((frame) => frame['method'] === 'turn/steer'))
-      .toHaveLength(0);
+    expect(
+      children[0].frames.filter((frame) => frame['method'] === 'turn/steer'),
+    ).toHaveLength(0);
   });
 
   it.each(['refused', 'unsupported', 'different-turn'] as const)(
@@ -2099,15 +2752,25 @@ describe('CodexRuntime', () => {
         if (outcome === 'unsupported') children[0].failCode = -32601;
       } else children[0].steerResultTurnId = 'turn-other';
       children[0].notify('item/completed', {
-        threadId: 'thread-1', turnId: 'turn-1', completedAtMs: 2,
-        item: { type: 'agentMessage', id: 'question', text: 'Choose one',
-          delivery: 'async', questions: [{ title: 'Which?' }] },
+        threadId: 'thread-1',
+        turnId: 'turn-1',
+        completedAtMs: 2,
+        item: {
+          type: 'agentMessage',
+          id: 'question',
+          text: 'Choose one',
+          delivery: 'async',
+          questions: [{ title: 'Which?' }],
+        },
       });
       await flush();
       await flush();
       expect(options.logger.warn).toHaveBeenCalledWith(
         'Codex user answer was not delivered.',
-        { code: 'codex-user-input-undelivered', cause: outcome === 'different-turn' ? 'failed' : 'refused' },
+        {
+          code: 'codex-user-input-undelivered',
+          cause: outcome === 'different-turn' ? 'failed' : 'refused',
+        },
       );
       children[0].complete();
       await context.close();
@@ -2137,17 +2800,29 @@ describe('CodexRuntime', () => {
     const events = context.events(new AbortController().signal);
     children[0].holdMethod = 'turn/steer';
     children[0].notify('item/completed', {
-      threadId: 'thread-1', turnId: 'turn-1', completedAtMs: 2,
-      item: { type: 'agentMessage', id: 'question', text: 'Choose one',
-        delivery: 'async', questions: [{ title: 'Which?' }] },
+      threadId: 'thread-1',
+      turnId: 'turn-1',
+      completedAtMs: 2,
+      item: {
+        type: 'agentMessage',
+        id: 'question',
+        text: 'Choose one',
+        delivery: 'async',
+        questions: [{ title: 'Which?' }],
+      },
     });
     await flush();
     await flush();
-    const steer = children[0].frames.find((frame) => frame['method'] === 'turn/steer');
+    const steer = children[0].frames.find(
+      (frame) => frame['method'] === 'turn/steer',
+    );
     expect(steer).toBeDefined();
     children[0].complete();
     await flush();
-    children[0].send({ id: steer?.['id'], error: { code: -1, message: 'refused' } });
+    children[0].send({
+      id: steer?.['id'],
+      error: { code: -1, message: 'refused' },
+    });
     await flush();
     expect(options.logger.warn).toHaveBeenCalledWith(
       'Codex user answer was not delivered.',
@@ -2160,18 +2835,29 @@ describe('CodexRuntime', () => {
   });
 
   it('keeps an async card pending across turn completion and starts a follow-up turn when answered', async () => {
-    let answer: (value: { 'question:0': { answers: string[] } }) => void = () => undefined;
-    const ask = jest.fn((_request: unknown, signal: AbortSignal) => new Promise<{ 'question:0': { answers: string[] } }>((resolve) => {
-      answer = resolve;
-      expect(signal.aborted).toBe(false);
-    }));
+    let answer: (value: { 'question:0': { answers: string[] } }) => void = () =>
+      undefined;
+    const ask = jest.fn(
+      (_request: unknown, signal: AbortSignal) =>
+        new Promise<{ 'question:0': { answers: string[] } }>((resolve) => {
+          answer = resolve;
+          expect(signal.aborted).toBe(false);
+        }),
+    );
     runtime = new CodexRuntime({ ...options, requestUserInput: ask });
     const context = await runtime.open(profile);
     await context.startTurn({ text: 'go' });
     children[0].notify('item/completed', {
-      threadId: 'thread-1', turnId: 'turn-1', completedAtMs: 2,
-      item: { type: 'agentMessage', id: 'question', text: 'Choose one',
-        delivery: 'async', questions: [{ title: 'Which?' }] },
+      threadId: 'thread-1',
+      turnId: 'turn-1',
+      completedAtMs: 2,
+      item: {
+        type: 'agentMessage',
+        id: 'question',
+        text: 'Choose one',
+        delivery: 'async',
+        questions: [{ title: 'Which?' }],
+      },
     });
     await flush();
     const signal = ask.mock.calls[0][1];
@@ -2181,31 +2867,48 @@ describe('CodexRuntime', () => {
     answer({ 'question:0': { answers: ['Option A'] } });
     await flush();
     await flush();
-    const startedTurns = children[0].frames.filter((frame) => frame['method'] === 'turn/start');
+    const startedTurns = children[0].frames.filter(
+      (frame) => frame['method'] === 'turn/start',
+    );
     expect(startedTurns).toHaveLength(2);
     expect(startedTurns[1]?.['params']).toMatchObject({
       threadId: 'thread-1',
-      input: [{
-        type: 'text',
-        text: 'User has answered your questions: "Which?"="Option A". You can now continue with the user\'s answers in mind.',
-      }],
+      input: [
+        {
+          type: 'text',
+          text: 'User has answered your questions: "Which?"="Option A". You can now continue with the user\'s answers in mind.',
+        },
+      ],
     });
-    expect(children[0].frames.filter((frame) => frame['method'] === 'turn/steer')).toHaveLength(0);
+    expect(
+      children[0].frames.filter((frame) => frame['method'] === 'turn/steer'),
+    ).toHaveLength(0);
   });
 
   it('aborts a pending async card on context close and never delivers a late answer', async () => {
-    let answer: (value: { 'question:0': { answers: string[] } }) => void = () => undefined;
-    const ask = jest.fn((_request: unknown, signal: AbortSignal) => new Promise<{ 'question:0': { answers: string[] } }>((resolve) => {
-      answer = resolve;
-      expect(signal.aborted).toBe(false);
-    }));
+    let answer: (value: { 'question:0': { answers: string[] } }) => void = () =>
+      undefined;
+    const ask = jest.fn(
+      (_request: unknown, signal: AbortSignal) =>
+        new Promise<{ 'question:0': { answers: string[] } }>((resolve) => {
+          answer = resolve;
+          expect(signal.aborted).toBe(false);
+        }),
+    );
     runtime = new CodexRuntime({ ...options, requestUserInput: ask });
     const context = await runtime.open(profile);
     await context.startTurn({ text: 'go' });
     children[0].notify('item/completed', {
-      threadId: 'thread-1', turnId: 'turn-1', completedAtMs: 2,
-      item: { type: 'agentMessage', id: 'question', text: 'Choose one',
-        delivery: 'async', questions: [{ title: 'Which?' }] },
+      threadId: 'thread-1',
+      turnId: 'turn-1',
+      completedAtMs: 2,
+      item: {
+        type: 'agentMessage',
+        id: 'question',
+        text: 'Choose one',
+        delivery: 'async',
+        questions: [{ title: 'Which?' }],
+      },
     });
     await flush();
     const signal = ask.mock.calls[0][1];
@@ -2216,18 +2919,28 @@ describe('CodexRuntime', () => {
     expect(signal.aborted).toBe(true);
     answer({ 'question:0': { answers: ['private answer'] } });
     await flush();
-    expect(children[0].frames.filter((frame) => frame['method'] === 'turn/steer' || frame['method'] === 'turn/start'))
-      .toHaveLength(1);
-    expect(options.logger.warn).toHaveBeenCalledWith('Codex user answer was not delivered.',
-      { code: 'codex-user-input-undelivered', cause: 'turn-ended' });
-    expect(JSON.stringify(jest.mocked(options.logger.warn).mock.calls)).not.toContain('private answer');
+    expect(
+      children[0].frames.filter(
+        (frame) =>
+          frame['method'] === 'turn/steer' || frame['method'] === 'turn/start',
+      ),
+    ).toHaveLength(1);
+    expect(options.logger.warn).toHaveBeenCalledWith(
+      'Codex user answer was not delivered.',
+      { code: 'codex-user-input-undelivered', cause: 'turn-ended' },
+    );
+    expect(
+      JSON.stringify(jest.mocked(options.logger.warn).mock.calls),
+    ).not.toContain('private answer');
   });
 
   it('aborts a synchronous requestUserInput server request when the turn completes', async () => {
     let syncSignal: AbortSignal | undefined;
     const ask = jest.fn((_request: unknown, signal: AbortSignal) => {
       syncSignal = signal;
-      return new Promise<Record<string, { answers: string[] }>>(() => undefined);
+      return new Promise<Record<string, { answers: string[] }>>(
+        () => undefined,
+      );
     });
     runtime = new CodexRuntime({ ...options, requestUserInput: ask });
     const context = await runtime.open(profile);
@@ -2254,15 +2967,24 @@ describe('CodexRuntime', () => {
     let questionSignal: AbortSignal | undefined;
     const ask = jest.fn((_request: unknown, signal: AbortSignal) => {
       questionSignal = signal;
-      return new Promise<Record<string, { answers: string[] }>>(() => undefined);
+      return new Promise<Record<string, { answers: string[] }>>(
+        () => undefined,
+      );
     });
     runtime = new CodexRuntime({ ...options, requestUserInput: ask });
     const context = await runtime.open(profile);
     await context.startTurn({ text: 'first' });
     children[0].notify('item/completed', {
-      threadId: 'thread-1', turnId: 'turn-1', completedAtMs: 2,
-      item: { type: 'agentMessage', id: 'question', text: 'Choose one',
-        delivery: 'async', questions: [{ title: 'Which?' }] },
+      threadId: 'thread-1',
+      turnId: 'turn-1',
+      completedAtMs: 2,
+      item: {
+        type: 'agentMessage',
+        id: 'question',
+        text: 'Choose one',
+        delivery: 'async',
+        questions: [{ title: 'Which?' }],
+      },
     });
     await flush();
     children[0].complete();
@@ -2276,15 +2998,24 @@ describe('CodexRuntime', () => {
     let questionSignal: AbortSignal | undefined;
     const ask = jest.fn((_request: unknown, signal: AbortSignal) => {
       questionSignal = signal;
-      return new Promise<Record<string, { answers: string[] }>>(() => undefined);
+      return new Promise<Record<string, { answers: string[] }>>(
+        () => undefined,
+      );
     });
     runtime = new CodexRuntime({ ...options, requestUserInput: ask });
     const context = await runtime.open(profile);
     await context.startTurn({ text: 'go' });
     children[0].notify('item/completed', {
-      threadId: 'thread-1', turnId: 'turn-1', completedAtMs: 2,
-      item: { type: 'agentMessage', id: 'question', text: 'Choose one',
-        delivery: 'async', questions: [{ title: 'Which?' }] },
+      threadId: 'thread-1',
+      turnId: 'turn-1',
+      completedAtMs: 2,
+      item: {
+        type: 'agentMessage',
+        id: 'question',
+        text: 'Choose one',
+        delivery: 'async',
+        questions: [{ title: 'Which?' }],
+      },
     });
     await flush();
     expect(questionSignal?.aborted).toBe(false);
@@ -2297,18 +3028,32 @@ describe('CodexRuntime', () => {
     runtime = new CodexRuntime({ ...options, requestUserInput: ask });
     const context = await runtime.open({ ...profile, consumer: 'gateway' });
     await context.startTurn({ text: 'go' });
-    const iterator = context.events(new AbortController().signal)[Symbol.asyncIterator]();
+    const events = context.events(new AbortController().signal);
+    const iterator = events[Symbol.asyncIterator]();
     children[0].notify('item/completed', {
-      threadId: 'thread-1', turnId: 'turn-1', completedAtMs: 2,
-      item: { type: 'agentMessage', id: 'question', text: 'Choose one',
-        delivery: 'async', questions: [{ title: 'Which?', options: ['A', 'B'] }] },
+      threadId: 'thread-1',
+      turnId: 'turn-1',
+      completedAtMs: 2,
+      item: {
+        type: 'agentMessage',
+        id: 'question',
+        text: 'Choose one',
+        delivery: 'async',
+        questions: [{ title: 'Which?', options: ['A', 'B'] }],
+      },
     });
     expect((await iterator.next()).value).toMatchObject({
-      type: 'userInputAsync', presentation: 'card', text: 'Choose one',
+      type: 'userInputAsync',
+      presentation: 'card',
+      text: 'Choose one',
     });
-    expect(ask).toHaveBeenCalledWith(expect.objectContaining({
-      kind: 'userInput', requestId: 'question',
-    }), expect.any(AbortSignal));
+    expect(ask).toHaveBeenCalledWith(
+      expect.objectContaining({
+        kind: 'userInput',
+        requestId: 'question',
+      }),
+      expect.any(AbortSignal),
+    );
   });
 
   it('does not show async cards to lane consumers', async () => {
@@ -2316,15 +3061,24 @@ describe('CodexRuntime', () => {
     runtime = new CodexRuntime({ ...options, requestUserInput: ask });
     const context = await runtime.open(laneProfile);
     await context.startTurn({ text: 'go' });
-    const iterator = context.events(new AbortController().signal)[Symbol.asyncIterator]();
+    const events = context.events(new AbortController().signal);
+    const iterator = events[Symbol.asyncIterator]();
     children[0].notify('item/completed', {
-      threadId: 'thread-1', turnId: 'turn-1', completedAtMs: 2,
-      item: { type: 'agentMessage', id: 'question', text: 'Choose one',
-        delivery: 'async', questions: [{ title: 'Which?' }] },
+      threadId: 'thread-1',
+      turnId: 'turn-1',
+      completedAtMs: 2,
+      item: {
+        type: 'agentMessage',
+        id: 'question',
+        text: 'Choose one',
+        delivery: 'async',
+        questions: [{ title: 'Which?' }],
+      },
     });
     const received = (await iterator.next()).value;
     expect(received).toMatchObject({
-      type: 'userInputAsync', text: 'Choose one',
+      type: 'userInputAsync',
+      text: 'Choose one',
     });
     expect(received).not.toMatchObject({ presentation: 'card' });
     expect(ask).not.toHaveBeenCalled();
@@ -2334,72 +3088,76 @@ describe('CodexRuntime', () => {
     ['accept', 'accept'],
     ['cancel', 'cancel'],
     ['a blank deny reason', 'decline'],
-  ] as const)(
-    'sends no steer frame for %s',
-    async (_label, decision) => {
-      const reply = decision === 'decline' ? blankDenial() : decision;
-      runtime = new CodexRuntime({
-        ...options,
-        sink: { request: async () => reply },
-      });
-      const context = await runtime.open(profile);
-      await context.startTurn({ text: 'go' });
-      children[0].approval();
-      await flush();
-      await flush();
-      expect(children[0].frames.filter((frame) => frame['id'] === 'approval')).toEqual(
-        [{ id: 'approval', result: { decision } }],
-      );
-      expect(
-        children[0].frames.filter((frame) => frame['method'] === 'turn/steer'),
-      ).toEqual([]);
-    },
-  );
-
-  it.each([-1, -32601])('keeps the decline for denial steer code %i and logs a refused warning', async (rpcCode) => {
-    const reason = 'too risky';
-    const reply = {
-      decision: 'decline' as const,
-      denialReason: reason,
-    };
+  ] as const)('sends no steer frame for %s', async (_label, decision) => {
+    const reply = decision === 'decline' ? blankDenial() : decision;
     runtime = new CodexRuntime({
       ...options,
       sink: { request: async () => reply },
     });
     const context = await runtime.open(profile);
     await context.startTurn({ text: 'go' });
-    const events = context.events(new AbortController().signal);
-    children[0].failMethod = 'turn/steer';
-    children[0].failCode = rpcCode;
     children[0].approval();
     await flush();
     await flush();
-    expect(children[0].frames.filter((frame) => frame['id'] === 'approval')).toEqual(
-      [{ id: 'approval', result: { decision: 'decline' } }],
-    );
     expect(
-      children[0].frames.findIndex((frame) => frame['id'] === 'approval'),
-    ).toBeLessThan(
-      children[0].frames.findIndex((frame) => frame['method'] === 'turn/steer'),
-    );
-    expect(options.logger.warn).toHaveBeenCalledWith(
-      'Codex denial feedback was not delivered.',
-      { code: 'codex-denial-feedback-undelivered', cause: 'refused' },
-    );
-    expect(JSON.stringify(jest.mocked(options.logger.warn).mock.calls)).not.toContain(
-      reason,
-    );
-    expect(children[0].stdin.writableEnded).toBe(false);
-    children[0].failMethod = undefined;
-    await expect(context.steer({ text: 'retry' })).resolves.toMatchObject({
-      turnId: 'turn-1',
-    });
-    children[0].complete();
-    await context.close();
-    const received = [];
-    for await (const event of events) received.push(event);
-    expect(received.filter((event) => event.type === 'error')).toHaveLength(0);
+      children[0].frames.filter((frame) => frame['id'] === 'approval'),
+    ).toEqual([{ id: 'approval', result: { decision } }]);
+    expect(
+      children[0].frames.filter((frame) => frame['method'] === 'turn/steer'),
+    ).toEqual([]);
   });
+
+  it.each([-1, -32601])(
+    'keeps the decline for denial steer code %i and logs a refused warning',
+    async (rpcCode) => {
+      const reason = 'too risky';
+      const reply = {
+        decision: 'decline' as const,
+        denialReason: reason,
+      };
+      runtime = new CodexRuntime({
+        ...options,
+        sink: { request: async () => reply },
+      });
+      const context = await runtime.open(profile);
+      await context.startTurn({ text: 'go' });
+      const events = context.events(new AbortController().signal);
+      children[0].failMethod = 'turn/steer';
+      children[0].failCode = rpcCode;
+      children[0].approval();
+      await flush();
+      await flush();
+      expect(
+        children[0].frames.filter((frame) => frame['id'] === 'approval'),
+      ).toEqual([{ id: 'approval', result: { decision: 'decline' } }]);
+      expect(
+        children[0].frames.findIndex((frame) => frame['id'] === 'approval'),
+      ).toBeLessThan(
+        children[0].frames.findIndex(
+          (frame) => frame['method'] === 'turn/steer',
+        ),
+      );
+      expect(options.logger.warn).toHaveBeenCalledWith(
+        'Codex denial feedback was not delivered.',
+        { code: 'codex-denial-feedback-undelivered', cause: 'refused' },
+      );
+      expect(
+        JSON.stringify(jest.mocked(options.logger.warn).mock.calls),
+      ).not.toContain(reason);
+      expect(children[0].stdin.writableEnded).toBe(false);
+      children[0].failMethod = undefined;
+      await expect(context.steer({ text: 'retry' })).resolves.toMatchObject({
+        turnId: 'turn-1',
+      });
+      children[0].complete();
+      await context.close();
+      const received = [];
+      for await (const event of events) received.push(event);
+      expect(received.filter((event) => event.type === 'error')).toHaveLength(
+        0,
+      );
+    },
+  );
 
   it('logs a coded warning and does not steer when the turn already ended', async () => {
     const reason = 'too late';
@@ -2417,9 +3175,9 @@ describe('CodexRuntime', () => {
     await flush();
     children[0].complete();
     await flush();
-    expect(children[0].frames.filter((frame) => frame['id'] === 'approval')).toEqual(
-      [{ id: 'approval', result: { decision: 'decline' } }],
-    );
+    expect(
+      children[0].frames.filter((frame) => frame['id'] === 'approval'),
+    ).toEqual([{ id: 'approval', result: { decision: 'decline' } }]);
     expect(
       children[0].frames.filter((frame) => frame['method'] === 'turn/steer'),
     ).toEqual([]);
@@ -2427,9 +3185,9 @@ describe('CodexRuntime', () => {
       'Codex denial feedback was not delivered.',
       { code: 'codex-denial-feedback-undelivered', cause: 'turn-ended' },
     );
-    expect(JSON.stringify(jest.mocked(options.logger.warn).mock.calls)).not.toContain(
-      reason,
-    );
+    expect(
+      JSON.stringify(jest.mocked(options.logger.warn).mock.calls),
+    ).not.toContain(reason);
     await context.close();
   });
 
@@ -2480,20 +3238,24 @@ describe('CodexRuntime', () => {
     await expect(context.startTurn({ text: 'again' })).resolves.toBeDefined();
   });
   it.each(['turn/steer', 'turn/interrupt', 'thread/compact/start'] as const)(
-    'keeps basic turns available when optional %s is unsupported', async (method) => {
+    'keeps basic turns available when optional %s is unsupported',
+    async (method) => {
       const context = await runtime.open(profile);
-      if (method !== 'thread/compact/start') await context.startTurn({ text: 'go' });
+      if (method !== 'thread/compact/start')
+        await context.startTurn({ text: 'go' });
       children[0].failMethod = method;
       children[0].failCode = -32601;
       if (method === 'turn/steer')
         await expect(context.steer({ text: 'edit' })).rejects.toMatchObject({
-          method, code: 'codexUnsupportedMethod',
+          method,
+          code: 'codexUnsupportedMethod',
         });
       else if (method === 'turn/interrupt')
         await expect(context.interrupt('turn-1')).resolves.toBe(false);
       else
         await expect(context.compact()).rejects.toMatchObject({
-          method, code: 'codexUnsupportedMethod',
+          method,
+          code: 'codexUnsupportedMethod',
         });
       expect(children[0].stdin.writableEnded).toBe(false);
       children[0].failMethod = undefined;
@@ -2671,7 +3433,12 @@ describe('CodexRuntime', () => {
       };
       const context = await runtime.open(initialProfile);
       const original = context.identity;
-      const nextPolicy = resolveCodexLevelPolicy('chat', level, '/work', 'workspace-write-no-network');
+      const nextPolicy = resolveCodexLevelPolicy(
+        'chat',
+        level,
+        '/work',
+        'workspace-write-no-network',
+      );
       await expect(
         context.updateNextTurn({ permissionLevel: level }),
       ).resolves.toEqual({ timing: 'nextTurn', revision: 1 });
@@ -2692,15 +3459,15 @@ describe('CodexRuntime', () => {
           'params'
         ],
       ).toMatchObject({
-          approvalPolicy: nextPolicy.approvalPolicy,
-          sandboxPolicy:
-            level === 'plan'
-              ? { type: 'readOnly', networkAccess: false }
-              : {
-                  type: 'workspaceWrite',
-                  networkAccess: false,
-                  writableRoots: ['/work'],
-                },
+        approvalPolicy: nextPolicy.approvalPolicy,
+        sandboxPolicy:
+          level === 'plan'
+            ? { type: 'readOnly', networkAccess: false }
+            : {
+                type: 'workspaceWrite',
+                networkAccess: false,
+                writableRoots: ['/work'],
+              },
       });
     },
   );
@@ -2721,11 +3488,14 @@ describe('CodexRuntime', () => {
     for (const level of ['ask', 'auto-edit', 'yolo', 'plan'] as const) {
       await context.updateNextTurn({ permissionLevel: level });
       await context.startTurn({ text: level });
-      const frame = children[0].frames.filter((entry) => entry['method'] === 'turn/start').at(-1);
+      const frame = children[0].frames
+        .filter((entry) => entry['method'] === 'turn/start')
+        .at(-1);
       expect(frame?.['params']).toMatchObject({
-        sandboxPolicy: level === 'plan'
-          ? { type: 'readOnly', networkAccess: false }
-          : { type: 'dangerFullAccess' },
+        sandboxPolicy:
+          level === 'plan'
+            ? { type: 'readOnly', networkAccess: false }
+            : { type: 'dangerFullAccess' },
       });
       children[0].complete();
     }
@@ -2848,7 +3618,12 @@ describe('CodexRuntime', () => {
       ...options,
       sink: { request: jest.fn(async () => 'accept' as const) },
     });
-    const planPolicy = resolveCodexLevelPolicy('chat', 'plan', '/work', 'workspace-write-no-network');
+    const planPolicy = resolveCodexLevelPolicy(
+      'chat',
+      'plan',
+      '/work',
+      'workspace-write-no-network',
+    );
     const context = await runtime.open({
       ...profile,
       permissionLevel: 'plan',
@@ -2869,16 +3644,20 @@ describe('CodexRuntime', () => {
     expect(context.turnPermissionLevel).toBe('plan');
     children[0].approval('plan-read', 'Get-Content /work/file');
     await flush();
-    expect(children[0].frames.find((frame) => frame['id'] === 'plan-read'))
-      .toMatchObject({ result: { decision: 'decline' } });
+    expect(
+      children[0].frames.find((frame) => frame['id'] === 'plan-read'),
+    ).toMatchObject({ result: { decision: 'decline' } });
     children[0].complete();
     expect(context.turnPermissionLevel).toBe('ask');
     await context.startTurn({ text: 'next' });
-    expect(children[0].frames.find((frame) => frame['method'] === 'turn/start')?.['params'])
-      .toMatchObject({
-        approvalPolicy: 'untrusted',
-        sandboxPolicy: { type: 'workspaceWrite', writableRoots: ['/work'] },
-      });
+    expect(
+      children[0].frames.find((frame) => frame['method'] === 'turn/start')?.[
+        'params'
+      ],
+    ).toMatchObject({
+      approvalPolicy: 'untrusted',
+      sandboxPolicy: { type: 'workspaceWrite', writableRoots: ['/work'] },
+    });
     expect(context.turnPermissionLevel).toBe('ask');
   });
 
@@ -2897,7 +3676,12 @@ describe('CodexRuntime', () => {
   });
 
   it('snapshots the last sent level, not the opening level, for an idle notification after a level change', async () => {
-    const planPolicy = resolveCodexLevelPolicy('chat', 'plan', '/work', 'workspace-write-no-network');
+    const planPolicy = resolveCodexLevelPolicy(
+      'chat',
+      'plan',
+      '/work',
+      'workspace-write-no-network',
+    );
     const context = await runtime.open({
       ...profile,
       permissionLevel: 'plan',
@@ -2933,9 +3717,11 @@ describe('CodexRuntime', () => {
     const context = await runtime.open(profile);
     await context.updateNextTurn({ permissionLevel: 'plan' });
     children[0].failMethod = 'turn/start';
-    await expect(context.startTurn({ text: 'rejected' })).rejects.toMatchObject({
-      code: 'codexRequestRejected',
-    });
+    await expect(context.startTurn({ text: 'rejected' })).rejects.toMatchObject(
+      {
+        code: 'codexRequestRejected',
+      },
+    );
     expect(context.turnPermissionLevel).toBe('plan');
     children[0].turnNumber = 1;
     children[0].notify('turn/started', {
@@ -3126,46 +3912,71 @@ describe('CodexRuntime', () => {
       { ...baseLane, suppressedTools: ['shell'] },
     ];
     for (const lane of cases) {
-      await expect(runtime.open({ ...laneProfile, lane })).rejects.toThrow('unsupported');
+      await expect(runtime.open({ ...laneProfile, lane })).rejects.toThrow(
+        'unsupported',
+      );
     }
     expect(children).toHaveLength(0);
   });
 
   it('does not send lane fields on a chat profile', async () => {
-    await expect(runtime.open({ ...profile, lane: baseLane })).rejects.toThrow('lane consumer');
+    await expect(runtime.open({ ...profile, lane: baseLane })).rejects.toThrow(
+      'lane consumer',
+    );
     expect(children).toHaveLength(0);
   });
 
   it('sends exact lane start and resume frames with only nested lane config', async () => {
     const context = await runtime.open(laneProfile);
-    expect(children[0].frames.find((frame) => frame['method'] === 'thread/start')).toMatchObject({
+    expect(
+      children[0].frames.find((frame) => frame['method'] === 'thread/start'),
+    ).toMatchObject({
       method: 'thread/start',
       params: {
-        cwd: '/work', model: 'model', approvalPolicy: 'never',
-        approvalsReviewer: 'user', sandbox: 'workspace-write', config: laneConfig,
+        cwd: '/work',
+        model: 'model',
+        approvalPolicy: 'never',
+        approvalsReviewer: 'user',
+        sandbox: 'workspace-write',
+        config: laneConfig,
       },
     });
-    const startParams = children[0].frames.find((frame) => frame['method'] === 'thread/start')?.['params'];
+    const startParams = children[0].frames.find(
+      (frame) => frame['method'] === 'thread/start',
+    )?.['params'];
     expect(startParams).toEqual({
-      cwd: '/work', model: 'model', approvalPolicy: 'never',
-      approvalsReviewer: 'user', sandbox: 'workspace-write', config: laneConfig,
+      cwd: '/work',
+      model: 'model',
+      approvalPolicy: 'never',
+      approvalsReviewer: 'user',
+      sandbox: 'workspace-write',
+      config: laneConfig,
     });
     const identity = context.identity;
     await context.close();
-    const resumedRuntime = new CodexRuntime({ ...options, spawner: {
-      spawnProcess: () => {
-        const child = new FakeChild(identity.threadId);
-        children.push(child);
-        return child;
+    const resumedRuntime = new CodexRuntime({
+      ...options,
+      spawner: {
+        spawnProcess: () => {
+          const child = new FakeChild(identity.threadId);
+          children.push(child);
+          return child;
+        },
       },
-    } });
+    });
     try {
       await resumedRuntime.open(laneProfile, identity);
-      const resumeParams = children[1].frames.find((frame) => frame['method'] === 'thread/resume')?.['params'];
+      const resumeParams = children[1].frames.find(
+        (frame) => frame['method'] === 'thread/resume',
+      )?.['params'];
       expect(resumeParams).toEqual({
-        cwd: '/work', model: 'model', approvalPolicy: 'never',
-        approvalsReviewer: 'user', sandbox: 'workspace-write',
-        config: laneConfig, threadId: identity.threadId,
+        cwd: '/work',
+        model: 'model',
+        approvalPolicy: 'never',
+        approvalsReviewer: 'user',
+        sandbox: 'workspace-write',
+        config: laneConfig,
+        threadId: identity.threadId,
       });
     } finally {
       await resumedRuntime.close();
@@ -3178,14 +3989,17 @@ describe('CodexRuntime', () => {
       const original = await runtime.open(profile);
       const identity = original.identity;
       await original.close();
-      const resumedRuntime = new CodexRuntime({ ...options, spawner: {
-        spawnProcess: () => {
-          const child = new FakeChild(identity.threadId);
-          if (lookup === 'throws') child.failMethod = 'skills/list';
-          children.push(child);
-          return child;
+      const resumedRuntime = new CodexRuntime({
+        ...options,
+        spawner: {
+          spawnProcess: () => {
+            const child = new FakeChild(identity.threadId);
+            if (lookup === 'throws') child.failMethod = 'skills/list';
+            children.push(child);
+            return child;
+          },
         },
-      } });
+      });
       try {
         const context = await resumedRuntime.open(
           { ...profile, model: undefined, effort: undefined },
@@ -3200,12 +4014,16 @@ describe('CodexRuntime', () => {
         } else {
           await expect(skill).resolves.toBeUndefined();
         }
-        const resumeParams = children[1].frames.find((frame) => frame['method'] === 'thread/resume')?.['params'];
+        const resumeParams = children[1].frames.find(
+          (frame) => frame['method'] === 'thread/resume',
+        )?.['params'];
         expect(resumeParams).toMatchObject({ threadId: identity.threadId });
         expect(resumeParams).not.toHaveProperty('model');
         expect(resumeParams).not.toHaveProperty('effort');
         await context.startTurn({ text: 'next message' });
-        const turnParams = children[1].frames.find((frame) => frame['method'] === 'turn/start')?.['params'];
+        const turnParams = children[1].frames.find(
+          (frame) => frame['method'] === 'turn/start',
+        )?.['params'];
         expect(turnParams).toMatchObject({ threadId: identity.threadId });
         expect(turnParams).not.toHaveProperty('model');
         expect(turnParams).not.toHaveProperty('effort');
@@ -3215,48 +4033,78 @@ describe('CodexRuntime', () => {
     },
   );
 
-  it.each(['chat', 'gateway'] as const)('keeps %s start and resume frames unchanged', async (consumer) => {
-    const baseline: CodexExecutionProfile = { ...profile, consumer, mcpServers: [ptahServer] };
-    const context = await runtime.open(baseline);
-    const expected = {
-      approvalPolicy: 'untrusted', approvalsReviewer: 'user',
-      config: { 'mcp_servers.ptah': { url: ptahUrl, tool_timeout_sec: 960 } },
-      cwd: '/work', model: 'model', sandbox: 'workspace-write',
-    };
-    const startFrame = children[0].frames.find((frame) => frame['method'] === 'thread/start');
-    expect(JSON.stringify(startFrame)).toBe(JSON.stringify({ id: 2, method: 'thread/start', params: expected }));
-    const identity = context.identity;
-    await context.close();
-    const resumedRuntime = new CodexRuntime({ ...options, spawner: {
-      spawnProcess: () => {
-        const child = new FakeChild(identity.threadId);
-        children.push(child);
-        return child;
-      },
-    } });
-    try {
-      await resumedRuntime.open(baseline, identity);
-      const resumeFrame = children.at(-1)?.frames.find((frame) => frame['method'] === 'thread/resume');
-      expect(JSON.stringify(resumeFrame)).toBe(JSON.stringify({
-        id: 2, method: 'thread/resume', params: {
-          approvalPolicy: 'untrusted', approvalsReviewer: 'user',
-          config: expected.config, cwd: '/work', model: 'model',
-          sandbox: 'workspace-write', threadId: identity.threadId,
+  it.each(['chat', 'gateway'] as const)(
+    'keeps %s start and resume frames unchanged',
+    async (consumer) => {
+      const baseline: CodexExecutionProfile = {
+        ...profile,
+        consumer,
+        mcpServers: [ptahServer],
+      };
+      const context = await runtime.open(baseline);
+      const expected = {
+        approvalPolicy: 'untrusted',
+        approvalsReviewer: 'user',
+        config: { 'mcp_servers.ptah': { url: ptahUrl, tool_timeout_sec: 960 } },
+        cwd: '/work',
+        model: 'model',
+        sandbox: 'workspace-write',
+      };
+      const startFrame = children[0].frames.find(
+        (frame) => frame['method'] === 'thread/start',
+      );
+      expect(JSON.stringify(startFrame)).toBe(
+        JSON.stringify({ id: 2, method: 'thread/start', params: expected }),
+      );
+      const identity = context.identity;
+      await context.close();
+      const resumedRuntime = new CodexRuntime({
+        ...options,
+        spawner: {
+          spawnProcess: () => {
+            const child = new FakeChild(identity.threadId);
+            children.push(child);
+            return child;
+          },
         },
-      }));
-    } finally {
-      await resumedRuntime.close();
-    }
-  });
+      });
+      try {
+        await resumedRuntime.open(baseline, identity);
+        const resumeFrame = children
+          .at(-1)
+          ?.frames.find((frame) => frame['method'] === 'thread/resume');
+        expect(JSON.stringify(resumeFrame)).toBe(
+          JSON.stringify({
+            id: 2,
+            method: 'thread/resume',
+            params: {
+              approvalPolicy: 'untrusted',
+              approvalsReviewer: 'user',
+              config: expected.config,
+              cwd: '/work',
+              model: 'model',
+              sandbox: 'workspace-write',
+              threadId: identity.threadId,
+            },
+          }),
+        );
+      } finally {
+        await resumedRuntime.close();
+      }
+    },
+  );
 
   it('exposes a safe pre-turn config rejection after the failed context closes', async () => {
     const opening = runtime.open(laneProfile);
     await waitForSpawnedChild();
     children[0].failMethod = 'thread/start';
-    children[0].stderr.write('Error loading config.toml: invalid transport\nAuthorization: Bearer secret-key\n');
+    children[0].stderr.write(
+      'Error loading config.toml: invalid transport\nAuthorization: Bearer secret-key\n',
+    );
     const failure: unknown = await opening.catch((error: unknown) => error);
     expect(failure).toBeInstanceOf(CodexPreTurnConfigRejectedError);
-    if (!(failure instanceof CodexPreTurnConfigRejectedError)) throw new Error('Expected config rejection');
+    if (!(failure instanceof CodexPreTurnConfigRejectedError))
+      throw new Error('Expected config rejection');
     expect(failure.code).toBe('codexPreTurnConfigRejected');
     expect(failure.retryEligible).toBe(true);
     expect(JSON.stringify(failure)).not.toContain('secret-key');
@@ -3268,20 +4116,32 @@ describe('CodexRuntime', () => {
   });
 
   it.each([
-    ['named key', 'Error loading config.toml: invalid transport in `mcp_servers.user-server`', 'mcp_servers.user-server'],
-    ['unsafe key', 'Error loading config.toml: invalid transport in `mcp_servers./secret`', undefined],
+    [
+      'named key',
+      'Error loading config.toml: invalid transport in `mcp_servers.user-server`',
+      'mcp_servers.user-server',
+    ],
+    [
+      'unsafe key',
+      'Error loading config.toml: invalid transport in `mcp_servers./secret`',
+      undefined,
+    ],
     ['no key', 'Error loading config.toml: invalid transport', undefined],
-  ] as const)('exposes %s safely on pre-turn config rejection', async (_case, diagnostic, expected) => {
-    const opening = runtime.open(laneProfile);
-    await waitForSpawnedChild();
-    children[0].failMethod = 'thread/start';
-    children[0].stderr.write(`${diagnostic}\n`);
-    const failure: unknown = await opening.catch((error: unknown) => error);
-    expect(failure).toBeInstanceOf(CodexPreTurnConfigRejectedError);
-    if (!(failure instanceof CodexPreTurnConfigRejectedError)) throw new Error('Expected config rejection');
-    expect(failure.rejectedKey).toBe(expected);
-    expect(failure.message).not.toContain(diagnostic);
-  });
+  ] as const)(
+    'exposes %s safely on pre-turn config rejection',
+    async (_case, diagnostic, expected) => {
+      const opening = runtime.open(laneProfile);
+      await waitForSpawnedChild();
+      children[0].failMethod = 'thread/start';
+      children[0].stderr.write(`${diagnostic}\n`);
+      const failure: unknown = await opening.catch((error: unknown) => error);
+      expect(failure).toBeInstanceOf(CodexPreTurnConfigRejectedError);
+      if (!(failure instanceof CodexPreTurnConfigRejectedError))
+        throw new Error('Expected config rejection');
+      expect(failure.rejectedKey).toBe(expected);
+      expect(failure.message).not.toContain(diagnostic);
+    },
+  );
 
   it.each([
     ['invalid override', 'Invalid override (missing "="): agents.enabled'],
@@ -3310,7 +4170,9 @@ describe('CodexRuntime', () => {
     await waitForSpawnedChild();
     children[0].holdMethod = 'thread/start';
     await flush();
-    children[0].stderr.write('Failed to deserialize TOML config: invalid value\n');
+    children[0].stderr.write(
+      'Failed to deserialize TOML config: invalid value\n',
+    );
     children[0].exitCode = 1;
     children[0].stdout.end();
     children[0].stderr.end();
@@ -3355,7 +4217,8 @@ describe('CodexRuntime', () => {
     const failure: unknown = await opening.catch((error: unknown) => error);
     expect(failure).not.toBeInstanceOf(CodexPreTurnConfigRejectedError);
     expect(failure).toBeInstanceOf(Error);
-    if (!(failure instanceof Error)) throw new Error('Expected model rejection');
+    if (!(failure instanceof Error))
+      throw new Error('Expected model rejection');
     expect(failure.cause).toBeInstanceOf(CodexRequestRejectedError);
   });
 
@@ -3366,7 +4229,9 @@ describe('CodexRuntime', () => {
     await flush();
     children[0].failMethod = 'turn/start';
     children[0].stderr.write('Error loading config.toml: secret-key\n');
-    const failure: unknown = await context.startTurn({ text: 'again' }).catch((error: unknown) => error);
+    const failure: unknown = await context
+      .startTurn({ text: 'again' })
+      .catch((error: unknown) => error);
     expect(failure).toBeInstanceOf(CodexRequestRejectedError);
     expect(failure).not.toBeInstanceOf(CodexPreTurnConfigRejectedError);
   });

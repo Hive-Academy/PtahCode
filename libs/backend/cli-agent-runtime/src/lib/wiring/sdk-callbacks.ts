@@ -12,7 +12,10 @@
  */
 
 import type { DependencyContainer } from 'tsyringe';
-import { PLATFORM_TOKENS, type ISessionOrganizationRecorder } from '@ptah-extension/platform-core';
+import {
+  PLATFORM_TOKENS,
+  type ISessionOrganizationRecorder,
+} from '@ptah-extension/platform-core';
 import type { Logger } from '@ptah-extension/vscode-core';
 import { TOKENS } from '@ptah-extension/vscode-core';
 import {
@@ -118,8 +121,13 @@ export function wireSdkCallbacks(
         logger,
         tag,
         options.resolveWorktreePath,
-        container.isRegistered(PLATFORM_TOKENS.SESSION_ORGANIZATION_RECORDER, true)
-          ? container.resolve<ISessionOrganizationRecorder>(PLATFORM_TOKENS.SESSION_ORGANIZATION_RECORDER)
+        container.isRegistered(
+          PLATFORM_TOKENS.SESSION_ORGANIZATION_RECORDER,
+          true,
+        )
+          ? container.resolve<ISessionOrganizationRecorder>(
+              PLATFORM_TOKENS.SESSION_ORGANIZATION_RECORDER,
+            )
           : undefined,
       );
     }
@@ -401,6 +409,7 @@ function wireCompactionStartCallback(
     webviewManager
       .broadcastMessage(MESSAGE_TYPES.CHAT_CHUNK, {
         sessionId: data.sessionId,
+        ...(data.tabId ? { tabId: data.tabId } : {}),
         event: compactionEvent,
       })
       .catch((error) => {
@@ -426,19 +435,25 @@ function wireAgentNoticeCallback(
   sdkAdapter.setAgentNoticeCallback?.((event) => {
     const send =
       event.kind === 'subagent-notice'
-        ? webviewManager.broadcastMessage(MESSAGE_TYPES.AGENT_MONITOR_ACTION_NOTICE, {
-            sessionId: event.sessionId,
-            agentId: event.agentId,
-            notice: event.notice,
-            text: event.text,
-          })
-        : webviewManager.broadcastMessage(MESSAGE_TYPES.SESSION_ACTIVITY_OVERDUE, {
-            sessionId: event.sessionId,
-            ...(event.tabId ? { tabId: event.tabId } : {}),
-            overdue: event.overdue,
-            operations: event.operations,
-            text: event.text,
-          });
+        ? webviewManager.broadcastMessage(
+            MESSAGE_TYPES.AGENT_MONITOR_ACTION_NOTICE,
+            {
+              sessionId: event.sessionId,
+              agentId: event.agentId,
+              notice: event.notice,
+              text: event.text,
+            },
+          )
+        : webviewManager.broadcastMessage(
+            MESSAGE_TYPES.SESSION_ACTIVITY_OVERDUE,
+            {
+              sessionId: event.sessionId,
+              ...(event.tabId ? { tabId: event.tabId } : {}),
+              overdue: event.overdue,
+              operations: event.operations,
+              text: event.text,
+            },
+          );
     send.catch((error: unknown) => {
       logger.error(
         `${tag} Failed to send ${event.kind} notice to webview`,
@@ -493,7 +508,10 @@ function wireWorktreeCallbacks(
 
   sdkAdapter.setWorktreeRemovedCallback((data) => {
     const cleanup = organization?.clearRemovedWorktree?.(data.worktreePath);
-    if (cleanup && 'error' in cleanup) logger.warn(`${tag} Worktree removed but session link cleanup failed`, { error: cleanup.error.message });
+    if (cleanup && 'error' in cleanup)
+      logger.warn(`${tag} Worktree removed but session link cleanup failed`, {
+        error: cleanup.error.message,
+      });
     logger.info(
       `${tag} Worktree removed: path=${data.worktreePath}, sessionId=${data.sessionId}`,
     );

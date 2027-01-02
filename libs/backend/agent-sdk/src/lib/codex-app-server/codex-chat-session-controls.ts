@@ -74,6 +74,7 @@ export class CodexChatSessionControls {
       trigger,
       timestamp: Date.now(),
       preTokens,
+      ...(session.tabId ? { tabId: session.tabId } : {}),
     });
   }
 

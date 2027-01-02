@@ -35,6 +35,8 @@ export interface CompletionWakeInput {
   readonly hasNotice: boolean;
   readonly pendingInput: boolean;
   readonly rollbackFailed: boolean;
+  /** A deliverable was found only outside the task folder: the parent must check it by hand. */
+  readonly foundOutsideTaskFolder: boolean;
   readonly cause: string | undefined;
   readonly turnRecap: string | undefined;
   readonly facts: ChildNoticeFacts;
@@ -168,6 +170,14 @@ export function decideCompletionWake(
   const report = ledger.openReports?.find(({ turn }) => turn === input.turn);
   if (report) {
     const gapMs = Math.max(0, input.settleMs - report.atMs);
+    // A report says nothing about where the host found a file, so it cannot
+    // stand in for that warning until the parent has seen these facts.
+    if (
+      input.foundOutsideTaskFolder &&
+      (!ledger.lastSeenFacts || !factsEqual(input.facts, ledger.lastSeenFacts))
+    ) {
+      return { wake: true, reason: 'found-outside-task-folder' };
+    }
     if (gapMs <= QUIET_AFTER_REPORT_MAX_MS) {
       return { wake: false, reason: 'quiet-after-report' };
     }
