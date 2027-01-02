@@ -78,10 +78,18 @@ describe('provider-session chat composition', () => {
     const scope = scopeWithSdk();
     const ports = providerSessionPorts();
     scope.registerInstance(SDK_TOKENS.PROVIDER_SESSION_CHAT_PORTS, ports);
+    const sessionEnds = { notifyAll: jest.fn() };
+    scope.registerInstance(
+      SDK_TOKENS.SDK_SESSION_END_CALLBACK_REGISTRY,
+      sessionEnds,
+    );
     registerCodexChatServices(scope);
     const adapter = scope.resolve(SDK_TOKENS.PROVIDER_SESSION_CHAT_ADAPTER);
     expect(adapter).toBeInstanceOf(ProviderSessionChatAdapter);
-    expect(scope.resolve(SDK_TOKENS.PROVIDER_SESSION_CHAT_ADAPTER)).toBe(adapter);
+    expect(adapter).toHaveProperty('sessionEndRegistry', sessionEnds);
+    expect(scope.resolve(SDK_TOKENS.PROVIDER_SESSION_CHAT_ADAPTER)).toBe(
+      adapter,
+    );
     (adapter as ProviderSessionChatAdapter).dispose();
     expect(ports.releaseAll).toHaveBeenCalledTimes(1);
   });

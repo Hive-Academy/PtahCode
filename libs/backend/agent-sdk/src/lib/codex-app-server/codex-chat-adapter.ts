@@ -5,6 +5,7 @@ import {
 } from './codex-chat-turn-stream';
 import type { NativeChatAdapter } from './routing-agent-adapter';
 import type { SessionTurnStateRegistry } from '../helpers/session-turn-state.registry';
+import type { SessionEndCallbackRegistry } from '../helpers/session-end-callback-registry';
 import type { SessionIdResolvedCallbackRegistry } from '../helpers/session-id-resolved-callback-registry';
 import type { SdkAdapterEvents } from '../helpers/sdk-adapter-events.service';
 import type { Logger } from '@ptah-extension/vscode-core';
@@ -61,6 +62,7 @@ import { CodexChatAdapterError } from './codex-chat-adapter-error';
 import {
   CodexChatSessionControls,
   type TrackedSession as ControlledSession,
+  type OpeningSession,
 } from './codex-chat-session-controls';
 import { z } from 'zod';
 import type { RestoredChildLimit } from '../permission/restore-child-limit';
@@ -270,10 +272,7 @@ export interface CodexChatDriverGate {
 export class CodexChatAdapter implements NativeChatAdapter {
   private readonly sessions = new Map<SessionId, TrackedSession>();
   private readonly runtimeContexts = new WeakMap<CodexContext, CodexContext>();
-  private readonly opening = new Map<
-    string,
-    { cancelled: boolean; abortController: AbortController }
-  >();
+  private readonly opening = new Map<string, OpeningSession>();
   private disposed = false;
   private generation = 0;
   private resolved?: Parameters<
@@ -392,6 +391,11 @@ export class CodexChatAdapter implements NativeChatAdapter {
       SdkAdapterEvents,
       'emitTurnEnded' | 'emitTurnFailed'
     >,
+    /** Told when a closed tab ends a session, as Claude and Pi sessions do. */
+    private readonly sessionEndRegistry?: Pick<
+      SessionEndCallbackRegistry,
+      'notifyAll'
+    >,
   ) {
     this.peerQueue = new CodexChatPeerQueue(this.ports.logger);
     this.controls = new CodexChatSessionControls({
@@ -405,6 +409,12 @@ export class CodexChatAdapter implements NativeChatAdapter {
       close: (session) => this.close(session),
       interruptCurrentTurn: (id) => this.interruptCurrentTurn(id),
       compactionStart: () => this.compactionStart,
+      ended: (session, cause) =>
+        this.sessionEndRegistry?.notifyAll({
+          sessionId: session.id,
+          workspaceRoot: session.profile.cwd,
+          cause,
+        }),
     });
   }
   get providerId() {
@@ -556,7 +566,7 @@ export class CodexChatAdapter implements NativeChatAdapter {
       throw new CodexChatAdapterError('unavailable', 'open');
     if (this.opening.has(key) || (resumeId && this.opening.has(resumeId)))
       throw new CodexChatAdapterError('busy', 'open');
-    const opening = {
+    const opening: OpeningSession = {
       cancelled: false,
       abortController: new AbortController(),
     };
@@ -813,6 +823,7 @@ export class CodexChatAdapter implements NativeChatAdapter {
         config.tabId,
       );
       session = published;
+      opening.session = published;
       session.releasePageQuestions = releasePageQuestions;
       context.setUserInputAnswerHandler?.((answer) =>
         this.deliverUserInputAnswerWithNotice(published, answer.text),
@@ -842,11 +853,14 @@ export class CodexChatAdapter implements NativeChatAdapter {
         : firstTurn();
     } catch (error) {
       const failure = admissionRejected ? error : this.failure(error, 'open');
+      // A closed tab can have ended this session already, and the same thread
+      // can have resumed since. That session and its state are not ours.
+      const owned = !session || this.sessions.get(session.id) === session;
       if (session) {
         session.releasePageQuestions = undefined;
-        this.sessions.delete(session.id);
+        if (owned) this.sessions.delete(session.id);
       }
-      if (stagedId && !this.sessions.has(stagedId)) {
+      if (owned && stagedId && !this.sessions.has(stagedId)) {
         try {
           this.ports.sessions?.closed(stagedId);
         } catch (cleanupError) {
@@ -1931,9 +1945,11 @@ export class CodexChatAdapter implements NativeChatAdapter {
   interruptCurrentTurn(id: SessionId): Promise<boolean> {
     return this.controls.interruptCurrentTurn(id);
   }
-  interruptSession(id: SessionId, cause?: SessionEndCause): Promise<void> {
+  interruptSession(
+    ...[id, cause, options]: Parameters<IAgentAdapter['interruptSession']>
+  ): Promise<void> {
     this.cancelQueuedAnswers(id);
-    return this.controls.interruptSession(id, cause);
+    return this.controls.interruptSession(id, cause, options);
   }
   executeSlashCommand(
     ...args: Parameters<IAgentAdapter['executeSlashCommand']>

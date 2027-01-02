@@ -3353,10 +3353,25 @@ export class SessionSpawnerService implements ISessionSpawner {
       .filter(
         (child) =>
           !this.startupRows.has(child.childSessionId) &&
+          this.canStillShowTab(child) &&
           (key === undefined ||
             normalizeWorkspaceRoot(child.workspaceRoot) === key),
       )
       .map((child) => this.descriptorOf(child));
+  }
+
+  /**
+   * A reload opens a missing tab of each listed child. A child whose session is
+   * gone is listed only while its start or a paused resume can bring it back;
+   * otherwise a tab that the user closed would open again.
+   */
+  private canStillShowTab(child: SessionChildRecord): boolean {
+    if (this.activeIdOf(child)) return true;
+    const runtime = this.runtimes.get(child.childSessionId);
+    if (runtime?.endCause === 'tab-close') return false;
+    if (child.paused === true) return true;
+    // A turn that ended with work still running is observed, not yet settled.
+    return child.turnsSettled === 0 && !runtime?.observedTurnResult;
   }
 
   takeHeldCompletions(
