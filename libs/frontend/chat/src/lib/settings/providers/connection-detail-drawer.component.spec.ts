@@ -606,6 +606,16 @@ describe('ConnectionDetailDrawerComponent', () => {
     });
   });
 
+  it('shows the local server health on Overview for Unsloth only', () => {
+    render({ connection: Z_AI });
+    expect(byTestId('local-health')).toBeNull();
+    render({
+      connection: connection({ id: 'unsloth-studio', name: 'Unsloth' }),
+    });
+    expect(byTestId('local-health')).not.toBeNull();
+    expect(byTestId('local-health-setup')).toBeNull();
+  });
+
   it('renders nothing without a connection', () => {
     render({ connection: null });
     expect(byTestId('connection-detail-drawer')).toBeNull();

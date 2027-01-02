@@ -84,6 +84,7 @@ import {
   isBuiltInProviderId,
   isNativeApiKeySlot,
   isCliSetupProviderId,
+  isLocalHealthProviderId,
   validateProviderBaseUrl,
 } from '@ptah-extension/shared';
 import type {
@@ -93,6 +94,7 @@ import type {
   AuthVerifyDraftConnectionParams,
   AuthVerifyDraftConnectionResult,
   CliSetupProviderId,
+  LocalHealthProviderId,
   ProbeFailureReason,
   ProviderModelTier,
   SettingScope,
@@ -102,6 +104,7 @@ import {
   CliSetupGuideComponent,
   type CliSetupGuidePhase,
 } from './cli-setup/cli-setup-guide.component';
+import { LocalProviderHealthComponent } from './local-provider-health.component';
 
 /** One of the five wizard steps. */
 export type WizardStepId =
@@ -386,6 +389,7 @@ function hostnameOf(baseUrl: string | null, fallback: string): string {
     PtahFieldComponent,
     PtahInputDirective,
     CliSetupGuideComponent,
+    LocalProviderHealthComponent,
   ],
   changeDetection: ChangeDetectionStrategy.OnPush,
   styles: [
@@ -937,6 +941,16 @@ function hostnameOf(baseUrl: string | null, fallback: string): string {
                           [animate.enter]="credentialModeEnterClass()"
                           animate.leave="ptah-motion-leave"
                         >
+                          @if (localHealthProviderId(); as healthId) {
+                            <ptah-local-provider-health
+                              class="mb-[var(--ptah-space-3)]"
+                              [providerId]="healthId"
+                              [wizard]="true"
+                              [keyField]="
+                                !existingCredentialPresent() || replacingKey()
+                              "
+                            />
+                          }
                           <p class="text-xs">
                             A saved key is verified on this machine without
                             re-entering it. Nothing is saved until you confirm.
@@ -2327,6 +2341,13 @@ export class ProviderSetupWizardComponent implements OnDestroy {
     if (selection?.kind !== 'registry') return null;
     return getAnthropicProvider(selection.id) ?? null;
   });
+
+  /** A built-in local server (Unsloth Studio) gets setup steps and a health check. */
+  protected readonly localHealthProviderId =
+    computed<LocalHealthProviderId | null>(() => {
+      const id = this.selectedEntry()?.id;
+      return id && isLocalHealthProviderId(id) ? id : null;
+    });
 
   protected readonly authMode = computed<WizardAuthMode>(() => {
     const selection = this._selection();

@@ -11,40 +11,26 @@ import { PtahButtonDirective, PtahInputDirective } from '@ptah-extension/ui';
 import {
   EmbeddingSettingsService,
   providerNames,
-} from '../embedding-settings.service';
+} from './embedding-settings.service';
 
+/**
+ * Key entry for the saved hosted embedding destination. It shares the `EmbeddingSettingsService` of its host
+ * (`EmbeddingProviderComponent`), which owns the read, retry and error states, so a key change and a provider change
+ * read the same snapshot.
+ */
 @Component({
   selector: 'ptah-embedding-key',
   standalone: true,
   changeDetection: ChangeDetectionStrategy.OnPush,
-  providers: [EmbeddingSettingsService],
   imports: [PtahButtonDirective, PtahInputDirective],
   template: `
-    <section
-      aria-label="Embedding API key"
-      class="flex min-w-0 flex-col gap-[var(--ptah-gap-controls)] text-sm text-base-content [overflow-wrap:anywhere]"
-    >
-      <h3 class="font-medium">Embedding API key</h3>
-      @if (!state.workspace()) {
-        <p>Open a workspace to manage its embedding provider.</p>
-      } @else if (state.readFailed()) {
-        <p role="alert">Could not check the embedding key.</p>
-        <button
-          type="button"
-          ptahButton
-          variant="secondary"
-          class="self-start"
-          (click)="state.refresh()"
+    @if (state.settings(); as saved) {
+      @if (saved.config.providerId !== 'local') {
+        <section
+          aria-label="Embedding API key"
+          class="flex min-w-0 flex-col gap-[var(--ptah-gap-controls)] text-sm text-base-content [overflow-wrap:anywhere]"
         >
-          Retry
-        </button>
-      } @else if (state.settings(); as saved) {
-        @if (saved.config.providerId === 'local') {
-          <p class="text-base-content-muted">
-            The built-in model needs no key. Choose a provider in Advanced under
-            Memory upkeep.
-          </p>
-        } @else {
+          <h5 class="font-medium">API key</h5>
           <p>
             {{ names[saved.config.providerId] }} ·
             <bdi>{{ saved.config.endpoint }}</bdi>
@@ -104,14 +90,9 @@ import {
               }
             }
           </div>
-          @if (state.message()) {
-            <p role="alert" class="text-error">{{ state.message() }}</p>
-          }
-        }
-      } @else {
-        <p role="status">Checking the embedding key…</p>
+        </section>
       }
-    </section>
+    }
   `,
 })
 export class EmbeddingKeyComponent {
