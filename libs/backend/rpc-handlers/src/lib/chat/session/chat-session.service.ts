@@ -2507,16 +2507,22 @@ export class ChatSessionService {
             providerId,
             input.model,
           );
-        return admission.admitted
-          ? { accepted: true, resolvedModel: admission.model }
-          : {
-              accepted: false,
-              code: 'invalid-model',
-              message: unavailable(),
-              ...(admission.catalog
-                ? { acceptedModels: admission.catalog }
-                : {}),
-            };
+        if (admission.admitted)
+          return { accepted: true, resolvedModel: admission.model };
+        if (admission.reason === 'catalog-unavailable')
+          return {
+            accepted: false,
+            code: 'model-catalog-unavailable',
+            message: uncheckable(
+              'the model list of this provider is not loaded yet; retry after it loads, or omit model to start the child on the provider default',
+            ),
+          };
+        return {
+          accepted: false,
+          code: 'invalid-model',
+          message: unavailable(),
+          ...(admission.catalog ? { acceptedModels: admission.catalog } : {}),
+        };
       }
       if (!this.childModelCatalog) {
         this.logger.warn(
@@ -2722,9 +2728,13 @@ export class ChatSessionService {
     input: Pick<
       AgentChildSessionStartParams,
       'workspaceRoot' | 'worktreePath' | 'permissionLevel' | 'model'
-    >,
+    > & { readonly parentSessionId?: string },
   ): Promise<ChildLaunchRoute> {
-    const workspaceId = this.canonicalRoot(input.workspaceRoot);
+    // The same root as startAgentChildSession: the approved route must be the
+    // route that the launch resolves.
+    const workspaceId = this.canonicalRoot(
+      await this.childAuthRoot(input.parentSessionId, input.workspaceRoot),
+    );
     const projectPath = this.canonicalRoot(input.worktreePath);
     const permissionLevel = this.childPermissionLevel(input.permissionLevel);
     const provider =

@@ -63,14 +63,25 @@ model refusal names the workspace provider and the model.
 
 Harness sync writes `.ptah/harness/state.json` and `.ptah/harness/<target>.manifest.json` into the
 new root before the provider step. The rollback treated these ignored files as user changes. It now
-accepts only those two names, still refuses everything else, and names up to five offending paths in
-its message. Remaining risk: a repository that does not commit its `.claude` skills gets copies there
-from harness sync, which the rollback still refuses (now with the path). Follow-up.
+accepts only those two names and still refuses everything else. The refusal gives counts by kind
+(untracked, ignored, changed) and no file names, because the text reaches the agent reply and the
+logs (bot finding F2). Remaining risk: a repository that does not commit its `.claude` skills gets copies there
+from harness sync, which the rollback still refuses (it reports the counts). Follow-up.
+
+## Bot findings at cbc03ca797 (PtahCode Review, held back locally)
+
+- F1 (Major) confirmed, fixed in part: with no cached catalog, `admitNativeRuntimeModel` refused every
+  Claude id for every native runtime. With a catalog, listed ids (a Claude id on Antigravity too)
+  were already admitted. Now: Codex refuses a Claude id (`invalid-model`); a provider session with
+  no catalog gives a `model-catalog-unavailable` refusal for a Claude id (admitting it would start on
+  the provider default, because `providerSessionModel` drops an unlisted Claude id), and admits any
+  other id. `chat:start` is unchanged.
+- F2 (Minor) confirmed, fixed: the rollback message no longer carries file names (counts only).
+- F3, F4 (Major) confirmed, fixed: `prepareChild` now gets the parent session id, and
+  `prepareAgentChildSession` resolves provider and model through `childAuthRoot`, as the launch does.
 
 ## Limits and follow-ups
 
-- Pi approval (`prepareChild`) for a parent in a worktree still uses the worktree provider; a
-  mismatch is refused, not run. The fix is in `cli-agent-runtime` (pass the parent id).
 - The child record and tab name the worktree as workspace when the parent runs in a worktree.
 - The two worktrees that failed starts left behind stay until the user approves their removal.
 - `ptah_session_handoff` from a parent in a worktree (`startHandoffSession`) still reads the

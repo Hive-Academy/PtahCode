@@ -46,9 +46,6 @@ import type {
 
 const LOG_PREFIX = '[ChildWorktreeProvisioner]';
 
-/** Entries named in a rollback refusal; the rest are counted. */
-const MAX_REPORTED_PATHS = 5;
-
 /**
  * The records harness sync writes when a session starts in a root. They hold
  * no user work. Other files there are kept: `.history/` has saved user copies,
@@ -650,13 +647,14 @@ export class ChildWorktreeProvisioner {
             ],
             worktreePath,
           );
-          const unexpected = unexpectedStatusPaths(status.stdout, partial);
-          if (status.exitCode !== 0 || unexpected.length > 0) {
+          const unexpected = summarizeUnexpectedStatus(status.stdout, partial);
+          if (status.exitCode !== 0 || unexpected) {
             phase = 'remove';
+            // The stderr of git status can name files, so it is not reported.
             throw new Error(
               status.exitCode !== 0
-                ? `Cannot read worktree status: git exited ${status.exitCode}${stderrSuffix(status.stderr)}`
-                : `Worktree contains unexpected changes: ${describePaths(unexpected)}`,
+                ? `Cannot read worktree status: git exited ${status.exitCode}`
+                : `Worktree contains unexpected changes: ${unexpected}. Run git status --ignored in the worktree to see them.`,
             );
           }
           phase = 'unlink';
@@ -782,30 +780,32 @@ function stderrSuffix(stderr: string): string {
 }
 
 /**
- * Paths of the `status --porcelain=v1 -z --no-renames` entries that the start
- * did not create. An interrupted checkout (`partial`) also has missing files.
+ * Counts by kind of the `status --porcelain=v1 -z --no-renames` entries that
+ * the start did not create, or '' when there are none. An interrupted checkout
+ * (`partial`) also has missing files. No file name is returned: the text goes
+ * to the model provider and the host log, and a name can hold private text.
  */
-function unexpectedStatusPaths(stdout: string, partial: boolean): string[] {
-  return stdout
-    .split('\0')
+function summarizeUnexpectedStatus(stdout: string, partial: boolean): string {
+  let untracked = 0;
+  let ignored = 0;
+  let changed = 0;
+  for (const line of stdout.split('\0').filter(Boolean)) {
+    const code = line.slice(0, 2);
+    if (code === '??' || code === '!!') {
+      if (HARNESS_BOOKKEEPING_FILE.test(line.slice(3))) continue;
+      if (code === '??') untracked++;
+      else ignored++;
+    } else if (!(partial && code === ' D')) {
+      changed++;
+    }
+  }
+  return [
+    untracked && `${untracked} untracked`,
+    ignored && `${ignored} ignored`,
+    changed && `${changed} modified or deleted`,
+  ]
     .filter(Boolean)
-    .filter((line) => {
-      const code = line.slice(0, 2);
-      if (code === '!!' || code === '??')
-        return !HARNESS_BOOKKEEPING_FILE.test(line.slice(3));
-      return !(partial && code === ' D');
-    })
-    .map((line) => line.slice(3));
-}
-
-/** JSON-quoted, so a control character in a file name cannot forge a line. */
-function describePaths(paths: readonly string[]): string {
-  const shown = paths
-    .slice(0, MAX_REPORTED_PATHS)
-    .map((path) => JSON.stringify(path))
     .join(', ');
-  const hidden = paths.length - MAX_REPORTED_PATHS;
-  return hidden > 0 ? `${shown} and ${hidden} more` : shown;
 }
 
 async function pathExists(path: string): Promise<boolean> {

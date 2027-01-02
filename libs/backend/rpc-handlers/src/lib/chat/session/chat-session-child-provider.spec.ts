@@ -76,7 +76,7 @@ async function harness(
     ...CLAUDE,
     'provider.claudeCli.selectedModel': 'claude-workspace-model',
   },
-  codexCatalog: string[] | null = ['gpt-live'],
+  catalog: string[] | null = ['gpt-live'],
 ) {
   const data: Record<string, unknown> = {
     ...CODEX,
@@ -109,7 +109,9 @@ async function harness(
       },
       {
         getCachedModelIds: (id: string) =>
-          id === 'openai-codex' ? codexCatalog : null,
+          id === (workspaceSettings['anthropicProviderId'] ?? 'openai-codex')
+            ? catalog
+            : null,
       },
       { resolve: (model: string) => model },
       activeProvider,
@@ -207,17 +209,24 @@ async function harness(
       buildMcpServersOverride: async () => undefined,
     },
   );
-  const start = (workspaceRoot: string, model?: string) =>
-    service.startAgentChildSession({
-      tabId: 'child-tab',
-      sourceSessionId: workspaceRoot === WORKSPACE ? undefined : PARENT,
-      workspaceRoot,
-      worktreePath: CHILD_WORKTREE,
-      prompt: 'task',
-      sessionName: 'child',
-      permissionLevel: 'yolo',
-      ...(model ? { model } : {}),
-    });
+  const start = (
+    workspaceRoot: string,
+    model?: string,
+    check?: Parameters<ChatSessionService['startAgentChildSession']>[1],
+  ) =>
+    service.startAgentChildSession(
+      {
+        tabId: 'child-tab',
+        sourceSessionId: workspaceRoot === WORKSPACE ? undefined : PARENT,
+        workspaceRoot,
+        worktreePath: CHILD_WORKTREE,
+        prompt: 'task',
+        sessionName: 'child',
+        permissionLevel: 'yolo',
+        ...(model ? { model } : {}),
+      },
+      check,
+    );
   const admit = (model: string, workspaceRoot = PARENT_WORKTREE) =>
     service.resolveAgentChildModel({
       model,
@@ -340,6 +349,50 @@ describe('child session provider: workspace Claude, global default Codex', () =>
     });
   });
 
+  it.each([
+    [
+      'the workspace of a named parent',
+      PARENT,
+      'claude-cli',
+      'claude-workspace-model',
+    ],
+    ['the given root without a parent', undefined, 'openai-codex', 'gpt-live'],
+  ])(
+    'prepares a child from a worktree root on %s',
+    async (_name, parentSessionId, target, model) => {
+      const h = await harness();
+      await expect(
+        h.service.prepareAgentChildSession({
+          ...(parentSessionId ? { parentSessionId } : {}),
+          workspaceRoot: PARENT_WORKTREE,
+          worktreePath: CHILD_WORKTREE,
+          permissionLevel: 'yolo',
+        }),
+      ).resolves.toMatchObject({ target, model });
+    },
+  );
+
+  it('launches a worktree parent on the route it prepared', async () => {
+    const h = await harness();
+    const prepared = await h.service.prepareAgentChildSession({
+      parentSessionId: PARENT,
+      workspaceRoot: PARENT_WORKTREE,
+      worktreePath: CHILD_WORKTREE,
+      permissionLevel: 'yolo',
+    });
+    const check = jest.fn();
+    h.startChatSession.mockImplementationOnce(
+      async (config: { checkBeforeDispatch?: () => void }) => {
+        config.checkBeforeDispatch?.();
+        return [];
+      },
+    );
+    await expect(h.start(PARENT_WORKTREE, undefined, check)).resolves.toEqual({
+      success: true,
+    });
+    expect(check).toHaveBeenCalledWith(prepared);
+  });
+
   it('resumes the child in its worktree with the workspace provider and model', async () => {
     const h = await harness();
     await expect(
@@ -405,5 +458,38 @@ describe('child session provider: workspace Codex', () => {
         model: 'gpt-live',
       }),
     );
+  });
+});
+
+describe('child session provider: workspace Antigravity', () => {
+  const ANTIGRAVITY = {
+    authMethod: 'thirdParty',
+    anthropicProviderId: 'antigravity-cli',
+  };
+
+  it('says the model list is not loaded for a Claude model without a catalog', async () => {
+    const h = await harness(ANTIGRAVITY, null);
+    const refused = await h.admit('claude-opus-5-5');
+    expect(refused).toMatchObject({
+      accepted: false,
+      code: 'model-catalog-unavailable',
+    });
+    expect(refused).toHaveProperty(
+      'message',
+      expect.stringMatching(
+        /"claude-opus-5-5".*Antigravity \(subscription\).*not loaded yet.*omit model/,
+      ),
+    );
+  });
+
+  it.each([
+    ['a listed Claude model', ['claude-opus-5-5'], 'claude-opus-5-5'],
+    ['another model without a catalog', null, 'gemini-3-pro'],
+  ])('admits %s', async (_name, catalog, model) => {
+    const h = await harness(ANTIGRAVITY, catalog);
+    await expect(h.admit(model)).resolves.toEqual({
+      accepted: true,
+      resolvedModel: model,
+    });
   });
 });

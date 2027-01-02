@@ -39,8 +39,10 @@ same files.
   or untracked. They hold no user work.
 - Every other entry is still refused. This includes `.ptah/harness/.history/` (saved user copies) and
   `.ptah/harness/.lock` (a sync may still write).
-- The refusal names the first five paths and the number of the others. A git failure reports the exit
-  code and stderr.
+- The refusal reports only counts by kind (untracked, ignored, modified or deleted), with no file
+  name and no content. The text reaches the model provider and the host log, and a local file name
+  can hold private text. `git status --ignored` in the worktree shows the files.
+- A git failure reports only the exit code, because the stderr of `git status` can name files.
 
 ## Evidence
 
@@ -49,7 +51,7 @@ The new integration specs use real git. On the old provisioner 6 specs fail; wit
 ## Limit
 
 In a repository that does not commit its `.claude` skills and commands, harness sync also copies
-those into the worktree. The rollback then still refuses, and now names the paths. A safe removal
+those into the worktree. The rollback then still refuses, and reports only the counts. A safe removal
 must compare each copy with its manifest hash; that is a follow-up.
 
 ## Decisions
