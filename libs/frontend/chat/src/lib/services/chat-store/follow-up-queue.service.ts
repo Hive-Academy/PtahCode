@@ -216,6 +216,8 @@ function safeFailureReason(
 
 const NOTE = {
   turnChanged: 'The turn changed. It stays queued for the next turn.',
+  turnTooLarge:
+    'Too large to send now. It stays queued. Shorten the message or use smaller images.',
   unsupported: 'Send now is not available for this session.',
   sessionEnded: 'The session ended.',
   steerFailed: 'Could not send it now. It stays queued.',
@@ -1513,6 +1515,8 @@ export class FollowUpQueueService {
       switch (data.code) {
         case 'TURN_CHANGED':
           return this.noteFor(entry, NOTE.turnChanged);
+        case 'TURN_TOO_LARGE':
+          return this.noteFor(entry, NOTE.turnTooLarge);
         case 'UNSUPPORTED':
           return this.noteFor(entry, NOTE.unsupported);
         case 'INTERRUPT_FAILED':
@@ -1977,6 +1981,8 @@ export class FollowUpQueueService {
     });
     let outcome: 'queued' | 'admitted' | 'failed' = 'failed';
     let startedTurn = false;
+    // A bot retry of a message whose turn already answered it: no turn ran.
+    let answeredRetry = false;
     let reason = UNKNOWN_FAILURE;
     let uncertain = false;
     let busyRefusal = false;
@@ -2006,6 +2012,10 @@ export class FollowUpQueueService {
         data?.cancelled !== true
       ) {
         outcome = data?.queueState === 'queued' ? 'queued' : 'admitted';
+        // Only the bot router answers `settled` without a `queueState`. A
+        // chat session's `settled` + `admitted` is a turn that ran and ended
+        // fast, so its prompt keeps its bubble.
+        answeredRetry = data?.settled === true && data.queueState === undefined;
         startedTurn = data?.enqueued === true && data.settled !== true;
       } else {
         if (
@@ -2107,7 +2117,19 @@ export class FollowUpQueueService {
         ) {
           this.tabManager.markStreaming(currentTabId);
         }
-        this.deliver(clientMessageId, admittedOutcome);
+        if (answeredRetry) {
+          // The earlier attempt's reply is already in the tab and no turn
+          // will consume a boundary. A direct first attempt kept its bubble,
+          // so add nothing. If no bubble shows the prompt, append one without
+          // a boundary: which reply answered it is unknown, so it cannot be
+          // placed above that reply.
+          this.cancelReceiptCheck(clientMessageId);
+          const answered = this.settleEntry(clientMessageId, admittedOutcome);
+          if (answered && !this.showsPrompt(answered))
+            this.appendDeliveredBubble(answered, undefined, false);
+        } else {
+          this.deliver(clientMessageId, admittedOutcome);
+        }
       } else if (current.phase === 'submitting') {
         if (uncertain) {
           this.clearBusyRetry(clientMessageId);
@@ -2624,6 +2646,19 @@ export class FollowUpQueueService {
     );
   }
 
+  /** Whether the tab's latest user bubble is this entry's prompt. */
+  private showsPrompt(
+    entry: Pick<QueuedFollowUpEntry, 'tabId' | 'clientMessageId' | 'content'>,
+  ): boolean {
+    const messages = this.findTab(entry.tabId)?.messages ?? [];
+    const lastUser = [...messages].reverse().find((m) => m.role === 'user');
+    return (
+      !!lastUser &&
+      (lastUser.id === entry.clientMessageId ||
+        lastUser.rawContent === entry.content)
+    );
+  }
+
   /** The user bubble, once a turn took the item, on the tab still showing its session. */
   private appendDeliveredBubble(
     entry: Pick<
@@ -2631,6 +2666,7 @@ export class FollowUpQueueService {
       'tabId' | 'sessionId' | 'clientMessageId' | 'content' | 'options'
     >,
     consumedAt?: number,
+    recordBoundary = consumedAt === undefined,
   ): void {
     const tab = this.findTab(entry.tabId);
     if (!tab) return;
@@ -2651,7 +2687,7 @@ export class FollowUpQueueService {
       ...(sessionId ? { sessionId } : {}),
     });
     this.tabManager.setMessages(tab.id, [...tab.messages, message]);
-    if (consumedAt === undefined)
+    if (recordBoundary)
       this.streamingHandler.recordUserPromptBoundary(tab.id, message);
   }
 

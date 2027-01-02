@@ -176,6 +176,65 @@ describe('PcmCapture', () => {
     }
   });
 
+  it('does not report the discard of an older utterance to a newer one', async () => {
+    const originalNode = globalThis.AudioWorkletNode;
+    type Message = { kind: string; id: number; samples?: Float32Array };
+    const port: {
+      onmessage: ((event: MessageEvent<Message>) => void) | null;
+      postMessage: jest.Mock;
+      close: jest.Mock;
+    } = { onmessage: null, postMessage: jest.fn(), close: jest.fn() };
+    Object.defineProperty(globalThis, 'AudioWorkletNode', {
+      configurable: true,
+      value: jest.fn(() => ({
+        port,
+        connect: jest.fn(),
+        disconnect: jest.fn(),
+      })),
+    });
+    const onClip = jest.fn();
+    const capture = new PcmCapture(jest.fn(), onClip, {
+      getUserMedia: async () =>
+        Object.assign(Object.create(null) as MediaStream, {
+          getTracks: () => [],
+        }),
+      audioContext: () =>
+        Object.assign(Object.create(null) as AudioContext, {
+          audioWorklet: { addModule: async () => undefined },
+          createMediaStreamSource: () => ({
+            connect: jest.fn(),
+            disconnect: jest.fn(),
+          }),
+          destination: {},
+          sampleRate: 48000,
+          close: async () => undefined,
+        }),
+    });
+    const send = (data: Message): void =>
+      port.onmessage?.({ data } as MessageEvent<Message>);
+    try {
+      await capture.start();
+      capture.beginUtterance();
+      const first = port.postMessage.mock.calls[0][0].id as number;
+      capture.discardUtterance();
+      // A new utterance starts before the worklet answers for the old one.
+      capture.beginUtterance();
+      const second = port.postMessage.mock.calls[2][0].id as number;
+      send({ kind: 'end', id: first });
+      expect(onClip).not.toHaveBeenCalled();
+      send({ kind: 'samples', id: second, samples: new Float32Array(128) });
+      send({ kind: 'end', id: second });
+      expect(onClip).toHaveBeenCalledTimes(1);
+      expect(onClip.mock.calls[0][0]).not.toBeNull();
+      await capture.stop();
+    } finally {
+      Object.defineProperty(globalThis, 'AudioWorkletNode', {
+        configurable: true,
+        value: originalNode,
+      });
+    }
+  });
+
   it('reports a device that ends its own stream', async () => {
     const track = { stop: jest.fn(), onended: null as (() => void) | null };
     const onLost = jest.fn();

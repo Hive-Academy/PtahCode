@@ -2418,6 +2418,8 @@ export class SessionMetadataStore {
         ...current,
         codexUsageCheckpoint: nextCheckpoint,
         ...(turnDuration ? { codexTurnDuration: turnDuration } : {}),
+        // Written at the end of a turn, also of a failed or interrupted one.
+        lastActiveAt: Date.now(),
         totalCost: nativeCheckpointCost(nextCheckpoint),
         totalTokens: {
           input:
@@ -2468,7 +2470,11 @@ export class SessionMetadataStore {
         JSON.stringify(next) === JSON.stringify(current.codexTurnDuration)
       )
         return;
-      await this.persistMetadata({ ...current, codexTurnDuration: next });
+      await this.persistMetadata({
+        ...current,
+        codexTurnDuration: next,
+        lastActiveAt: Date.now(),
+      });
       await this.flush();
     });
   }
@@ -2544,6 +2550,7 @@ export class SessionMetadataStore {
       await this.persistMetadata({
         ...current,
         codexMessageCount: previous + 2,
+        lastActiveAt: Date.now(),
       });
     });
     if (workspaceId) this.emitChange('updated', sessionId, workspaceId);

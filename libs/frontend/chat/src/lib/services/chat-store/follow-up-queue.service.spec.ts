@@ -1924,7 +1924,72 @@ describe('FollowUpQueueService', () => {
 
       expect(store.isPending(ref.clientMessageId)).toBe(false);
       expect(tab().messages.map((m) => m.id)).toEqual([ref.clientMessageId]);
+      expect(recordBoundary).toHaveBeenCalledTimes(1);
       expect(tab().status).toBe('streaming');
+    });
+
+    const answeredRetryReply = (): void => {
+      // The bot router's reply: `continueResult` plus `settled`.
+      submit.mockResolvedValueOnce({
+        success: true,
+        data: { success: true, sessionId: S1, settled: true },
+      });
+    };
+    const shownMessages = (): ExecutionChatMessage[] =>
+      [
+        { id: 'first-try', role: 'user', rawContent: 'retry', timestamp: 1 },
+        { id: 'reply', role: 'assistant', timestamp: 2 },
+      ] as ExecutionChatMessage[];
+
+    it('an answered bot retry whose bubble is shown adds nothing', async () => {
+      answeredRetryReply();
+      patchTab('tab-1', { status: 'loaded', messages: shownMessages() });
+      const ref = service.enqueue('tab-1', 'retry');
+      if (!ref) throw new Error('expected the message to be queued');
+      await flush();
+
+      expect(store.isPending(ref.clientMessageId)).toBe(false);
+      expect(store.entries()).toEqual([]);
+      expect(tab().messages.map((m) => m.id)).toEqual(['first-try', 'reply']);
+      expect(recordBoundary).not.toHaveBeenCalled();
+      expect(tab().status).toBe('loaded');
+    });
+
+    it('an answered bot retry with no bubble appends one without a boundary', async () => {
+      answeredRetryReply();
+      patchTab('tab-1', { status: 'loaded' });
+      const ref = service.enqueue('tab-1', 'retry');
+      if (!ref) throw new Error('expected the message to be queued');
+      await flush();
+
+      expect(store.entries()).toEqual([]);
+      expect(tab().messages.map((m) => m.id)).toEqual([ref.clientMessageId]);
+      expect(recordBoundary).not.toHaveBeenCalled();
+      expect(tab().status).toBe('loaded');
+    });
+
+    // A resumed idle thread records `delivered` without a state push, so the
+    // entry is still pending when this reply arrives.
+    it('an admitted turn that already ended (settled) keeps its bubble', async () => {
+      submit.mockResolvedValueOnce({
+        success: true,
+        data: {
+          success: true,
+          sessionId: S1,
+          settled: true,
+          queueState: 'admitted',
+        },
+      });
+      patchTab('tab-1', { status: 'loaded' });
+      const ref = service.enqueue('tab-1', 'fast');
+      if (!ref) throw new Error('expected the message to be queued');
+      await flush();
+
+      expect(store.isPending(ref.clientMessageId)).toBe(false);
+      expect(tab().messages.map((m) => m.id)).toEqual([ref.clientMessageId]);
+      expect(recordBoundary).toHaveBeenCalledTimes(1);
+      expect(recordBoundary).toHaveBeenCalledWith('tab-1', tab().messages[0]);
+      expect(tab().status).toBe('loaded');
     });
   });
 
@@ -2292,6 +2357,30 @@ describe('FollowUpQueueService', () => {
           note: 'Could not send it now. It stays queued.',
         }),
       );
+    });
+
+    it('keeps the text and images queued with size guidance after an oversized steer', async () => {
+      patchTab('tab-1', { providerId: 'openai-codex' });
+      const images = [{ data: 'AA==', mediaType: 'image/png' as const }];
+      const ref = service.enqueue('tab-1', 'inspect this', { images });
+      if (!ref) throw new Error('Expected a queued follow-up');
+      await flush();
+      rpcCall.mockClear();
+      rpcCall.mockResolvedValueOnce({
+        success: true,
+        data: { ok: false, code: 'TURN_TOO_LARGE' },
+      });
+
+      await service.sendNow(ref);
+
+      expect(rpcCall).toHaveBeenCalledTimes(1);
+      expect(store.get(ref.clientMessageId)).toMatchObject({
+        phase: 'queued',
+        content: 'inspect this',
+        options: { images },
+        note: 'Too large to send now. It stays queued. Shorten the message or use smaller images.',
+      });
+      expect(tab().messages).toHaveLength(0);
     });
 
     it('steers into the running turn, or keeps it queued with a note on TURN_CHANGED', async () => {

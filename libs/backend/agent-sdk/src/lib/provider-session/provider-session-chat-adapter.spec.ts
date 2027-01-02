@@ -282,7 +282,10 @@ function setup(
       pool.clear();
     }),
     holds: (id, live) => pool.get(id) === live,
-    identity: { save: jest.fn(async () => undefined) },
+    identity: {
+      save: jest.fn(async () => undefined),
+      recordActivity: jest.fn(async () => undefined),
+    },
     presentation: { present: jest.fn(), cancelPrompt: jest.fn() },
     setTabId: jest.fn(),
     publish: jest.fn(async (_id, stream) => {
@@ -299,9 +302,12 @@ function setup(
       throw Object.assign(new Error('ENOENT'), { code: 'ENOENT' });
     return links.get(path) ?? path;
   });
+  const sessionEnds = { notifyAll: jest.fn() };
   const adapter = new ProviderSessionChatAdapter(
     { ...ports, logger, approvals, realpath, ...extra },
     turnState,
+    undefined,
+    sessionEnds,
   );
   const resolved = jest.fn();
   adapter.setSessionIdResolvedCallback(resolved);
@@ -318,6 +324,7 @@ function setup(
     published,
     approvals,
     cancelled,
+    sessionEnds,
     resolved,
     stats,
     followUps,
@@ -407,6 +414,107 @@ describe('ProviderSessionChatAdapter', () => {
     });
     await resumed;
     expect(checkBeforeDispatch).toHaveBeenCalledTimes(3);
+    await h.adapter.dispose();
+  });
+
+  it('records activity at the end of every turn, also a failed one', async () => {
+    const h = setup();
+    const record = h.ports.identity.recordActivity as jest.Mock;
+    const { id, live } = await startCompleted(h);
+    expect(record.mock.calls).toEqual([[id]]);
+
+    // A write that fails is logged and does not change the turn.
+    record.mockRejectedValueOnce(new Error('db'));
+    await h.adapter.sendMessageToSession(id, 'second');
+    live.emit({
+      type: 'terminal',
+      status: 'failed',
+      disposition: 'reusable',
+    });
+    await flush();
+    expect(record.mock.calls).toEqual([[id], [id]]);
+    expect(h.logger.warn).toHaveBeenCalledWith(
+      '[ProviderSessionChatAdapter] Chat activity was not recorded.',
+      { error: 'db' },
+    );
+    expect(h.adapter.canSendFollowUp(id)).toBe(true);
+    await h.adapter.dispose();
+  });
+
+  it('does not record activity for a refused request and still drains the queue', async () => {
+    const h = setup();
+    const record = h.ports.identity.recordActivity as jest.Mock;
+    const { id, live } = await startCompleted(h);
+    await h.adapter.sendMessageToSession(id, 'running');
+    live.caps = { ...live.caps, images: true };
+    await h.adapter.sendMessageToSession(id, 'unsupported image', {
+      images: [{ data: 'aGVsbG8=', mediaType: 'image/png' }],
+      clientMessageId: 'refused-image',
+      queueIntent: 'next-turn',
+    });
+    await h.adapter.sendMessageToSession(id, 'next valid request', {
+      clientMessageId: 'valid-next',
+      queueIntent: 'next-turn',
+    });
+    // Capabilities can change before a held request reaches dispatch.
+    live.caps = { ...live.caps, images: false };
+    live.emit({
+      type: 'terminal',
+      status: 'completed',
+      disposition: 'reusable',
+    });
+    await promptedTurn(live, 3);
+    expect(live.prompt).toHaveBeenLastCalledWith({
+      text: 'next valid request',
+      clientMessageId: 'valid-next',
+    });
+    expect(h.adapter.listQueuedFollowUps(id)).toEqual([]);
+    expect(record.mock.calls).toEqual([[id], [id]]);
+    live.emit({
+      type: 'terminal',
+      status: 'completed',
+      disposition: 'reusable',
+    });
+    await flush();
+    expect(record.mock.calls).toEqual([[id], [id], [id]]);
+    await h.adapter.dispose();
+  });
+
+  it('does not record activity for a manual compaction and still drains the queue', async () => {
+    const h = setup();
+    const record = h.ports.identity.recordActivity as jest.Mock;
+    const { id, live } = await startCompleted(h);
+    const config = { prompt: '/compact', userTypedSlash: true as const };
+    const compact = collect(await h.adapter.resumeSession(id, config));
+    await promptedTurn(live, 2);
+    expect(live.prompt).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        preparedSlash: expect.objectContaining({ kind: 'native-compact' }),
+      }),
+    );
+    await h.adapter.sendMessageToSession(id, 'after compact', {
+      clientMessageId: 'after',
+      queueIntent: 'next-turn',
+    });
+    live.emit({
+      type: 'terminal',
+      status: 'completed',
+      disposition: 'reusable',
+    });
+    await compact;
+    await promptedTurn(live, 3);
+    expect(live.prompt).toHaveBeenLastCalledWith({
+      text: 'after compact',
+      clientMessageId: 'after',
+    });
+    expect(record.mock.calls).toEqual([[id]]);
+    live.emit({
+      type: 'terminal',
+      status: 'completed',
+      disposition: 'reusable',
+    });
+    await flush();
+    expect(record.mock.calls).toEqual([[id], [id]]);
     await h.adapter.dispose();
   });
 
@@ -2207,6 +2315,157 @@ describe('ProviderSessionChatAdapter', () => {
     expect(h.ports.release).toHaveBeenCalledWith(id, 'tab-closed');
     expect(h.adapter.owns(id)).toBe(false);
     await expectCode(h.adapter.sendMessageToSession(id, 'late'), 'unavailable');
+  });
+
+  describe('tab close', () => {
+    const ended = (id: SessionId) => ({
+      sessionId: id,
+      workspaceRoot: seed.workspacePath,
+      cause: 'tab-close',
+    });
+
+    async function busy() {
+      const h = setup();
+      const stream = await h.adapter.startChatSession({
+        tabId: 'tab',
+        prompt: 'long',
+      });
+      const events = collect(stream).catch(() => undefined);
+      const live = h.lives[0];
+      await promptedTurn(live);
+      const id = h.resolved.mock.calls[0][1] as SessionId;
+      return { h, id, live, events };
+    }
+
+    it('ends an idle session and announces the end once', async () => {
+      const h = setup();
+      const { id } = await startCompleted(h);
+
+      await h.adapter.interruptSession(id, 'tab-close');
+      await h.adapter.interruptSession(id, 'tab-close');
+
+      expect(h.adapter.isSessionActive(id)).toBe(false);
+      expect(h.ports.release).toHaveBeenCalledWith(id, 'tab-closed');
+      expect(h.sessionEnds.notifyAll.mock.calls).toEqual([[ended(id)]]);
+    });
+
+    it.each([
+      ['accepted', async () => true],
+      ['refused', async () => false],
+    ])(
+      'ends a busy session when the interrupt is %s',
+      async (_name, interrupt) => {
+        const { h, id, live, events } = await busy();
+        live.interrupt.mockImplementationOnce(interrupt);
+
+        await h.adapter.interruptSession(id, 'tab-close');
+
+        expect(live.interrupt).toHaveBeenCalledWith('turn-1');
+        expect(h.adapter.isSessionActive(id)).toBe(false);
+        expect(h.ports.release).toHaveBeenCalledWith(id, 'tab-closed');
+        expect(h.sessionEnds.notifyAll.mock.calls).toEqual([[ended(id)]]);
+        live.exit();
+        await events;
+      },
+    );
+
+    it('ends a busy session when the interrupt fails', async () => {
+      const { h, id, live, events } = await busy();
+      live.interrupt.mockRejectedValueOnce(new Error('pipe broken'));
+
+      await expect(
+        h.adapter.interruptSession(id, 'tab-close'),
+      ).rejects.toThrow();
+
+      expect(h.adapter.isSessionActive(id)).toBe(false);
+      expect(h.sessionEnds.notifyAll.mock.calls).toEqual([[ended(id)]]);
+      live.exit();
+      await events;
+    });
+
+    it('announces the end once when the process exits during the interrupt', async () => {
+      const { h, id, live, events } = await busy();
+      let answer!: (accepted: boolean) => void;
+      live.interrupt.mockImplementationOnce(
+        () =>
+          new Promise<boolean>((resolve) => {
+            answer = resolve;
+          }),
+      );
+
+      const closing = h.adapter.interruptSession(id, 'tab-close');
+      live.exit();
+      await events;
+      expect(h.ports.release).toHaveBeenCalledWith(id, 'broken');
+      answer(false);
+      await closing;
+
+      expect(h.adapter.isSessionActive(id)).toBe(false);
+      expect(h.sessionEnds.notifyAll.mock.calls).toEqual([[ended(id)]]);
+    });
+
+    it.each(['pi', 'antigravity'] as const)(
+      'keeps a %s session that another view still shows, and ends it on the last close',
+      async (profile) => {
+        const h = setup();
+        (h.ports.prepare as jest.Mock).mockResolvedValue({
+          seed: { ...seed, profile },
+        });
+        const stream = await h.adapter.startChatSession({
+          tabId: 'tab',
+          prompt: 'long',
+        });
+        const events = collect(stream).catch(() => undefined);
+        const live = h.lives[0];
+        await promptedTurn(live);
+        const id = h.resolved.mock.calls[0][1] as SessionId;
+
+        await h.adapter.interruptSession(id, 'tab-close', {
+          stillDisplayed: true,
+        });
+        await events;
+
+        expect(live.interrupt).toHaveBeenCalledWith('turn-1');
+        expect(h.adapter.canSendFollowUp(id)).toBe(true);
+        expect(h.ports.release).not.toHaveBeenCalled();
+        expect(h.sessionEnds.notifyAll).not.toHaveBeenCalled();
+
+        await h.adapter.interruptSession(id, 'tab-close');
+        expect(h.adapter.isSessionActive(id)).toBe(false);
+        expect(h.ports.release).toHaveBeenCalledTimes(1);
+        expect(h.ports.release).toHaveBeenCalledWith(id, 'tab-closed');
+        expect(h.sessionEnds.notifyAll).toHaveBeenCalledTimes(
+          profile === 'pi' ? 0 : 1,
+        );
+      },
+    );
+
+    it('leaves the announcement to the Pi host', async () => {
+      const h = setup();
+      (h.ports.prepare as jest.Mock).mockResolvedValue({
+        seed: { ...seed, profile: 'pi', providerId: 'ptah-pi' },
+      });
+      const { id } = await startCompleted(h);
+
+      await h.adapter.interruptSession(id, 'tab-close');
+
+      expect(h.adapter.isSessionActive(id)).toBe(false);
+      expect(h.ports.release).toHaveBeenCalledWith(id, 'tab-closed');
+      expect(h.sessionEnds.notifyAll).not.toHaveBeenCalled();
+    });
+
+    it.each(['user-stop', 'internal-abort'] as const)(
+      'keeps an idle session for the cause %s',
+      async (cause) => {
+        const h = setup();
+        const { id } = await startCompleted(h);
+
+        await h.adapter.interruptSession(id, cause);
+
+        expect(h.adapter.isSessionActive(id)).toBe(true);
+        expect(h.sessionEnds.notifyAll).not.toHaveBeenCalled();
+      },
+    );
   });
 
   it('gives a history-only process back when its tab closes (no adapter record)', async () => {

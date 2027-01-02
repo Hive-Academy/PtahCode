@@ -227,8 +227,11 @@ export interface ProviderSessionTurnDependencies {
   bindTab(session: ProviderSessionChatSession, tabId: string): void;
   /** Give the host route back to the session's own tab. */
   restoreTab(session: ProviderSessionChatSession): void;
-  /** The turn released the session; start the next queued turn. */
-  onIdle(session: ProviderSessionChatSession): void;
+  /**
+   * The turn released the session; start the next queued turn. `activity` is
+   * true for an admitted turn that is not a manual compaction.
+   */
+  onIdle(session: ProviderSessionChatSession, activity: boolean): void;
 }
 
 /** Shown in the projector's failure row when the events end without a terminal. */
@@ -266,7 +269,7 @@ export async function* streamProviderSessionTurn(
     antigravity && input.userTypedSlash ? new AbortController() : undefined;
   session.preAdmissionAbort = preflight;
   let reservationId: string | undefined;
-  let nativeCompact: boolean;
+  let nativeCompact = false;
   let detachCommands: (() => void) | undefined;
   let commandsChanged = false;
   let progress: ProviderUsage | undefined;
@@ -599,7 +602,7 @@ export async function* streamProviderSessionTurn(
     session.turnId = undefined;
     session.pendingInterrupt = false;
     session.stopRequested = false;
-    deps.onIdle(session);
+    deps.onIdle(session, admitted && !nativeCompact);
   }
 }
 

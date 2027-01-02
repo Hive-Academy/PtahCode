@@ -117,6 +117,11 @@ describe('SdkAgentAdapter durable plugin lineage', () => {
       fresh.executeQuery.mock.lastCall?.[0].sessionConfig
         .pluginConfigAncestorRoots,
     ).toEqual([A, R]);
+    // The caller names the worktree only; the provider belongs to R.
+    expect(fresh.executeQuery.mock.lastCall?.[0].sessionConfig).toMatchObject({
+      projectPath: B,
+      workspaceId: R,
+    });
     await fresh.adapter.executeSlashCommand('sdk-b' as SessionId, '/compact', {
       sessionConfig: {
         model: 'model',
@@ -128,6 +133,9 @@ describe('SdkAgentAdapter durable plugin lineage', () => {
       fresh.executeSlashCommandQuery.mock.lastCall?.[2].sessionConfig
         .pluginConfigAncestorRoots,
     ).toEqual([A, R]);
+    expect(
+      fresh.executeSlashCommandQuery.mock.lastCall?.[2].sessionConfig,
+    ).toMatchObject({ projectPath: B, workspaceId: R });
   });
 
   it('refuses malformed stored lineage before a recreated query', async () => {

@@ -124,10 +124,15 @@ function createHarness(
   // Keys are resolved the same way the notifier resolves a declared path, so
   // the fixture works on a POSIX and a Windows path separator alike.
   const directories = new Map(
-    Object.entries(options.directories ?? {}).map(([key, size]) => [p(key), size]),
+    Object.entries(options.directories ?? {}).map(([key, size]) => [
+      p(key),
+      size,
+    ]),
   );
   const files = new Map([
-    ...Object.entries(options.files ?? {}).map(([key, size]): [string, number] => [p(key), size]),
+    ...Object.entries(options.files ?? {}).map(
+      ([key, size]): [string, number] => [p(key), size],
+    ),
     ...directories,
   ]);
   const mtimes = new Map(
@@ -183,17 +188,39 @@ describe('isPathInside', () => {
   it('follows the platform rules for case, separators and drives', () => {
     expect(isPathInside('/ws/t/TASK_1', '/ws/t/TASK_1/a.md', posix)).toBe(true);
     expect(isPathInside('/ws/t/TASK_1', '/ws/t/TASK_1', posix)).toBe(true);
-    expect(isPathInside('/ws/t/TASK_1', '/ws/t/TASK_10/a.md', posix)).toBe(false);
-    expect(isPathInside('/ws/t/TASK_1', '/ws/t/TASK_1/../TASK_2/a.md', posix)).toBe(false);
-    expect(isPathInside('/ws/t/TASK_1', '/ws/t/TASK_1/..foo/a.md', posix)).toBe(true);
+    expect(isPathInside('/ws/t/TASK_1', '/ws/t/TASK_10/a.md', posix)).toBe(
+      false,
+    );
+    expect(
+      isPathInside('/ws/t/TASK_1', '/ws/t/TASK_1/../TASK_2/a.md', posix),
+    ).toBe(false);
+    expect(isPathInside('/ws/t/TASK_1', '/ws/t/TASK_1/..foo/a.md', posix)).toBe(
+      true,
+    );
     // POSIX is case-sensitive.
-    expect(isPathInside('/ws/t/TASK_1', '/ws/t/task_1/a.md', posix)).toBe(false);
+    expect(isPathInside('/ws/t/TASK_1', '/ws/t/task_1/a.md', posix)).toBe(
+      false,
+    );
     // Windows: letter case and separators do not matter, another drive is outside.
-    expect(isPathInside('C:\\ws\\t\\TASK_1', 'c:\\WS\\T\\task_1\\a.md', win32)).toBe(true);
-    expect(isPathInside('C:\\ws\\t\\TASK_1', 'C:/ws/t/TASK_1/sub/a.md', win32)).toBe(true);
-    expect(isPathInside('C:\\ws\\t\\TASK_1', 'C:\\ws\\t\\TASK_10\\a.md', win32)).toBe(false);
-    expect(isPathInside('C:\\ws\\t\\TASK_1', 'D:\\ws\\t\\TASK_1\\a.md', win32)).toBe(false);
-    expect(isPathInside('C:\\ws\\t\\TASK_1', 'C:\\ws\\t\\TASK_1\\..\\TASK_2\\a.md', win32)).toBe(false);
+    expect(
+      isPathInside('C:\\ws\\t\\TASK_1', 'c:\\WS\\T\\task_1\\a.md', win32),
+    ).toBe(true);
+    expect(
+      isPathInside('C:\\ws\\t\\TASK_1', 'C:/ws/t/TASK_1/sub/a.md', win32),
+    ).toBe(true);
+    expect(
+      isPathInside('C:\\ws\\t\\TASK_1', 'C:\\ws\\t\\TASK_10\\a.md', win32),
+    ).toBe(false);
+    expect(
+      isPathInside('C:\\ws\\t\\TASK_1', 'D:\\ws\\t\\TASK_1\\a.md', win32),
+    ).toBe(false);
+    expect(
+      isPathInside(
+        'C:\\ws\\t\\TASK_1',
+        'C:\\ws\\t\\TASK_1\\..\\TASK_2\\a.md',
+        win32,
+      ),
+    ).toBe(false);
   });
 });
 
@@ -804,7 +831,9 @@ describe('LaneCompletionNotifier.signal', () => {
         }),
       ]);
       expect(h.envelope()).not.toContain('MISSING');
-      expect(h.envelope()).toContain('found outside the task folder, check by hand');
+      expect(h.envelope()).toContain(
+        'found outside the task folder, check by hand',
+      );
       const tag = (h.envelope() ?? '').split('\n', 1)[0];
       expect(tag).toContain('verdict="unverified"');
       expect(tag).toContain('&quot;outside&quot;');
@@ -821,14 +850,18 @@ describe('LaneCompletionNotifier.signal', () => {
         }),
       );
       expect(result.signal?.verdict).toBe('delivered');
-      expect(result.signal?.deliverables[0]).not.toHaveProperty('foundOutsideTaskFolder');
+      expect(result.signal?.deliverables[0]).not.toHaveProperty(
+        'foundOutsideTaskFolder',
+      );
       expect(h.envelope()).not.toContain('check by hand');
     });
 
     it('does not call a file outside when the entry already names the task folder', async () => {
       // The first candidate is the doubled path under the task folder; the real file sits in the
       // working directory at the same place, which is inside the task folder.
-      const h = createHarness({ files: { '/ws/.ptah/specs/TASK_1/review.md': 9 } });
+      const h = createHarness({
+        files: { '/ws/.ptah/specs/TASK_1/review.md': 9 },
+      });
       const result = await h.notifier.signal(
         createInfo({
           taskFolder: '.ptah/specs/TASK_1',
@@ -836,23 +869,35 @@ describe('LaneCompletionNotifier.signal', () => {
         }),
       );
       expect(result.signal?.verdict).toBe('delivered');
-      expect(result.signal?.deliverables[0]).not.toHaveProperty('foundOutsideTaskFolder');
+      expect(result.signal?.deliverables[0]).not.toHaveProperty(
+        'foundOutsideTaskFolder',
+      );
       expect(h.envelope()).not.toContain('check by hand');
     });
 
     it('treats an absolute task folder and the entry spellings like the relative form', async () => {
-      const run = async (taskFolder: string, entry: string, files: Record<string, number>) => {
+      const run = async (
+        taskFolder: string,
+        entry: string,
+        files: Record<string, number>,
+      ) => {
         const h = createHarness({ files });
-        const result = await h.notifier.signal(createInfo({ taskFolder, deliverables: [entry] }));
+        const result = await h.notifier.signal(
+          createInfo({ taskFolder, deliverables: [entry] }),
+        );
         return result.signal?.deliverables[0];
       };
       // Absolute task folder, entry that names it: the file is inside, so no flag.
       expect(
-        await run('/ws/.ptah/specs/TASK_1', '.ptah/specs/TASK_1/review.md', { '/ws/.ptah/specs/TASK_1/review.md': 9 }),
+        await run('/ws/.ptah/specs/TASK_1', '.ptah/specs/TASK_1/review.md', {
+          '/ws/.ptah/specs/TASK_1/review.md': 9,
+        }),
       ).not.toHaveProperty('foundOutsideTaskFolder');
       // An entry with `..` that the task folder itself resolves to is the preferred place: not a fallback.
       expect(
-        await run('.ptah/specs/TASK_1', '../TASK_2/review.md', { '/ws/.ptah/specs/TASK_2/review.md': 9 }),
+        await run('.ptah/specs/TASK_1', '../TASK_2/review.md', {
+          '/ws/.ptah/specs/TASK_2/review.md': 9,
+        }),
       ).not.toHaveProperty('foundOutsideTaskFolder');
       // An entry with `..` found only through the working directory, outside the task folder, is flagged.
       expect(
@@ -860,12 +905,31 @@ describe('LaneCompletionNotifier.signal', () => {
       ).toMatchObject({ foundOutsideTaskFolder: true });
       // An entry with `..` that stays inside the task folder is inside.
       expect(
-        await run('.ptah/specs/TASK_1', 'sub/../review.md', { '/ws/.ptah/specs/TASK_1/review.md': 9 }),
+        await run('.ptah/specs/TASK_1', 'sub/../review.md', {
+          '/ws/.ptah/specs/TASK_1/review.md': 9,
+        }),
       ).not.toHaveProperty('foundOutsideTaskFolder');
     });
 
+    it('takes an absolute deliverable outside the task folder as the declared place', async () => {
+      // The fallback note is for a place the host guessed. The caller named this exact file.
+      const h = createHarness({ files: { '/ws/.ptah/tmp/review.md': 9 } });
+      const result = await h.notifier.signal(
+        createInfo({
+          taskFolder: '.ptah/specs/TASK_1',
+          deliverables: [p('/ws/.ptah/tmp/review.md')],
+        }),
+      );
+      expect(result.signal?.verdict).toBe('delivered');
+      expect(result.signal?.deliverables[0]).not.toHaveProperty(
+        'foundOutsideTaskFolder',
+      );
+    });
+
     it('does not let a sibling folder with the same prefix pass for the task folder', async () => {
-      const h = createHarness({ files: { '/ws/.ptah/specs/TASK_10/review.md': 9 } });
+      const h = createHarness({
+        files: { '/ws/.ptah/specs/TASK_10/review.md': 9 },
+      });
       const result = await h.notifier.signal(
         createInfo({
           taskFolder: '.ptah/specs/TASK_1',
@@ -873,7 +937,9 @@ describe('LaneCompletionNotifier.signal', () => {
         }),
       );
       expect(result.signal?.verdict).toBe('unverified');
-      expect(result.signal?.deliverables[0]).toMatchObject({ foundOutsideTaskFolder: true });
+      expect(result.signal?.deliverables[0]).toMatchObject({
+        foundOutsideTaskFolder: true,
+      });
     });
 
     it('does not let a found-outside file hide a missing one', async () => {
@@ -941,7 +1007,9 @@ describe('LaneCompletionNotifier.signal', () => {
     it('reports an old working-directory file as not written by this run', async () => {
       const h = createHarness({
         files: { '/ws/.ptah/tmp/x-report.md': 9 },
-        mtimes: { '/ws/.ptah/tmp/x-report.md': Date.parse(STARTED_AT) - 60_000 },
+        mtimes: {
+          '/ws/.ptah/tmp/x-report.md': Date.parse(STARTED_AT) - 60_000,
+        },
       });
 
       const result = await h.notifier.signal(
@@ -2471,6 +2539,52 @@ describe('LaneCompletionNotifier.signalSessionChild', () => {
       expect(h.sendMessageToSession).toHaveBeenCalledTimes(1);
     });
 
+    it('wakes after a recent report when a deliverable was found only outside the task folder', async () => {
+      const h = createHarness({
+        files: { '/wt/auth-fix/notes.md': 9 },
+        mtime: Date.parse(SETTLED),
+      });
+      const ledger = new ChildNoticeLedger();
+      ledger.recordReportSent(
+        CHILD,
+        'Report sent',
+        1,
+        Date.parse(SETTLED) - 1_000,
+      );
+      const notifier = new LaneCompletionNotifier(
+        h.logger,
+        { exists: h.exists, stat: h.stat } as never,
+        {
+          isSessionActive: h.isSessionActive,
+          sendMessageToSession: h.sendMessageToSession,
+        } as never,
+        () => null,
+        null,
+        () => null,
+        null,
+        null,
+        () => null,
+        null,
+        ledger,
+      );
+
+      const res = await notifier.signalSessionChild(
+        subject({
+          worktreePath: '/wt/auth-fix',
+          taskFolder: '/wt/auth-fix/.ptah/specs/TASK_1',
+          deliverables: ['notes.md'],
+          turnRecap: 'Report sent',
+        }),
+        settle({ status: 'completed' }),
+      );
+      expect(res.delivered).toBe(true);
+      expect('quiet' in res && res.quiet).toBeFalsy();
+      expect(h.sendMessageToSession).toHaveBeenCalledTimes(1);
+      expect(h.sendMessageToSession.mock.calls[0][1]).toContain(
+        'found outside the task folder, check by hand',
+      );
+    });
+
     it('omits carried quiet line on a quiet completion with no turnRecap and preserves carriedQuietNote on wake', async () => {
       const h = createHarness();
       const ledger = new ChildNoticeLedger();
@@ -2759,9 +2873,19 @@ describe('LaneCompletionNotifier.signalSessionChild', () => {
 
     it('writes the settle time and the per-path checks into the tag, so a later turn can supersede this one', () => {
       const envelope = buildSessionChildCompletionEnvelope(
-        subject({ taskFolder: '/wt/auth-fix/tf', deliverables: ['/wt/auth-fix/tf/a.md'] }),
+        subject({
+          taskFolder: '/wt/auth-fix/tf',
+          deliverables: ['/wt/auth-fix/tf/a.md'],
+        }),
         settle({ turn: 1, status: 'completed' }),
-        [{ path: '/wt/auth-fix/tf/a.md', exists: true, bytes: 12, writtenAfterSpawn: true }],
+        [
+          {
+            path: '/wt/auth-fix/tf/a.md',
+            exists: true,
+            bytes: 12,
+            writtenAfterSpawn: true,
+          },
+        ],
       );
       const parsed = parseLaneEnvelope(envelope.text);
       expect(parsed).toMatchObject({
@@ -2769,7 +2893,11 @@ describe('LaneCompletionNotifier.signalSessionChild', () => {
         cli: 'ptah-session',
         completedAt: Date.parse(SETTLED),
         deliverableChecks: [
-          { declared: '/wt/auth-fix/tf/a.md', state: 'written', candidates: ['/wt/auth-fix/tf/a.md'] },
+          {
+            declared: '/wt/auth-fix/tf/a.md',
+            state: 'written',
+            candidates: ['/wt/auth-fix/tf/a.md'],
+          },
         ],
       });
     });
@@ -2778,7 +2906,15 @@ describe('LaneCompletionNotifier.signalSessionChild', () => {
       const envelope = buildSessionChildCompletionEnvelope(
         subject({ deliverables: ['/wt/auth-fix/a.md'] }),
         settle(),
-        [{ path: '/wt/auth-fix/a.md', exists: true, bytes: 5, writtenAfterSpawn: true, foundOutsideTaskFolder: true }],
+        [
+          {
+            path: '/wt/auth-fix/a.md',
+            exists: true,
+            bytes: 5,
+            writtenAfterSpawn: true,
+            foundOutsideTaskFolder: true,
+          },
+        ],
       );
       expect(envelope.verdict).toBe('unverified');
       expect(envelope.text).toContain('found only outside the task folder');

@@ -204,6 +204,7 @@ import { SessionChildCloseController } from './session-child-close';
 import { childOutcomeOf } from './session-child-outcome';
 import {
   lostHeldMessagesNotice,
+  previewOf,
   replayHeldPeerMessages,
   transferHeldPeerMessages,
 } from './session-held-message-transfer';
@@ -2637,10 +2638,15 @@ export class SessionSpawnerService implements ISessionSpawner {
             reject(error);
             return;
           }
-          const text = `A message to child session ${child.childSessionId} was held but not delivered: ${errorMessage(error)}. Send it again if it is still needed.`;
-          this.log(text);
+          const lost = `to child session ${child.childSessionId} was held but not delivered: ${errorMessage(error)}. Send it again if it is still needed.`;
+          this.log(`A message ${lost}`);
           // On shutdown every held message rejects at once; the parent is not told about each.
-          if (!this.disposed) await this.sendParentNotice(child, text);
+          if (!this.disposed)
+            await this.sendParentNotice(
+              child,
+              // The preview tells the parent which of its messages was lost.
+              `The message "${previewOf(message)}" ${lost}`,
+            );
         }
       };
       void send();
@@ -3353,10 +3359,25 @@ export class SessionSpawnerService implements ISessionSpawner {
       .filter(
         (child) =>
           !this.startupRows.has(child.childSessionId) &&
+          this.canStillShowTab(child) &&
           (key === undefined ||
             normalizeWorkspaceRoot(child.workspaceRoot) === key),
       )
       .map((child) => this.descriptorOf(child));
+  }
+
+  /**
+   * A reload opens a missing tab of each listed child. A child whose session is
+   * gone is listed only while its start or a paused resume can bring it back;
+   * otherwise a tab that the user closed would open again.
+   */
+  private canStillShowTab(child: SessionChildRecord): boolean {
+    if (this.activeIdOf(child)) return true;
+    const runtime = this.runtimes.get(child.childSessionId);
+    if (runtime?.endCause === 'tab-close') return false;
+    if (child.paused === true) return true;
+    // A turn that ended with work still running is observed, not yet settled.
+    return child.turnsSettled === 0 && !runtime?.observedTurnResult;
   }
 
   takeHeldCompletions(
@@ -6301,6 +6322,10 @@ export class SessionSpawnerService implements ISessionSpawner {
       });
       if (!outcome.started) throw new Error(outcome.error);
       this.levelFollower.reconcile(successorId, 'new');
+      // The successor runs from here. The transfer below waits for the turns of
+      // the replayed messages, so the timers must not wait for it.
+      this.armRuntimeCap(nextRuntime, successorId);
+      this.armFirstTurnWatchdog(nextRuntime, successorId);
       const claimedEarly = claimed;
       // From here the successor owns them; a later failure must not resend them.
       // The transfer never throws: it returns what it could not deliver.
@@ -6321,8 +6346,6 @@ export class SessionSpawnerService implements ISessionSpawner {
         });
       }
       this.agents.settleLaneAdoption(adopted, 'kept');
-      this.armRuntimeCap(nextRuntime, successorId);
-      this.armFirstTurnWatchdog(nextRuntime, successorId);
       this.releaseBudget(child.childSessionId);
       void this.settle(
         child.childSessionId,
@@ -6413,24 +6436,40 @@ export class SessionSpawnerService implements ISessionSpawner {
     stopped: boolean,
   ): Promise<void> {
     if (claimed.length === 0) return;
-    let lost = claimed;
+    const reason = `the handoff to ${successorId} failed`;
     // A stopped handoff retires the predecessor, so nothing can go back to it.
-    if (!stopped) {
-      runtime.returningHeld = true;
-      try {
-        const undelivered = await replayHeldPeerMessages(
+    if (stopped) {
+      this.reportLostHeld(child, claimed, reason);
+      return;
+    }
+    runtime.returningHeld = true;
+    try {
+      // The calling turn must finish before its held messages can run. Wait
+      // only for FIFO placement, then report losses once all admissions settle.
+      await new Promise<void>((queued, reject) => {
+        void replayHeldPeerMessages(
           adapter,
           claimed,
           child.childSessionId as SessionId,
           (message) => this.log(message),
-        );
-        lost = undelivered.map(({ index }) => claimed[index - 1]);
-      } finally {
-        runtime.returningHeld = false;
-      }
+          queued,
+        )
+          .then((undelivered) => {
+            if (undelivered.length === 0) return;
+            const lost = undelivered.map(({ index }) => claimed[index - 1]);
+            this.reportLostHeld(child, lost, reason);
+          })
+          .catch((error: unknown) => {
+            // After placement the handoff has already returned to the child.
+            this.log(
+              `${child.childSessionId} held message replay failed: ${errorMessage(error)}`,
+            );
+            reject(error);
+          });
+      });
+    } finally {
+      runtime.returningHeld = false;
     }
-    if (lost.length > 0)
-      this.reportLostHeld(child, lost, `the handoff to ${successorId} failed`);
   }
 
   retireAcknowledgedPredecessor(

@@ -23,14 +23,28 @@ export type TrackedSession = Session & {
   tabId?: string;
   /** Releases the page-questions hold acquired for this session, if any. */
   releasePageQuestions?: () => void;
+  /** Set when the end of this session was announced for a closed tab. */
+  endAnnounced?: boolean;
 };
+
+export interface OpeningSession {
+  cancelled: boolean;
+  readonly abortController: AbortController;
+  /** Set once published: the open can still wait for the first turn. */
+  session?: TrackedSession;
+}
 
 interface SessionControlsDependencies {
   readonly sessions: Map<SessionId, TrackedSession>;
-  readonly opening: Map<string, { cancelled: boolean; abortController: AbortController }>;
+  readonly opening: Map<string, OpeningSession>;
   readonly ports: Pick<
     CodexChatAdapterPorts,
-    'sessions' | 'callbacks' | 'publish' | 'logger' | 'persistChildUserLevel' | 'notifyLevelChange'
+    | 'sessions'
+    | 'callbacks'
+    | 'publish'
+    | 'logger'
+    | 'persistChildUserLevel'
+    | 'notifyLevelChange'
   >;
   session(id: SessionId): TrackedSession;
   unsupported(operation: string): never;
@@ -40,6 +54,7 @@ interface SessionControlsDependencies {
   interruptCurrentTurn(id: SessionId): Promise<boolean>;
   compactionStart():
     Parameters<IAgentAdapter['setCompactionStartCallback']>[0] | undefined;
+  ended?(session: TrackedSession, cause: SessionEndCause): void;
 }
 
 /** Session lifecycle and native controls; the adapter retains the public surface. */
@@ -59,6 +74,7 @@ export class CodexChatSessionControls {
       trigger,
       timestamp: Date.now(),
       preTokens,
+      ...(session.tabId ? { tabId: session.tabId } : {}),
     });
   }
 
@@ -66,10 +82,12 @@ export class CodexChatSessionControls {
     return this.deps.sessions.has(id) || this.deps.opening.has(id);
   }
   isSessionActive(id: SessionId): boolean {
-    return (
-      this.deps.sessions.has(id) ||
-      this.deps.opening.get(id)?.cancelled === false
-    );
+    if (this.deps.sessions.has(id)) return true;
+    const opening = this.deps.opening.get(id);
+    // A published open can outlive its session while the first turn waits.
+    if (opening?.session)
+      return this.deps.sessions.get(opening.session.id) === opening.session;
+    return opening?.cancelled === false;
   }
   canSendFollowUp(id: SessionId): boolean {
     const session = this.deps.sessions.get(id);
@@ -167,40 +185,84 @@ export class CodexChatSessionControls {
     if (accepted) session.blocked = false;
     return accepted;
   }
-  async interruptSession(id: SessionId, cause?: SessionEndCause): Promise<void> {
-    const hardStop = cause === 'parent-stop' || cause === 'user-stop';
+  async interruptSession(
+    ...[id, requested, options]: Parameters<IAgentAdapter['interruptSession']>
+  ): Promise<void> {
+    // Closing the last view ends the session: nobody is left to drive it, and a
+    // session that stays live opens its tab again on a reload. While another
+    // view shows it, a closed tab is a plain interrupt.
+    const cause =
+      requested === 'tab-close' && options?.stillDisplayed
+        ? undefined
+        : requested;
+    const hardStop =
+      cause === 'parent-stop' || cause === 'user-stop' || cause === 'tab-close';
     const opening = this.deps.opening.get(id);
-    if (opening) {
+    if (opening && !opening.session) {
       opening.cancelled = true;
       opening.abortController.abort();
       return;
     }
-    const session = this.deps.sessions.get(id);
+    const session = opening?.session ?? this.deps.sessions.get(id);
     if (!session) return;
+    // A published open can name a session that already ended.
+    if (this.deps.sessions.get(session.id) !== session) return session.closing;
     if (!session.busy) {
       session.context.cancelPendingUserInput?.();
-      if (hardStop) await this.deps.close(session);
+      if (hardStop) await this.closeFor(session, cause);
       return;
     }
-    if (session.stopRequested) return;
+    if (session.stopRequested) {
+      // An earlier soft stop keeps the session; a closed tab must not.
+      if (cause === 'tab-close') await this.closeFor(session, cause);
+      return;
+    }
     session.stopRequested = true;
     try {
-      const accepted = await this.deps.interruptCurrentTurn(id);
+      const accepted = await this.deps.interruptCurrentTurn(session.id);
       if (!accepted) {
-        if (!session.busy) return;
+        if (!session.busy) {
+          // The turn ended on its own first: treat it as the idle case.
+          if (hardStop) await this.closeFor(session, cause);
+          return;
+        }
         this.deps.ports.logger.warn(
           '[CodexChatAdapter] turn interrupt was refused; closing context.',
           { sessionId: id },
         );
-        await this.deps.close(session);
+        await this.closeFor(session, cause);
         return;
       }
-      if (session.turnId) session.sink.endTurn(id, session.turnId);
-      if (hardStop) await this.deps.close(session);
+      if (session.turnId) session.sink.endTurn(session.id, session.turnId);
+      if (hardStop) await this.closeFor(session, cause);
     } catch (error) {
-      await this.deps.close(session);
+      await this.closeFor(session, cause);
       throw error;
     }
+  }
+  /**
+   * Close for an interrupt of a session that was held when the request began.
+   * Only a closed tab is announced as a session end, once per session.
+   */
+  private async closeFor(
+    session: TrackedSession,
+    cause?: SessionEndCause,
+  ): Promise<void> {
+    // The turn can have closed the session during the interrupt, and the same
+    // thread can have resumed since: an end event would then end that session.
+    const current = this.deps.sessions.get(session.id);
+    const opening = this.deps.opening.get(session.id);
+    const resumed = current
+      ? current !== session
+      : !!opening && opening.session !== session;
+    const closing = this.deps.close(session);
+    // Not after the wait: the same thread can resume while the context closes,
+    // and a late event would end the new session.
+    if (cause === 'tab-close' && !resumed && !session.endAnnounced) {
+      session.endAnnounced = true;
+      this.deps.ended?.(session, cause);
+    }
+    await closing;
   }
   async executeSlashCommand(
     ...[id, command]: Parameters<IAgentAdapter['executeSlashCommand']>
@@ -271,7 +333,10 @@ export class CodexChatSessionControls {
     this.deps.ports.notifyLevelChange?.(session.id, permissionLevel, source);
     if (source !== 'user') return;
     try {
-      await this.deps.ports.persistChildUserLevel?.(session.id, permissionLevel);
+      await this.deps.ports.persistChildUserLevel?.(
+        session.id,
+        permissionLevel,
+      );
     } catch (error) {
       // degradation-audit: reported - the live level applies; only its persistence failed.
       this.deps.ports.logger.warn(

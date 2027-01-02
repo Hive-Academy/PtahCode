@@ -11,11 +11,7 @@ import type { SessionId } from './branded.types';
 
 /** Lifecycle of one queued follow-up, keyed by its `clientMessageId`. */
 export type QueuedFollowUpState =
-  | 'queued'
-  | 'delivered'
-  | 'withdrawn'
-  | 'failed'
-  | 'steered';
+  'queued' | 'delivered' | 'withdrawn' | 'failed' | 'steered';
 
 export interface QueuedFollowUpStateChange {
   readonly sessionId: SessionId;
@@ -39,6 +35,7 @@ export type SteerQueuedFollowUpResult =
       readonly ok: false;
       readonly code:
         | 'TURN_CHANGED'
+        | 'TURN_TOO_LARGE'
         | 'DELIVERY_UNCERTAIN'
         | 'NOT_QUEUED'
         | 'UNSUPPORTED'

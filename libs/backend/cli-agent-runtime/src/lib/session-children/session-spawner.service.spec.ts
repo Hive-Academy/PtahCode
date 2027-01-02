@@ -5890,16 +5890,51 @@ describe('SessionSpawnerService.send', () => {
       await flush();
       await flush();
 
-      const text = `A message to child session ${id} was held but not delivered: session closed. Send it again if it is still needed.`;
-      expect(h.lines.filter((line) => line.includes(text))).toHaveLength(1);
+      const lost = `to child session ${id} was held but not delivered: session closed. Send it again if it is still needed.`;
+      expect(
+        h.lines.filter((line) => line.includes(`A message ${lost}`)),
+      ).toHaveLength(1);
       const notices = h.adapter.sendMessageToSession.mock.calls.slice(1);
       expect(notices).toEqual([
         [
           PARENT,
-          text,
+          `The message "m" ${lost}`,
           { origin: { kind: 'peer', from: 'ptah-host', name: 'Ptah host' } },
         ],
       ]);
+    });
+
+    it('names each lost message, so the parent knows which one to send again', async () => {
+      const { h, id } = await setup('generating');
+      const lose: Array<(error: Error) => void> = [];
+      const hold = (_id: string, _text: string, options: SendOptions) =>
+        new Promise<void>((_resolve, reject) => {
+          lose.push(reject);
+          options.onQueued?.();
+        });
+      h.adapter.sendMessageToSession
+        .mockImplementationOnce(hold)
+        .mockImplementationOnce(hold);
+      for (const message of ['run the tests', 'update the docs'])
+        await h.spawner.send({
+          callerSessionId: PARENT,
+          childSessionId: id,
+          message,
+          mode: 'queue',
+        });
+
+      for (const reject of lose) reject(new Error('session closed'));
+      await flush();
+      await flush();
+
+      const notices = h.adapter.sendMessageToSession.mock.calls
+        .filter(([target]) => target === PARENT)
+        .map(([, text]) => text as string);
+      expect(notices).toHaveLength(2);
+      expect(notices[0]).toContain('"run the tests"');
+      expect(notices[1]).toContain('"update the docs"');
+      // The log keeps the reason only, never the message text.
+      expect(h.lines.join('\n')).not.toContain('run the tests');
     });
 
     it('tells the parent when the child record was cleared before the message is lost', async () => {
@@ -5924,7 +5959,7 @@ describe('SessionSpawnerService.send', () => {
       expect(h.adapter.sendMessageToSession).toHaveBeenLastCalledWith(
         PARENT,
         expect.stringContaining(
-          `A message to child session ${id} was held but not delivered`,
+          `to child session ${id} was held but not delivered`,
         ),
         expect.anything(),
       );

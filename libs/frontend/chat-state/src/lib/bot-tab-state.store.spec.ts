@@ -137,6 +137,25 @@ describe('BotTabStateStore', () => {
     expect(store.isRebound('c-1')).toBe(false);
   });
 
+  it('matches a submitted draft by its list entries, not by its lists', () => {
+    const file = { path: '/ws/a.ts' };
+    const image = { id: 'img-1' };
+    const draft = () => ({ text: 'hello', files: [file], images: [image] });
+    const release = store.beginSubmit('tab-1', draft());
+
+    expect(store.isSubmitting('tab-1', draft())).toBe(true);
+    expect(store.isSubmitting('tab-2', draft())).toBe(false);
+    expect(
+      store.isSubmitting('tab-1', { ...draft(), files: [{ ...file }] }),
+    ).toBe(false);
+    expect(
+      store.isSubmitting('tab-1', { ...draft(), images: [image, image] }),
+    ).toBe(false);
+
+    release();
+    expect(store.isSubmitting('tab-1', draft())).toBe(false);
+  });
+
   it('resolves the snapshot of a bot tab only', () => {
     const snapshot = conversation('c-1');
     store.set(snapshot);

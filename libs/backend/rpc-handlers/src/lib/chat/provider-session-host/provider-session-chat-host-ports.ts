@@ -61,7 +61,7 @@ export interface ProviderSessionChatHostPortsDeps
   readonly openRequests: ProviderSessionOpenRequests;
   readonly metadata: Pick<
     SessionMetadataStore,
-    'get' | 'updateProviderSessionExecution'
+    'get' | 'touch' | 'updateProviderSessionExecution'
   >;
   readonly approvals: Pick<SessionApprovalRouter, 'respond'>;
   /** The saved permission level of a workspace, for a start or resume without one. */
@@ -281,6 +281,7 @@ export function createProviderSessionChatHostPorts(
           title,
           questionCards,
         ),
+      recordActivity: (sessionId) => deps.metadata.touch(sessionId),
     },
     presentation: approval.presentation,
     handlePermissionResponse: approval.handlePermissionResponse,

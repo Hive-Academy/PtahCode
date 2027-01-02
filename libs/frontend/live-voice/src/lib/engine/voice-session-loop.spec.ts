@@ -967,6 +967,56 @@ describe('VoiceSessionLoop', () => {
       h.frame('end');
     }
 
+    it.each(['cancel', 'timeout'])(
+      'drops a stalled clip after %s and accepts the next utterance',
+      async (action) => {
+        const h = createHarness('hands-free');
+        await h.loop.start();
+        h.frame('start');
+        h.frame('end');
+        expect(h.loop.hasUnfinishedSpeech).toBe(true);
+
+        if (action === 'cancel') h.loop.cancelDraft();
+        else {
+          const finish = h.loop.finishDraft();
+          await jest.advanceTimersByTimeAsync(1_500);
+          await finish;
+        }
+
+        expect(h.loop.hasUnfinishedSpeech).toBe(false);
+        // Finish says so when it leaves the last words out; Cancel needs no notice.
+        if (action === 'timeout')
+          expect(h.store.toast()).toMatchObject({
+            message: 'The last words did not arrive in time and were left out.',
+            tone: 'info',
+          });
+        h.loop['onCaptureClip'](clip('late'), h.loop['captureEpoch']);
+        await flush();
+        expect(
+          h.rpc.call.mock.calls.some(
+            ([method]) => method === 'voice:transcribe',
+          ),
+        ).toBe(false);
+        say(h, 'next');
+        await h.transcribe('next', 'new speech');
+      },
+    );
+
+    it('counts speech as unfinished while its closing clip is awaited', async () => {
+      const h = createHarness('hands-free');
+      await h.loop.start();
+      h.frame('start');
+      expect(h.loop.hasUnfinishedSpeech).toBe(true);
+      const closing = h.loop['closeUtterance']();
+      // The utterance is closed and VAD never ended it: only the waiter is left.
+      expect(h.loop['utteranceOpen']).toBe(false);
+      expect(h.loop['clipPending']).toBe(false);
+      expect(h.loop.hasUnfinishedSpeech).toBe(true);
+      await jest.advanceTimersByTimeAsync(1_500);
+      await closing;
+      expect(h.loop.hasUnfinishedSpeech).toBe(false);
+    });
+
     it('merges speech that starts inside the continue window into one draft', async () => {
       const h = createHarness('hands-free', { continueWindowMs: 60 });
       await h.loop.start();
