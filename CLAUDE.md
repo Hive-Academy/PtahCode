@@ -147,7 +147,7 @@ main agent, every subagent and every CLI lane. Repeat them in any task prompt yo
      (finished, failed or skipped). Removal while it runs can delete files that it reads.
   2. Skip the whole cleanup and report it if the worktree has uncommitted changes or a live
      session other than the one doing the cleanup, if the task PR is still open, or if another
-     PR from the same branch is open.
+     PR from the same branch, or one that targets it as its base, is open.
   3. `git worktree remove` also deletes git-ignored files. Run `git status --ignored --porcelain`
      in the worktree and list the ignored files that are not build output or the `node_modules`
      link. Move anything worth keeping (evidence, screenshots, transcripts, `.ptah/tmp` reports,
@@ -254,9 +254,10 @@ main agent, every subagent and every CLI lane. Repeat them in any task prompt yo
   task in its own worktree".
 - This is also standing authorization for the coordinating session of a worktree to merge
   its task pull request with a merge commit on its exact head
-  (`gh pr merge <n> --merge --admin --match-head-commit <sha>`; `--admin` stays: the `main`
-  ruleset keeps its `pull_request` rule, and `--admin` lets the exact-head merge pass it). All of these
-  must be true for that `<sha>`:
+  (`gh pr merge <n> --merge --admin --match-head-commit <sha>`; `--admin` stays in the command
+  by the user's choice for the exact-head merge; it does not replace or waive any merge condition
+  below, and the `main` ruleset bullet below says how approvals work). All of these must be true
+  for that `<sha>`:
   - Every check run and every workflow job on `<sha>` ended and passed, in all workflows
     (CI, privacy, task carrier, Semgrep, e2e, GitGuardian and the others). Only the cases
     under "CI results that do not block" are exceptions. A cancelled job is not a pass. A
