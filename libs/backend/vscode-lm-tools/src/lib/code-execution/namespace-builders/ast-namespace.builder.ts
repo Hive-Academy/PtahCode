@@ -389,7 +389,10 @@ async function readFileForAst(
 
   const content = await fileSystemProvider.readFile(absolutePath);
 
-  const ext = absolutePath.substring(absolutePath.lastIndexOf('.'));
+  // The language comes from the name the caller asked for. The read path can
+  // be the canonical one (an absolute path with `..`), whose link target may
+  // carry another name, such as `config.h` -> `config.h.linux`.
+  const ext = path.extname(filePath.trim());
   const language = EXTENSION_LANGUAGE_MAP[ext.toLowerCase()];
 
   if (!language) {

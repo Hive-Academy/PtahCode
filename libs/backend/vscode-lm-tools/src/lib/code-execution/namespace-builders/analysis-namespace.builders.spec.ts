@@ -286,6 +286,51 @@ describe('buildContextNamespace', () => {
     ).toHaveBeenCalledWith(abs, 'typescript');
   });
 
+  it('enrichFile takes the language from the requested name when the read path is a link target with another name', async () => {
+    // An absolute path with `..` is read by its canonical path. The link
+    // target here is `b.ts.orig`, but the file was asked for as `b.ts`.
+    const tmp = fs.realpathSync(
+      fs.mkdtempSync(path.join(os.tmpdir(), 'ptah-enrich-lang-')),
+    );
+    try {
+      fs.mkdirSync(path.join(tmp, 'sub'));
+      fs.writeFileSync(path.join(tmp, 'b.ts.orig'), 'export const b = 1;');
+      try {
+        fs.symlinkSync(
+          path.join(tmp, 'b.ts.orig'),
+          path.join(tmp, 'b.ts'),
+          'file',
+        );
+      } catch (error: unknown) {
+        console.warn(
+          `[T4] language spec skipped: cannot create a file link (${String(error)})`,
+        );
+        return;
+      }
+      const deps = makeMocks();
+      deps._contextEnrichment.generateStructuralSummary.mockResolvedValue({
+        content: '// ok',
+        mode: 'full',
+        tokenCount: 10,
+        originalTokenCount: 20,
+        reductionPercentage: 50,
+      });
+      deps._workspaceProvider.getWorkspaceRoot.mockReturnValue(tmp);
+      deps._workspaceProvider.getWorkspaceFolders.mockReturnValue([tmp]);
+
+      await buildContextNamespace(deps).enrichFile(
+        `${tmp.replace(/\\/g, '/')}/sub/../b.ts`,
+      );
+
+      const [readPath, language] =
+        deps._contextEnrichment.generateStructuralSummary.mock.calls[0];
+      expect(String(readPath).replace(/\\/g, '/')).toMatch(/\/b\.ts\.orig$/);
+      expect(language).toBe('typescript');
+    } finally {
+      fs.rmSync(tmp, { recursive: true, force: true });
+    }
+  });
+
   it.each([
     ['an absolute path outside the workspace', '/elsewhere/b.ts'],
     ['a relative path that climbs out', '../elsewhere/b.ts'],

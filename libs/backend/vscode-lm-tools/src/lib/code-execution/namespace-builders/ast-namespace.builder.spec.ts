@@ -70,6 +70,9 @@ jest.mock('web-tree-sitter', () => {
   return actual;
 });
 
+import * as nodeFs from 'fs';
+import * as os from 'os';
+import * as nodePath from 'path';
 import { Result } from '@ptah-extension/shared';
 import type { Logger } from '@ptah-extension/vscode-core';
 import type {
@@ -416,6 +419,53 @@ describe('buildAstNamespace — analyze', () => {
     await buildAstNamespace(deps).analyze('D:/ws/abs/a.ts', 'D:/other-ws');
 
     expect(fs.readFile).toHaveBeenCalledWith('D:/ws/abs/a.ts');
+  });
+
+  it('takes the language from the requested name when the read path is a link target with another name', async () => {
+    // An absolute path with `..` is read by its canonical path. The link
+    // target here is `a.ts.orig`, but the file was asked for as `a.ts`.
+    const tmp = nodeFs.realpathSync(
+      nodeFs.mkdtempSync(nodePath.join(os.tmpdir(), 'ptah-ast-lang-')),
+    );
+    try {
+      nodeFs.mkdirSync(nodePath.join(tmp, 'sub'));
+      nodeFs.writeFileSync(nodePath.join(tmp, 'a.ts.orig'), 'code');
+      try {
+        nodeFs.symlinkSync(
+          nodePath.join(tmp, 'a.ts.orig'),
+          nodePath.join(tmp, 'a.ts'),
+          'file',
+        );
+      } catch (error: unknown) {
+        console.warn(
+          `[T4] language spec skipped: cannot create a file link (${String(error)})`,
+        );
+        return;
+      }
+      const { deps, analysis, fs, ws } = makeDeps();
+      ws.getWorkspaceRoot.mockReturnValue(tmp);
+      ws.getWorkspaceFolders.mockReturnValue([tmp]);
+      analysis.analyzeSource.mockResolvedValue(
+        Result.ok({ functions: [], classes: [], imports: [], exports: [] }),
+      );
+
+      const requested = `${tmp.replace(/\\/g, '/')}/sub/../a.ts`;
+      const out = await buildAstNamespace(deps).analyze(requested);
+
+      const readPath = (fs.readFile.mock.calls[0][0] as string).replace(
+        /\\/g,
+        '/',
+      );
+      expect(readPath.endsWith('/a.ts.orig')).toBe(true);
+      expect(analysis.analyzeSource).toHaveBeenCalledWith(
+        'code',
+        'typescript',
+        expect.any(String),
+      );
+      expect(out.language).toBe('typescript');
+    } finally {
+      nodeFs.rmSync(tmp, { recursive: true, force: true });
+    }
   });
 });
 

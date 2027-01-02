@@ -145,14 +145,17 @@ export function buildContextNamespace(
         // Reads stay inside the workspace folders: a summary falls back to
         // the whole file for a language it cannot summarise, so the path is
         // checked before the read.
+        const requestedPath = filePath.trim();
         const resolvedPath = await resolveContainedReadPath(
-          filePath.trim(),
+          requestedPath,
           workspaceProvider,
           getHostWorkspaceRoots === undefined ? {} : { getHostWorkspaceRoots },
         );
+        // The language comes from the requested name: the read path can be
+        // the canonical one, whose link target may carry another name.
         return await contextEnrichment.generateStructuralSummary(
           resolvedPath,
-          resolveEnrichLanguage(resolvedPath, language),
+          resolveEnrichLanguage(requestedPath, language),
         );
       } catch (error) {
         const message = error instanceof Error ? error.message : String(error);
