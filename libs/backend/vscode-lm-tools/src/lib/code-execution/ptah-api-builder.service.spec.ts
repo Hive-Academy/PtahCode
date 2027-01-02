@@ -1318,12 +1318,25 @@ describe('PtahAPIBuilder.build() — session-aware root resolution (criterion 6)
             await memory.purgeBySubjectPattern('test', 'substring');
           },
         );
+        // Only a linked worktree has an old key of its own.
+        const old = kind === 'linked' ? [child] : [];
         expect(search).toHaveBeenCalledWith('query', 10, {
           kind: 'workspace',
           root: stored,
+          ...(kind === 'linked' ? { legacyRoot: child } : {}),
         });
-        expect(listAll).toHaveBeenCalledWith(stored, undefined, 50, 0);
-        expect(purge).toHaveBeenCalledWith('test', 'substring', stored);
+        expect(listAll).toHaveBeenCalledWith(
+          stored,
+          undefined,
+          50,
+          0,
+          ...old.map((legacyRoot) => ({
+            kind: 'unowned',
+            root: stored,
+            legacyRoot,
+          })),
+        );
+        expect(purge).toHaveBeenCalledWith('test', 'substring', stored, ...old);
       } finally {
         fs.rmSync(base, { recursive: true, force: true });
       }
@@ -1396,9 +1409,19 @@ describe('PtahAPIBuilder.build() — session-aware root resolution (criterion 6)
         expect(search).toHaveBeenCalledWith('query', 10, {
           kind: 'workspace',
           root: stored,
+          legacyRoot: declared,
         });
-        expect(listAll).toHaveBeenCalledWith(stored, undefined, 50, 0);
-        expect(purge).toHaveBeenCalledWith('test', 'substring', stored);
+        expect(listAll).toHaveBeenCalledWith(stored, undefined, 50, 0, {
+          kind: 'unowned',
+          root: stored,
+          legacyRoot: declared,
+        });
+        expect(purge).toHaveBeenCalledWith(
+          'test',
+          'substring',
+          stored,
+          declared,
+        );
 
         expect(listCorpora).toHaveBeenCalledWith(declared);
         const result = await runWithMcpRequestContext(

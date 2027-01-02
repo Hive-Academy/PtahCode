@@ -1521,6 +1521,7 @@ export class MemoryStore implements IMemoryLister, IMemoryUsageRecorder {
    * all-workspaces form). Only the two quarantine columns are cleared, so every
    * other field, the chunks, FTS and vectors come back exactly as they were.
    * Restoring an active row matches nothing, so the call is idempotent.
+   * `legacyRoot` adds the rows of an open worktree folder (ordinary caller only).
    */
   restoreQuarantined(
     selector:
@@ -1529,10 +1530,15 @@ export class MemoryStore implements IMemoryLister, IMemoryUsageRecorder {
       | { readonly all: true },
     workspaceRoot: string | null,
     access?: PartitionPrincipal,
+    legacyRoot?: string,
   ): { restored: number } {
     // The ordinary caller restores only unowned rows of exactly that root, so
     // a bot's quarantined rows stay quarantined.
-    const partition = access?.partition ?? unowned(workspaceRoot);
+    const partition: MemoryPartition = access?.partition ?? {
+      kind: 'unowned',
+      root: workspaceRoot,
+      legacyRoot,
+    };
     const target = changeForPartition(partition);
     if (target.root !== workspaceRoot) {
       throw new MemoryOwnershipError(
@@ -1594,7 +1600,12 @@ export class MemoryStore implements IMemoryLister, IMemoryUsageRecorder {
       throw err;
     }
     if (restored > 0) {
-      this.markPartitionsChanged([target]);
+      this.markPartitionsChanged([
+        target,
+        ...(access === undefined && legacyRoot !== undefined
+          ? [{ ownerBotId: null, root: legacyRoot }]
+          : []),
+      ]);
       this.logger.info('[memory-curator] restored quarantined memories', {
         restored,
         scope: workspaceRoot === null ? 'unscoped' : 'workspace',

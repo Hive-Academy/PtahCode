@@ -7,6 +7,7 @@ import {
   signal,
 } from '@angular/core';
 import { CommonModule } from '@angular/common';
+import type { MemoryStatsResult } from '@ptah-extension/shared';
 import {
   PtahButtonDirective,
   PtahFieldComponent,
@@ -37,8 +38,9 @@ export interface MemoryPurgeRequest {
     <div class="rounded-xl border border-error/40 p-[var(--ptah-surface-pad)]">
       <h2 class="text-sm font-semibold text-error">Danger zone</h2>
       <p class="mt-0.5 text-xs text-base-content-muted">
-        Permanently delete memory entries whose subject matches a pattern. This
-        cannot be undone.
+        Permanently delete memory entries whose subject matches a pattern,
+        including quarantined entries hidden from the list. This cannot be
+        undone.
       </p>
 
       <section
@@ -47,7 +49,7 @@ export interface MemoryPurgeRequest {
       >
         <ptah-field
           label="Purge by subject pattern"
-          hint="Match memory subjects in this workspace"
+          [hint]="hint()"
           class="flex-1"
         >
           <input
@@ -137,10 +139,21 @@ export class MemoryDangerZoneComponent {
   public readonly hasWorkspace = input<boolean>(false);
   public readonly scopeIsAll = input<boolean>(false);
 
+  /** Set when the open folder is a linked worktree: the purge covers both. */
+  public readonly linkedWorktree = input<
+    MemoryStatsResult['linkedWorktree'] | null
+  >(null);
+
   public readonly purge = output<MemoryPurgeRequest>();
   public readonly inputChanged = output<void>();
   public readonly switchScope = output<void>();
 
+  protected readonly hint = computed(() => {
+    const linked = this.linkedWorktree();
+    return linked
+      ? `Match memory subjects in the main checkout '${linked.checkout}', which all its worktrees share, and in this worktree '${linked.worktree}'`
+      : 'Match memory subjects in this workspace';
+  });
   protected readonly pattern = signal<string>('');
   protected readonly mode = signal<MemoryPurgeMode>('substring');
   protected readonly modeOptions: readonly PtahSelectOption<MemoryPurgeMode>[] =

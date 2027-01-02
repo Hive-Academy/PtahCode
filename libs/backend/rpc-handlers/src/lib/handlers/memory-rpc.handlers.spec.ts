@@ -2215,6 +2215,67 @@ describe('MemoryRpcHandlers — linked worktree partitions', () => {
     ]);
   });
 
+  it('lists and restores the quarantined rows of both folders, and no row of another one', async () => {
+    const { raw, rpcHandler } = buildRealStoreHandlers([linked]);
+    seedMemory(raw, 'shared', main, true);
+    seedMemory(raw, 'old', linked, true);
+    seedMemory(raw, 'other-worktree', join(scratch, 'linked-2'), true);
+
+    const { items } = (await rpcHandler.call('memory:listQuarantined', {
+      workspaceRoot: linked,
+    })) as { items: { id: string }[] };
+    expect(items.map((i) => i.id).sort()).toEqual(['old', 'shared']);
+    // A listed row names the main checkout, which is not an open folder.
+    await expect(
+      rpcHandler.call('memory:restoreQuarantined', {
+        workspaceRoot: main,
+        ids: ['shared'],
+      }),
+    ).resolves.toEqual({ restored: 1 });
+    await expect(
+      rpcHandler.call('memory:restoreQuarantined', {
+        workspaceRoot: linked,
+        all: true,
+      }),
+    ).resolves.toEqual({ restored: 1 });
+    expect(
+      raw
+        .prepare(
+          'SELECT id, workspace_root FROM memories WHERE quarantined_at IS NULL ORDER BY id',
+        )
+        .all(),
+    ).toEqual([
+      { id: 'old', workspace_root: linked },
+      { id: 'shared', workspace_root: main },
+    ]);
+  });
+
+  it.each([
+    [
+      'the worktree',
+      () => linked,
+      () => ({ checkout: 'main', worktree: 'linked' }),
+    ],
+    [
+      'a folder inside it',
+      () => folder,
+      () => ({ checkout: 'main/package', worktree: 'linked/package' }),
+    ],
+    ['the main checkout', () => main, () => undefined],
+  ])('memory:stats names both folders for %s', async (_name, root, names) => {
+    const { rpcHandler, store } = buildHandlers([root()]);
+    store.stats.mockReturnValue({
+      core: 0,
+      recall: 0,
+      archival: 0,
+      lastCuratedAt: null,
+    });
+    const stats = (await rpcHandler.call('memory:stats', {
+      workspaceRoot: root(),
+    })) as { linkedWorktree?: unknown };
+    expect(stats.linkedWorktree).toEqual(names());
+  });
+
   it('does not reach the old rows of a worktree from the main checkout', async () => {
     const { raw, rpcHandler } = buildRealStoreHandlers([main]);
     seedMemory(raw, 'shared', main, false);

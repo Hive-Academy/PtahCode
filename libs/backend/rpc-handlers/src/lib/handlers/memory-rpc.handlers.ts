@@ -38,6 +38,7 @@ import {
 } from '@ptah-extension/workspace-intelligence';
 import { isAuthorizedWorkspace } from '../utils/workspace-authorization';
 import {
+  linkedWorktreeNames,
   openMemoryScope,
   type OpenMemoryScope,
 } from '../utils/open-memory-scope';
@@ -272,6 +273,19 @@ export class MemoryRpcHandlers {
     root: Root,
   ): OpenMemoryScope<Root | string> {
     return openMemoryScope(root, this.workspaceProvider);
+  }
+
+  /**
+   * An open worktree grants access to its exact shared partition only.
+   * Containment still applies exclusively to the original host folders.
+   */
+  private isAuthorizedMemoryRoot(requested: string): boolean {
+    return (
+      isAuthorizedWorkspace(requested, this.workspaceProvider) ||
+      !!this.workspaceProvider
+        .getWorkspaceFolders()
+        ?.some((open) => checkoutMemoryRoot(open) === requested)
+    );
   }
 
   /**
@@ -547,12 +561,14 @@ export class MemoryRpcHandlers {
         const open = this.openScope(workspaceRoot);
         const curated = this.store.stats(open.root, ...open.partition);
         const codeIndex = this.codeSymbols.count(workspaceRoot);
+        const linkedWorktree = linkedWorktreeNames(open);
         return {
           core: curated.core,
           recall: curated.recall,
           archival: curated.archival,
           codeIndex,
           lastCuratedAt: curated.lastCuratedAt,
+          ...(linkedWorktree === undefined ? {} : { linkedWorktree }),
         };
       },
     );
@@ -636,14 +652,7 @@ export class MemoryRpcHandlers {
             'INVALID_PARAMS',
           );
         }
-        // An open worktree grants access to its exact shared partition only.
-        // Containment still applies exclusively to the original host folders.
-        if (
-          !isAuthorizedWorkspace(requested, this.workspaceProvider) &&
-          !this.workspaceProvider
-            .getWorkspaceFolders()
-            ?.some((open) => checkoutMemoryRoot(open) === requested)
-        ) {
+        if (!this.isAuthorizedMemoryRoot(requested)) {
           throw new RpcUserError(
             'Workspace not authorized',
             'UNAUTHORIZED_WORKSPACE',
@@ -1018,16 +1027,19 @@ export class MemoryRpcHandlers {
             'INVALID_PARAMS',
           );
         }
+        const open = this.openScope(
+          this.resolveReadScope(validated.scope, validated.workspaceRoot),
+        );
         try {
-          const page = this.store.listQuarantined({
-            workspaceRoot: this.resolveReadScope(
-              validated.scope,
-              validated.workspaceRoot,
-            ),
-            reason: validated.reason,
-            limit: validated.limit,
-            offset: validated.offset,
-          });
+          const page = this.store.listQuarantined(
+            {
+              workspaceRoot: open.root,
+              reason: validated.reason,
+              limit: validated.limit,
+              offset: validated.offset,
+            },
+            ...open.partition,
+          );
           return {
             items: page.rows.map((row) => ({
               id: row.id as unknown as string,
@@ -1082,14 +1094,13 @@ export class MemoryRpcHandlers {
           this.logger.info('[memory] restoreQuarantined', {
             scope: 'unscoped',
           });
-        } else if (
-          !isAuthorizedWorkspace(workspaceRoot, this.workspaceProvider)
-        ) {
+        } else if (!this.isAuthorizedMemoryRoot(workspaceRoot)) {
           throw new RpcUserError(
             'Workspace not authorized',
             'UNAUTHORIZED_WORKSPACE',
           );
         }
+        const open = this.openScope(workspaceRoot);
         const selector =
           validated.ids !== undefined
             ? { ids: validated.ids }
@@ -1097,7 +1108,15 @@ export class MemoryRpcHandlers {
               ? { reason: validated.reason }
               : { all: true as const };
         try {
-          return this.store.restoreQuarantined(selector, workspaceRoot);
+          const [legacy] = open.partition;
+          return legacy === undefined
+            ? this.store.restoreQuarantined(selector, open.root)
+            : this.store.restoreQuarantined(
+                selector,
+                open.root,
+                undefined,
+                legacy.legacyRoot,
+              );
         } catch (err: unknown) {
           const message = err instanceof Error ? err.message : String(err);
           this.logger.error('[memory] restoreQuarantined failed', {

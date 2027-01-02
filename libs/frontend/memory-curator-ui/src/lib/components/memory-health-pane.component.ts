@@ -6,6 +6,7 @@ import {
   viewChild,
 } from '@angular/core';
 import { AppStateManager } from '@ptah-extension/core';
+import type { MemoryStatsResult } from '@ptah-extension/shared';
 import { PtahButtonDirective } from '@ptah-extension/ui';
 import { MemoryStateService } from '../services/memory-state.service';
 import { MemoryRpcService } from '../services/memory-rpc.service';
@@ -48,6 +49,7 @@ import { PURGE_FAILED_MESSAGE } from './memory-curator-tab.component';
         [error]="purgeError()"
         [info]="purgeInfo()"
         [hasWorkspace]="hasWorkspace()"
+        [linkedWorktree]="state.stats()?.linkedWorktree"
         [scopeIsAll]="state.scopeFilter() === 'all'"
         (purge)="onPurge($event)"
         (inputChanged)="onPurgeInputChanged()"
@@ -81,14 +83,40 @@ export class MemoryHealthPaneComponent {
       });
       return;
     }
-    if (
-      !window.confirm(
-        `Delete all memory entries whose subject matches '${pattern}' (mode: ${request.mode})? This cannot be undone.`,
-      )
-    )
-      return;
     this.state.patchPurge({ running: true, info: null, error: null });
-    void this.runPurge(pattern, request.mode, root);
+    void this.confirmPurge(pattern, request.mode, root);
+  }
+  /** Asks the host which folders the purge covers, so the question names them. */
+  private async confirmPurge(
+    pattern: string,
+    mode: MemoryPurgeRequest['mode'],
+    root: string,
+  ): Promise<void> {
+    let linked: MemoryStatsResult['linkedWorktree'];
+    try {
+      linked = (await this.rpc.stats(root, 'workspace')).linkedWorktree;
+    } catch (error: unknown) {
+      console.warn('[memory-tab] purge scope check failed', error);
+      this.state.patchPurge({
+        running: false,
+        error: 'Could not check which folders this deletes from. Try again.',
+      });
+      return;
+    }
+    const folders = linked
+      ? ` from two folders: the main checkout '${linked.checkout}', which all its worktrees share, and this worktree '${linked.worktree}'`
+      : ' in this workspace';
+    // The user can open another folder during the check.
+    if (
+      this.appState.workspaceInfo()?.path !== root ||
+      !window.confirm(
+        `Delete all memory entries whose subject matches '${pattern}' (mode: ${mode})${folders}? Quarantined entries, which the list does not show, are deleted too. This cannot be undone.`,
+      )
+    ) {
+      this.state.patchPurge({ running: false });
+      return;
+    }
+    await this.runPurge(pattern, mode, root);
   }
   private async runPurge(
     pattern: string,

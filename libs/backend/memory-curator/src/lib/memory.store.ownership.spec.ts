@@ -555,6 +555,40 @@ describe('MemoryStore ownership (real fixture database)', () => {
       expect(rowState('mem-owned-purge-w2')).toBeDefined();
     });
 
+    it('restoreQuarantined covers the old worktree root and moves no row', () => {
+      for (const [id, root] of [
+        ['q-main', FIXTURE_ROOT_W1],
+        ['q-old', '/wt-1'],
+        ['q-other', '/wt-2'],
+      ] as const) {
+        fixture.seedMemory({ id, workspaceRoot: root });
+        fixture.db
+          .prepare(
+            'UPDATE memories SET quarantined_at = 1, quarantine_reason = ? WHERE id = ?',
+          )
+          .run('worktree-test', id);
+      }
+      expect(
+        store.restoreQuarantined(
+          { reason: 'worktree-test' },
+          FIXTURE_ROOT_W1,
+          undefined,
+          '/wt-1',
+        ),
+      ).toEqual({ restored: 2 });
+      expect(
+        fixture.db
+          .prepare(
+            "SELECT id, workspace_root, quarantined_at FROM memories WHERE id LIKE 'q-%' ORDER BY id",
+          )
+          .all(),
+      ).toEqual([
+        { id: 'q-main', workspace_root: FIXTURE_ROOT_W1, quarantined_at: null },
+        { id: 'q-old', workspace_root: '/wt-1', quarantined_at: null },
+        { id: 'q-other', workspace_root: '/wt-2', quarantined_at: 1 },
+      ]);
+    });
+
     it('purgeBySubjectPattern covers the old worktree root, counts both and leaves other rows', () => {
       for (const [id, owner, root] of [
         ['purge-main', null, FIXTURE_ROOT_W1],

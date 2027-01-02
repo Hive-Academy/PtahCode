@@ -665,7 +665,10 @@ RULES:
     global: true lists ALL workspaces. Use it only when the user asks for it.
     With no workspace open you get no memories, reason 'no_workspace' and a message.
 - purgeBySubjectPattern(pattern, mode) - DELETE the memories of the open workspace whose
-    subject matches. mode: 'substring' or 'like' (raw SQL LIKE pattern). Returns { deleted }.
+    subject matches, also quarantined ones, which list does not show.
+    mode: 'substring' or 'like' (raw SQL LIKE pattern). Returns { deleted }.
+    In a linked git worktree it deletes from two folders: the main checkout, whose memories
+    all its worktrees share, and the worktree itself. Name both to the user before the call.
 
 Every method reports a failure in an error field - check it before using the result.`,
 

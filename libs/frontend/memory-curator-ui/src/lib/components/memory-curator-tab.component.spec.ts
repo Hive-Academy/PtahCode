@@ -489,7 +489,11 @@ describe('MemoryCuratorTabComponent', () => {
 
 describe('MemoryCuratorTabComponent — purge toolbar', () => {
   let stateMock: jest.Mocked<MemoryStateService>;
-  let rpcMock: { purgeBySubjectPattern: jest.Mock };
+  let rpcMock: { purgeBySubjectPattern: jest.Mock; stats: jest.Mock };
+
+  async function flush(): Promise<void> {
+    for (let i = 0; i < 10; i += 1) await Promise.resolve();
+  }
   let workspaceInfoSignal: ReturnType<
     typeof signal<{ name: string; path: string; type: string } | null>
   >;
@@ -543,6 +547,7 @@ describe('MemoryCuratorTabComponent — purge toolbar', () => {
 
     rpcMock = {
       purgeBySubjectPattern: jest.fn(),
+      stats: jest.fn(() => Promise.resolve({})),
     };
 
     stubGraphView();
@@ -633,6 +638,87 @@ describe('MemoryCuratorTabComponent — purge toolbar', () => {
     expect(btn.getAttribute('title')).toBe('Open a workspace to purge memory.');
   });
 
+  const worktree = { checkout: 'PtahCode', worktree: 'fix-memory' };
+
+  async function confirmText(): Promise<string> {
+    const fixture = TestBed.createComponent(MemoryCuratorTabComponent);
+    fixture.detectChanges();
+    gotoMaintenance(fixture.nativeElement as HTMLElement);
+    fixture.detectChanges();
+    const input = getPurgeInput(fixture.nativeElement as HTMLElement);
+    input.value = 'foo';
+    input.dispatchEvent(new Event('input'));
+    fixture.detectChanges();
+    const confirmSpy = jest.spyOn(window, 'confirm').mockReturnValue(false);
+    try {
+      getPurgeButton(fixture.nativeElement as HTMLElement).click();
+      await flush();
+      return String(confirmSpy.mock.calls[0]?.[0] ?? '');
+    } finally {
+      confirmSpy.mockRestore();
+    }
+  }
+
+  it('names both folders and the quarantined entries before a purge from a worktree', async () => {
+    setupTestBed();
+    rpcMock.stats.mockResolvedValue({ linkedWorktree: worktree });
+    expect(await confirmText()).toBe(
+      "Delete all memory entries whose subject matches 'foo' (mode: substring) from two folders: the main checkout 'PtahCode', which all its worktrees share, and this worktree 'fix-memory'? Quarantined entries, which the list does not show, are deleted too. This cannot be undone.",
+    );
+    expect(rpcMock.stats).toHaveBeenCalledWith('/ws', 'workspace');
+    expect(rpcMock.purgeBySubjectPattern).not.toHaveBeenCalled();
+  });
+
+  it('keeps the question short from the main checkout', async () => {
+    setupTestBed();
+    expect(await confirmText()).toBe(
+      "Delete all memory entries whose subject matches 'foo' (mode: substring) in this workspace? Quarantined entries, which the list does not show, are deleted too. This cannot be undone.",
+    );
+  });
+
+  it('asks nothing and deletes nothing when the folders cannot be read', async () => {
+    setupTestBed();
+    rpcMock.stats.mockRejectedValue(new Error('offline'));
+    const warn = jest.spyOn(console, 'warn').mockImplementation();
+    expect(await confirmText()).toBe('');
+    expect(rpcMock.purgeBySubjectPattern).not.toHaveBeenCalled();
+    expect(stateMock.purge?.()).toMatchObject({
+      running: false,
+      error: 'Could not check which folders this deletes from. Try again.',
+    });
+    warn.mockRestore();
+  });
+
+  it.each([
+    [null, 'Match memory subjects in this workspace'],
+    [
+      {
+        core: 0,
+        recall: 0,
+        archival: 0,
+        codeIndex: 0,
+        lastCuratedAt: null,
+        linkedWorktree: worktree,
+      },
+      "Match memory subjects in the main checkout 'PtahCode', which all its worktrees share, and in this worktree 'fix-memory'",
+    ],
+  ])('the hint names what the purge covers (%#)', (stats, hint) => {
+    setupTestBed();
+    stateMock.stats.mockReturnValue(stats);
+    const fixture = TestBed.createComponent(MemoryCuratorTabComponent);
+    fixture.detectChanges();
+    gotoMaintenance(fixture.nativeElement as HTMLElement);
+    fixture.detectChanges();
+    const text = (fixture.nativeElement as HTMLElement).textContent?.replace(
+      /\s+/g,
+      ' ',
+    );
+    expect(text).toContain(hint);
+    expect(text).toContain(
+      'including quarantined entries hidden from the list',
+    );
+  });
+
   it('does not call RPC when window.confirm returns false', async () => {
     setupTestBed();
     const fixture = TestBed.createComponent(MemoryCuratorTabComponent);
@@ -649,12 +735,10 @@ describe('MemoryCuratorTabComponent — purge toolbar', () => {
     try {
       const btn = getPurgeButton(fixture.nativeElement as HTMLElement);
       btn.click();
-      // The confirm=false path returns synchronously; flush microtasks rather
+      // Flush the scope check and confirm=false path microtasks rather
       // than awaiting zone stability (WorkspaceIndexingService is unstubbed here
       // and keeps the zone busy, so whenStable() never resolves).
-      await Promise.resolve();
-      await Promise.resolve();
-      await Promise.resolve();
+      await flush();
 
       expect(rpcMock.purgeBySubjectPattern).not.toHaveBeenCalled();
     } finally {
@@ -680,9 +764,7 @@ describe('MemoryCuratorTabComponent — purge toolbar', () => {
       const btn = getPurgeButton(fixture.nativeElement as HTMLElement);
       btn.click();
       // flush microtasks for the async runPurge chain
-      await Promise.resolve();
-      await Promise.resolve();
-      await Promise.resolve();
+      await flush();
       fixture.detectChanges();
 
       expect(rpcMock.purgeBySubjectPattern).toHaveBeenCalledWith(
@@ -718,9 +800,7 @@ describe('MemoryCuratorTabComponent — purge toolbar', () => {
     try {
       const btn = getPurgeButton(fixture.nativeElement as HTMLElement);
       btn.click();
-      await Promise.resolve();
-      await Promise.resolve();
-      await Promise.resolve();
+      await flush();
       fixture.detectChanges();
 
       const text = (fixture.nativeElement as HTMLElement).textContent ?? '';
@@ -759,18 +839,17 @@ describe('MemoryCuratorTabComponent — purge toolbar', () => {
     try {
       const btn = getPurgeButton(fixture.nativeElement as HTMLElement);
       btn.click();
-      await Promise.resolve();
+      await flush();
       fixture.detectChanges();
 
       // Second click while in flight: onPurge() should early-return.
       btn.click();
-      await Promise.resolve();
+      await flush();
 
       expect(rpcMock.purgeBySubjectPattern).toHaveBeenCalledTimes(1);
 
       resolveRpc({ deleted: 1 });
-      await Promise.resolve();
-      await Promise.resolve();
+      await flush();
     } finally {
       confirmSpy.mockRestore();
     }
@@ -793,9 +872,7 @@ describe('MemoryCuratorTabComponent — purge toolbar', () => {
     try {
       const btn = getPurgeButton(fixture.nativeElement as HTMLElement);
       btn.click();
-      await Promise.resolve();
-      await Promise.resolve();
-      await Promise.resolve();
+      await flush();
       fixture.detectChanges();
 
       let text = (fixture.nativeElement as HTMLElement).textContent ?? '';
