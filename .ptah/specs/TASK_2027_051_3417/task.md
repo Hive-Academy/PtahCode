@@ -1,11 +1,11 @@
 ---
 id: TASK_2027_051_3417
-status: in_progress
+status: in_review
 type: FEATURE
 title: Run /codex commands in Pi chats (Pi P2)
 depends_on: []
 created: '2027-01-02T10:16:07.542Z'
-updated: '2027-01-02T10:21:43.514Z'
+updated: '2027-01-02T11:10:23.332Z'
 description: 'Phase P2 of the Pi program: /codex:* commands work inside Pi chats.'
 parent: TASK_2027_048_92ed
 estimate: M
