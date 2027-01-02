@@ -12,6 +12,7 @@ import {
   NullDesktopBackend,
   deriveMonitorId,
   formatUnsupportedReason,
+  getErrorMessage,
   toSessionHandle,
 } from '@ptah-extension/desktop-control';
 import { buildDesktopNamespace } from '../namespace-builders/desktop-namespace.builder';
@@ -804,4 +805,37 @@ describe('desktop-tool-handlers', () => {
     expect(echoPortReply.isError).toBe(true);
     expect(echoPortReply.text).not.toContain(secret);
   });
+
+  it.each([
+    'lease-held',
+    'revoked',
+    'expired',
+    'paused-for-user',
+    'input-not-consented',
+    'stale-capture',
+    'guard-missing',
+  ] as const)(
+    'keeps the grant error code %s with its fixed host message',
+    async (code) => {
+      const port: DesktopControlPort = {
+        ...buildDesktopNamespace(),
+        click: async () => ({
+          ok: false,
+          error: { code, operation: 'click', message: SENTINEL },
+        }),
+      };
+      const reply = await handleDesktopToolCall(
+        DESKTOP_CLICK_TOOL_NAME,
+        {},
+        session,
+        port,
+      );
+      expect(reply.isError).toBe(true);
+      expect(reply.text).not.toContain(SENTINEL);
+      expect(JSON.parse(reply.text)).toEqual({
+        ok: false,
+        error: { code, operation: 'click', message: getErrorMessage(code) },
+      });
+    },
+  );
 });

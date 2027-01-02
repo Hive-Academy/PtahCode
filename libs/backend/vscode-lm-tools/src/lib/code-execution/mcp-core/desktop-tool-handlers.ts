@@ -73,15 +73,28 @@ const TOOL_OPERATIONS: Readonly<
   [DESKTOP_TYPE_TEXT_TOOL_NAME]: 'typeText',
 };
 
-const VALID_ERROR_CODES: ReadonlySet<DesktopErrorCode> = new Set([
-  'unsupported',
-  'invalid-argument',
-  'monitor-not-found',
-  'out-of-bounds',
-  'consent-required',
-  'session-invalid',
-  'backend-failure',
-]);
+// A Record keyed by DesktopErrorCode so a new contract code fails typecheck here
+// instead of silently collapsing to 'backend-failure' in the tool result.
+const KNOWN_ERROR_CODES: Readonly<Record<DesktopErrorCode, true>> = {
+  unsupported: true,
+  'invalid-argument': true,
+  'monitor-not-found': true,
+  'out-of-bounds': true,
+  'consent-required': true,
+  'session-invalid': true,
+  'lease-held': true,
+  revoked: true,
+  expired: true,
+  'paused-for-user': true,
+  'input-not-consented': true,
+  'stale-capture': true,
+  'guard-missing': true,
+  'backend-failure': true,
+};
+
+const VALID_ERROR_CODES: ReadonlySet<DesktopErrorCode> = new Set(
+  Object.keys(KNOWN_ERROR_CODES) as DesktopErrorCode[],
+);
 
 const VALID_UNSUPPORTED_CATEGORIES: ReadonlySet<UnsupportedCategory> = new Set([
   'no-backend',
