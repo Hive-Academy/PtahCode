@@ -1928,19 +1928,43 @@ describe('FollowUpQueueService', () => {
       expect(tab().status).toBe('streaming');
     });
 
-    it('a settled reply (turn already over) adds no bubble or boundary', async () => {
+    it('an answered bot retry (settled, no queueState) adds no bubble or boundary', async () => {
+      // The bot router's reply: `continueResult` plus `settled`.
       submit.mockResolvedValueOnce({
         success: true,
-        data: { success: true, enqueued: true, settled: true },
+        data: { success: true, sessionId: S1, settled: true },
       });
       patchTab('tab-1', { status: 'loaded' });
-      const ref = service.enqueue('tab-1', 'retry')!;
+      const ref = service.enqueue('tab-1', 'retry');
+      if (!ref) throw new Error('expected the message to be queued');
       await flush();
 
       expect(store.isPending(ref.clientMessageId)).toBe(false);
       expect(store.entries()).toEqual([]);
       expect(tab().messages).toEqual([]);
       expect(recordBoundary).not.toHaveBeenCalled();
+      expect(tab().status).toBe('loaded');
+    });
+
+    it('an admitted turn that already ended (settled) keeps its bubble', async () => {
+      submit.mockResolvedValueOnce({
+        success: true,
+        data: {
+          success: true,
+          sessionId: S1,
+          settled: true,
+          queueState: 'admitted',
+        },
+      });
+      patchTab('tab-1', { status: 'loaded' });
+      const ref = service.enqueue('tab-1', 'fast');
+      if (!ref) throw new Error('expected the message to be queued');
+      await flush();
+
+      expect(store.isPending(ref.clientMessageId)).toBe(false);
+      expect(tab().messages.map((m) => m.id)).toEqual([ref.clientMessageId]);
+      expect(recordBoundary).toHaveBeenCalledTimes(1);
+      expect(recordBoundary).toHaveBeenCalledWith('tab-1', tab().messages[0]);
       expect(tab().status).toBe('loaded');
     });
   });
