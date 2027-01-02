@@ -158,7 +158,7 @@ describe('chat host routing after a connection switch', () => {
             isResumeStateHydrated: () => true,
             getInterruptedBySession: () => [],
           },
-          modelSettings: { selectedModel: { get: () => 'default' } },
+          modelSettings: { selectedModelForPath: () => 'default' },
           sdkContext: {
             resolveEnhancedPromptsContent: async () => 'instructions',
             isMcpServerRunning: () => false,

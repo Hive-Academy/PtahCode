@@ -41,7 +41,7 @@ function service() {
     },
     codeExecutionMcp: { getPort: jest.fn().mockReturnValue(0) },
     modelSettings: {
-      selectedModel: { get: jest.fn().mockReturnValue('default') },
+      selectedModelForPath: jest.fn().mockReturnValue('default'),
     },
     workspaceProviderProfileResolver: {
       resolveStoredModel: jest.fn(

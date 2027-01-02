@@ -1109,6 +1109,26 @@ describe('ModelSettings.selectedModel — scope and provider key', () => {
     sub.dispose();
   });
 
+  it('selectedModelForPath answers for the given workspace, not the active one', async () => {
+    const OTHER = path.join(mockTestHome, 'ws-other');
+    const { store, resolver } = makeResolver({
+      authMethod: 'thirdParty',
+      anthropicProviderId: 'openrouter',
+      [MODEL_KEY]: 'global-model',
+    });
+    await resolver.writeForPath('authMethod', OTHER, 'claudeCli');
+    await resolver.writeForPath(
+      'provider.claudeCli.selectedModel',
+      OTHER,
+      'claude-other',
+    );
+    const settings = new ModelSettings(store, resolver);
+
+    expect(settings.selectedModelForPath(OTHER)).toBe('claude-other');
+    expect(settings.selectedModelForPath(PATH)).toBe('global-model');
+    expect(settings.selectedModel.get()).toBe('global-model');
+  });
+
   it('a workspace save leaves the broader values alone', async () => {
     const { store, resolver } = makeResolver({
       authMethod: 'thirdParty',

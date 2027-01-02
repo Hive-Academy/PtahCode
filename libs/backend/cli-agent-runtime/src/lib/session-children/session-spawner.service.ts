@@ -49,6 +49,8 @@ interface PiChildRoute {
 /** Implemented by a host that can revalidate at the provider or queue commit. */
 interface PiChildHost extends IChildChatSessionHost {
   prepareChild?(input: {
+    /** The caller: its workspace decides the provider and the default model. */
+    parentSessionId?: string;
     workspaceRoot: string;
     worktreePath: string;
     permissionLevel: PermissionLevel;
@@ -2217,6 +2219,7 @@ export class SessionSpawnerService implements ISessionSpawner {
     let route: PiChildRoute;
     try {
       route = await host.prepareChild({
+        parentSessionId: owner,
         workspaceRoot,
         worktreePath,
         permissionLevel,

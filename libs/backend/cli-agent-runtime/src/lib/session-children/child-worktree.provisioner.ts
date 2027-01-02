@@ -46,6 +46,14 @@ import type {
 
 const LOG_PREFIX = '[ChildWorktreeProvisioner]';
 
+/**
+ * The records harness sync writes when a session starts in a root. They hold
+ * no user work. Other files there are kept: `.history/` has saved user copies,
+ * and a `.lock` means that a sync may still write.
+ */
+const HARNESS_BOOKKEEPING_FILE =
+  /^\.ptah\/harness\/(?:state|[a-z]+\.manifest)\.json$/;
+
 /** A worktree this provisioner created. */
 export interface ChildWorktree {
   /** The repository root the worktree was added from. */
@@ -629,24 +637,24 @@ export class ChildWorktreeProvisioner {
               'status',
               '--porcelain=v1',
               '-z',
+              '--no-renames',
               '--untracked-files=all',
-              '--ignored=matching',
+              // Lists each ignored file, not only the ignored directory.
+              '--ignored=traditional',
               '--',
               '.',
               ':(exclude,top)node_modules',
             ],
             worktreePath,
           );
-          if (
-            status.exitCode !== 0 ||
-            status.stdout
-              .split('\0')
-              .filter(Boolean)
-              .some((line) => !partial || !line.startsWith(' D '))
-          ) {
+          const unexpected = summarizeUnexpectedStatus(status.stdout, partial);
+          if (status.exitCode !== 0 || unexpected) {
             phase = 'remove';
+            // The stderr of git status can name files, so it is not reported.
             throw new Error(
-              'Worktree contains unexpected changes or status is unavailable',
+              status.exitCode !== 0
+                ? `Cannot read worktree status: git exited ${status.exitCode}`
+                : `Worktree contains unexpected changes: ${unexpected}. Run git status --ignored in the worktree to see them.`,
             );
           }
           phase = 'unlink';
@@ -769,6 +777,35 @@ function refuse(
 function stderrSuffix(stderr: string): string {
   const text = stderr.trim();
   return text ? `: ${text}` : '';
+}
+
+/**
+ * Counts by kind of the `status --porcelain=v1 -z --no-renames` entries that
+ * the start did not create, or '' when there are none. An interrupted checkout
+ * (`partial`) also has missing files. No file name is returned: the text goes
+ * to the model provider and the host log, and a name can hold private text.
+ */
+function summarizeUnexpectedStatus(stdout: string, partial: boolean): string {
+  let untracked = 0;
+  let ignored = 0;
+  let changed = 0;
+  for (const line of stdout.split('\0').filter(Boolean)) {
+    const code = line.slice(0, 2);
+    if (code === '??' || code === '!!') {
+      if (HARNESS_BOOKKEEPING_FILE.test(line.slice(3))) continue;
+      if (code === '??') untracked++;
+      else ignored++;
+    } else if (!(partial && code === ' D')) {
+      changed++;
+    }
+  }
+  return [
+    untracked && `${untracked} untracked`,
+    ignored && `${ignored} ignored`,
+    changed && `${changed} modified or deleted`,
+  ]
+    .filter(Boolean)
+    .join(', ');
 }
 
 async function pathExists(path: string): Promise<boolean> {

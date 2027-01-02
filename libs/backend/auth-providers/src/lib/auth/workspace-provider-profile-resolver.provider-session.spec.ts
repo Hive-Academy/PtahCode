@@ -560,3 +560,29 @@ describe('WorkspaceProviderProfileResolver provider-session branch', () => {
     expect(resolved.runtime).toBe('codex-app-server');
   });
 });
+
+describe('WorkspaceProviderProfileResolver.admitNativeRuntimeModel', () => {
+  const claude = 'claude-opus-5-5';
+  it.each<[string, readonly string[] | null, string, string]>([
+    ['openai-codex', null, claude, 'not-offered'],
+    ['openai-codex', null, 'gpt-live', 'admitted'],
+    ['openai-codex', ['gpt-live'], 'gpt-live', 'admitted'],
+    ['openai-codex', ['gpt-live'], 'gpt-other', 'not-offered'],
+    ['antigravity-cli', null, claude, 'catalog-unavailable'],
+    ['antigravity-cli', null, 'opus', 'catalog-unavailable'],
+    ['antigravity-cli', null, 'gemini-3-pro', 'admitted'],
+    ['antigravity-cli', [claude], claude, 'admitted'],
+    ['antigravity-cli', ['gemini-3-pro'], claude, 'not-offered'],
+    ['antigravity-cli', null, '  ', 'not-offered'],
+    ['antigravity-cli', [''], '  ', 'not-offered'],
+  ])('%s with catalog %j and model %p: %s', (id, catalog, model, outcome) => {
+    const { resolver } = harness(id, catalog);
+    expect(resolver.admitNativeRuntimeModel(id, model)).toEqual({
+      model: model.trim(),
+      catalog,
+      ...(outcome === 'admitted'
+        ? { admitted: true }
+        : { admitted: false, reason: outcome }),
+    });
+  });
+});
