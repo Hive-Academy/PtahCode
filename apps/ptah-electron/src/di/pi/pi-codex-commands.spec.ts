@@ -3,7 +3,10 @@ import { CodexAppServerLaneAdapter } from '@ptah-extension/cli-agent-runtime';
 // Contract test uses the authoritative schema, which has no public export.
 // eslint-disable-next-line @nx/enforce-module-boundaries
 import { AgentSpawnArgsSchema } from '../../../../../libs/backend/vscode-lm-tools/src/lib/code-execution/mcp-core/agent-spawn-args.schema';
-import { expandPiCodexCommand as expand } from './pi-codex-commands';
+import {
+  expandPiCodexCommand as expand,
+  piCodexRequiredTool,
+} from './pi-codex-commands';
 const run = (name: string, args = '') =>
   expand('codex:' + name, args, '/workspace').text;
 const values = (text: string) => JSON.parse(text.split('JSON arguments: ')[1]);
@@ -115,3 +118,16 @@ it.each(['review', 'adversarial-review', 'rescue'])(
     });
   },
 );
+it.each([
+  ['review', 'ptah_agent_spawn'],
+  ['adversarial-review', 'ptah_agent_spawn'],
+  ['rescue', 'ptah_agent_spawn'],
+  ['status', 'ptah_agent_status'],
+  ['result', 'ptah_agent_read'],
+  ['cancel', 'ptah_agent_stop'],
+  ['setup', 'ptah_agent_list'],
+  ['gate', undefined],
+  ['unknown', undefined],
+])('maps %s to the lane tool it needs (%s)', (command, expected) => {
+  expect(piCodexRequiredTool('codex:' + command)).toBe(expected);
+});
