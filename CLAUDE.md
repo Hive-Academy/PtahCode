@@ -143,24 +143,30 @@ main agent, every subagent and every CLI lane. Repeat them in any task prompt yo
   worktree, deletes the local branch and deletes the merged remote branch, in this order. The
   session that merged the PR does it (the parent, if a child session delivered the PR), with the
   main checkout as its working directory.
-  1. Wait until `ptah_task_close_out_status { runId }` shows that the learning step ended
-     (finished, failed or skipped). Removal while it runs can delete files that it reads.
+  1. In the main checkout run `git fetch --prune origin` and `git merge --ff-only origin/main`
+     first: the learning step waits until the task folder is in the main checkout. Then wait
+     until `ptah_task_close_out_status { runId }` shows that the learning step ended (`succeeded`,
+     `failed`, `blocked` or `skipped`). Removal while it runs can delete files that it reads.
   2. Skip the whole cleanup and report it if the worktree has uncommitted changes or a live
      session other than the one doing the cleanup, if the task PR is still open, or if another
      PR from the same branch, or one that targets it as its base, is open.
-  3. `git worktree remove` also deletes git-ignored files. Run `git status --ignored --porcelain`
-     in the worktree and list the ignored files that are not build output or the `node_modules`
-     link. Move anything worth keeping (evidence, screenshots, transcripts, `.ptah/tmp` reports,
-     `HANDOFF.md`) to `.ptah/tmp/archive/<yyyymmdd>/<worktree>/` in the main checkout (git-ignored).
+  3. `git worktree remove` also deletes git-ignored files. Run
+     `git status --ignored --untracked-files=all --porcelain` in the worktree (without
+     `--untracked-files=all` an ignored directory shows as one entry) and list the ignored
+     files that are not build output or the `node_modules` link. Move anything worth keeping
+     (evidence, screenshots, transcripts, `.ptah/tmp` reports, `HANDOFF.md`) to
+     `.ptah/tmp/archive/<yyyymmdd>/<worktree>/` in the main checkout (git-ignored).
      If you cannot decide or cannot move it, skip the worktree and report it.
   4. Follow the `node_modules` paragraph after this list, then run
      `git worktree remove .claude-worktrees/<short-name>`.
-  5. In the main checkout run `git fetch --prune origin` and `git merge --ff-only origin/main`.
+  5. In the main checkout run `git fetch --prune origin` again.
      Delete only the task's own merged branch: never `main` or a
-     `release/*` branch, and for a program task never while a phase row is open. Delete a branch
-     only if `git merge-base --is-ancestor <branch> origin/main` and
-     `git merge-base --is-ancestor origin/<branch> origin/main` both pass. Record
-     `git rev-parse origin/<branch>` as `<checked-sha>`. Delete the local branch with
+     `release/*` branch, and for a program task never while a phase row is open. Record
+     `git rev-parse origin/<branch>` as `<checked-sha>` first. Delete a branch only if
+     `git merge-base --is-ancestor <branch> origin/main` and
+     `git merge-base --is-ancestor <checked-sha> origin/main` both pass. If `origin/<branch>`
+     is gone after the fetch, the remote branch is already deleted: run only the first check
+     and skip the remote deletion. Delete the local branch with
      `git branch -d <branch>`. Delete the remote branch with
      `git push --force-with-lease=refs/heads/<branch>:<checked-sha> origin :refs/heads/<branch>`.
      The lease makes the deletion fail if the remote branch moved after the check. It is only for
