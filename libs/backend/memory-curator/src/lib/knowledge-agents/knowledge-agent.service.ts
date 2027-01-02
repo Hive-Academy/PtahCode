@@ -18,6 +18,7 @@
  */
 import { inject, injectable } from 'tsyringe';
 import { randomUUID } from 'node:crypto';
+import { isAbsolute } from 'node:path';
 import { TOKENS, RpcUserError, type Logger } from '@ptah-extension/vscode-core';
 import {
   SDK_TOKENS,
@@ -25,8 +26,11 @@ import {
   SdkModelService,
 } from '@ptah-extension/agent-sdk';
 import {
+  checkoutMemoryRoot,
+  isPathWithinRoots,
   PLATFORM_TOKENS,
   type IWorkspaceProvider,
+  worktreeMainRoot,
 } from '@ptah-extension/platform-core';
 import type { IKnowledgeAgent } from '@ptah-extension/memory-contracts';
 import { MEMORY_TOKENS } from '../di/tokens';
@@ -178,10 +182,12 @@ export class KnowledgeAgentService implements IKnowledgeAgent {
     if (!rec) {
       throw new Error(`Corpus '${name}' not found`);
     }
-    // Unparseable/non-object blob → degrade to a name-only filter (unchanged
-    // behavior); the shared parser keeps this in sync with the suggestion pass.
+    // A damaged saved filter must never turn a scoped rebuild into a global one.
     const params = parseCorpusFilter(rec.queryJson) ?? { name };
-    const fresh = await this.runFilter(params);
+    const fresh = await this.runFilter({
+      ...params,
+      workspaceRoot: rec.workspaceRoot,
+    });
     const current = this.corpusStore.getMemberIds(rec.id);
     const currentSet = new Set(current);
     const freshSet = new Set(fresh);
@@ -206,21 +212,61 @@ export class KnowledgeAgentService implements IKnowledgeAgent {
     return this.corpusStore.list(filter);
   }
 
+  /** A saved corpus path alone does not authorize reading another partition. */
+  private membershipRoot(folder: string): string {
+    if (
+      !this.workspace ||
+      !isAbsolute(folder) ||
+      folder.split(/[\\/]/).includes('..')
+    ) {
+      return folder;
+    }
+    const open = [
+      this.workspace.getWorkspaceRoot(),
+      ...this.workspace.getWorkspaceFolders(),
+    ].filter((root): root is string => !!root && isAbsolute(root));
+    if (!open.length) return folder;
+    const mapped = checkoutMemoryRoot(folder);
+    if (mapped === folder || open.includes(folder)) return mapped;
+
+    // A registered lane can live outside the open project. Its mapped folder
+    // must be inside the open scope and belong to that same checkout.
+    const main = worktreeMainRoot(folder);
+    if (!main) return folder;
+    const authorized = open.some((root) => {
+      const scope = checkoutMemoryRoot(root);
+      return (
+        isPathWithinRoots(scope, [main]) && isPathWithinRoots(mapped, [scope])
+      );
+    });
+    return authorized ? mapped : folder;
+  }
+
   private async runFilter(
     params: BuildCorpusParams,
   ): Promise<readonly string[]> {
-    // No partition argument: the ordinary unowned listing. Corpora are
-    // unowned-only, so a bot-owned memory never becomes a corpus member.
-    const response = await this.search.searchIndex({
-      query: params.query,
-      workspaceRoot: params.workspaceRoot ?? undefined,
-      type: params.type,
-      concepts: params.concepts,
-      files: params.files,
-      dateRange: params.dateRange,
-      topK: params.limit ?? 100,
-    });
-    return response.rows.map((r) => r.id);
+    // Corpus ownership and priming stay in the original folder. Only the
+    // membership search follows the checkout, then this folder's older rows.
+    const folder = params.workspaceRoot ?? undefined;
+    const checkout = folder ? this.membershipRoot(folder) : folder;
+    const roots = checkout === folder ? [folder] : [checkout, folder];
+    const limit = Math.min(100, params.limit ?? 100);
+    const ids = new Set<string>();
+    for (const workspaceRoot of roots) {
+      // No partition argument means ordinary, unowned rows only.
+      const response = await this.search.searchIndex({
+        query: params.query,
+        workspaceRoot,
+        type: params.type,
+        concepts: params.concepts,
+        files: params.files,
+        dateRange: params.dateRange,
+        topK: limit - ids.size,
+      });
+      for (const row of response.rows) ids.add(row.id);
+      if (ids.size >= limit) break;
+    }
+    return [...ids];
   }
 
   private findAlivePrimedSession(ids: readonly string[]): string | null {

@@ -22,6 +22,7 @@
  * (`../../host-only-imports.spec.ts`).
  */
 
+import { renderMemorySnapshot } from '@ptah-extension/agent-sdk';
 import {
   MEMORY_TOKENS,
   MemoryRetentionService,
@@ -248,6 +249,7 @@ export function hostRetentionPort(
           )
           .get(sessionId),
       ).n,
+    renderMemorySnapshot,
     buildSessionStartBlock: (workspaceRoot) =>
       injector.buildSessionStartBlock(workspaceRoot),
   };

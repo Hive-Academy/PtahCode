@@ -127,6 +127,10 @@ import type {
   GraphQueryCoverage,
   SymbolIndexPage,
 } from '../types';
+import {
+  MEMORY_SEARCH_MAX_RESULTS,
+  MEMORY_SEARCH_WORKSPACE_ONLY_NOTE,
+} from '../namespace-builders/memory-namespace.builder';
 import { parseSymbolIndexQuery } from '../namespace-builders/symbol-index-query';
 import {
   renderSymbolSearchText,
@@ -863,13 +867,6 @@ function gatewayCallContext(
 
 /** Label the telemetry uses for a requested name that is not a registered tool. */
 const UNKNOWN_TOOL_LABEL = '<unknown>';
-
-/** Largest `maxResults` of `ptah_memory_search`, the memory namespace's cap. */
-const MEMORY_SEARCH_MAX_RESULTS = 50;
-
-/** Added to a `ptah_memory_search` result whose `global: true` was not applied. */
-const MEMORY_SEARCH_WORKSPACE_ONLY_NOTE =
-  'Searched the active workspace: searching all workspaces needs a privileged caller.';
 
 /**
  * The tool identity the telemetry may log: a registered tool name (every
@@ -3793,7 +3790,7 @@ async function handleIndividualTool(
         const result = await ptahAPI.memory.search(
           query.trim(),
           searchAllWorkspaces
-            ? { maxResults }
+            ? { global: true, maxResults }
             : { workspace: true, maxResults },
         );
         const answer =

@@ -294,7 +294,7 @@ describe('BotMemoryAccess', () => {
       expect(ctx.search.search).toHaveBeenCalledWith(
         'needle',
         5,
-        W1,
+        { kind: 'workspace', root: W1 },
         access.partition,
         ['bot', BOT_A],
       );

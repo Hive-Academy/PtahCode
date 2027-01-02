@@ -154,6 +154,10 @@ describe('buildCodeNamespace.searchSymbols', () => {
 
     const result = (await ns.searchSymbols('login', {})) as SymbolSearchResult;
 
+    expect(memory.search).toHaveBeenCalledWith('login', expect.any(Number), {
+      kind: 'workspace',
+      root: '/ws',
+    });
     expect(result.hits).toHaveLength(1);
     expect(result.hits[0]).toMatchObject({
       filePath: '/ws/src/auth.ts',

@@ -284,12 +284,18 @@ describe('memory ownership isolation (real SQLite, end to end)', () => {
     });
 
     it('ordinary W1 and unowned W2 never see any owned row', async () => {
-      const w1 = await hitIds(search.search(TERM, 20, W1));
-      const w2 = await hitIds(search.search(TERM, 20, W2));
+      const w1 = await hitIds(
+        search.search(TERM, 20, { kind: 'workspace', root: W1 }),
+      );
+      const w2 = await hitIds(
+        search.search(TERM, 20, { kind: 'workspace', root: W2 }),
+      );
       const w1Index = await indexIds(
         search.searchIndex({ query: TERM, topK: 20, workspaceRoot: W1 }),
       );
-      const any = await hitIds(search.search(TERM, 20));
+      const any = await hitIds(
+        search.search(TERM, 20, { kind: 'all-workspaces' }),
+      );
       const all = JSON.stringify([w1, w2, w1Index, any]);
       for (const owned of [idA1, idA2, idB]) {
         expect(all).not.toContain(owned);
@@ -311,7 +317,9 @@ describe('memory ownership isolation (real SQLite, end to end)', () => {
       const aFirst = await hitIds(port.search(accA1, TERM, 10));
       const bPage = await hitIds(port.search(accB, TERM, 10));
       const aSecond = await hitIds(port.search(accA1, TERM, 10));
-      const ordinary = await hitIds(search.search(TERM, 10, W1));
+      const ordinary = await hitIds(
+        search.search(TERM, 10, { kind: 'workspace', root: W1 }),
+      );
       const cPage = await hitIds(port.search(accC, TERM, 10));
       expect(aFirst).toEqual([idA1]);
       expect(bPage).toEqual([idB]);
@@ -329,7 +337,9 @@ describe('memory ownership isolation (real SQLite, end to end)', () => {
       await port.search(accA1, TERM, 10);
       await port.search(accB, TERM, 10);
       const bBefore = JSON.stringify(await port.search(accB, TERM, 10));
-      const wBefore = JSON.stringify(await search.search(TERM, 10, W1));
+      const wBefore = JSON.stringify(
+        await search.search(TERM, 10, { kind: 'workspace', root: W1 }),
+      );
       const idNew = (
         await port.upsertOwned(accA1, write('a-new', `${TERM} fresh from A`))
       ).id;
@@ -337,7 +347,11 @@ describe('memory ownership isolation (real SQLite, end to end)', () => {
         [idA1, idNew].sort(),
       );
       expect(JSON.stringify(await port.search(accB, TERM, 10))).toBe(bBefore);
-      expect(JSON.stringify(await search.search(TERM, 10, W1))).toBe(wBefore);
+      expect(
+        JSON.stringify(
+          await search.search(TERM, 10, { kind: 'workspace', root: W1 }),
+        ),
+      ).toBe(wBefore);
     });
 
     it('B write is invisible to A, ordinary and W2 (and vice versa)', async () => {
@@ -346,9 +360,13 @@ describe('memory ownership isolation (real SQLite, end to end)', () => {
       ).id;
       expect(await hitIds(port.search(accA1, TERM, 20))).not.toContain(idNew);
       expect(await hitIds(port.search(accA2, TERM, 20))).not.toContain(idNew);
-      for (const root of [W1, W2, undefined]) {
+      for (const scope of [
+        { kind: 'workspace', root: W1 },
+        { kind: 'workspace', root: W2 },
+        { kind: 'all-workspaces' },
+      ] as const) {
         expect(
-          JSON.stringify(await search.search(TERM, 20, root)),
+          JSON.stringify(await search.search(TERM, 20, scope)),
         ).not.toContain(idNew);
       }
       expect(await hitIds(port.search(accB, TERM, 20))).toContain(idNew);
@@ -647,7 +665,9 @@ describe('memory ownership isolation (real SQLite, end to end)', () => {
       expect(await code(() => admit(botA, W1))).toBe('OWNER_NOT_LIVE');
       // The other partitions keep working.
       expect(await hitIds(port.search(accB, TERM, 10))).toEqual([idB]);
-      expect(await hitIds(search.search(TERM, 10, W1))).toEqual([idW1]);
+      expect(
+        await hitIds(search.search(TERM, 10, { kind: 'workspace', root: W1 })),
+      ).toEqual([idW1]);
     });
   });
 });

@@ -66,6 +66,7 @@ import type {
   LiveChatSessionResolver,
 } from '@ptah-extension/platform-core';
 import * as fs from 'fs';
+import { tmpdir } from 'os';
 import * as path from 'path';
 import * as os from 'os';
 
@@ -235,6 +236,9 @@ jest.mock('@ptah-extension/cli-agent-runtime', () => ({
 }));
 
 import * as namespaceBuilders from './namespace-builders';
+import { buildCodeNamespace } from './namespace-builders/code-namespace.builder';
+import { buildCorpusNamespace } from './namespace-builders/corpus-namespace.builder';
+import { buildMemoryNamespace } from './namespace-builders/memory-namespace.builder';
 import { buildCronNamespace } from './namespace-builders/cron-namespace.builder';
 import { HELP_DOCS } from './namespace-builders/system-namespace.builders';
 import { buildRouteNamespace } from './namespace-builders/route-namespace.builder';
@@ -300,7 +304,7 @@ import type { AgentNamespaceDependencies } from './namespace-builders/agent-name
 
 const PLATFORM_ROOT = 'D:\\platform-root';
 const SESSION_ROOT = 'D:\\session-root';
-const DECLARED_ROOT = 'D:\\declared-root';
+const DECLARED_ROOT = path.resolve('declared-root');
 
 /**
  * The count of currently-known root-resolving capability sites `build()`
@@ -1321,7 +1325,6 @@ describe('PtahAPIBuilder.build() — help lists every namespace', () => {
     'browser',
     'skill',
     'webSearch',
-    'memory',
     'session',
   ];
 
@@ -1462,6 +1465,248 @@ describe('PtahAPIBuilder.build() — session-aware root resolution (criterion 6)
     expect(typeof dependencies.logger?.warn).toBe('function');
   });
 
+  function buildMemoryApi(provider = makeRawWorkspaceProvider()) {
+    const manager = makeSessionManager();
+    manager.getSessionWorkspace.mockReturnValue(SESSION_ROOT);
+    const builder = buildTestBuilder(provider, manager);
+    const search = jest.fn().mockResolvedValue({ hits: [], bm25Only: true });
+    const listAll = jest.fn().mockReturnValue({ memories: [], total: 0 });
+    const purge = jest.fn().mockReturnValue(1);
+    const listCorpora = jest.fn().mockReturnValue([]);
+    Object.assign(builder, {
+      knowledgeAgent: { listCorpora },
+      memorySearch: { search },
+      memoryStore: { listAll },
+      memoryWriter: { purgeBySubjectPattern: purge },
+    });
+    jest
+      .mocked(namespaceBuilders.buildMemoryNamespace)
+      .mockImplementationOnce(buildMemoryNamespace);
+    jest
+      .mocked(namespaceBuilders.buildCodeNamespace)
+      .mockImplementationOnce(buildCodeNamespace);
+    jest
+      .mocked(namespaceBuilders.buildCorpusNamespace)
+      .mockImplementationOnce(buildCorpusNamespace);
+    const { memory, code, corpus } = builder.build();
+    if (!memory || !code || !corpus)
+      throw new Error('Expected memory, code and corpus namespaces');
+    return { memory, code, corpus, search, listAll, purge, listCorpora };
+  }
+
+  it('does not use home for memory reads or the symbol fallback', async () => {
+    const provider = makeRawWorkspaceProvider();
+    (provider.getWorkspaceRoot as jest.Mock).mockReturnValue(undefined);
+    (provider.getWorkspaceFolders as jest.Mock).mockReturnValue([]);
+    const { memory, code, corpus, search, listAll, listCorpora } =
+      buildMemoryApi(provider);
+    await expect(corpus.list()).resolves.toHaveProperty('error');
+    expect(listCorpora).not.toHaveBeenCalled();
+    expect(await memory.search('query')).toMatchObject({
+      reason: 'no_workspace',
+    });
+    expect(await memory.list()).toMatchObject({ reason: 'no_workspace' });
+    expect(await code.searchSymbols('query', {})).toMatchObject({ hits: [] });
+    expect(search).not.toHaveBeenCalled();
+    expect(listAll).not.toHaveBeenCalled();
+  });
+
+  it('refuses an unregistered declaration without falling back to the caller session', async () => {
+    const { memory, code, corpus, search, listAll, listCorpora } =
+      buildMemoryApi();
+    await runWithMcpRequestContext(
+      { callerSessionId: 'caller', callerWorkspaceRoot: DECLARED_ROOT },
+      async () => {
+        await expect(corpus.list()).resolves.toHaveProperty('error');
+        expect(listCorpora).not.toHaveBeenCalled();
+        expect(await memory.search('query')).toMatchObject({
+          reason: 'no_workspace',
+        });
+        expect(await memory.list()).toMatchObject({ reason: 'no_workspace' });
+        expect(await code.searchSymbols('query', {})).toMatchObject({
+          hits: [],
+        });
+      },
+    );
+    expect(search).not.toHaveBeenCalled();
+    expect(listAll).not.toHaveBeenCalled();
+  });
+
+  function registerWorktree(main: string, worktree: string): void {
+    const admin = path.join(main, '.git', 'worktrees', 'lane');
+    fs.mkdirSync(admin, { recursive: true });
+    fs.mkdirSync(worktree, { recursive: true });
+    fs.writeFileSync(path.join(admin, 'commondir'), '../..\n');
+    fs.writeFileSync(path.join(admin, 'gitdir'), path.join(worktree, '.git'));
+    fs.writeFileSync(path.join(worktree, '.git'), `gitdir: ${admin}\n`);
+  }
+
+  function memoryApiForRoot(root: string) {
+    const provider = makeRawWorkspaceProvider();
+    (provider.getWorkspaceRoot as jest.Mock).mockReturnValue(root);
+    (provider.getWorkspaceFolders as jest.Mock).mockReturnValue([root]);
+    return buildMemoryApi(provider);
+  }
+
+  it.each(['plain', 'linked'])(
+    'scopes all memory operations to the declared child of a %s open folder',
+    async (kind) => {
+      const base = fs.mkdtempSync(path.join(tmpdir(), 'memory-child-'));
+      try {
+        const main = path.join(base, 'repo');
+        const open = kind === 'linked' ? path.join(base, 'lane') : main;
+        if (kind === 'linked') registerWorktree(main, open);
+        else fs.mkdirSync(path.join(main, '.git'), { recursive: true });
+        const child = path.join(open, 'packages', 'a');
+        const stored = path.join(main, 'packages', 'a');
+        fs.mkdirSync(child, { recursive: true });
+        const { memory, search, listAll, purge } = memoryApiForRoot(open);
+        await runWithMcpRequestContext(
+          { callerWorkspaceRoot: child },
+          async () => {
+            await memory.search('query');
+            await memory.list();
+            await memory.purgeBySubjectPattern('test', 'substring');
+          },
+        );
+        // Only a linked worktree has an old key of its own.
+        const old = kind === 'linked' ? [child] : [];
+        expect(search).toHaveBeenCalledWith('query', 10, {
+          kind: 'workspace',
+          root: stored,
+          ...(kind === 'linked' ? { legacyRoot: child } : {}),
+        });
+        expect(listAll).toHaveBeenCalledWith(
+          stored,
+          undefined,
+          50,
+          0,
+          ...old.map((legacyRoot) => ({
+            kind: 'unowned',
+            root: stored,
+            legacyRoot,
+          })),
+        );
+        expect(purge).toHaveBeenCalledWith('test', 'substring', stored, ...old);
+      } finally {
+        fs.rmSync(base, { recursive: true, force: true });
+      }
+    },
+  );
+
+  it('refuses sibling prefixes, symlink escapes and unrelated nested worktrees', async () => {
+    const base = fs.mkdtempSync(path.join(tmpdir(), 'memory-outside-'));
+    try {
+      const open = path.join(base, 'repo');
+      const other = path.join(base, 'repo-other');
+      const nested = path.join(open, 'nested');
+      fs.mkdirSync(path.join(open, '.git'), { recursive: true });
+      registerWorktree(other, nested);
+      const link = path.join(open, 'link');
+      fs.symlinkSync(other, link, 'junction');
+      const { memory, search, listAll, purge } = memoryApiForRoot(open);
+      for (const root of [other, link, nested, `${nested}/..`, 'relative']) {
+        await runWithMcpRequestContext(
+          { callerWorkspaceRoot: root },
+          async () => {
+            expect(await memory.search('query')).toMatchObject({
+              reason: 'no_workspace',
+            });
+            expect(await memory.list()).toMatchObject({
+              reason: 'no_workspace',
+            });
+            const result = await memory.purgeBySubjectPattern(
+              'test',
+              'substring',
+            );
+            expect(result).toMatchObject({
+              deleted: 0,
+              error: expect.any(String),
+            });
+          },
+        );
+      }
+      expect(search).not.toHaveBeenCalled();
+      expect(listAll).not.toHaveBeenCalled();
+      expect(purge).not.toHaveBeenCalled();
+    } finally {
+      fs.rmSync(base, { recursive: true, force: true });
+    }
+  });
+
+  it.each(['', 'packages/a'])(
+    'reads the corresponding open checkout folder for a sibling worktree lane (%s)',
+    async (offset) => {
+      const base = fs.mkdtempSync(path.join(tmpdir(), 'memory-lane-'));
+      try {
+        const main = path.join(base, 'repo');
+        const worktree = path.join(base, 'lane');
+        registerWorktree(main, worktree);
+        const declared = path.join(worktree, offset);
+        const stored = path.join(main, offset);
+        fs.mkdirSync(declared, { recursive: true });
+        fs.mkdirSync(stored, { recursive: true });
+        const { memory, corpus, search, listAll, purge, listCorpora } =
+          memoryApiForRoot(main);
+        await runWithMcpRequestContext(
+          { callerWorkspaceRoot: declared },
+          async () => {
+            await corpus.list();
+            await memory.search('query');
+            await memory.list();
+            await memory.purgeBySubjectPattern('test', 'substring');
+          },
+        );
+        expect(search).toHaveBeenCalledWith('query', 10, {
+          kind: 'workspace',
+          root: stored,
+          legacyRoot: declared,
+        });
+        expect(listAll).toHaveBeenCalledWith(stored, undefined, 50, 0, {
+          kind: 'unowned',
+          root: stored,
+          legacyRoot: declared,
+        });
+        expect(purge).toHaveBeenCalledWith(
+          'test',
+          'substring',
+          stored,
+          declared,
+        );
+
+        expect(listCorpora).toHaveBeenCalledWith(declared);
+        const result = await runWithMcpRequestContext(
+          { callerWorkspaceRoot: `${worktree}/other/..` },
+          () => memory.list(),
+        );
+        expect(result).toMatchObject({ reason: 'no_workspace' });
+        expect(listAll).toHaveBeenCalledTimes(1);
+      } finally {
+        fs.rmSync(base, { recursive: true, force: true });
+      }
+    },
+  );
+
+  it('prefers the calling session and accepts a declared open workspace', async () => {
+    const provider = makeRawWorkspaceProvider();
+    (provider.getWorkspaceFolders as jest.Mock).mockReturnValue([
+      DECLARED_ROOT,
+    ]);
+    const { memory, search, listAll } = buildMemoryApi(provider);
+    await runWithMcpRequestContext({ callerSessionId: 'caller' }, () =>
+      memory.search('query'),
+    );
+    expect(search).toHaveBeenCalledWith('query', 10, {
+      kind: 'workspace',
+      root: SESSION_ROOT,
+    });
+    await runWithMcpRequestContext(
+      { callerSessionId: 'caller', callerWorkspaceRoot: DECLARED_ROOT },
+      () => memory.list(),
+    );
+    expect(listAll).toHaveBeenCalledWith(DECLARED_ROOT, undefined, 50, 0);
+  });
+
   it('uses the provider root when no calling session identity is available', () => {
     const rawProvider = makeRawWorkspaceProvider();
     const sessionManager = makeSessionManager();
@@ -1484,8 +1729,12 @@ describe('PtahAPIBuilder.build() — session-aware root resolution (criterion 6)
     }
   });
 
-  it('a caller-DECLARED workspace root outranks every inferred tier at every root-capable site (TASK_2026_364 Batch C — the seam Batch A left open)', () => {
+  it('a declared open workspace outranks every inferred tier at every root-capable site', () => {
     const rawProvider = makeRawWorkspaceProvider();
+    (rawProvider.getWorkspaceFolders as jest.Mock).mockReturnValue([
+      PLATFORM_ROOT,
+      DECLARED_ROOT,
+    ]);
     const sessionManager = makeSessionManager();
     const spies = spyOnEveryNamespaceBuilder();
 

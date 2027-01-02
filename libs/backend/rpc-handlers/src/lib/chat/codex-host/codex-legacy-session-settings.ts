@@ -13,14 +13,21 @@ import type { LegacySessionControlPortsDeps } from './native-session-controls';
 
 export interface LegacyCodexSessionSettingsDeps {
   readonly sessions: Pick<SessionLifecycleManager, 'find'>;
-  readonly identities: Pick<CodexSessionSettingsRecordDeps['identities'], 'lookup'>;
+  readonly identities: Pick<
+    CodexSessionSettingsRecordDeps['identities'],
+    'lookup'
+  >;
   readonly scopeResolver: Pick<WorkspaceScopeResolver, 'readForPath'>;
   readonly auth: Pick<AuthManager, 'resolveActiveAuthForPath'>;
 }
 
 export class LegacyCodexSessionSettingsError extends Error {
   constructor(
-    readonly code: 'missing-workspace-path' | 'invalid-model' | 'invalid-effort' | 'invalid-permission',
+    readonly code:
+      | 'missing-workspace-path'
+      | 'invalid-model'
+      | 'invalid-effort'
+      | 'invalid-permission',
   ) {
     super(`Legacy Codex session settings: ${code}`);
     this.name = 'LegacyCodexSessionSettingsError';
@@ -36,11 +43,14 @@ export function createLegacyCodexSessionSettings(
 ): LegacySessionControlPortsDeps['settings'] {
   return (id) => {
     const session = deps.sessions.find(id);
+    // The workspace first: a child session runs in a worktree, which has no
+    // provider setting of its own.
     const workspacePath =
-      session?.config.projectPath ??
       session?.config.workspaceId ??
+      session?.config.projectPath ??
       deps.identities.lookup(id)?.persisted?.workspaceId;
-    if (!workspacePath) throw new LegacyCodexSessionSettingsError('missing-workspace-path');
+    if (!workspacePath)
+      throw new LegacyCodexSessionSettingsError('missing-workspace-path');
     const auth = deps.auth.resolveActiveAuthForPath(workspacePath);
     const authKey = resolveAuthProviderKey(auth.authMethod, auth.providerId);
     const read = (key: string) =>
@@ -49,7 +59,8 @@ export function createLegacyCodexSessionSettings(
     const model = modelDef.schema.safeParse(
       session?.currentModel ?? read(modelDef.key) ?? modelDef.default,
     );
-    if (!model.success) throw new LegacyCodexSessionSettingsError('invalid-model');
+    if (!model.success)
+      throw new LegacyCodexSessionSettingsError('invalid-model');
 
     let effort: unknown = session?.config.effort;
     if (!session) {
@@ -57,12 +68,14 @@ export function createLegacyCodexSessionSettings(
       const saved = effortDef.schema.safeParse(
         read(effortDef.key) ?? effortDef.default,
       );
-      if (!saved.success) throw new LegacyCodexSessionSettingsError('invalid-effort');
+      if (!saved.success)
+        throw new LegacyCodexSessionSettingsError('invalid-effort');
       const value = saved.data;
       effort = value === '' ? undefined : value;
     }
     const parsedEffort = effortSchema.safeParse(effort);
-    if (!parsedEffort.success) throw new LegacyCodexSessionSettingsError('invalid-effort');
+    if (!parsedEffort.success)
+      throw new LegacyCodexSessionSettingsError('invalid-effort');
     const permission = permissionSchema.safeParse(
       session?.permissionLevel ??
         (read('autopilot.enabled') === true

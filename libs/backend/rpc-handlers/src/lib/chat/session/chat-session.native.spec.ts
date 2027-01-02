@@ -149,7 +149,7 @@ function harness() {
         isResumeStateHydrated: () => true,
         getInterruptedBySession: () => [],
       },
-      modelSettings: { selectedModel: { get: () => 'default' } },
+      modelSettings: { selectedModelForPath: () => 'default' },
       sdkContext: {
         resolveEnhancedPromptsContent: async () => 'instructions',
         isMcpServerRunning: () => false,
@@ -913,7 +913,7 @@ describe('chat native session preparation', () => {
     const h = harness();
     Object.assign(h.service, {
       runtimeProfile,
-      modelSettings: { selectedModel: { get: () => 'claude-sonnet' } },
+      modelSettings: { selectedModelForPath: () => 'claude-sonnet' },
       sessionMetadataStore: {
         get: async () => ({ workspaceId: workspace, providerId: 'anthropic' }),
         upgradeLegacyPluginConfigAncestorRoots:
@@ -987,7 +987,7 @@ describe('chat native session preparation', () => {
     const h = harness();
     Object.assign(h.service, {
       runtimeProfile,
-      modelSettings: { selectedModel: { get: () => 'claude-sonnet' } },
+      modelSettings: { selectedModelForPath: () => 'claude-sonnet' },
       sessionMetadataStore: {
         get: async () => ({ workspaceId: workspace, providerId: 'anthropic' }),
         upgradeLegacyPluginConfigAncestorRoots:
@@ -1500,7 +1500,7 @@ describe('typed Codex RPC failures', () => {
           isMcpServerRunning: () => false,
           resolveEnhancedPromptsContent: async () => undefined,
         },
-        modelSettings: { selectedModel: { get: () => 'default' } },
+        modelSettings: { selectedModelForPath: () => 'default' },
         runtimeProfile: { prepare: async () => execution },
         runtimeControls: { compact },
         sdkAdapter: { isSessionActive: () => true },

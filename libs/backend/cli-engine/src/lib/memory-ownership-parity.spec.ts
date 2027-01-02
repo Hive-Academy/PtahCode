@@ -39,7 +39,7 @@ import { container as rootContainer } from 'tsyringe';
 import type { DependencyContainer } from 'tsyringe';
 import { TOKENS, type Logger } from '@ptah-extension/vscode-core';
 import { PLATFORM_TOKENS } from '@ptah-extension/platform-core';
-import { SDK_TOKENS } from '@ptah-extension/agent-sdk';
+import { SDK_TOKENS, registerSdkServices } from '@ptah-extension/agent-sdk';
 import {
   MEMORY_CONTRACT_TOKENS,
   MemoryOwnershipError,
@@ -53,6 +53,8 @@ import {
   MEMORY_TOKENS,
   MemoryBotRetentionParticipant,
   MemoryOwnerResolver,
+  MemorySearchService,
+  MemoryStore,
   registerMemoryCuratorServices,
   type MemoryTriggerService,
   type ObservationQueueStore,
@@ -280,11 +282,11 @@ function failOnceAt(c: DependencyContainer, failAt: unknown): () => void {
   return () => spy.mockRestore();
 }
 
-async function composeCliPath(
+function registerCliLibraries(
+  c: DependencyContainer,
   dbPath: string,
   failCuratorAt?: unknown,
-): Promise<DependencyContainer> {
-  const c = baseContainer();
+): void {
   const previous = process.env['PTAH_DB_PATH'];
   process.env['PTAH_DB_PATH'] = dbPath;
   const restoreRegister =
@@ -296,6 +298,14 @@ async function composeCliPath(
     if (previous === undefined) delete process.env['PTAH_DB_PATH'];
     else process.env['PTAH_DB_PATH'] = previous;
   }
+}
+
+async function composeCliPath(
+  dbPath: string,
+  failCuratorAt?: unknown,
+): Promise<DependencyContainer> {
+  const c = baseContainer();
+  registerCliLibraries(c, dbPath, failCuratorAt);
   registerBotsServices(c);
   bindLateDoubles(c);
   await open(c);
@@ -673,6 +683,28 @@ describe('memory ownership host parity', () => {
 
   afterAll(() => {
     rmSync(tmp, { recursive: true, force: true, maxRetries: 5 });
+  });
+
+  it('resolves the SDK prompt injector with the CLI memory reader and lister', async () => {
+    const c = baseContainer();
+    try {
+      const subscribe = () => ({ dispose: jest.fn() });
+      c.registerInstance(TOKENS.CONFIG_MANAGER, { watch: subscribe });
+      c.registerInstance(PLATFORM_TOKENS.SECRET_STORAGE, {
+        onDidChange: subscribe,
+      });
+      // The CLI registers the SDK before the Thoth libraries.
+      registerSdkServices(c, logger(c));
+      registerCliLibraries(c, join(tmp, 'prompt.db'));
+      bindLateDoubles(c);
+
+      expect(c.resolve(SDK_TOKENS.SDK_MEMORY_PROMPT_INJECTOR)).toMatchObject({
+        memoryReader: expect.any(MemorySearchService),
+        memoryLister: expect.any(MemoryStore),
+      });
+    } finally {
+      await c.dispose();
+    }
   });
 
   it('both hosts resolve the same implementation types for the owner tokens; MEMORY_OWNER_RESOLVER is MemoryOwnerResolver on both', async () => {

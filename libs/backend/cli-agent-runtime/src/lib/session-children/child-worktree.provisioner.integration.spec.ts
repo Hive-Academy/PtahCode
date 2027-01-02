@@ -17,7 +17,7 @@ import {
   writeFileSync,
 } from 'fs';
 import { tmpdir } from 'os';
-import { join } from 'path';
+import { dirname, join } from 'path';
 import type { IOutputChannel } from '@ptah-extension/platform-core';
 import {
   addManagedWorktree,
@@ -222,6 +222,118 @@ describe('ChildWorktreeProvisioner (real git)', () => {
       expect(
         existsSync(join(repo, '.claude-worktrees', name, 'README.md')),
       ).toBe(true);
+    });
+  });
+
+  describe('rollback of a start that failed after the checkout', () => {
+    async function createWithHarnessRecords(
+      branch: string,
+      extraFiles: readonly string[] = [],
+    ) {
+      const created = await provisioner.create(root, branch);
+      if (!created.ok) throw new Error(`create refused: ${created.detail}`);
+      const path = created.worktree.worktreePath;
+      // What harness sync leaves in a new root (TASK_2027_052).
+      for (const file of [
+        '.ptah/harness/state.json',
+        '.ptah/harness/claude.manifest.json',
+        ...extraFiles,
+      ]) {
+        mkdirSync(dirname(join(path, file)), { recursive: true });
+        writeFileSync(join(path, file), 'private content');
+      }
+      return created.worktree;
+    }
+
+    async function refusal(
+      worktree: Awaited<ReturnType<typeof createWithHarnessRecords>>,
+    ): Promise<string> {
+      const steps = await provisioner.rollback(worktree);
+      expect(steps).toMatchObject([
+        { phase: 'index-lock', status: 'skipped' },
+        { phase: 'remove', status: 'failed' },
+        { phase: 'branch', status: 'skipped' },
+      ]);
+      expect(existsSync(worktree.worktreePath)).toBe(true);
+      expect(await branches()).toContain(worktree.branch);
+      return steps[1].detail ?? '';
+    }
+
+    afterEach(() => {
+      writeFileSync(join(root, '.git', 'info', 'exclude'), '');
+    });
+
+    it.each(['', '.ptah/**\n', '.ptah/\n'])(
+      'removes a clean checkout that holds harness records (exclude %j)',
+      async (exclude) => {
+        writeFileSync(join(root, '.git', 'info', 'exclude'), exclude);
+        const worktree = await createWithHarnessRecords('feat/failed-start');
+
+        expect(await provisioner.rollback(worktree)).toMatchObject([
+          { phase: 'index-lock', status: 'skipped' },
+          { phase: 'unlink', status: 'done' },
+          { phase: 'remove', status: 'done' },
+          { phase: 'branch', status: 'done' },
+        ]);
+        expect(existsSync(worktree.worktreePath)).toBe(false);
+        expect(await branches()).not.toContain('feat/failed-start');
+      },
+    );
+
+    it('keeps untracked and ignored user files and reports only counts', async () => {
+      writeFileSync(join(root, '.git', 'info', 'exclude'), '.ptah/**\n');
+      const kept = [
+        '.ptah/harness/.history/note/1/SKILL.md',
+        '.ptah/notes.md',
+        'src/secret-token-name.txt',
+      ];
+      const worktree = await createWithHarnessRecords('feat/user-files', kept);
+
+      const detail = await refusal(worktree);
+
+      expect(detail).toBe(
+        'Worktree contains unexpected changes: 1 untracked, 2 ignored. ' +
+          'Run git status --ignored in the worktree to see them.',
+      );
+      for (const name of ['secret-token-name.txt', 'notes.md', 'SKILL.md'])
+        expect(detail).not.toContain(name);
+      expect(detail).not.toContain('private content');
+      for (const file of kept)
+        expect(existsSync(join(worktree.worktreePath, file))).toBe(true);
+    });
+
+    it('keeps a modified tracked file and does not name it', async () => {
+      const worktree = await createWithHarnessRecords('feat/user-edit', [
+        'secret-token-name.txt',
+      ]);
+      writeFileSync(join(worktree.worktreePath, 'README.md'), 'edited\n');
+
+      const detail = await refusal(worktree);
+
+      expect(detail).toBe(
+        'Worktree contains unexpected changes: 1 untracked, ' +
+          '1 modified or deleted. ' +
+          'Run git status --ignored in the worktree to see them.',
+      );
+      expect(detail).not.toContain('secret-token-name.txt');
+      expect(detail).not.toContain('README.md');
+    });
+
+    it('reports only the exit code when the status cannot be read', async () => {
+      const worktree = await createWithHarnessRecords('feat/status-error');
+      jest.mocked(execGit).mockImplementation(async (args, cwd, options) =>
+        args.includes('status')
+          ? {
+              exitCode: 128,
+              stdout: '',
+              stderr: "error: open('secret-token-name.txt'): denied\n",
+            }
+          : realGit(args, cwd, options),
+      );
+
+      expect(await refusal(worktree)).toBe(
+        'Cannot read worktree status: git exited 128',
+      );
     });
   });
 

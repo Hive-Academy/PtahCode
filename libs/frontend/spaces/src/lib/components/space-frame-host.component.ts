@@ -19,6 +19,7 @@ import {
   type SpaceBridgeErrorObject,
   type SpaceNavigateParams,
   type SpaceNavigateResult,
+  type SpacePromptRequest,
 } from '@ptah-extension/shared/mcp-apps-contracts';
 import { PtahAlertComponent, PtahButtonDirective } from '@ptah-extension/ui';
 import {
@@ -94,6 +95,12 @@ export class SpaceFrameHostComponent {
   readonly locale = input.required<string>();
   /** False while the owner keeps the Space open but does not show it. */
   readonly visible = input(true);
+  /** True while the Space chat dock is open. */
+  readonly chatOpen = input(false);
+  /** Receives validated prompt requests from the Space app. */
+  readonly promptSink = input<
+    ((request: SpacePromptRequest) => boolean) | undefined
+  >(undefined);
   /** The user asks for a new launch after a teardown. */
   readonly retry = output<void>();
   public readonly reported = output<SpaceReport>();
@@ -122,6 +129,7 @@ export class SpaceFrameHostComponent {
     effect(() => {
       this.theme.currentTheme();
       this.locale();
+      this.chatOpen();
       untracked(() => this.mounted?.bridge.updateContext(this.readContext()));
     });
     effect(() => {
@@ -176,6 +184,7 @@ export class SpaceFrameHostComponent {
         visible: this.shown(),
         onTeardown: (reason) => this.tearDown(mounted, reason),
         onReport: (report) => this.reported.emit(report),
+        onPrompt: (request) => this.promptSink()?.(request) ?? false,
         onAppError: (error) => {
           this.document.defaultView?.setTimeout(() => {
             if (this.mounted === mounted) this.appError.emit(error);
@@ -215,6 +224,7 @@ export class SpaceFrameHostComponent {
     return {
       theme: this.theme.isDarkMode() ? 'dark' : 'light',
       locale: this.locale(),
+      chatOpen: this.chatOpen(),
       styleVariables: readSpaceStyleVariables(this.document),
     };
   }

@@ -2,6 +2,7 @@ import {
   SPACE_BRIDGE_FLOOD_LIMIT,
   SPACE_BRIDGE_RATE,
   SPACE_OPEN_LINK_RATE,
+  SPACE_PROMPT_RATE,
   SpaceFloodMeter,
   SpaceTokenBucket,
 } from './space-rate-limit';
@@ -59,6 +60,22 @@ describe('SpaceTokenBucket', () => {
     expect(bucket.tryTake()).toBe(false);
     now = 1_000;
     expect(bucket.tryTake()).toBe(true);
+  });
+
+  it('defines SPACE_PROMPT_RATE as 1 a second, burst 3', () => {
+    expect(SPACE_PROMPT_RATE).toEqual({ ratePerSecond: 1, burst: 3 });
+    let now = 0;
+    const bucket = new SpaceTokenBucket({
+      ...SPACE_PROMPT_RATE,
+      now: () => now,
+    });
+    expect(bucket.tryTake()).toBe(true);
+    expect(bucket.tryTake()).toBe(true);
+    expect(bucket.tryTake()).toBe(true);
+    expect(bucket.tryTake()).toBe(false);
+    now += 1_000;
+    expect(bucket.tryTake()).toBe(true);
+    expect(bucket.tryTake()).toBe(false);
   });
 
   it.each([

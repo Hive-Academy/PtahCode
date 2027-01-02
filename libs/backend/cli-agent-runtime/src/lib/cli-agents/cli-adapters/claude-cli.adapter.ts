@@ -327,6 +327,10 @@ export class ClaudeCliAdapter implements ClaudeCliAdapterContract {
         {
           parentSessionId: input.parentSessionId,
           ownSessionId: input.resumeSessionId,
+          // An isolated lane gets no MCP servers and no saved memory.
+          ...(input.attachMcp !== undefined
+            ? { attachMcp: input.attachMcp }
+            : {}),
         },
         input.agentId,
         input.role,

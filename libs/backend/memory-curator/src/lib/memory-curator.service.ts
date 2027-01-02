@@ -28,6 +28,7 @@ import {
 } from '@ptah-extension/memory-contracts';
 import {
   PLATFORM_TOKENS,
+  checkoutMemoryRoot,
   type IWorkspaceProvider,
   type ITracer,
 } from '@ptah-extension/platform-core';
@@ -989,6 +990,14 @@ export class MemoryCuratorService {
         true,
       );
     }
+    // Rows of a linked git worktree belong to its main checkout, where recall
+    // reads them. Resolved before the model calls: the worktree can be removed
+    // while they run. A bot pass keeps its partition root. `input.workspaceRoot`
+    // stays the root of the session itself (model cwd, file paths, events).
+    const storeRoot =
+      input.workspaceRoot && !input.access
+        ? checkoutMemoryRoot(input.workspaceRoot)
+        : input.workspaceRoot;
     // The provider was unreachable moments ago: a background pass waits out
     // the back-off window with its input untouched. Checked here, at dispatch,
     // so a pass queued behind the one that failed is held too (C14 f).
@@ -1143,7 +1152,7 @@ export class MemoryCuratorService {
     const { candidates: related, ...candidateDiagnostics } =
       await this.mergeCandidates.collect(
         drafts,
-        input.workspaceRoot,
+        storeRoot,
         input.signal,
         ...accessArg,
       );
@@ -1220,7 +1229,7 @@ export class MemoryCuratorService {
             this.logger,
             r.mergeTargetId,
             candidateIds,
-            input.workspaceRoot ?? null,
+            storeRoot ?? null,
             input.access,
           );
           if (target) {
@@ -1236,7 +1245,7 @@ export class MemoryCuratorService {
                 },
               ],
               {
-                workspaceRoot: input.workspaceRoot ?? null,
+                workspaceRoot: storeRoot ?? null,
                 sessionId: input.sessionId,
                 sourceMessageIds: input.sourceMessageIds,
               },
@@ -1262,7 +1271,7 @@ export class MemoryCuratorService {
         await this.store.insertMemoryWithChunks(
           {
             sessionId: input.sessionId,
-            workspaceRoot: input.workspaceRoot ?? null,
+            workspaceRoot: storeRoot ?? null,
             tier,
             kind: r.kind,
             subject: r.subject,
@@ -1337,7 +1346,11 @@ export class MemoryCuratorService {
     // Corpora hold unowned rows only, so a private bot pass adds nothing a
     // corpus rebuild could pick up.
     if (input.access?.partition.kind !== 'owned') {
-      this.triggerCorpusAutoRebuild(stats.created, input.workspaceRoot ?? null);
+      this.triggerCorpusAutoRebuild(stats.created, storeRoot ?? null);
+      // Corpora created from this linked folder keep it as their launch cwd.
+      if (input.workspaceRoot && input.workspaceRoot !== storeRoot) {
+        this.triggerCorpusAutoRebuild(stats.created, input.workspaceRoot);
+      }
     }
     return stats;
   }

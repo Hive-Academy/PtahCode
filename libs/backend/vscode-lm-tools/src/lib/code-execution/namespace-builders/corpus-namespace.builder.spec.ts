@@ -92,6 +92,43 @@ describe('buildCorpusNamespace — shape', () => {
 // build
 // ---------------------------------------------------------------------------
 
+describe('buildCorpusNamespace — workspace scope', () => {
+  it.each(['', '  '])('refuses a missing workspace (%j)', async (root) => {
+    const agent = makeAgent();
+    const ns = buildCorpusNamespace(
+      makeDeps({
+        getKnowledgeAgent: () => agent,
+        getWorkspaceRoot: () => root,
+      }),
+    );
+
+    await expect(ns.build('notes')).resolves.toHaveProperty('error');
+    await expect(ns.list()).resolves.toHaveProperty('error');
+    await expect(ns.rebuild('notes')).resolves.toHaveProperty('error');
+    await expect(ns.prime('notes')).resolves.toHaveProperty('error');
+    expect(agent.buildCorpus).not.toHaveBeenCalled();
+    expect(agent.listCorpora).not.toHaveBeenCalled();
+    expect(agent.rebuildCorpus).not.toHaveBeenCalled();
+    expect(agent.primeCorpus).not.toHaveBeenCalled();
+  });
+
+  it('cannot rebuild or launch a named corpus from a different folder', async () => {
+    const agent = makeAgent({
+      listCorpora: jest
+        .fn()
+        .mockReturnValue([makeCorpusRef({ workspaceRoot: 'D:/other' })]),
+    });
+    const ns = buildCorpusNamespace(
+      makeDeps({ getKnowledgeAgent: () => agent }),
+    );
+    await expect(ns.rebuild('Auth System')).resolves.toHaveProperty('error');
+    await expect(ns.prime('Auth System')).resolves.toHaveProperty('error');
+    expect(agent.listCorpora).toHaveBeenCalledWith('D:/ws');
+    expect(agent.rebuildCorpus).not.toHaveBeenCalled();
+    expect(agent.primeCorpus).not.toHaveBeenCalled();
+  });
+});
+
 describe('buildCorpusNamespace — build', () => {
   it('happy path — returns { corpus } and calls buildCorpus with the INJECTED workspaceRoot + parsed filter', async () => {
     const corpus = makeCorpusRef({ id: 'corpus-42' });
@@ -317,6 +354,7 @@ describe('buildCorpusNamespace — list', () => {
 describe('buildCorpusNamespace — rebuild', () => {
   it('happy path — returns { added, removed } and delegates with the validated name', async () => {
     const agent = makeAgent({
+      listCorpora: jest.fn().mockReturnValue([makeCorpusRef()]),
       rebuildCorpus: jest.fn().mockResolvedValue({ added: 3, removed: 1 }),
     });
     const ns = buildCorpusNamespace(
@@ -353,6 +391,9 @@ describe('buildCorpusNamespace — rebuild', () => {
 
   it('underlying service throws — { error }, no throw escapes the boundary', async () => {
     const agent = makeAgent({
+      listCorpora: jest
+        .fn()
+        .mockReturnValue([makeCorpusRef({ name: 'Missing' })]),
       rebuildCorpus: jest.fn().mockRejectedValue(new Error('Corpus not found')),
     });
     const ns = buildCorpusNamespace(
@@ -381,6 +422,7 @@ describe('buildCorpusNamespace — rebuild', () => {
 describe('buildCorpusNamespace — prime', () => {
   it('happy path — returns { sessionId } and delegates with the validated name', async () => {
     const agent = makeAgent({
+      listCorpora: jest.fn().mockReturnValue([makeCorpusRef()]),
       primeCorpus: jest.fn().mockResolvedValue({ sessionId: 'corpus-abc-123' }),
     });
     const ns = buildCorpusNamespace(
@@ -417,6 +459,9 @@ describe('buildCorpusNamespace — prime', () => {
 
   it('underlying service throws — { error }, no throw escapes the boundary', async () => {
     const agent = makeAgent({
+      listCorpora: jest
+        .fn()
+        .mockReturnValue([makeCorpusRef({ name: 'Missing' })]),
       primeCorpus: jest.fn().mockRejectedValue(new Error('Corpus not found')),
     });
     const ns = buildCorpusNamespace(
@@ -443,7 +488,10 @@ describe('buildCorpusNamespace — while an agent controls the desktop', () => {
     let active = true;
     const release = desktopApprovalGuard.bindGrantActivity(() => active);
     try {
-      const agent = makeAgent();
+      // The corpus belongs to the open folder, so only the grant refuses.
+      const agent = makeAgent({
+        listCorpora: jest.fn().mockReturnValue([makeCorpusRef()]),
+      });
       const ns = buildCorpusNamespace(
         makeDeps({ getKnowledgeAgent: () => agent }),
       );

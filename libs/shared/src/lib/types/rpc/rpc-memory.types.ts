@@ -117,6 +117,14 @@ export interface MemoryStatsResult {
   readonly archival: number;
   readonly codeIndex: number;
   readonly lastCuratedAt: number | null;
+  /**
+   * Set only when the requested folder is an open linked git worktree: its
+   * memories, and a purge from it, cover both folders. Short display names.
+   */
+  readonly linkedWorktree?: {
+    readonly checkout: string;
+    readonly worktree: string;
+  };
 }
 export interface MemoryPurgeBySubjectPatternParams {
   readonly pattern: string;

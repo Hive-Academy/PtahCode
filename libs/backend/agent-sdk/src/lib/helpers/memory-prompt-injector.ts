@@ -1,10 +1,11 @@
 /**
  * MemoryPromptInjector — prepends recalled memory hits to the session system prompt.
  *
- * Three injection paths:
+ * Injection paths:
  *   - buildBlock(query, cwd): mid-session semantic recall (uses IMemoryReader)
  *   - buildSessionStartBlock(workspaceRoot, observationCount, corpusCount):
- *       session-start workspace memory roster (uses IMemoryLister)
+ *       session-start workspace memory roster (uses IMemoryLister), for a chat
+ *       or a lane; `buildSubagentBlock(workspaceRoot)` is its short form
  *   - buildCorpusBlock(corpusName, budgetTokens): knowledge-agent priming —
  *       resolves the named corpus + its member memories and emits a 5-field
  *       summary block bounded by `0.9 × budget`. Used by `SdkQueryOptionsBuilder`
@@ -18,13 +19,25 @@
  * an ownership refusal is never degraded to an empty block and always
  * propagates (bot entries also throw it for a missing access or port).
  *
- * Privacy invariant for buildSessionStartBlock and buildCorpusBlock:
- *   - only subject, 5-field summaries, type, corpus name/count cross the boundary
- *   - no chunk text, no tool_response_text, no JSONL excerpt
- *   - workspace-scoped via listAll(workspaceRoot, ...); never cross-workspace
+ * Privacy invariant:
+ *   - session start: the subject and one fact line of each memory, plus corpus
+ *     name/count, cross the boundary; never the rest of the memory
+ *   - recall: the subject and the matched chunk text, up to the caps
+ *   - corpus priming: subject, 5-field summaries and type, cleaned the same way
+ *   - no tool_response_text, no JSONL excerpt
+ *   - session-start and recall text is cleaned by `memory-block-renderer`
+ *     (credentials, home paths, tags, line breaks) and capped in bytes
+ *   - ordinary reads use the checkout and, only in a linked worktree, its
+ *     own legacy rows. Bot reads use the partition of their access unchanged.
  */
 
 import { injectable, inject } from 'tsyringe';
+import {
+  renderMemorySnapshot,
+  renderRecallBlock,
+  sanitizeMemoryText,
+  type MemoryBlockAudience,
+} from './memory-block-renderer';
 import { PromptReadCache } from './prompt-read-cache';
 import { TOKENS, type Logger } from '@ptah-extension/vscode-core';
 import {
@@ -38,12 +51,12 @@ import {
   type IMemoryReader,
   type IMemoryLister,
   type IMemoryUsageRecorder,
-  type MemoryHit,
   type MemoryListPage,
   type MemoryPartition,
 } from '@ptah-extension/memory-contracts';
 import {
   PLATFORM_TOKENS,
+  checkoutMemoryRoot,
   type IWorkspaceProvider,
 } from '@ptah-extension/platform-core';
 
@@ -73,7 +86,6 @@ export interface CorpusReader {
 }
 
 const MAX_HITS = 5;
-const MAX_CHUNK_CHARS = 400;
 const MIN_QUERY_LENGTH = 8;
 
 /**
@@ -109,6 +121,7 @@ const SESSION_START_DEFAULT_OBSERVATION_COUNT = 3;
 const SESSION_START_DEFAULT_CORPUS_COUNT = 2;
 const SESSION_START_MAX_OBSERVATIONS = 50;
 const SESSION_START_MAX_CORPORA = 50;
+const SUBAGENT_MAX_OBSERVATIONS = 3;
 
 const CORPUS_PRIMING_BUDGET_KEY = 'memory.corpus.primingTokenBudget';
 const CORPUS_PRIMING_DEFAULT_BUDGET = 50_000;
@@ -119,15 +132,55 @@ export interface CorpusSummary {
   readonly count: number;
 }
 
+/**
+ * Only a verified linked worktree has a second key. Keep checkout rows first
+ * and fill spare slots from that worktree's pre-sharing rows, without moving
+ * them or exposing them to the main checkout or other worktrees.
+ */
+async function readWorkspaceRows<T>(
+  logger: Logger,
+  workspaceRoot: string,
+  memoryRoot: string,
+  limit: number,
+  read: (root: string, count: number) => Promise<readonly T[]>,
+  id: (row: T) => string,
+): Promise<{ rows: readonly T[]; checkoutCount: number }> {
+  const rows = await read(memoryRoot, limit);
+  if (memoryRoot === workspaceRoot) return { rows, checkoutCount: rows.length };
+  const unique = new Map<string, T>();
+  const append = (page: readonly T[]): void => {
+    for (const row of page) {
+      if (unique.size === limit) break;
+      const key = id(row);
+      if (!unique.has(key)) unique.set(key, row);
+    }
+  };
+  append(rows);
+  const checkoutCount = unique.size;
+  if (checkoutCount < limit) {
+    try {
+      append(await read(workspaceRoot, limit - checkoutCount));
+    } catch (err: unknown) {
+      // degradation-audit: optional-capability - the checkout read succeeded.
+      // Legacy support must not suppress that context or widen the search.
+      if (err instanceof MemoryOwnershipError) throw err;
+      logger.warn('[MemoryPromptInjector] Legacy worktree memory read failed');
+    }
+  }
+  return { rows: [...unique.values()], checkoutCount };
+}
+
 @injectable()
 export class MemoryPromptInjector {
   private readonly sessionStartCache = new PromptReadCache();
   constructor(
     @inject(TOKENS.LOGGER) private readonly logger: Logger,
-    @inject(MEMORY_CONTRACT_TOKENS.MEMORY_READER)
-    private readonly memoryReader: IMemoryReader,
-    @inject(MEMORY_CONTRACT_TOKENS.MEMORY_LISTER)
-    private readonly memoryLister: IMemoryLister,
+    // A host without a memory store binds neither port. The injector then
+    // builds no block, so lanes and subagents start as they did before.
+    @inject(MEMORY_CONTRACT_TOKENS.MEMORY_READER, { isOptional: true })
+    private readonly memoryReader: IMemoryReader | null,
+    @inject(MEMORY_CONTRACT_TOKENS.MEMORY_LISTER, { isOptional: true })
+    private readonly memoryLister: IMemoryLister | null,
     @inject(PLATFORM_TOKENS.WORKSPACE_PROVIDER)
     private readonly workspace: IWorkspaceProvider,
     @inject(MEMORY_CONTRACT_TOKENS.MEMORY_USAGE_RECORDER, {
@@ -138,25 +191,52 @@ export class MemoryPromptInjector {
     private readonly corpus: CorpusReader | null = null,
     @inject(MEMORY_CONTRACT_TOKENS.BOT_MEMORY_ACCESS, { isOptional: true })
     private readonly botMemory: IBotMemoryAccess | null = null,
-  ) {}
+  ) {
+    // The SDK binds this injector as a singleton. Report missing capabilities
+    // once when it resolves, without logging workspace or prompt data.
+    if (!memoryReader || !memoryLister) {
+      logger.debug('[MemoryPromptInjector] Memory ports unavailable', {
+        readerAvailable: !!memoryReader,
+        listerAvailable: !!memoryLister,
+      });
+    }
+  }
 
   /**
    * Returns a formatted memory block for system prompt injection.
    * Returns '' when no hits, store unavailable, or any error occurs.
+   *
+   * Recall reads the memories of the open workspace only; a linked git worktree
+   * prefers its main checkout. Without a workspace root it returns '' and
+   * does not search.
    */
   async buildBlock(query: string, workspaceRoot?: string): Promise<string> {
     if (query.trim().length < MIN_QUERY_LENGTH) return '';
+    const reader = this.memoryReader;
+    if (!reader || !workspaceRoot?.trim()) return '';
     try {
-      const result = await this.memoryReader.search(
-        query,
-        MAX_HITS,
+      const { rows: hits, checkoutCount } = await readWorkspaceRows(
+        this.logger,
         workspaceRoot,
+        checkoutMemoryRoot(workspaceRoot),
+        MAX_HITS,
+        async (root, count) => {
+          const result = await reader.search(query, count, {
+            kind: 'workspace',
+            root,
+          });
+          return result.hits.filter((h) => h.score >= MIN_SCORE);
+        },
+        (hit) => hit.memoryId,
       );
-      const hits = result.hits.filter((h) => h.score >= MIN_SCORE);
       if (hits.length === 0) return '';
-      const block = formatRecallBlock(hits);
+      const block = renderRecallBlock(hits, 'chat');
+      // Legacy rows are read-only, including their use counts.
+      const shown = hits
+        .slice(0, Math.min(block.hitCount, checkoutCount))
+        .map((hit) => hit.memoryId);
       try {
-        this.usage?.recordUse(hits.map((hit) => hit.memoryId));
+        if (shown.length) this.usage?.recordUse(shown);
       } catch (err: unknown) {
         // The recorder is an optional side effect. Its port promises not to
         // throw, but prompt construction must survive a faulty implementation.
@@ -165,7 +245,7 @@ export class MemoryPromptInjector {
           { error: err instanceof Error ? err.message : String(err) },
         );
       }
-      return block;
+      return block.text;
     } catch (err: unknown) {
       // degradation-audit: optional-capability - recalled memory is additive
       // prompt context; '' omits the block and the turn runs without recall,
@@ -201,11 +281,12 @@ export class MemoryPromptInjector {
       const result = await botMemory.search(access, query, MAX_HITS);
       const hits = result.hits.filter((h) => h.score >= MIN_SCORE);
       if (hits.length === 0) return '';
-      const block = formatRecallBlock(hits);
+      const block = renderRecallBlock(hits, 'chat');
+      const shown = hits.slice(0, block.hitCount);
       try {
         botMemory.recordUse(
           access,
-          hits.map((hit) => hit.memoryId),
+          shown.map((hit) => hit.memoryId),
         );
       } catch (err: unknown) {
         // degradation-audit: reported - usage counting is a side effect of an
@@ -216,7 +297,7 @@ export class MemoryPromptInjector {
           { error: err instanceof Error ? err.message : String(err) },
         );
       }
-      return block;
+      return block.text;
     } catch (err: unknown) {
       // degradation-audit: optional-capability - recalled memory is additive
       // prompt context; '' omits the block, as for ordinary recall failures.
@@ -252,10 +333,13 @@ export class MemoryPromptInjector {
       // degradation-audit: reported - logged at warn; the bot session starts
       // without a memory block, as on the ordinary path.
       if (err instanceof MemoryOwnershipError) throw err;
-      this.logger.warn('[MemoryPromptInjector] Bot SessionStart revision read failed',
-        { error: err instanceof Error ? err.message : String(err) });
+      this.logger.warn(
+        '[MemoryPromptInjector] Bot SessionStart revision read failed',
+        { error: err instanceof Error ? err.message : String(err) },
+      );
       return '';
     }
+    if (!this.sessionStartInjectionEnabled()) return '';
     const key = JSON.stringify([
       ['bot', access.principalBotId],
       partitionScope(access.partition),
@@ -270,7 +354,9 @@ export class MemoryPromptInjector {
         observationCount,
         corpusCount,
         corpora,
-      ));
+        'chat',
+      ),
+    );
   }
 
   /** Admission check shared by the bot entries; runs before any I/O. */
@@ -286,38 +372,47 @@ export class MemoryPromptInjector {
   }
 
   /**
-   * Returns a workspace-scoped roster of recent memory subjects, prepended to
-   * the system prompt at session start.
+   * Returns a workspace-scoped roster of recent memories, prepended to the
+   * system prompt at session start. A linked git worktree prefers memories of
+   * its main checkout.
    *
    * Empty string when:
-   *   - workspaceRoot is undefined (no cross-workspace surfacing)
+   *   - workspaceRoot is missing or blank (no cross-workspace surfacing)
    *   - injectionEnabled config is false
    *   - listAll yields no memories AND no corpora
    *   - any error path
    *
-   * Privacy: only memory subject + corpus name/count cross the boundary.
+   * Privacy: only the subject and one cleaned fact line of each memory, plus
+   * corpus name/count, cross the boundary. `audience` selects the byte cap.
    */
   async buildSessionStartBlock(
     workspaceRoot?: string,
     observationCount?: number,
     corpusCount?: number,
     corpora: readonly CorpusSummary[] = [],
+    audience: MemoryBlockAudience = 'chat',
   ): Promise<string> {
-    if (!workspaceRoot) return '';
+    if (!workspaceRoot?.trim()) return '';
+    const lister = this.memoryLister;
+    if (!lister) return '';
+    const memoryRoot = checkoutMemoryRoot(workspaceRoot);
     let revision: number | undefined;
     try {
-      revision = this.memoryLister.getRevision?.();
+      revision = lister.getRevision?.();
     } catch (err: unknown) {
       // degradation-audit: reported - logged at warn; the session starts
       // without a memory block, as for the injector's other read failures.
       if (err instanceof MemoryOwnershipError) throw err;
-      this.logger.warn('[MemoryPromptInjector] SessionStart revision read failed',
-        { error: err instanceof Error ? err.message : String(err) });
+      this.logger.warn(
+        '[MemoryPromptInjector] SessionStart revision read failed',
+        { error: err instanceof Error ? err.message : String(err) },
+      );
       return '';
     }
+    if (!this.sessionStartInjectionEnabled()) return '';
     const key = JSON.stringify([
-      ['ordinary'],
-      ['unowned', workspaceRoot],
+      ['ordinary', audience],
+      ['unowned', memoryRoot, workspaceRoot],
       observationCount,
       corpusCount,
       corpora,
@@ -325,32 +420,76 @@ export class MemoryPromptInjector {
     ]);
     return this.sessionStartCache.run(key, () =>
       this.buildSessionStartBlockUncached(
-        (limit) =>
-          this.memoryLister.listSnapshot?.(workspaceRoot, limit) ??
-          this.memoryLister.listAll(workspaceRoot, undefined, limit, 0),
+        async (limit) => {
+          const { rows } = await readWorkspaceRows(
+            this.logger,
+            workspaceRoot,
+            memoryRoot,
+            limit,
+            async (root, count) => {
+              const page = await (lister.listSnapshot?.(root, count) ??
+                lister.listAll(root, undefined, count, 0));
+              return page.memories;
+            },
+            (memory) => memory.id,
+          );
+          return { memories: rows };
+        },
         observationCount,
         corpusCount,
         corpora,
-      ));
+        audience,
+      ),
+    );
   }
 
   /**
-   * Builds the snapshot block from `listPage`, which reads one partition:
-   * the ordinary workspace listing or a bot's admitted partition.
+   * The session-start snapshot for an SDK subagent: at most three memories and
+   * no corpora. Returns '' in the same cases as `buildSessionStartBlock`.
    */
-  private async buildSessionStartBlockUncached(
-    listPage: (limit: number) => MemoryListPage | Promise<MemoryListPage>,
-    observationCount?: number,
-    corpusCount?: number,
-    corpora: readonly CorpusSummary[] = [],
-  ): Promise<string> {
-    const injectionEnabled =
+  async buildSubagentBlock(workspaceRoot?: string): Promise<string> {
+    try {
+      return await this.buildSessionStartBlock(
+        workspaceRoot,
+        undefined,
+        undefined,
+        [],
+        'subagent',
+      );
+    } catch (err: unknown) {
+      // degradation-audit: optional-capability - the snapshot is additive
+      // context; '' starts the subagent without it, as with no memories.
+      if (err instanceof MemoryOwnershipError) throw err;
+      this.logger.warn(
+        '[MemoryPromptInjector] Subagent memory block failed; skipping injection',
+        { error: err instanceof Error ? err.message : String(err) },
+      );
+      return '';
+    }
+  }
+
+  /** The setting can change while a cached snapshot is still valid. */
+  private sessionStartInjectionEnabled(): boolean {
+    return (
       this.workspace.getConfiguration<boolean>(
         SESSION_START_SECTION,
         SESSION_START_INJECTION_ENABLED_KEY,
         true,
-      ) ?? true;
-    if (!injectionEnabled) return '';
+      ) ?? true
+    );
+  }
+
+  /**
+   * Builds the snapshot from the ordinary workspace listing or a bot's
+   * admitted partition.
+   */
+  private async buildSessionStartBlockUncached(
+    listPage: (limit: number) => Promise<Pick<MemoryListPage, 'memories'>>,
+    observationCount: number | undefined,
+    corpusCount: number | undefined,
+    corpora: readonly CorpusSummary[],
+    audience: MemoryBlockAudience,
+  ): Promise<string> {
     const resolvedObservationCount =
       observationCount ??
       this.workspace.getConfiguration<number>(
@@ -370,53 +509,35 @@ export class MemoryPromptInjector {
     const memoryLimit = clampPositive(
       resolvedObservationCount,
       SESSION_START_DEFAULT_OBSERVATION_COUNT,
-      SESSION_START_MAX_OBSERVATIONS,
+      audience === 'subagent'
+        ? SUBAGENT_MAX_OBSERVATIONS
+        : SESSION_START_MAX_OBSERVATIONS,
     );
     const corpusLimit = clampPositive(
       resolvedCorpusCount,
       SESSION_START_DEFAULT_CORPUS_COUNT,
       SESSION_START_MAX_CORPORA,
     );
-    let subjects: string[] = [];
-    if (memoryLimit > 0) {
-      try {
-        const page = await listPage(memoryLimit);
-        subjects = page.memories
-          .map((m) => (m.subject ?? '').trim())
-          .filter((s) => s.length > 0);
-      } catch (err: unknown) {
-        // degradation-audit: optional-capability - the SessionStart subject
-        // list is additive prompt context; '' omits the whole block and the
-        // session starts unprimed rather than with a partial listing.
-        if (err instanceof MemoryOwnershipError) throw err;
-        this.logger.warn(
-          '[MemoryPromptInjector] SessionStart memory listing failed; skipping injection',
-          { error: err instanceof Error ? err.message : String(err) },
-        );
-        return '';
-      }
-    }
-    const corporaList = corpora.slice(0, corpusLimit);
-    if (subjects.length === 0 && corporaList.length === 0) return '';
-    const sections: string[] = ['## Workspace Memory Snapshot'];
-    if (subjects.length > 0) {
-      sections.push(
-        '',
-        `Recent observations curated for this workspace (${subjects.length}):`,
-        '',
-        ...subjects.map((s, i) => `${i + 1}. ${s}`),
+    try {
+      const memories =
+        memoryLimit > 0 ? (await listPage(memoryLimit)).memories : [];
+      return renderMemorySnapshot({
+        memories,
+        corpora: corpora.slice(0, corpusLimit),
+        audience,
+        maxMemories: memoryLimit,
+      });
+    } catch (err: unknown) {
+      // degradation-audit: optional-capability - the SessionStart snapshot is
+      // additive prompt context; '' omits the whole block and the session
+      // starts unprimed rather than with a partial listing.
+      if (err instanceof MemoryOwnershipError) throw err;
+      this.logger.warn(
+        '[MemoryPromptInjector] SessionStart memory listing failed; skipping injection',
+        { error: err instanceof Error ? err.message : String(err) },
       );
+      return '';
     }
-    if (corporaList.length > 0) {
-      sections.push(
-        '',
-        `Available knowledge corpora (${corporaList.length}):`,
-        '',
-        ...corporaList.map((c, i) => `${i + 1}. ${c.name} (${c.count})`),
-      );
-    }
-    sections.push('', '---');
-    return sections.join('\n');
   }
 
   /**
@@ -478,13 +599,15 @@ export class MemoryPromptInjector {
 
     const groups = new Map<string, CorpusMemberView[]>();
     for (const m of members) {
-      const key = (m.type || 'discovery').trim() || 'discovery';
+      const key = sanitizeMemoryText(m.type || 'discovery', 40) || 'discovery';
       const bucket = groups.get(key);
       if (bucket) bucket.push(m);
       else groups.set(key, [m]);
     }
 
-    const sections: string[] = [`## Knowledge corpus: ${resolvedName}`];
+    const sections: string[] = [
+      `## Knowledge corpus: ${sanitizeMemoryText(resolvedName, 120)}`,
+    ];
     let cumulativeTokens = estimateTokens(sections[0]);
     let truncated = false;
 
@@ -511,27 +634,6 @@ export class MemoryPromptInjector {
   }
 }
 
-function formatRecallBlock(hits: readonly MemoryHit[]): string {
-  const lines = hits.map((h, i) => {
-    const label = h.subject ? `[${h.subject}]` : '[memory]';
-    const raw = h.chunkText;
-    const text =
-      raw.length > MAX_CHUNK_CHARS
-        ? raw.slice(0, raw.lastIndexOf(' ', MAX_CHUNK_CHARS) || MAX_CHUNK_CHARS) +
-          '…'
-        : raw;
-    return `${i + 1}. ${label}: ${text}`;
-  });
-  return [
-    '## Recalled Memory Context',
-    'The following facts were recalled from your persistent memory based on this session:',
-    '',
-    ...lines,
-    '',
-    '---',
-  ].join('\n');
-}
-
 /** Cache-key scope of an admitted partition; distinct per owner and root. */
 function partitionScope(partition: MemoryPartition): readonly unknown[] {
   switch (partition.kind) {
@@ -556,12 +658,18 @@ function estimateTokens(text: string): number {
 }
 
 function formatMemberEntry(m: CorpusMemberView): string {
-  const parts: string[] = [`- **${m.subject ?? '(no subject)'}**`];
-  if (m.request) parts.push(`  - request: ${m.request}`);
-  if (m.investigated) parts.push(`  - investigated: ${m.investigated}`);
-  if (m.learned) parts.push(`  - learned: ${m.learned}`);
-  if (m.completed) parts.push(`  - completed: ${m.completed}`);
-  if (m.nextSteps) parts.push(`  - nextSteps: ${m.nextSteps}`);
+  // Stored text is cleaned like the snapshot and recall blocks: one line per
+  // field, secrets and home paths removed, markup escaped.
+  const field = (value: string | null): string =>
+    sanitizeMemoryText(value ?? '', 2000);
+  const parts: string[] = [
+    `- **${sanitizeMemoryText(m.subject ?? '', 200) || '(no subject)'}**`,
+  ];
+  if (m.request) parts.push(`  - request: ${field(m.request)}`);
+  if (m.investigated) parts.push(`  - investigated: ${field(m.investigated)}`);
+  if (m.learned) parts.push(`  - learned: ${field(m.learned)}`);
+  if (m.completed) parts.push(`  - completed: ${field(m.completed)}`);
+  if (m.nextSteps) parts.push(`  - nextSteps: ${field(m.nextSteps)}`);
   return parts.join('\n');
 }
 

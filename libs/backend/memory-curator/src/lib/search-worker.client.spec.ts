@@ -1211,6 +1211,7 @@ describe('SearchWorkerClient memory partition', () => {
 
   const partitions: readonly MemoryPartition[] = [
     { kind: 'unowned', root: '/ws' },
+    { kind: 'unowned', root: '/ws', legacyRoot: '/wt' },
     { kind: 'unowned', root: null },
     { kind: 'owned', ownerBotId: 'bot-1', root: '/ws' },
     { kind: 'workspace', root: '/ws' },

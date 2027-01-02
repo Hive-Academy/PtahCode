@@ -244,6 +244,12 @@ export interface CliCommandOptions extends LaneAccountBindingFields {
   readonly cliVersion?: string;
   /** Port of the running Ptah HTTP MCP server. When provided, adapters that support it will configure a direct MCP connection (bypassing VS Code's IDE bridge which blocks headless permissions). */
   readonly mcpPort?: number;
+  /**
+   * False when the request asked for an isolated lane (no MCP servers, no saved workspace
+   * memory). Not the same as an absent `mcpPort`, which also means that the MCP server is
+   * not running.
+   */
+  readonly attachMcp?: boolean;
   /** Privileged in-memory credential for this agent and working directory. */
   readonly mcpToken?: string;
   /** Revoke this lane's MCP credential once a spawn-time config is restored. */

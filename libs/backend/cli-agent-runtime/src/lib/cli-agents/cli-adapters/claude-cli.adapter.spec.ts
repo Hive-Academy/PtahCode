@@ -447,6 +447,25 @@ describe('ClaudeCliAdapter native SDK execution', () => {
     await expect(next?.done).resolves.toBe(0);
   });
 
+  it.each([
+    ['false', { attachMcp: false }],
+    ['true', { attachMcp: true }],
+    ['absent', {}],
+  ])(
+    'hands attachMcp %s to the spawn assembly unchanged',
+    async (_name, flag) => {
+      const f = fixture();
+      await f.adapter.runSdk({ ...f.input, ...flag });
+      expect(
+        (f.assembleSpawnOptions.mock.calls[0] as unknown[])[3],
+      ).toStrictEqual({
+        parentSessionId: undefined,
+        ownSessionId: undefined,
+        ...flag,
+      });
+      f.finish(0);
+    },
+  );
   it('starts a cold resume with the held images in its first turn (L3)', async () => {
     const f = fixture();
     expect(f.adapter.capabilities().turnInput?.images).toEqual({

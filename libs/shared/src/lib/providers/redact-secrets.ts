@@ -130,6 +130,15 @@ const RULES: ReadonlyArray<{
   readonly pattern: RegExp;
   readonly replace: string;
 }> = [
+  // The body of a PEM private key, as one unit. It runs first, so no other rule
+  // can cut the block apart. The fence lines stay, so the reader sees what was
+  // removed. Without the END line of the same type it redacts to the end of the
+  // text, because truncated text still holds the key body.
+  {
+    pattern:
+      /(-----BEGIN ((?:(?:(?!-----)[^\r\n]){0,64} )?PRIVATE KEY(?: BLOCK)?)-----(?:\r?\n)?)[\s\S]*?((?:\r?\n[ \t>+*]{0,8})?-----END \2-----|$)/g,
+    replace: `$1${REDACTED}$3`,
+  },
   // Credentials in a URL authority: `https://user:pass@host`, `https://token@host`.
   // The scheme length is bounded so a long word cannot backtrack quadratically.
   {

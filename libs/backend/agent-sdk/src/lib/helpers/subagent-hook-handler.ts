@@ -6,7 +6,8 @@
  *
  * Key behaviors:
  * - Hooks NEVER throw (would break SDK)
- * - Always return { continue: true } for non-blocking
+ * - Always return { continue: true } for non-blocking; SubagentStart may add
+ *   the workspace memory block as `additionalContext`
  * - Logging for all lifecycle events (debug level)
  *
  * Flow:
@@ -47,7 +48,16 @@ import type { SessionStatsOwnerService } from '../session-stats/session-stats-ow
 import type { SubagentBudgetMonitor } from './compaction/subagent-budget-monitor';
 import { createSubagentBudgetHooks } from './compaction/subagent-budget-hooks';
 import { buildSdkSubagentCompletion } from './sdk-subagent-completion';
+import type { MemoryPromptInjector } from './memory-prompt-injector';
 import type { PhaseKind } from '@ptah-extension/shared';
+
+export interface SubagentHookOptions {
+  /**
+   * Give each started subagent the workspace memory block. Off by default: a
+   * bot session, an isolated lane and an internal query must not get it.
+   */
+  readonly memoryContext?: boolean;
+}
 
 /**
  * SubagentHookHandler Service
@@ -76,7 +86,27 @@ export class SubagentHookHandler {
     @inject(SDK_TOKENS.SDK_SESSION_STATS_OWNER)
     private readonly statsOwner: SessionStatsOwnerService,
     @inject(SDK_TOKENS.SDK_SUBAGENT_BUDGET_MONITOR, { isOptional: true })
-    private readonly budgetMonitor?: Pick<SubagentBudgetMonitor, 'recordTranscriptPath'> & Partial<Pick<SubagentBudgetMonitor, 'checkNotesTool' | 'hasNotesGate' | 'finishWarnedAgent' | 'takeNormalHandoff' | 'takeInterruptedHandoff' | 'recordNotesToolResult' | 'notesGatePhase'>>,
+    private readonly budgetMonitor?: Pick<
+      SubagentBudgetMonitor,
+      'recordTranscriptPath'
+    > &
+      Partial<
+        Pick<
+          SubagentBudgetMonitor,
+          | 'checkNotesTool'
+          | 'hasNotesGate'
+          | 'finishWarnedAgent'
+          | 'takeNormalHandoff'
+          | 'takeInterruptedHandoff'
+          | 'recordNotesToolResult'
+          | 'notesGatePhase'
+        >
+      >,
+    @inject(SDK_TOKENS.SDK_MEMORY_PROMPT_INJECTOR, { isOptional: true })
+    private readonly memoryPromptInjector?: Pick<
+      MemoryPromptInjector,
+      'buildSubagentBlock'
+    >,
   ) {}
 
   /**
@@ -125,12 +155,15 @@ export class SubagentHookHandler {
    *
    * @param workspacePath - Workspace path for agent file detection
    * @param parentSessionId - Optional parent session ID for registry tracking
+   * @param phaseKind - Phase kind recorded with each subagent completion
+   * @param options - Opt-in extras, see {@link SubagentHookOptions}
    * @returns Hooks configuration for SDK query options
    */
   createHooks(
     workspacePath: string,
     parentSessionId?: string,
     phaseKind?: PhaseKind,
+    options: SubagentHookOptions = {},
   ): Partial<Record<HookEvent, HookCallbackMatcher[]>> {
     const capturedParentSessionId = parentSessionId;
     this.logger.info('[SubagentHookHandler] Creating hooks for workspace', {
@@ -173,6 +206,7 @@ export class SubagentHookHandler {
                 toolUseId,
                 workspacePath,
                 capturedParentSessionId,
+                options.memoryContext === true,
               );
             },
           ],
@@ -219,22 +253,33 @@ export class SubagentHookHandler {
       ],
     };
     const monitor = this.budgetMonitor;
-    if (monitor?.checkNotesTool && monitor.hasNotesGate && monitor.finishWarnedAgent && monitor.takeNormalHandoff) {
-      const budgetHooks = createSubagentBudgetHooks(this.logger, {
-        checkNotesTool: monitor.checkNotesTool.bind(monitor),
-        recordNotesToolResult: monitor.recordNotesToolResult?.bind(monitor),
-        hasNotesGate: monitor.hasNotesGate.bind(monitor),
-        finishWarnedAgent: monitor.finishWarnedAgent.bind(monitor),
-        takeNormalHandoff: monitor.takeNormalHandoff.bind(monitor),
-        takeInterruptedHandoff: monitor.takeInterruptedHandoff?.bind(monitor),
-        notesGatePhase: monitor.notesGatePhase?.bind(monitor),
-      }, capturedParentSessionId);
+    if (
+      monitor?.checkNotesTool &&
+      monitor.hasNotesGate &&
+      monitor.finishWarnedAgent &&
+      monitor.takeNormalHandoff
+    ) {
+      const budgetHooks = createSubagentBudgetHooks(
+        this.logger,
+        {
+          checkNotesTool: monitor.checkNotesTool.bind(monitor),
+          recordNotesToolResult: monitor.recordNotesToolResult?.bind(monitor),
+          hasNotesGate: monitor.hasNotesGate.bind(monitor),
+          finishWarnedAgent: monitor.finishWarnedAgent.bind(monitor),
+          takeNormalHandoff: monitor.takeNormalHandoff.bind(monitor),
+          takeInterruptedHandoff: monitor.takeInterruptedHandoff?.bind(monitor),
+          notesGatePhase: monitor.notesGatePhase?.bind(monitor),
+        },
+        capturedParentSessionId,
+      );
       for (const [event, matchers] of Object.entries(budgetHooks)) {
         const key = event as HookEvent;
         hooks[key] = [...(matchers ?? []), ...(hooks[key] ?? [])];
       }
     } else if (monitor) {
-      this.logger.warn('[SubagentHookHandler] Budget hook methods unavailable; budget hooks disabled');
+      this.logger.warn(
+        '[SubagentHookHandler] Budget hook methods unavailable; budget hooks disabled',
+      );
     }
     return hooks;
   }
@@ -250,13 +295,16 @@ export class SubagentHookHandler {
    * @param toolUseId - Optional Task tool_use ID (may not be available at start)
    * @param workspacePath - Workspace path for finding sessions directory
    * @param parentSessionId - Parent session ID captured in closure
-   * @returns HookJSONOutput - Always { continue: true }
+   * @param memoryContext - Whether to add the workspace memory block
+   * @returns HookJSONOutput - Always { continue: true }, with the memory block
+   *   as `additionalContext` when there is one
    */
   private async handleSubagentStart(
     input: SubagentStartHookInput,
     toolUseId: string | undefined,
     workspacePath: string,
-    parentSessionId?: string,
+    parentSessionId: string | undefined,
+    memoryContext: boolean,
   ): Promise<HookJSONOutput> {
     try {
       this.logger.debug('[SubagentHookHandler] SubagentStart received', {
@@ -325,6 +373,19 @@ export class SubagentHookHandler {
           agentId: input.agent_id,
         },
       );
+
+      const memoryBlock = memoryContext
+        ? await this.buildMemoryBlock(workspacePath)
+        : '';
+      if (memoryBlock) {
+        return {
+          continue: true,
+          hookSpecificOutput: {
+            hookEventName: 'SubagentStart',
+            additionalContext: memoryBlock,
+          },
+        };
+      }
     } catch (error) {
       this.logger.error(
         '[SubagentHookHandler] Error in SubagentStart hook',
@@ -332,6 +393,22 @@ export class SubagentHookHandler {
       );
     }
     return { continue: true };
+  }
+
+  /** The memory block for a subagent of this workspace, or '' without one. */
+  private async buildMemoryBlock(workspacePath: string): Promise<string> {
+    if (!workspacePath || !this.memoryPromptInjector) return '';
+    try {
+      return await this.memoryPromptInjector.buildSubagentBlock(workspacePath);
+    } catch (error: unknown) {
+      // degradation-audit: optional-capability - saved memory is additive
+      // context; '' starts the subagent, which is registered already, without it.
+      this.logger.warn(
+        '[SubagentHookHandler] Memory block failed; the subagent starts without it',
+        { error: error instanceof Error ? error.message : String(error) },
+      );
+      return '';
+    }
   }
 
   /**
@@ -459,9 +536,16 @@ export class SubagentHookHandler {
         parentSessionId,
         input.agent_id,
       );
-      const budgetSessionId = this.resolveParentSessionId(input.session_id, parentSessionId);
+      const budgetSessionId = this.resolveParentSessionId(
+        input.session_id,
+        parentSessionId,
+      );
       if (budgetSessionId && input.agent_id && input.agent_transcript_path)
-        await this.budgetMonitor?.recordTranscriptPath(budgetSessionId, input.agent_id, input.agent_transcript_path);
+        await this.budgetMonitor?.recordTranscriptPath(
+          budgetSessionId,
+          input.agent_id,
+          input.agent_transcript_path,
+        );
       let resolvedToolCallId = toolUseId ?? undefined;
       let record = resolvedToolCallId
         ? this.subagentRegistry.get(resolvedToolCallId)

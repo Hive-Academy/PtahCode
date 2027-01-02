@@ -2,6 +2,8 @@ import {
   SPACE_BRIDGE_ERROR,
   SPACE_BRIDGE_MAX_MESSAGE_BYTES,
   SPACE_BRIDGE_RATE,
+  SPACE_PROMPT_LIMITS,
+  type SpacePromptRequest,
 } from '@ptah-extension/shared/mcp-apps-contracts';
 import {
   FakeApp,
@@ -24,6 +26,7 @@ const CONTEXT: SpaceHostContext = {
   theme: 'dark',
   locale: 'en-US',
   styleVariables: { '--color-text-primary': 'oklch(90% 0 0)' },
+  chatOpen: false,
 };
 
 const LOCATION = 'ptah/space/location-changed';
@@ -192,7 +195,6 @@ describe('SpaceBridge', () => {
     );
     for (const method of [
       'ui/update-model-context',
-      'ui/message',
       'ui/request-display-mode',
       'ptah/space/save-file',
       'constructor',
@@ -309,11 +311,12 @@ describe('SpaceBridge', () => {
         serverTools: {},
         serverResources: {},
         openLinks: {},
-        experimental: { 'ptah.live/space': { version: 1 } },
+        experimental: { 'ptah.live/space': { version: 1, prompt: true } },
       },
       hostContext: {
         theme: 'dark',
         locale: 'en-US',
+        chatOpen: false,
         timeZone: Intl.DateTimeFormat().resolvedOptions().timeZone,
         platform: 'desktop',
         displayMode: 'fullscreen',
@@ -518,6 +521,31 @@ describe('SpaceBridge', () => {
       expect(app.lastOf(CONTEXT_CHANGED)?.params).toEqual({
         styles: { variables: styleVariables },
       });
+
+      bridge.updateContext({
+        ...light,
+        locale: 'ar-EG',
+        styleVariables,
+        chatOpen: true,
+      });
+      expect(app.lastOf(CONTEXT_CHANGED)?.params).toEqual({ chatOpen: true });
+
+      const beforeUnchanged = app.received.length;
+      bridge.updateContext({
+        ...light,
+        locale: 'ar-EG',
+        styleVariables,
+        chatOpen: true,
+      });
+      expect(app.received).toHaveLength(beforeUnchanged);
+
+      bridge.updateContext({
+        ...light,
+        locale: 'ar-EG',
+        styleVariables,
+        chatOpen: false,
+      });
+      expect(app.lastOf(CONTEXT_CHANGED)?.params).toEqual({ chatOpen: false });
     });
 
     it('sends a change from between initialize and initialized', () => {
@@ -570,6 +598,208 @@ describe('SpaceBridge', () => {
     it('does not wait for an app that did not initialize', async () => {
       await bridge.requestTeardown();
       expect(app.received).toEqual([]);
+    });
+  });
+
+  describe('prompt requests', () => {
+    function makePromptBridge(
+      onPrompt?: (request: SpacePromptRequest) => boolean,
+    ) {
+      bridge.dispose();
+      const promptBridge = new SpaceBridge({
+        frame,
+        launch: makeLaunch(),
+        port,
+        context: CONTEXT,
+        visible: true,
+        onTeardown,
+        onPrompt,
+        now: () => clock,
+      });
+      return promptBridge;
+    }
+
+    it('drops ui/message and ptah/space/submit-prompt before initialized', () => {
+      const onPrompt = jest.fn(() => true);
+      bridge = makePromptBridge(onPrompt);
+      app.request('early-msg', 'ui/message', {
+        role: 'user',
+        content: { type: 'text', text: 'hi' },
+      });
+      app.request('early-sub', 'ptah/space/submit-prompt', { prompt: 'hi' });
+      app.initialize();
+      app.request('greeted-sub', 'ptah/space/submit-prompt', { prompt: 'hi' });
+      expect(onPrompt).not.toHaveBeenCalled();
+      expect(app.reply('early-msg')).toBeUndefined();
+      expect(app.reply('early-sub')).toBeUndefined();
+      expect(app.reply('greeted-sub')).toBeUndefined();
+      expect(port.requests).toEqual([]);
+      expect(port.links).toEqual([]);
+      expect(port.reports).toEqual([]);
+    });
+
+    it('normalises ui/message and replies { delivered: true } without calling port', () => {
+      const onPrompt = jest.fn(() => true);
+      bridge = makePromptBridge(onPrompt);
+      app.open();
+      app.request(1, 'ui/message', {
+        role: 'user',
+        content: [
+          { type: 'image', data: 'ignored' },
+          { type: 'text', text: 'First' },
+          { type: 'text', text: 'Second' },
+        ],
+        extra: 'stripped',
+      });
+      expect(onPrompt).toHaveBeenCalledTimes(1);
+      expect(onPrompt).toHaveBeenCalledWith({ prompt: 'First\nSecond' });
+      expect(app.reply(1)?.result).toEqual({ delivered: true });
+      expect(port.requests).toEqual([]);
+      expect(port.links).toEqual([]);
+      expect(port.reports).toEqual([]);
+    });
+
+    it('normalises ptah/space/submit-prompt and strips loose extras', () => {
+      const onPrompt = jest.fn(() => true);
+      bridge = makePromptBridge(onPrompt);
+      app.open();
+      app.request(2, 'ptah/space/submit-prompt', {
+        prompt: 'Explain this item',
+        path: '/clients/42',
+        items: [{ type: 'client', id: '42', label: 'Ana', extraItem: true }],
+        extraOuter: 'ignored',
+      });
+      expect(onPrompt).toHaveBeenCalledTimes(1);
+      expect(onPrompt).toHaveBeenCalledWith({
+        prompt: 'Explain this item',
+        path: '/clients/42',
+        items: [{ type: 'client', id: '42', label: 'Ana' }],
+      });
+      expect(app.reply(2)?.result).toEqual({ delivered: true });
+      expect(port.requests).toEqual([]);
+      expect(port.links).toEqual([]);
+      expect(port.reports).toEqual([]);
+    });
+
+    it('replies -32002 when onPrompt returns false or is absent', () => {
+      app.open();
+      app.request('absent-1', 'ui/message', {
+        role: 'user',
+        content: { type: 'text', text: 'hi' },
+      });
+      app.request('absent-2', 'ptah/space/submit-prompt', { prompt: 'hi' });
+      expect(app.reply('absent-1')?.error).toEqual({
+        code: SPACE_BRIDGE_ERROR.chatUnavailable,
+        message: 'Chat unavailable',
+      });
+      expect(app.reply('absent-2')?.error).toEqual({
+        code: SPACE_BRIDGE_ERROR.chatUnavailable,
+        message: 'Chat unavailable',
+      });
+
+      bridge = makePromptBridge(() => false);
+      app.open();
+      app.request('refused-1', 'ui/message', {
+        role: 'user',
+        content: { type: 'text', text: 'hi' },
+      });
+      app.request('refused-2', 'ptah/space/submit-prompt', { prompt: 'hi' });
+      expect(app.reply('refused-1')?.error).toEqual({
+        code: SPACE_BRIDGE_ERROR.chatUnavailable,
+        message: 'Chat unavailable',
+      });
+      expect(app.reply('refused-2')?.error).toEqual({
+        code: SPACE_BRIDGE_ERROR.chatUnavailable,
+        message: 'Chat unavailable',
+      });
+      expect(port.requests).toEqual([]);
+    });
+
+    it('replies with internalError and hides error text when onPrompt throws', () => {
+      bridge = makePromptBridge(() => {
+        throw new Error('/home/user/secret');
+      });
+      app.open();
+      app.request('throw-1', 'ptah/space/submit-prompt', { prompt: 'hi' });
+      expect(app.reply('throw-1')?.error).toEqual({
+        code: SPACE_BRIDGE_ERROR.internalError,
+        message: 'Internal error',
+      });
+      expect(port.requests).toEqual([]);
+    });
+
+    it('replies -32602 for an oversize prompt without calling onPrompt', () => {
+      const onPrompt = jest.fn(() => true);
+      bridge = makePromptBridge(onPrompt);
+      app.open();
+      app.request('over-1', 'ptah/space/submit-prompt', {
+        prompt: 'x'.repeat(SPACE_PROMPT_LIMITS.promptMax + 1),
+      });
+      app.request('over-2', 'ui/message', {
+        role: 'user',
+        content: {
+          type: 'text',
+          text: 'x'.repeat(SPACE_PROMPT_LIMITS.promptMax + 1),
+        },
+      });
+      expect(app.reply('over-1')?.error?.code).toBe(
+        SPACE_BRIDGE_ERROR.invalidParams,
+      );
+      expect(app.reply('over-2')?.error?.code).toBe(
+        SPACE_BRIDGE_ERROR.invalidParams,
+      );
+      expect(onPrompt).not.toHaveBeenCalled();
+      expect(port.requests).toEqual([]);
+    });
+
+    it('rate limits prompt requests to burst 3 and 1/s without counting flood drops', () => {
+      const onPrompt = jest.fn(() => true);
+      bridge = makePromptBridge(onPrompt);
+      app.open();
+
+      app.request('p-1', 'ui/message', {
+        role: 'user',
+        content: { type: 'text', text: 'one' },
+      });
+      app.request('p-2', 'ptah/space/submit-prompt', { prompt: 'two' });
+      app.request('p-3', 'ui/message', {
+        role: 'user',
+        content: { type: 'text', text: 'three' },
+      });
+      expect(app.reply('p-1')?.result).toEqual({ delivered: true });
+      expect(app.reply('p-2')?.result).toEqual({ delivered: true });
+      expect(app.reply('p-3')?.result).toEqual({ delivered: true });
+      expect(onPrompt).toHaveBeenCalledTimes(3);
+
+      // Invalid params do not reach submitPrompt or consume prompt tokens,
+      // and the 4th valid request gets -32000 without calling onPrompt.
+      app.request('p-bad', 'ptah/space/submit-prompt', { prompt: '   ' });
+      expect(app.reply('p-bad')?.error?.code).toBe(
+        SPACE_BRIDGE_ERROR.invalidParams,
+      );
+      app.request('p-4', 'ptah/space/submit-prompt', { prompt: 'four' });
+      expect(app.reply('p-4')?.error).toEqual({
+        code: SPACE_BRIDGE_ERROR.rateLimited,
+        message: 'rate limited',
+      });
+      expect(onPrompt).toHaveBeenCalledTimes(3);
+      expect(onTeardown).not.toHaveBeenCalled();
+
+      clock += 1_000;
+      app.request('p-5', 'ui/message', {
+        role: 'user',
+        content: { type: 'text', text: 'five' },
+      });
+      expect(app.reply('p-5')?.result).toEqual({ delivered: true });
+      expect(onPrompt).toHaveBeenCalledTimes(4);
+
+      app.request('p-6', 'ptah/space/submit-prompt', { prompt: 'six' });
+      expect(app.reply('p-6')?.error).toEqual({
+        code: SPACE_BRIDGE_ERROR.rateLimited,
+        message: 'rate limited',
+      });
+      expect(onPrompt).toHaveBeenCalledTimes(4);
+      expect(onTeardown).not.toHaveBeenCalled();
     });
   });
 

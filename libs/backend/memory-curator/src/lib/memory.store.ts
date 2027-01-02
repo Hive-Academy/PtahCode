@@ -364,10 +364,15 @@ export class MemoryStore implements IMemoryLister, IMemoryUsageRecorder {
   /**
    * The write generation of the rows `p` reads under `mode`. A `workspace`
    * partition shares the counter of the unowned rows of its root; an `owned`
-   * partition has its own counter, which unowned writes never move.
+   * partition has its own counter, which unowned writes never move. With a
+   * legacy root it is the sum of both counters, so a write to either moves it.
    */
   getPartitionRevision(p: MemoryPartition, mode: RootMode): number {
-    return this.readCounter(partitionRevisionKey(partitionCacheScope(p, mode)));
+    const scope = partitionCacheScope(p, mode);
+    const revision = this.readCounter(partitionRevisionKey(scope));
+    return scope[1] === 'named' && scope[3] !== undefined
+      ? revision + this.readCounter({ map: 'unowned', key: scope[3] })
+      : revision;
   }
 
   /**
@@ -1172,6 +1177,9 @@ export class MemoryStore implements IMemoryLister, IMemoryUsageRecorder {
    * NULL-subject rows: `subject LIKE ?` evaluates to NULL for NULL-subject rows, so they
    * are safely excluded from deletion without an extra WHERE clause.
    *
+   * `legacyRoot` adds the rows stored under an open worktree folder to those of
+   * `workspaceRoot`; one statement deletes and counts both.
+   *
    * Returns count of deleted rows. Returns 0 immediately when `pattern.trim() === ''`.
    * Owned (bot-private) rows are never touched: the purge is an ordinary-scope tool.
    */
@@ -1179,7 +1187,15 @@ export class MemoryStore implements IMemoryLister, IMemoryUsageRecorder {
     pattern: string,
     mode: 'substring' | 'like',
     workspaceRoot?: string | null,
+    legacyRoot?: string,
   ): number {
+    // Without a root the partition widens to every workspace, so a legacy root
+    // on its own would purge all unowned rows instead of one worktree's rows.
+    if (legacyRoot !== undefined && !workspaceRoot?.trim()) {
+      throw new Error(
+        'purgeBySubjectPattern: legacyRoot requires a workspaceRoot',
+      );
+    }
     if (pattern.trim() === '') {
       return 0;
     }
@@ -1195,22 +1211,27 @@ export class MemoryStore implements IMemoryLister, IMemoryUsageRecorder {
       likePattern = pattern;
     }
 
-    const sql =
-      workspaceRoot !== undefined && workspaceRoot !== null
-        ? `DELETE FROM memories WHERE subject LIKE ? ESCAPE '\\' AND workspace_root IS ? AND owner_bot_id IS NULL`
-        : `DELETE FROM memories WHERE subject LIKE ? ESCAPE '\\' AND owner_bot_id IS NULL`;
+    const root = workspaceRoot ?? undefined;
+    const pred = partitionPredicate(
+      { kind: 'unowned', root, legacyRoot },
+      'exact',
+      '',
+    );
+    const sql = `DELETE FROM memories WHERE subject LIKE ? ESCAPE '\\' AND ${pred.sql}`;
 
     const result = this.connection.db.transaction(() => {
-      const removed =
-        workspaceRoot !== undefined && workspaceRoot !== null
-          ? this.connection.db.prepare(sql).run(likePattern, workspaceRoot)
-          : this.connection.db.prepare(sql).run(likePattern);
+      const removed = this.connection.db
+        .prepare(sql)
+        .run(likePattern, ...pred.params);
       if (removed.changes) this.markDeletion();
       return removed;
     })();
 
     if (result.changes > 0) {
-      this.markWorkspacesChanged([workspaceRoot ?? null]);
+      this.markWorkspacesChanged([
+        workspaceRoot ?? null,
+        ...(legacyRoot === undefined ? [] : [legacyRoot]),
+      ]);
     }
     return result.changes;
   }
@@ -1364,8 +1385,7 @@ export class MemoryStore implements IMemoryLister, IMemoryUsageRecorder {
         owner === null ? 0 : 1,
       );
       const existingRow = readSourceIdsStmt.get(id) as
-        | { source_message_ids: string | null }
-        | undefined;
+        { source_message_ids: string | null } | undefined;
       const mergedSourceIds = mergeSourceMessageIds(
         existingRow?.source_message_ids ?? null,
         opts.sourceMessageIds ?? [],
@@ -1508,6 +1528,7 @@ export class MemoryStore implements IMemoryLister, IMemoryUsageRecorder {
    * all-workspaces form). Only the two quarantine columns are cleared, so every
    * other field, the chunks, FTS and vectors come back exactly as they were.
    * Restoring an active row matches nothing, so the call is idempotent.
+   * `legacyRoot` adds the rows of an open worktree folder (ordinary caller only).
    */
   restoreQuarantined(
     selector:
@@ -1516,10 +1537,15 @@ export class MemoryStore implements IMemoryLister, IMemoryUsageRecorder {
       | { readonly all: true },
     workspaceRoot: string | null,
     access?: PartitionPrincipal,
+    legacyRoot?: string,
   ): { restored: number } {
     // The ordinary caller restores only unowned rows of exactly that root, so
     // a bot's quarantined rows stay quarantined.
-    const partition = access?.partition ?? unowned(workspaceRoot);
+    const partition: MemoryPartition = access?.partition ?? {
+      kind: 'unowned',
+      root: workspaceRoot,
+      legacyRoot,
+    };
     const target = changeForPartition(partition);
     if (target.root !== workspaceRoot) {
       throw new MemoryOwnershipError(
@@ -1581,7 +1607,12 @@ export class MemoryStore implements IMemoryLister, IMemoryUsageRecorder {
       throw err;
     }
     if (restored > 0) {
-      this.markPartitionsChanged([target]);
+      this.markPartitionsChanged([
+        target,
+        ...(access === undefined && legacyRoot !== undefined
+          ? [{ ownerBotId: null, root: legacyRoot }]
+          : []),
+      ]);
       this.logger.info('[memory-curator] restored quarantined memories', {
         restored,
         scope: workspaceRoot === null ? 'unscoped' : 'workspace',

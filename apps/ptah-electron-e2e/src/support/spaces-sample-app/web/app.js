@@ -5,6 +5,7 @@
 const pending = new Map();
 let nextId = 1;
 let currentPath = null;
+let loadedRecords = [];
 const selected = new Map();
 
 const post = (message) =>
@@ -80,11 +81,37 @@ function recordRow(record) {
 async function load(path) {
   if (path === '/records') {
     const { records } = await callTool('list_records');
+    loadedRecords = records;
     byId('records').replaceChildren(...records.map(recordRow));
   } else {
     const summary = await callTool('record_summary');
     byId('waiting').textContent = String(summary.waiting);
     byId('total').textContent = String(summary.total);
+  }
+}
+
+function activeRecordItem() {
+  const firstSelected = selected.entries().next();
+  if (!firstSelected.done) {
+    const [id, label] = firstSelected.value;
+    return { type: 'record', id, label };
+  }
+  const first = loadedRecords[0];
+  return first ? { type: 'record', id: first.id, label: first.name } : null;
+}
+
+async function askAboutRecord() {
+  const status = byId('prompt-status');
+  const item = activeRecordItem();
+  try {
+    const result = await request('ptah/space/submit-prompt', {
+      prompt: 'Why did this record change yesterday?',
+      path: currentPath ?? '/records',
+      items: item ? [item] : [],
+    });
+    status.textContent = result?.delivered ? 'delivered' : 'unknown';
+  } catch (error) {
+    status.textContent = String(error.code ?? error.message);
   }
 }
 
@@ -155,11 +182,18 @@ window.addEventListener('message', ({ source, data }) => {
   pending.delete(data.id);
   if (data.error) {
     waiting.reject(
-      Object.assign(new Error(data.error.message), { data: data.error.data }),
+      Object.assign(new Error(data.error.message), {
+        code: data.error.code,
+        data: data.error.data,
+      }),
     );
   } else {
     waiting.resolve(data.result);
   }
+});
+
+byId('ask-about-this').addEventListener('click', () => {
+  void askAboutRecord();
 });
 
 const { hostContext } = await request('ui/initialize', {

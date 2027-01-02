@@ -700,6 +700,7 @@ export {
   MemoryPromptInjector,
   CodeSymbolPromptInjector,
 } from './lib/helpers';
+export { renderMemorySnapshot } from './lib/helpers/memory-block-renderer';
 export type { ModelTier, EnvMappedTier, ApiModelsRead } from './lib/helpers';
 export {
   ANTHROPIC_PROVIDERS,

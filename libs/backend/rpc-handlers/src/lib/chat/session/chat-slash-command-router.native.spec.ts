@@ -101,7 +101,7 @@ function harness(
     Object.create(ChatSlashCommandRouterService.prototype),
     {
       logger: { info: jest.fn(), warn: jest.fn() },
-      modelSettings: { selectedModel: { get: () => 'default' } },
+      modelSettings: { selectedModelForPath: () => 'default' },
       sdkAdapter: {
         executeSlashCommand,
         interruptSession,
@@ -577,7 +577,7 @@ describe('native slash runtime routing', () => {
     const h = harness(native, 'review');
     Object.assign(h.service, {
       runtimeProfile,
-      modelSettings: { selectedModel: { get: () => 'claude-sonnet' } },
+      modelSettings: { selectedModelForPath: () => 'claude-sonnet' },
       metadata: {
         get: async () => ({ workspaceId: workspace, providerId: 'anthropic' }),
       },
@@ -650,7 +650,7 @@ describe('native slash runtime routing', () => {
     const h = harness(native, 'compact');
     Object.assign(h.service, {
       runtimeProfile,
-      modelSettings: { selectedModel: { get: () => 'claude-sonnet' } },
+      modelSettings: { selectedModelForPath: () => 'claude-sonnet' },
       metadata: {
         get: async () => ({ workspaceId: workspace, providerId: 'anthropic' }),
       },

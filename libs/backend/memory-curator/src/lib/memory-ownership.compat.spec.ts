@@ -217,12 +217,13 @@ describe('memory ownership compatibility (ordinary path unchanged by owned rows)
   ])(
     'search/searchRich/searchIndex output is deep-equal (%s)',
     async (_n, topK) => {
+      const W1_SCOPE = { kind: 'workspace', root: FIXTURE_ROOT_W1 } as const;
       const run = async (service: MemorySearchService): Promise<unknown> => {
         const out: unknown[] = [];
         for (const q of QUERIES) {
-          out.push(await service.search(q, topK));
-          out.push(await service.search(q, topK, FIXTURE_ROOT_W1));
-          out.push(await service.search(q, topK, FIXTURE_ROOT_W1, undefined));
+          out.push(await service.search(q, topK, { kind: 'all-workspaces' }));
+          out.push(await service.search(q, topK, W1_SCOPE));
+          out.push(await service.search(q, topK, W1_SCOPE, undefined));
           out.push(await service.searchRich(q, topK));
           out.push(await service.searchRich(q, topK, FIXTURE_ROOT_W1));
           out.push(await service.searchRich(q, topK, null));
