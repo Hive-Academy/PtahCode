@@ -145,8 +145,10 @@ main agent, every subagent and every CLI lane. Repeat them in any task prompt yo
   main checkout as its working directory.
   1. In the main checkout run `git fetch --prune origin` and `git merge --ff-only origin/main`
      first: the learning step waits until the task folder is in the main checkout. Then wait
-     until `ptah_task_close_out_status { runId }` shows that the learning step ended (`succeeded`,
-     `failed`, `blocked` or `skipped`). Removal while it runs can delete files that it reads.
+     until `ptah_task_close_out_status { runId }` shows that the learning step ended: `succeeded`
+     or `skipped`, or `failed` after its last attempt. Close-out retries a failed step by itself
+     (up to 5 attempts), so a `failed` or `blocked` step with attempts left has not ended; keep
+     waiting and report it if it stays there. Removal while it runs can delete files that it reads.
   2. Skip the whole cleanup and report it if the worktree has uncommitted changes or a live
      session other than the one doing the cleanup, if the task PR is still open, or if another
      PR from the same branch, or one that targets it as its base, is open.
