@@ -23,7 +23,10 @@ import {
 } from '@ptah-extension/chat-state';
 import { SessionId } from '@ptah-extension/shared';
 import type { Target } from '@ptah-extension/chat-types';
-import { ComposerDraftStore } from './composer-draft.store';
+import {
+  ComposerDraftStore,
+  TARGET_DRAFTS_KEY_PREFIX,
+} from './composer-draft.store';
 import { ClosedTabSessionEnderService } from './closed-tab-session-ender.service';
 
 const SESSION_A = '11111111-1111-4111-8111-111111111111';
@@ -595,8 +598,8 @@ describe('ClosedTabSessionEnderService with the real TabManagerService', () => {
 
     it('reports a draft that storage refused, and skips an unreadable one', () => {
       const warn = jest.spyOn(console, 'warn').mockImplementation();
-      localStorage.setItem('ptah.remote-draft.bad', '{');
-      localStorage.setItem('ptah.remote-draft.old', '{"version":0}');
+      localStorage.setItem(`${TARGET_DRAFTS_KEY_PREFIX}bad`, '{');
+      localStorage.setItem(`${TARGET_DRAFTS_KEY_PREFIX}old`, '{"version":0}');
       tabManager.switchWorkspace(WS_A);
       const id = tabManager.createTab('remote');
       move(id, DRAFT);

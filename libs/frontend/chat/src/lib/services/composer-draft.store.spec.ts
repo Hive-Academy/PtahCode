@@ -8,6 +8,7 @@ import {
 import { PromptDeliveryStore } from './prompt-delivery.store';
 import {
   ComposerDraftStore,
+  TARGET_DRAFTS_KEY_PREFIX,
   type ComposerDraft,
   type LiveComposer,
 } from './composer-draft.store';
@@ -43,6 +44,8 @@ describe('ComposerDraftStore', () => {
     string,
     { id?: string; role: string; rawContent?: string; timestamp: number }[]
   >;
+  /** The target of each tab that `chatMessages` lists; none when absent. */
+  let chatTargets: Record<string, { kind: string }>;
 
   function create(isRemoteClient: boolean): ComposerDraftStore {
     TestBed.resetTestingModule();
@@ -58,7 +61,12 @@ describe('ComposerDraftStore', () => {
             },
             findTabByIdAcrossWorkspaces: (tabId: string) =>
               tabId in chatMessages
-                ? { tab: { messages: chatMessages[tabId] } }
+                ? {
+                    tab: {
+                      messages: chatMessages[tabId],
+                      target: chatTargets[tabId],
+                    },
+                  }
                 : null,
           },
         },
@@ -94,6 +102,7 @@ describe('ComposerDraftStore', () => {
 
   beforeEach(() => {
     chatMessages = {};
+    chatTargets = {};
     jest.useFakeTimers();
     window.localStorage.clear();
     window.localStorage.setItem(REMOTE_DEVICE_TOKEN_STORAGE_KEY, 'test-token');
@@ -107,7 +116,7 @@ describe('ComposerDraftStore', () => {
     window.localStorage.clear();
   });
 
-  it('desktop: uses no storage, timer or page listener', () => {
+  it('desktop, local chat: uses no storage, timer or page listener', () => {
     put('a', 'foreign');
     const access = (['getItem', 'setItem', 'removeItem'] as const).map(
       (method) => jest.spyOn(Storage.prototype, method),
@@ -870,6 +879,20 @@ describe('ComposerDraftStore', () => {
       expect(jest.getTimerCount()).toBe(0);
     });
 
+    it('removes no stored text after the store is destroyed', () => {
+      const store = create(true);
+      store.save('a', draft('kept'));
+      jest.advanceTimersByTime(REMOTE_DRAFT_DEBOUNCE_MS);
+      TestBed.resetTestingModule();
+      store.save('a', draft(''));
+      store.replaceText('a', draft('other'));
+      store.clear('a');
+      store.settleSend('a', draft('other'), null);
+      store.retireStored('a', 'other', store.revisionOf('a'));
+      expect(stored('a')).toBe('kept');
+      expect(jest.getTimerCount()).toBe(0);
+    });
+
     it('removes expired drafts when it is created', () => {
       put('gone', 'old', 1);
       create(true);
@@ -988,6 +1011,28 @@ describe('ComposerDraftStore', () => {
       });
     });
 
+    it('keeps no protected copy of a non-local chat, so a taken send stays gone', () => {
+      chatTargets['a'] = { kind: 'remote' };
+      chatMessages['a'] = [];
+      const first = create(true);
+      first.save('a', draft('taken'));
+      first.beginSend('a', ['taken']);
+      chatMessages['a'] = [
+        { role: 'user', rawContent: 'taken', timestamp: Date.now() },
+      ];
+      window.dispatchEvent(new Event('pagehide'));
+      expect(
+        Object.keys(window.localStorage).filter((key) =>
+          key.startsWith(TARGET_DRAFTS_KEY_PREFIX),
+        ),
+      ).toEqual([]);
+      expect(marked('a')).toBe(true);
+
+      const reloaded = create(true);
+      expect(reloaded.restoreFor('a')).toBeUndefined();
+      expect(stored('a')).toBeUndefined();
+    });
+
     it('releases its listeners and timers on destroy', () => {
       create(true).save('a', draft('one'));
       TestBed.resetTestingModule();
@@ -999,21 +1044,14 @@ describe('ComposerDraftStore', () => {
   });
 });
 
-const PROTECTED_KEY_PREFIX = 'ptah.remote-draft.';
-
 describe('ComposerDraftStore when storage access fails', () => {
   const findTabByIdAcrossWorkspaces = jest.fn();
   let closeTab: (event: ClosedTabEvent) => void;
   let warn: jest.SpyInstance;
 
-  const draft = (text: string): ComposerDraft => ({
-    text,
-    files: [],
-    images: [],
-  });
   const storeText = (tabId: string, text: string): void =>
     localStorage.setItem(
-      PROTECTED_KEY_PREFIX + tabId,
+      TARGET_DRAFTS_KEY_PREFIX + tabId,
       JSON.stringify({ version: 1, text, revision: 3 }),
     );
   const deny = (): never => {
@@ -1097,7 +1135,7 @@ describe('ComposerDraftStore when storage access fails', () => {
     jest
       .spyOn(Storage.prototype, 'key')
       .mockImplementation((index) =>
-        index === 0 ? `${PROTECTED_KEY_PREFIX}first` : deny(),
+        index === 0 ? `${TARGET_DRAFTS_KEY_PREFIX}first` : deny(),
       );
 
     const store = TestBed.inject(ComposerDraftStore);
@@ -1115,7 +1153,9 @@ describe('ComposerDraftStore when storage access fails', () => {
       .mockImplementation(deny);
 
     expect(() => store.protect('tab')).not.toThrow();
-    expect(localStorage.getItem(`${PROTECTED_KEY_PREFIX}tab`)).not.toBeNull();
+    expect(
+      localStorage.getItem(`${TARGET_DRAFTS_KEY_PREFIX}tab`),
+    ).not.toBeNull();
     expect(warn.mock.calls).toEqual([
       [
         '[ComposerDraftStore] Failed to discard a protected draft',
@@ -1125,23 +1165,7 @@ describe('ComposerDraftStore when storage access fails', () => {
 
     removeItem.mockRestore();
     store.protect('tab');
-    expect(localStorage.getItem(`${PROTECTED_KEY_PREFIX}tab`)).toBeNull();
-  });
-
-  it('does not protect a draft once the store is destroyed', () => {
-    findTabByIdAcrossWorkspaces.mockReturnValue({
-      tab: { target: { kind: 'remote' } },
-    });
-    const store = TestBed.inject(ComposerDraftStore);
-    store.save('tab', draft('before'));
-    expect(localStorage.getItem(`${PROTECTED_KEY_PREFIX}tab`)).not.toBeNull();
-
-    TestBed.resetTestingModule();
-    localStorage.clear();
-    store.save('tab', draft('after destroy'));
-
-    expect(store.protect('tab')).toBe(false);
-    expect(localStorage.getItem(`${PROTECTED_KEY_PREFIX}tab`)).toBeNull();
+    expect(localStorage.getItem(`${TARGET_DRAFTS_KEY_PREFIX}tab`)).toBeNull();
   });
 
   it('finishes a tab close when the removal fails', () => {
@@ -1156,5 +1180,49 @@ describe('ComposerDraftStore when storage access fails', () => {
 
     expect(store.get('tab')).toBeUndefined();
     expect(store.draftRef('tab').revision).toBe(0);
+  });
+});
+
+describe('ComposerDraftStore on the desktop host after it is destroyed', () => {
+  const findTabByIdAcrossWorkspaces = jest.fn();
+
+  beforeEach(() => {
+    localStorage.clear();
+    findTabByIdAcrossWorkspaces
+      .mockReset()
+      .mockReturnValue({ tab: { target: { kind: 'remote' } } });
+    TestBed.configureTestingModule({
+      providers: [
+        { provide: VSCodeService, useValue: { isRemoteClient: false } },
+        {
+          provide: TabManagerService,
+          useValue: {
+            findTabByIdAcrossWorkspaces,
+            onTabClosed: () => () => undefined,
+          },
+        },
+      ],
+    });
+  });
+
+  afterEach(() => {
+    jest.restoreAllMocks();
+    TestBed.resetTestingModule();
+    localStorage.clear();
+  });
+
+  it('does not protect a draft', () => {
+    const store = TestBed.inject(ComposerDraftStore);
+    store.save('tab', draft('before'));
+    expect(
+      localStorage.getItem(`${TARGET_DRAFTS_KEY_PREFIX}tab`),
+    ).not.toBeNull();
+
+    TestBed.resetTestingModule();
+    localStorage.clear();
+    store.save('tab', draft('after destroy'));
+
+    expect(store.protect('tab')).toBe(false);
+    expect(localStorage.getItem(`${TARGET_DRAFTS_KEY_PREFIX}tab`)).toBeNull();
   });
 });

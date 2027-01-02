@@ -26,8 +26,11 @@ export interface ComposerDraft {
   images: ComposerDraftImage[];
 }
 
-/** One key for each draft, so a keystroke never writes another tab's text. */
-const PROTECTED_DRAFT_PREFIX = 'ptah.remote-draft.';
+/**
+ * Desktop host only: the key prefix of a protected draft, one key per tab, so
+ * a keystroke never writes another tab's text.
+ */
+export const TARGET_DRAFTS_KEY_PREFIX = 'ptah.target-draft.';
 
 interface ProtectedDraft {
   readonly tabId: string;
@@ -52,7 +55,7 @@ function parseProtectedDraft(
   ) {
     return null;
   }
-  return { tabId: key.slice(PROTECTED_DRAFT_PREFIX.length), text, revision };
+  return { tabId: key.slice(TARGET_DRAFTS_KEY_PREFIX.length), text, revision };
 }
 
 function sameItems<T>(a: readonly T[], b: readonly T[]): boolean {
@@ -92,16 +95,17 @@ export interface LiveComposer {
 /**
  * Unsent composer content for each tab.
  *
- * A local draft lives in memory only. The text of a tab that is not a local
- * chat is protected: it is written to `localStorage` on each change and read
- * back at startup, before its tab is restored. Files and images are not: such a
- * chat cannot send them.
+ * On the desktop host, a local draft lives in memory only. The text of a tab
+ * that is not a local chat is protected: it is written to `localStorage` on
+ * each change and read back at startup, before its tab is restored. Files and
+ * images are not: such a chat cannot send them.
  *
- * Every change of a draft gives it a new draft revision (`draftRef`), so a late
- * confirmation of an older text can never clear a newer one. That number is not
- * `revisionOf`, which changes with every save, also one without a change.
+ * A paired phone or browser keeps no protected copy. It stores its unsent text
+ * only through `RemoteDraftStorage`, which an unpairing purges.
  *
- * A paired phone or browser also stores its unsent text (`RemoteDraftStorage`).
+ * Every change of a draft gives it a new content revision (`draftRef`), so a
+ * late confirmation of an older text can never clear a newer one. That number
+ * is not `revisionOf`, which changes with every save, also one without a change.
  */
 @Injectable({ providedIn: 'root' })
 export class ComposerDraftStore {
@@ -116,8 +120,9 @@ export class ComposerDraftStore {
    */
   private readonly liveComposers = new Set<LiveComposer>();
   /**
-   * Only a paired phone or browser stores its unsent text: the system can
-   * discard its page at any time. The desktop app keeps drafts in memory only.
+   * Paired phone or browser only: the system can discard its page at any
+   * time, so its unsent text is stored here. The desktop host protects the
+   * text of non-local chats instead (`protect`).
    */
   private readonly remoteDrafts = inject(VSCodeService).isRemoteClient
     ? new RemoteDraftStorage()
@@ -130,12 +135,12 @@ export class ComposerDraftStore {
     string,
     ReturnType<typeof setTimeout>
   >();
-  /** The number of the last save per tab; it only grows. */
-  private readonly revisions = new Map<string, number>();
+  /** The number of the last save per tab; it only grows (`revisionOf`). */
+  private readonly saveRevisions = new Map<string, number>();
   /** The number of the last change per tab, kept across a restart (`draftRef`). */
-  private readonly draftRevisions = new Map<string, number>();
-  /** Tabs with a protected copy. */
-  private readonly stored = new Set<string>();
+  private readonly contentRevisions = new Map<string, number>();
+  /** Desktop host only: tabs with a protected copy. */
+  private readonly protectedTabs = new Set<string>();
   /**
    * Remote client only: the text of each send in flight, per tab, trimmed. Its
    * stored copy is marked "being sent", so a reload after a refused send brings
@@ -158,8 +163,8 @@ export class ComposerDraftStore {
       this.remoteDrafts?.discard(tabId);
       this.clear(tabId);
       if (kind === 'reset') return;
-      this.discardStored(tabId);
-      this.draftRevisions.delete(tabId);
+      this.discardProtected(tabId);
+      this.contentRevisions.delete(tabId);
     });
     const destroyRef = inject(DestroyRef);
     destroyRef.onDestroy(unsubscribe);
@@ -247,7 +252,7 @@ export class ComposerDraftStore {
     const draft = this.drafts().get(tabId);
     return {
       tabId,
-      revision: this.draftRevisions.get(tabId) ?? 0,
+      revision: this.contentRevisions.get(tabId) ?? 0,
       dirty:
         draft !== undefined &&
         (draft.text !== '' ||
@@ -257,33 +262,36 @@ export class ComposerDraftStore {
   }
 
   /**
-   * Make the current draft survive a restart if the tab needs that. Call it
-   * after a tab gets a target that is not local, and before an exit. False means
-   * that the text is only in memory.
+   * Make the current draft survive a restart if the tab needs that. Every
+   * change of a draft calls it (`advance`). False means that no protected copy
+   * holds the text: always on a paired client, which keeps its text only in
+   * `RemoteDraftStorage`.
    */
   protect(tabId: string): boolean {
-    // A store that is gone must not write the storage of a new one.
-    if (this.destroyed) return false;
+    // A store that is gone must not write the storage of a new one. A paired
+    // client must not keep text that an unpairing does not purge.
+    if (this.destroyed || this.remoteDrafts) return false;
     const tab = this.tabManager.findTabByIdAcrossWorkspaces(tabId)?.tab;
     // A tab of a workspace that is not open yet keeps what is stored.
-    if (!tab) return this.stored.has(tabId) || !this.draftRef(tabId).dirty;
+    if (!tab)
+      return this.protectedTabs.has(tabId) || !this.draftRef(tabId).dirty;
     const kind = tab.target?.kind;
     if (kind === undefined || kind === 'local') {
       // An old copy must not come back into a local chat.
-      this.discardStored(tabId);
+      this.discardProtected(tabId);
       return true;
     }
     try {
       // An empty text is stored too: it keeps the revision across a restart.
       localStorage.setItem(
-        PROTECTED_DRAFT_PREFIX + tabId,
+        TARGET_DRAFTS_KEY_PREFIX + tabId,
         JSON.stringify({
           version: 1,
           text: this.drafts().get(tabId)?.text ?? '',
-          revision: this.draftRevisions.get(tabId) ?? 0,
+          revision: this.contentRevisions.get(tabId) ?? 0,
         }),
       );
-      this.stored.add(tabId);
+      this.protectedTabs.add(tabId);
       return true;
     } catch (error: unknown) {
       // degradation-audit: reported - logged at warn and returned as false; the
@@ -302,7 +310,7 @@ export class ComposerDraftStore {
   clearSubmitted(submitted: Pick<DraftRef, 'tabId' | 'revision'>): boolean {
     const { tabId, revision } = submitted;
     if (!this.drafts().has(tabId)) return false;
-    if (this.draftRevisions.get(tabId) !== revision) return false;
+    if (this.contentRevisions.get(tabId) !== revision) return false;
     this.clear(tabId);
     return true;
   }
@@ -335,9 +343,13 @@ export class ComposerDraftStore {
     if (existed) this.advance(tabId);
   }
 
-  /** Changes with every save, so a caller can tell a newer edit from an old one. */
+  /**
+   * The save counter: changes with every save, also one without a change, so a
+   * caller can tell a newer edit from an old one. Not the content revision of
+   * `draftRef`.
+   */
   revisionOf(tabId: string): number {
-    return this.revisions.get(tabId) ?? 0;
+    return this.saveRevisions.get(tabId) ?? 0;
   }
 
   /**
@@ -429,7 +441,7 @@ export class ComposerDraftStore {
       previous?.text !== draft.text ||
       !sameItems(previous.files, draft.files) ||
       !sameItems(previous.images, draft.images);
-    this.revisions.set(tabId, this.revisionOf(tabId) + 1);
+    this.saveRevisions.set(tabId, this.revisionOf(tabId) + 1);
     this.drafts.update((current) => {
       const next = new Map(current);
       next.set(tabId, draft);
@@ -440,15 +452,19 @@ export class ComposerDraftStore {
 
   /** A new draft revision, and a protected copy when the tab needs one. */
   private advance(tabId: string): void {
-    this.draftRevisions.set(tabId, (this.draftRevisions.get(tabId) ?? 0) + 1);
+    this.contentRevisions.set(
+      tabId,
+      (this.contentRevisions.get(tabId) ?? 0) + 1,
+    );
     this.protect(tabId);
   }
 
-  private discardStored(tabId: string): void {
-    if (!this.stored.has(tabId) || this.destroyed) return;
+  private discardProtected(tabId: string): void {
+    if (this.remoteDrafts || this.destroyed || !this.protectedTabs.has(tabId))
+      return;
     try {
-      localStorage.removeItem(PROTECTED_DRAFT_PREFIX + tabId);
-      this.stored.delete(tabId);
+      localStorage.removeItem(TARGET_DRAFTS_KEY_PREFIX + tabId);
+      this.protectedTabs.delete(tabId);
     } catch (error: unknown) {
       // degradation-audit: reported - logged at warn; the tab stays tracked, so
       // the next discard tries again.
@@ -458,12 +474,14 @@ export class ComposerDraftStore {
     }
   }
 
+  /** Desktop host only: a paired client has no protected copies to read. */
   private recover(): void {
+    if (this.remoteDrafts) return;
     const recovered = new Map<string, ComposerDraft>();
     try {
       for (let index = 0; index < localStorage.length; index++) {
         const key = localStorage.key(index);
-        if (key?.startsWith(PROTECTED_DRAFT_PREFIX)) {
+        if (key?.startsWith(TARGET_DRAFTS_KEY_PREFIX)) {
           this.recoverDraft(key, recovered);
         }
       }
@@ -484,8 +502,8 @@ export class ComposerDraftStore {
     try {
       const draft = parseProtectedDraft(key, localStorage.getItem(key));
       if (!draft) return;
-      this.stored.add(draft.tabId);
-      this.draftRevisions.set(draft.tabId, draft.revision);
+      this.protectedTabs.add(draft.tabId);
+      this.contentRevisions.set(draft.tabId, draft.revision);
       if (draft.text) {
         recovered.set(draft.tabId, { text: draft.text, files: [], images: [] });
       }
@@ -562,6 +580,8 @@ export class ComposerDraftStore {
    */
   private forgetStored(tabId: string): void {
     this.cancelPersist(tabId);
+    // A store that is gone must not remove what a new one stored.
+    if (this.destroyed) return;
     this.remoteDrafts?.remove(tabId);
     this.setNotKept(tabId, false);
   }
