@@ -1598,4 +1598,49 @@ describe('unlinkTaskForAgent (TASK_2027_066)', () => {
     expect(result).toMatchObject({ ok: false, reason: 'failed' });
     expect(h.lines.join('\n')).toContain('unlinkTaskForAgent failed');
   });
+
+  it('reads lineage and links only from the caller partition: a session outside it is refused', async () => {
+    const h = withLineage();
+    const foreign = 'f9999999-9999-4999-8999-999999999999';
+    const result = await h.service.unlinkTaskForAgent({
+      callerSessionId: SESSION,
+      taskId: TASK,
+      sessionId: foreign,
+    });
+    expect(result).toMatchObject({ ok: false, reason: 'not-permitted' });
+    expect(h.store.listWorkspace).toHaveBeenCalledWith(KEY);
+    for (const call of h.store.listWorkspace.mock.calls) {
+      expect(call[0]).toBe(KEY);
+    }
+    expect(h.store.unlinkTask).not.toHaveBeenCalled();
+  });
+
+  it('does not suppress a permitted target that has no link', async () => {
+    const h = withLineage();
+    h.store.listTaskLinks.mockReturnValue([]);
+    await h.service.unlinkTaskForAgent({
+      callerSessionId: SESSION,
+      taskId: TASK,
+      sessionId: CHILD,
+    });
+    expect(h.store.unlinkTask).not.toHaveBeenCalled();
+  });
+
+  it('a store failure midway still announces the removals already committed', async () => {
+    const h = withLineage();
+    h.store.unlinkTask
+      .mockImplementationOnce(() => true)
+      .mockImplementationOnce(() => {
+        throw new Error('disk I/O error');
+      });
+    const result = await h.service.unlinkTaskForAgent({
+      callerSessionId: SESSION,
+      taskId: TASK,
+      all: true,
+    });
+    expect(result).toMatchObject({ ok: false, reason: 'failed' });
+    expect(h.changes).toEqual([
+      { workspaceRoot: KEY, sessionIds: [SESSION], reason: 'user' },
+    ]);
+  });
 });

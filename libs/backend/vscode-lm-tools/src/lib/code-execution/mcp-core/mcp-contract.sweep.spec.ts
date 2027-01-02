@@ -2715,8 +2715,8 @@ describe('MCP dispatcher contract sweep (TASK_2026_559 Batch 21, Task 21.1)', ()
       ptah_agent_read: 553,
       // TASK_2026_580: measured 522 chars (2026-10-01).
       ptah_session_link_task: 585,
-      // TASK_2027_066: measured 545 chars; ceil(len * 1.1) + 10.
-      ptah_session_unlink_task: 610,
+      // TASK_2027_066: measured 559 chars; ceil(len * 1.1) + 10.
+      ptah_session_unlink_task: 625,
       // Pre-24b budget restored (Batch 24c fix round, review r1 on ruling
       // R2): measured 524 chars (2026-09-27) with every required item kept
       // (asserted item by item in tool-description.builder.spec.ts).

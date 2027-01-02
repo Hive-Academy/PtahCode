@@ -281,7 +281,7 @@ Also exposed as the MCP tools ptah_session_link_task and ptah_session_unlink_tas
     started (a descendant in the lineage); any other session fails as
     not-permitted. all: true unlinks every session of the task you may unlink and
     lists the others as refused. sessionId and all cannot be combined. Each
-    removal also suppresses the pair, so the automatic link rules do not add it
+    removed link is also suppressed, so the automatic link rules do not add it
     again. Async. Returns { ok: true, taskId, removed, absent, refused } or
     { ok: false, error, message } with error one of invalid-args,
     organization-unavailable, unattributed-caller, caller-not-found,

@@ -11,8 +11,10 @@
  *
  * The session to link is the one that issued the MCP call. It is resolved by
  * the injected `resolveCallerSessionId`, which maps the request's tab id to
- * the SDK session id. An agent cannot name another session, and a tab id never
- * reaches the recorder.
+ * the SDK session id. `linkTask` cannot name another session. `unlinkTask`
+ * may name one, but the caller stays the resolved session, and the recorder
+ * refuses any target that is not the caller or one of its descendants. A tab
+ * id never reaches the recorder.
  *
  * ## Degradation
  *
@@ -22,7 +24,10 @@
  *   - `organization-unavailable` — no recorder on this host (VS Code today);
  *   - `unattributed-caller` — the caller has no SDK session id (no MCP caller,
  *     an unknown tab, or a session whose SDK id is not assigned yet);
- *   - `link-failed` — the recorder threw, which its contract forbids.
+ *   - `link-failed` / `unlink-failed` — the recorder threw or reported a
+ *     store failure;
+ *   - `caller-not-found` and `not-permitted` (unlink only) — the caller has
+ *     no workspace record, or the target is not the caller or its descendant.
  *
  * The namespace is named `sessionOrganization`, not `session`: TASK_2026_584
  * owns `PtahAPI.session`.
@@ -32,6 +37,7 @@ import { z } from 'zod';
 import { TaskIdRefSchema } from '@ptah-extension/shared/schemas';
 import type {
   AgentTaskUnlinkFailure,
+  AgentTaskUnlinkInput,
   AgentTaskUnlinkResult,
 } from '@ptah-extension/platform-core';
 import {
@@ -55,16 +61,12 @@ export interface SessionTaskLinkRecorderLike {
     source: SessionTaskLinkSource;
   }): void;
   /**
-   * Agent unlink. Absent on a recorder that predates it. The recorder decides
-   * who may unlink whom and returns a result; it never throws.
+   * Agent unlink. Optional, as on the port. The recorder decides who may
+   * unlink whom and returns a result; it never throws.
    */
-  unlinkTaskForAgent?(input: {
-    callerSessionId: string;
-    workspaceRootHint?: string;
-    taskId: string;
-    sessionId?: string;
-    all?: boolean;
-  }): Promise<AgentTaskUnlinkResult>;
+  unlinkTaskForAgent?(
+    input: AgentTaskUnlinkInput,
+  ): Promise<AgentTaskUnlinkResult>;
 }
 
 export interface SessionOrganizationNamespaceDependencies {
@@ -73,6 +75,13 @@ export interface SessionOrganizationNamespaceDependencies {
    * `undefined` when it does not resolve. Must never return a webview tab id.
    */
   resolveCallerSessionId: () => string | undefined;
+  /**
+   * Translate a session id the agent names (`unlinkTask`'s `sessionId`) to an
+   * SDK session id. A chat tab id is what `ptah_session_start` prints, while
+   * lineage is keyed by SDK id. An id that is not a live tab passes through.
+   * Omitted: every id is taken as an SDK id.
+   */
+  resolveNamedSessionId?: (id: string) => string;
   /** The recorder, or `undefined` on a host that has none. */
   getRecorder: () => SessionTaskLinkRecorderLike | undefined;
   /** Workspace root of the calling session, used to locate the store. */
@@ -262,7 +271,11 @@ export function buildSessionOrganizationNamespace(
           callerSessionId,
           ...(workspaceRootHint ? { workspaceRootHint } : {}),
           taskId,
-          ...(sessionId !== undefined ? { sessionId } : {}),
+          ...(sessionId !== undefined
+            ? {
+                sessionId: deps.resolveNamedSessionId?.(sessionId) ?? sessionId,
+              }
+            : {}),
           ...(all === true ? { all } : {}),
         });
         if (!result.ok) {

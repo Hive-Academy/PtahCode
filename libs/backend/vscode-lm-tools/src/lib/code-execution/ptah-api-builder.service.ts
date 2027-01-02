@@ -1215,6 +1215,7 @@ export class PtahAPIBuilder {
       sessionOrganization: this.buildNamespaceSafe('sessionOrganization', () =>
         buildSessionOrganizationNamespace({
           resolveCallerSessionId: () => this.resolveCallerLiveSessionId(),
+          resolveNamedSessionId: (id) => this.resolveNamedSessionId(id),
           getRecorder: () => this.sessionOrganizationRecorder,
           getWorkspaceRootHint: () => this.resolveSessionWorkspaceRoot(),
         }),
@@ -1475,10 +1476,25 @@ export class PtahAPIBuilder {
     return this.resolveCallerLiveSession()?.sessionId;
   }
 
+  /**
+   * The SDK session id of a session the caller names (a chat tab id, as every
+   * `ptah_session_*` tool prints it), or the id unchanged when it is not a live
+   * tab, so an SDK id passes through. Only an identifier is translated: the
+   * recorder still decides whether the caller may act on it.
+   */
+  private resolveNamedSessionId(id: string): string {
+    return this.resolveLiveSession(id)?.sessionId ?? id;
+  }
+
   /** Resolve the authenticated caller and retain the host's workspace attribution. */
   private resolveCallerLiveSession():
     { sessionId: string; workspaceRoot?: string } | undefined {
-    const callerId = getCallerSessionId();
+    return this.resolveLiveSession(getCallerSessionId());
+  }
+
+  private resolveLiveSession(
+    callerId: string | undefined,
+  ): { sessionId: string; workspaceRoot?: string } | undefined {
     if (!callerId) {
       return undefined;
     }

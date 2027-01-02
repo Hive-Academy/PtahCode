@@ -8,7 +8,8 @@
  *   - every `sessionId`, `parentSessionId` and `forkOfSessionId` is an SDK
  *     session UUID, never a webview tab id. A caller that holds only a tab id
  *     must not call the recorder;
- *   - methods never throw and return nothing. The adapter logs and drops a
+ *   - methods never throw and, except `unlinkTaskForAgent` and
+ *     `clearRemovedWorktree`, return nothing. The adapter logs and drops a
  *     write it cannot apply (database closed, invalid input);
  *   - the adapter is registered only when the SQLite connection is. When it
  *     is not (VS Code today), consumers that inject the token with

@@ -690,27 +690,31 @@ export class SessionOrganizationService
     const removed: string[] = [];
     const absent: string[] = [];
     const now = Date.now();
-    for (const target of permitted) {
-      if (!linked.has(target)) {
-        absent.push(target);
-        continue;
+    try {
+      for (const target of permitted) {
+        if (!linked.has(target)) {
+          absent.push(target);
+          continue;
+        }
+        if (
+          this.store.unlinkTask(root, target, input.taskId, now, {
+            suppress: true,
+          })
+        ) {
+          removed.push(target);
+        } else {
+          absent.push(target);
+        }
       }
-      if (
-        this.store.unlinkTask(root, target, input.taskId, now, {
-          suppress: true,
-        })
-      ) {
-        removed.push(target);
-      } else {
-        absent.push(target);
+    } finally {
+      // A store failure midway still announces the removals already committed.
+      if (removed.length > 0) {
+        this.emitChange({
+          workspaceRoot: root,
+          sessionIds: removed,
+          reason: 'user',
+        });
       }
-    }
-    if (removed.length > 0) {
-      this.emitChange({
-        workspaceRoot: root,
-        sessionIds: removed,
-        reason: 'user',
-      });
     }
     return {
       ok: true,
@@ -1145,7 +1149,8 @@ const MAX_LINEAGE_DEPTH = 64;
 /**
  * True when `ancestor` is a proper ancestor of `session` in the lineage
  * (`parentSessionId` chain). Cycle-safe and depth-bounded, so a corrupt chain
- * answers false and can never loop.
+ * can never loop. Members of a corrupt cycle are ancestors of each other, so
+ * they answer true for one another; a caller outside the cycle gets false.
  */
 function descendsFrom(
   session: string,

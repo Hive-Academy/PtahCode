@@ -86,7 +86,7 @@ export function buildSessionUnlinkTaskTool(): MCPToolDefinition {
       'session you started (its descendants); any other session is refused ' +
       '(not-permitted) and stays linked. all: true unlinks every session of the ' +
       'task you may unlink and lists the others as refused. Only the named task ' +
-      'changes. The pair is suppressed so automatic rules do not re-link it. ' +
+      'changes. Each removed link is also suppressed so automatic rules do not re-link it. ' +
       'Errors: invalid-args, organization-unavailable, unattributed-caller, ' +
       'caller-not-found, not-permitted, unlink-failed.',
     inputSchema: {
@@ -100,7 +100,7 @@ export function buildSessionUnlinkTaskTool(): MCPToolDefinition {
         sessionId: {
           type: 'string',
           description:
-            'SDK session id to unlink: yourself or a session you started. Omit to unlink the calling session. Cannot be combined with all.',
+            'Session to unlink: yourself or a session you started. Accepts the id ptah_session_start returned or an SDK session id. Omit to unlink the calling session. Cannot be combined with all.',
         },
         all: {
           type: 'boolean',

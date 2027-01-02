@@ -301,4 +301,25 @@ describe('buildSessionOrganizationNamespace — unlinkTask (TASK_2027_066)', () 
       nsFor(throwing).unlinkTask({ taskId: TASK_ID }),
     ).resolves.toEqual({ ok: false, error: 'unlink-failed', message: 'boom' });
   });
+
+  it('translates a named tab id to its SDK id, and passes other ids through', async () => {
+    const recorder = makeUnlinkRecorder();
+    const ns = buildSessionOrganizationNamespace(
+      makeDeps({
+        getRecorder: () => recorder,
+        resolveNamedSessionId: (id) => (id === 'tab-child' ? OTHER_ID : id),
+      }),
+    );
+    await ns.unlinkTask({ taskId: TASK_ID, sessionId: 'tab-child' });
+    await ns.unlinkTask({ taskId: TASK_ID, sessionId: 'sdk-already' });
+
+    expect(recorder.unlinkTaskForAgent).toHaveBeenNthCalledWith(
+      1,
+      expect.objectContaining({ callerSessionId: SDK_ID, sessionId: OTHER_ID }),
+    );
+    expect(recorder.unlinkTaskForAgent).toHaveBeenNthCalledWith(
+      2,
+      expect.objectContaining({ sessionId: 'sdk-already' }),
+    );
+  });
 });
