@@ -798,13 +798,24 @@ export class ElectronIDECapabilities implements IIDECapabilities {
     modulePath: string,
     lookupRoot: string,
   ): Promise<ModuleFile | null> {
-    if (isUncPath(modulePath) && !isInsideDirectory(modulePath, lookupRoot)) {
+    // An import of the root itself (`from '..'` one level down, `from '.'`
+    // at the top) has its parent outside the root, so only the `/index.*`
+    // candidates under the root are probed: the sibling suffixes would name
+    // files next to the root, which lie outside it.
+    const isLookupRoot =
+      comparablePath(modulePath) === comparablePath(lookupRoot);
+    if (
+      isUncPath(modulePath) &&
+      !isLookupRoot &&
+      !isInsideDirectory(modulePath, lookupRoot)
+    ) {
       return null;
     }
     // The module's directory is compared by real path before any suffix is
     // probed, so a directory link inside the root that leads outside is never
     // probed through (`exists` would follow it).
     if (
+      !isLookupRoot &&
       !(await this.directoryResolvesInside(
         parentDirectory(modulePath),
         lookupRoot,
@@ -812,8 +823,11 @@ export class ElectronIDECapabilities implements IIDECapabilities {
     ) {
       return null;
     }
+    const suffixes = isLookupRoot
+      ? MODULE_FILE_SUFFIXES.filter((suffix) => suffix.startsWith('/'))
+      : MODULE_FILE_SUFFIXES;
     let directoryChecked = false;
-    for (const suffix of MODULE_FILE_SUFFIXES) {
+    for (const suffix of suffixes) {
       if (suffix.startsWith('/') && !directoryChecked) {
         // The `/index.*` candidates sit under `modulePath` itself. A
         // directory link there that leads outside, or nowhere, ends the
@@ -887,11 +901,7 @@ export class ElectronIDECapabilities implements IIDECapabilities {
       this.logger.debug(
         '[ElectronIDECapabilities] Path could not be canonicalised',
       );
-      const code =
-        typeof error === 'object' && error !== null && 'code' in error
-          ? error.code
-          : undefined;
-      return { errorCode: typeof code === 'string' ? code : undefined };
+      return { errorCode: errorCodeOf(error) };
     }
   }
 
@@ -1511,10 +1521,7 @@ export class ElectronIDECapabilities implements IIDECapabilities {
     } catch (error: unknown) {
       // degradation-audit: reported — only a missing entry counts as missing;
       // any other failure makes the caller answer "outside the workspace".
-      const code =
-        typeof error === 'object' && error !== null && 'code' in error
-          ? error.code
-          : undefined;
+      const code = errorCodeOf(error);
       return code !== 'ENOENT' && code !== 'ENOTDIR';
     }
   }
@@ -1880,6 +1887,15 @@ function comparablePath(p: string): string {
   return windows || process.platform === 'win32'
     ? normalized.toLowerCase()
     : normalized;
+}
+
+/** The string `code` of a Node.js system error, else undefined. */
+function errorCodeOf(error: unknown): string | undefined {
+  const code =
+    typeof error === 'object' && error !== null && 'code' in error
+      ? error.code
+      : undefined;
+  return typeof code === 'string' ? code : undefined;
 }
 
 /** The parent of a `/`-separated path; `''` above its first segment. */

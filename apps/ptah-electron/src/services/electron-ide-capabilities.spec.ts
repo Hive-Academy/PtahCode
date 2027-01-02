@@ -1369,19 +1369,73 @@ describe('ElectronIDECapabilities', () => {
         );
 
       it('B1: never reads an import reached through an in-workspace junction that points outside', async () => {
-        const { cap, fs } = buildOnDisk(emptyReader());
+        const realpath = jest.fn((p: string) => nodeFs.realpath(p));
+        const { cap, fs } = buildOnDisk(emptyReader(), realpath);
         const result = await cap.lsp.getDefinition(
           `${root}/src/junction-consumer.ts`,
           1,
           21,
         );
         expect(result).toEqual([]);
+        // The guard ran: the module's directory was canonicalised.
+        expect(realpath).toHaveBeenCalledWith(`${root}/linked`);
         // The junction's real path is outside: no suffix is probed through it.
         expect(fs.exists).not.toHaveBeenCalledWith(
           expect.stringContaining(`${root}/linked/`),
         );
         expect(fs.readFile).toHaveBeenCalledTimes(1);
         noSecretRead(fs);
+      });
+
+      describe('an import of the workspace root itself', () => {
+        let rootWs: string;
+
+        beforeAll(async () => {
+          rootWs = `${tmp}/rootws`;
+          await nodeFs.mkdir(`${rootWs}/src`, { recursive: true });
+          await nodeFs.writeFile(
+            `${rootWs}/index.ts`,
+            'export class RootThing {}\n',
+          );
+          await nodeFs.writeFile(
+            `${rootWs}/src/a.ts`,
+            "import { RootThing } from '..';\nexport const r = new RootThing();\n",
+          );
+          await nodeFs.writeFile(
+            `${rootWs}/a.ts`,
+            "import { RootThing } from '.';\nexport const r = new RootThing();\n",
+          );
+          // A sibling of the root: a root import must never probe it.
+          await nodeFs.writeFile(
+            `${tmp}/rootws.ts`,
+            'export class RootThing {}\n',
+          );
+        });
+
+        it.each([
+          ['..', 'src/a.ts'],
+          ['.', 'a.ts'],
+        ])(
+          "resolves `from '%s'` in <root>/%s to <root>/index.ts",
+          async (_specifier, cursor) => {
+            const { cap, fs } = buildOnDisk(
+              emptyReader(),
+              undefined,
+              undefined,
+              rootWs,
+            );
+            const result = await cap.lsp.getDefinition(
+              `${rootWs}/${cursor}`,
+              1,
+              21,
+            );
+            expect(result).toEqual([
+              expect.objectContaining({ file: `${rootWs}/index.ts`, line: 0 }),
+            ]);
+            expect(fs.exists).not.toHaveBeenCalledWith(`${tmp}/rootws.ts`);
+            expect(fs.readFile).not.toHaveBeenCalledWith(`${tmp}/rootws.ts`);
+          },
+        );
       });
 
       it('B1: never reads an import whose file is a symlink to a file outside the workspace', async () => {
