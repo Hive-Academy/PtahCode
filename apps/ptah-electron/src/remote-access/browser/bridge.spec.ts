@@ -27,6 +27,34 @@ const UPLOAD_STORE_TS = join(
 
 const TOKEN_KEY = 'ptah.remote.deviceToken.v1';
 const STATE_KEY = 'ptah.remote.webviewState.v1';
+const PAIRING_ID_KEY = 'ptah.remote.pairingId.v1';
+const OTHER_KEYS = {
+  'ptah.remote.drafts': 'similar key',
+  'ptah.tabs.main': 'tabs',
+  unrelated: 'value',
+};
+
+function seedStorage(): void {
+  // Neighbours: a loop from the start would skip every second draft.
+  for (const id of ['a', 'b', 'c', 'd']) {
+    window.localStorage.setItem(`ptah.remote.drafts.v1.${id}`, '{}');
+  }
+  window.localStorage.setItem(PAIRING_ID_KEY, 'id-1');
+  for (const [key, value] of Object.entries(OTHER_KEYS)) {
+    window.localStorage.setItem(key, value);
+  }
+}
+
+const draftCount = (): number =>
+  Object.keys(window.localStorage).filter((key) =>
+    key.startsWith('ptah.remote.drafts.v1.'),
+  ).length;
+
+function expectOtherKeysKept(): void {
+  for (const [key, value] of Object.entries(OTHER_KEYS)) {
+    expect(window.localStorage.getItem(key)).toBe(value);
+  }
+}
 const TOKEN =
   'ptr1.ABCDEFGHJKMN.dummy-token-secret-value-for-tests-only-0000000';
 const CONFIG = {
@@ -666,10 +694,14 @@ describe('ending access from this device', () => {
     expect(JSON.parse(lastSocket().sent.at(-1) ?? '{}').payload.method).toBe(
       'remoteAccess:signOutAllDevices',
     );
+    seedStorage();
     lastSocket().serverClose(4401, 'revoked');
     expect(env.location.replace).toHaveBeenCalledWith(
       '/pair?reason=signed-out-here',
     );
+    expect(draftCount()).toBe(0);
+    expect(window.localStorage.getItem(PAIRING_ID_KEY)).toBeNull();
+    expectOtherKeysKept();
     expect(window.localStorage.getItem(TOKEN_KEY)).toBeNull();
     expect(overlayTitle()).not.toBe('Signed out from the desktop');
     expect(env.messages).toContainEqual({
@@ -792,12 +824,16 @@ describe('ending access from this device', () => {
 
 describe('close precedence (design 6.2)', () => {
   it.each(['expired', 'revoked', 'invalid', 'auth-required'])(
-    '4401 %s deletes the token and opens /pair with the exact reason',
+    '4401 %s deletes the token and the unsent drafts and opens /pair with the exact reason',
     (reason) => {
       const env = load();
       authOk();
+      seedStorage();
       lastSocket().serverClose(4401, reason);
       expect(window.localStorage.getItem(TOKEN_KEY)).toBeNull();
+      expect(draftCount()).toBe(0);
+      expect(window.localStorage.getItem(PAIRING_ID_KEY)).toBeNull();
+      expectOtherKeysKept();
       expect(env.location.replace).toHaveBeenCalledWith(
         `/pair?reason=${reason}`,
       );
@@ -805,11 +841,14 @@ describe('close precedence (design 6.2)', () => {
     },
   );
 
-  it('4401 auth-timeout keeps the token and opens /pair?reason=auth-timeout', () => {
+  it('4401 auth-timeout keeps the token and the drafts and opens /pair?reason=auth-timeout', () => {
     const env = load();
+    seedStorage();
     lastSocket().open();
     lastSocket().serverClose(4401, 'auth-timeout');
     expect(window.localStorage.getItem(TOKEN_KEY)).toBe(TOKEN);
+    expect(draftCount()).toBe(4);
+    expect(window.localStorage.getItem(PAIRING_ID_KEY)).toBe('id-1');
     expect(env.location.replace).toHaveBeenCalledWith(
       '/pair?reason=auth-timeout',
     );
@@ -1118,6 +1157,110 @@ describe('ambiguous failures and the session check', () => {
     };
     vscode.postMessage(call);
     expect(JSON.parse(lastSocket().sent[1])).toEqual(call);
+  });
+
+  it('reloads instead of re-synchronising when the reconnect uses another pairing', async () => {
+    const env = load({ modules: ['./main-BBBB.js'] });
+    authOk();
+    document.head
+      .querySelector<HTMLScriptElement>('script[type="module"]')
+      ?.dispatchEvent(new Event('load'));
+    const old = lastSocket();
+
+    env.fetch.mockImplementation(() => sessionReply(200, { status: 'valid' }));
+    old.serverClose(1006);
+    await flush();
+    // Another tab paired again: a new token and pairing id.
+    window.localStorage.setItem(TOKEN_KEY, 'token-of-the-new-pairing');
+    window.localStorage.setItem(PAIRING_ID_KEY, 'id-2');
+    jest.advanceTimersByTime(1000);
+    expect(FakeSocket.instances).toHaveLength(2);
+    authOk();
+
+    expect(env.location.reload).toHaveBeenCalledTimes(1);
+    expect(env.messages).not.toContainEqual(
+      expect.objectContaining({ type: 'remote:reconnected' }),
+    );
+    expectOldPageCutOff(env, lastSocket());
+    jest.advanceTimersByTime(60_000);
+    expect(FakeSocket.instances).toHaveLength(2);
+  });
+
+  it('reloads when only the pairing id differs at the reconnect', async () => {
+    const env = load({ modules: ['./main-BBBB.js'] });
+    authOk();
+    document.head
+      .querySelector<HTMLScriptElement>('script[type="module"]')
+      ?.dispatchEvent(new Event('load'));
+    env.fetch.mockImplementation(() => sessionReply(200, { status: 'valid' }));
+    lastSocket().serverClose(1006);
+    await flush();
+    window.localStorage.setItem(PAIRING_ID_KEY, 'id-2');
+    jest.advanceTimersByTime(1000);
+    authOk();
+    expect(env.location.reload).toHaveBeenCalledTimes(1);
+  });
+
+  describe('a pairing change in another tab, seen by a running page', () => {
+    const started = (): ReturnType<typeof load> => {
+      const env = load({ modules: ['./main-BBBB.js'] });
+      authOk();
+      document.head
+        .querySelector<HTMLScriptElement>('script[type="module"]')
+        ?.dispatchEvent(new Event('load'));
+      return env;
+    };
+    const storageEvent = (key: string | null): void => {
+      window.dispatchEvent(new StorageEvent('storage', { key }));
+    };
+
+    it('leaves the old view after a sign-out in another tab', () => {
+      const env = started();
+      const live = lastSocket();
+      window.localStorage.removeItem(TOKEN_KEY);
+      window.localStorage.removeItem(PAIRING_ID_KEY);
+      storageEvent(TOKEN_KEY);
+      expect(env.location.reload).toHaveBeenCalledTimes(1);
+      expectOldPageCutOff(env, live);
+    });
+
+    it('leaves the old view after a new pairing in another tab', () => {
+      const env = started();
+      window.localStorage.setItem(TOKEN_KEY, 'token-of-the-new-pairing');
+      storageEvent(TOKEN_KEY);
+      expect(env.location.reload).toHaveBeenCalledTimes(1);
+    });
+
+    it('leaves the old view when another tab clears the storage', () => {
+      const env = started();
+      window.localStorage.clear();
+      storageEvent(null);
+      expect(env.location.reload).toHaveBeenCalledTimes(1);
+    });
+
+    it('stays on an unrelated key or an unchanged token', () => {
+      const env = started();
+      storageEvent('another.key');
+      storageEvent(TOKEN_KEY);
+      expect(env.location.reload).not.toHaveBeenCalled();
+    });
+
+    it.each(['sign-out', 'new pairing'])(
+      'rejects the first auth reply after a %s in another tab',
+      (change) => {
+        const env = load({ modules: ['./main-BBBB.js'] });
+        const socket = lastSocket();
+        if (change === 'sign-out') window.localStorage.removeItem(TOKEN_KEY);
+        else window.localStorage.setItem(TOKEN_KEY, 'token-of-the-new-pairing');
+        storageEvent(TOKEN_KEY);
+        expect(env.location.reload).not.toHaveBeenCalled();
+
+        authOk(socket);
+        expect(env.location.reload).toHaveBeenCalledTimes(1);
+        expect(socket.readyState).toBe(3);
+        expect(document.head.querySelector('script[type="module"]')).toBeNull();
+      },
+    );
   });
 
   it('queues remote:reconnected when a reconnect finishes before the main module loads', async () => {
@@ -2787,6 +2930,7 @@ describe('wake probe (A1)', () => {
     afterEach(() => setBroadcastChannel(undefined));
 
     interface TabHandle {
+      reload: jest.Mock;
       doc: Document;
       win: EventTarget;
       socket: FakeSocket;
@@ -2838,6 +2982,7 @@ describe('wake probe (A1)', () => {
 
       const target = new EventTarget();
       const sessionStorage = createSessionStorage();
+      const reload = jest.fn();
       const fakeWin = {
         addEventListener: target.addEventListener.bind(target),
         removeEventListener: target.removeEventListener.bind(target),
@@ -2848,7 +2993,7 @@ describe('wake probe (A1)', () => {
           protocol: 'http:',
           host: '127.0.0.1:47811',
           replace: jest.fn(),
-          reload: jest.fn(),
+          reload,
         },
         fetch: jest.fn(),
       };
@@ -2882,6 +3027,7 @@ describe('wake probe (A1)', () => {
         ).find((el) => !el.hidden) ?? null;
 
       return {
+        reload,
         doc,
         win: target,
         socket,
@@ -3131,14 +3277,16 @@ describe('wake probe (A1)', () => {
       expect(tabB.socket.readyState).toBe(1);
       expect(window.localStorage.getItem(TOKEN_KEY)).toBe(newToken);
 
-      // Visible again: one socket, at once, with the new token.
+      // Visible again: one socket, at once, with the new token. The renderer of tab A
+      // still belongs to the old pairing, so the page loads again and stays closed.
       setVisibilityState('visible', tabA.doc);
       tabA.dispatchWakeBurst();
       expect(FakeSocket.instances).toHaveLength(3);
       const resumedA = lastSocket();
+      expect(tabA.reload).not.toHaveBeenCalled();
       authOkPing(resumedA);
       expect(JSON.parse(resumedA.sent[0])).toMatchObject({ token: newToken });
-      expect(tabA.overlayOpen()).toBe(false);
+      expect(tabA.reload).toHaveBeenCalledTimes(1);
       jest.advanceTimersByTime(60_000);
       expect(FakeSocket.instances).toHaveLength(3);
     });

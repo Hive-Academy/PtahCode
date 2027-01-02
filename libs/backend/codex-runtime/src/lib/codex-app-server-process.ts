@@ -1,7 +1,9 @@
 import { z } from 'zod';
+import { MAX_IMAGE_SIZE_BYTES } from '@ptah-extension/shared';
 import { accessSync, constants, realpathSync, statSync } from 'node:fs';
 import { setTimeout as delay } from 'node:timers/promises';
 import { CodexStderrTail, redactCodexDiagnostics } from './codex-stderr-tail';
+import { CodexTurnTooLargeError } from './codex-turn-too-large-error';
 import { normalizeCodexHomeKey } from './codex-home-path';
 import {
   killProcessTree,
@@ -20,7 +22,10 @@ import type {
   CodexExecutableSource,
   IProcessSpawner,
 } from './codex-runtime-ports';
-import type { CodexApiLaunchCredentialPort, CodexExecutionProfile } from './codex-runtime.types';
+import type {
+  CodexApiLaunchCredentialPort,
+  CodexExecutionProfile,
+} from './codex-runtime.types';
 import { CODEX_API_APP_SERVER_ARGS } from './select-codex-executable';
 import {
   CodexProtocolError,
@@ -33,9 +38,40 @@ import {
   type CodexRequestResult,
 } from './codex-protocol-validator';
 
-const OUTBOUND_FRAME_BYTES = 1024 * 1024;
-const INBOUND_FRAME_BYTES = 16 * 1024 * 1024;
-const QUEUED_BYTES = 4 * OUTBOUND_FRAME_BYTES;
+/** Cheap starting size of the inbound frame buffer. */
+const INITIAL_FRAME_BUFFER_BYTES = 1024 * 1024;
+/** Images of the largest size the composer accepts that one turn must carry. */
+const TURN_IMAGE_COUNT = 4;
+/** Base64 text of one image at the composer's size limit. */
+const MAX_IMAGE_BASE64_BYTES = 4 * Math.ceil(MAX_IMAGE_SIZE_BYTES / 3);
+/**
+ * One outbound frame. A turn carries its images inline as base64. The composer
+ * limits each image (`MAX_IMAGE_SIZE_BYTES`) but not their number, so a frame
+ * fits four such images plus 4 MiB for the prompt and the turn fields. A turn
+ * above that is refused with a message before any write (`CodexTurnTooLargeError`).
+ */
+export const CODEX_OUTBOUND_FRAME_BYTES =
+  TURN_IMAGE_COUNT * MAX_IMAGE_BASE64_BYTES + 4 * 1024 * 1024;
+const OUTBOUND_FRAME_BYTES = CODEX_OUTBOUND_FRAME_BYTES;
+/**
+ * One inbound frame. Codex keeps user images inline (as data URLs) and returns
+ * a user message item with the same image parts (`ThreadItem.userMessage.content`
+ * is `UserInput[]`), so an accepted turn can come back at about its own size in
+ * `item/started` and `item/completed`. The limit is the outbound frame plus
+ * 8 MiB for the item fields and other text, so the echo of one accepted turn
+ * fits. The read buffer starts small, grows only for a frame that needs it, and
+ * returns to its start size.
+ * Not covered: a resume or history read that holds several image turns in one
+ * frame. That frame can still exceed the limit and ends the process.
+ */
+export const CODEX_INBOUND_FRAME_BYTES = OUTBOUND_FRAME_BYTES + 8 * 1024 * 1024;
+const INBOUND_FRAME_BYTES = CODEX_INBOUND_FRAME_BYTES;
+/**
+ * Bytes that may wait for the pipe: one largest frame plus 4 MiB of small
+ * frames behind it. A refused write tears the process down for every turn,
+ * so a small request behind a large turn must still fit.
+ */
+const QUEUED_BYTES = OUTBOUND_FRAME_BYTES + 4 * 1024 * 1024;
 const MAX_PENDING = 128;
 const MAX_BUFFERED_NOTIFICATIONS = 64;
 const MAX_UNKNOWN_NOTIFICATION_METHODS = 64;
@@ -43,6 +79,17 @@ const MAX_UNKNOWN_NOTIFICATION_METHODS = 64;
 export const CODEX_INITIALIZE_TIMEOUT_MS = 60_000;
 const REQUEST_TIMEOUT_MS = 30_000;
 type RequestMethod = Exclude<keyof typeof codexRequestSchemas, 'initialize'>;
+
+interface SerializedFrame {
+  readonly json: string;
+  readonly byteSize: number;
+}
+
+function serializeFrame(frame: unknown): SerializedFrame {
+  const json = JSON.stringify(frame);
+  return { json, byteSize: Buffer.byteLength(json) };
+}
+
 type ServerRequest = Extract<
   CodexProtocolFrame,
   { method: string; id: string | number }
@@ -118,7 +165,12 @@ export class CodexHomeMismatchError extends Error {
 }
 
 export class CodexApiOpenError extends Error {
-  constructor(readonly code: 'codexApiKeyUnavailable' | 'codexApiConfigRejected' | 'codexApiProviderUnsupported') {
+  constructor(
+    readonly code:
+      | 'codexApiKeyUnavailable'
+      | 'codexApiConfigRejected'
+      | 'codexApiProviderUnsupported',
+  ) {
     super(code);
     this.name = 'CodexApiOpenError';
   }
@@ -200,7 +252,7 @@ export class CodexAppServerProcess {
   private lastOptionalRequestId = 0;
   private readonly pending = new Map<number, Pending>();
   private readonly approvals = new Map<string | number, Approval>();
-  private frameBuffer = Buffer.alloc(OUTBOUND_FRAME_BYTES);
+  private frameBuffer = Buffer.alloc(INITIAL_FRAME_BUFFER_BYTES);
   private frameBytes = 0;
   private queuedBytes = 0;
   private killTimer?: Timer;
@@ -258,9 +310,13 @@ export class CodexAppServerProcess {
       this.spawnStartedAt = spawnStartedAt;
       const spawnRequest: ProcessSpawnRequest = {
         command: this.executable.path,
-        args: this.profile.providerId === 'codex-api' ? [...CODEX_API_APP_SERVER_ARGS] : ['app-server'],
+        args:
+          this.profile.providerId === 'codex-api'
+            ? [...CODEX_API_APP_SERVER_ARGS]
+            : ['app-server'],
         windowsJobPolicy: 'job',
-        ...(this.profile.consumer === 'background' && process.platform !== 'win32' && { detached: true }),
+        ...(this.profile.consumer === 'background' &&
+          process.platform !== 'win32' && { detached: true }),
         cwd: this.profile.cwd,
         env: {
           // Match the evidence harness's names; retain host home/temp paths because
@@ -296,9 +352,12 @@ export class CodexAppServerProcess {
       this.child.on('error', () => undefined);
       this.child.on('error', this.onError);
       // Off-thread spawn may report a handle and then fail without an exit event.
-      void this.child.whenSpawned?.then((pid) => {
-        if (pid === null) this.observeExit();
-      }, () => undefined);
+      void this.child.whenSpawned?.then(
+        (pid) => {
+          if (pid === null) this.observeExit();
+        },
+        () => undefined,
+      );
       this.child.stdout?.on('data', this.onData);
       this.child.stdout?.on('error', this.onError);
       this.child.stdin?.on('error', this.onError);
@@ -348,7 +407,10 @@ export class CodexAppServerProcess {
       this.bufferedNotifications.length = 0;
       this.logger?.info('Codex process started', {
         source: this.executable.source,
-        version: redactCodexDiagnostics(this.executable.version, this.#activeSecret),
+        version: redactCodexDiagnostics(
+          this.executable.version,
+          this.#activeSecret,
+        ),
         startupDurationMs,
       });
     } catch (error) {
@@ -358,8 +420,14 @@ export class CodexAppServerProcess {
     }
   }
 
-  private spawn(request: ProcessSpawnRequest, signal?: AbortSignal): SpawnedProcessHandle {
-    if (this.profile.providerId !== 'codex-api' || this.apiCredential === 'history')
+  private spawn(
+    request: ProcessSpawnRequest,
+    signal?: AbortSignal,
+  ): SpawnedProcessHandle {
+    if (
+      this.profile.providerId !== 'codex-api' ||
+      this.apiCredential === 'history'
+    )
       return this.spawner.spawnProcess(request);
 
     // Only the probed local executable may receive the credential. A wrapper
@@ -367,8 +435,11 @@ export class CodexAppServerProcess {
     if (
       request.command !== this.selectedExecutable.path ||
       request.args.length !== CODEX_API_APP_SERVER_ARGS.length ||
-      CODEX_API_APP_SERVER_ARGS.some((arg, index) => request.args[index] !== arg)
-    ) throw new CodexApiOpenError('codexApiProviderUnsupported');
+      CODEX_API_APP_SERVER_ARGS.some(
+        (arg, index) => request.args[index] !== arg,
+      )
+    )
+      throw new CodexApiOpenError('codexApiProviderUnsupported');
 
     let key: string | undefined;
     try {
@@ -384,7 +455,8 @@ export class CodexAppServerProcess {
     const env = { ...request.env, PTAH_CODEX_API_KEY: key };
     try {
       const child = this.spawner.spawnProcess({ ...request, env });
-      if (signal?.aborted || this.closing) Reflect.deleteProperty(env, 'PTAH_CODEX_API_KEY');
+      if (signal?.aborted || this.closing)
+        Reflect.deleteProperty(env, 'PTAH_CODEX_API_KEY');
       return child;
     } catch {
       Reflect.deleteProperty(env, 'PTAH_CODEX_API_KEY');
@@ -401,7 +473,10 @@ export class CodexAppServerProcess {
     this.assertOpen();
     if (!this.ready) throw new Error('Codex process not initialized');
     const result = await this.sendRequest(
-      method, params, timeoutMs, options?.timeoutScope === 'request',
+      method,
+      params,
+      timeoutMs,
+      options?.timeoutScope === 'request',
     );
     try {
       if (method === 'model/list') {
@@ -441,24 +516,49 @@ export class CodexAppServerProcess {
       return Promise.reject(new Error('Codex request limit reached'));
     const optional = requestLocalTimeout || method === 'skills/list';
     const id = optional ? this.lastOptionalRequestId - 1 : this.nextId + 1;
-    // Reject invalid caller input without putting it on the wire or retaining a timer.
-    validateCodexFrame({ id, method, params });
+    const frame = { id, method, params };
+    validateCodexFrame(frame);
+    // Measure the exact JSON we will write, including the proposed ID, before
+    // registering the request. Only an oversized turn is a local refusal.
+    const serialized = serializeFrame(frame);
+    if (serialized.byteSize > CODEX_OUTBOUND_FRAME_BYTES) {
+      if (method !== 'turn/start' && method !== 'turn/steer') {
+        this.fail(
+          'Codex request write failed',
+          new Error('Codex outbound queue limit reached'),
+          method,
+        );
+        throw this.failure;
+      }
+      this.logger?.warn('Codex turn refused', {
+        method,
+        stage: 'frame',
+        byteSize: serialized.byteSize,
+        limitBytes: CODEX_OUTBOUND_FRAME_BYTES,
+        category: 'frame-too-large',
+      });
+      throw new CodexTurnTooLargeError('frame', CODEX_OUTBOUND_FRAME_BYTES);
+    }
     if (optional) this.lastOptionalRequestId = id;
     else this.nextId = id;
     return new Promise((resolve, reject) => {
       const timer = setTimeout(() => {
         if (optional) {
           this.pending.delete(id);
-          reject(new Error(method === 'skills/list'
-            ? 'Codex skill catalog timed out'
-            : 'Codex optional request timed out'));
+          reject(
+            new Error(
+              method === 'skills/list'
+                ? 'Codex skill catalog timed out'
+                : 'Codex optional request timed out',
+            ),
+          );
           return;
         }
         this.fail('Codex request timed out', undefined, method);
       }, timeout);
       this.pending.set(id, { method, resolve, reject, timer });
       try {
-        this.write({ id, method, params });
+        this.writeSerialized(serialized);
       } catch (error) {
         this.fail('Codex request write failed', error, method);
       }
@@ -500,8 +600,8 @@ export class CodexAppServerProcess {
         // The frame is consumed; return a grown buffer to the cheap initial
         // size so one large response does not stay allocated for the process
         // lifetime. frameBytes is 0 here, so no partial frame is lost.
-        if (this.frameBuffer.length > OUTBOUND_FRAME_BYTES)
-          this.frameBuffer = Buffer.alloc(OUTBOUND_FRAME_BYTES);
+        if (this.frameBuffer.length > INITIAL_FRAME_BUFFER_BYTES)
+          this.frameBuffer = Buffer.alloc(INITIAL_FRAME_BUFFER_BYTES);
         if (typeof value === 'object' && value !== null) {
           if ('method' in value && typeof value.method === 'string')
             method = value.method;
@@ -517,12 +617,22 @@ export class CodexAppServerProcess {
   };
 
   private receive(value: unknown): void {
-    if (this.toolsOff && typeof value === 'object' && value !== null && !('id' in value) &&
-        'method' in value && typeof value.method === 'string') {
+    if (
+      this.toolsOff &&
+      typeof value === 'object' &&
+      value !== null &&
+      !('id' in value) &&
+      'method' in value &&
+      typeof value.method === 'string'
+    ) {
       const { method } = value;
-      if ((method.startsWith('item/') && !PASSIVE_ITEM_NOTIFICATIONS.has(method)) ||
-          method === 'turn/plan/updated' || method === 'turn/diff/updated' ||
-          method === 'mcpServer/event/stream/notification') {
+      if (
+        (method.startsWith('item/') &&
+          !PASSIVE_ITEM_NOTIFICATIONS.has(method)) ||
+        method === 'turn/plan/updated' ||
+        method === 'turn/diff/updated' ||
+        method === 'mcpServer/event/stream/notification'
+      ) {
         throw new Error('Codex tools-off thread reported tool activity');
       }
     }
@@ -548,7 +658,8 @@ export class CodexAppServerProcess {
       !Object.hasOwn(codexServerRequestSchemas, unsupported.data.method) &&
       !Object.hasOwn(codexRequestSchemas, unsupported.data.method)
     ) {
-      if (this.toolsOff) throw new Error('Codex tools-off thread received a server request');
+      if (this.toolsOff)
+        throw new Error('Codex tools-off thread received a server request');
       if (this.approvals.has(unsupported.data.id))
         throw new Error('Duplicate server request');
       this.write(
@@ -618,7 +729,8 @@ export class CodexAppServerProcess {
     }
     if ('method' in frame) {
       if ('id' in frame) {
-        if (this.toolsOff) throw new Error('Codex tools-off thread received a server request');
+        if (this.toolsOff)
+          throw new Error('Codex tools-off thread received a server request');
         if (
           !this.ready ||
           !Object.hasOwn(codexServerRequestSchemas, frame.method)
@@ -710,13 +822,20 @@ export class CodexAppServerProcess {
   private write(frame: unknown, responseMethod?: string): void {
     this.assertOpen();
     validateCodexFrame(frame, responseMethod);
-    const bytes = Buffer.from(JSON.stringify(frame) + '\n');
+    this.writeSerialized(serializeFrame(frame), responseMethod);
+  }
+
+  private writeSerialized(
+    { json, byteSize }: SerializedFrame,
+    responseMethod?: string,
+  ): void {
+    this.assertOpen();
+    if (byteSize > OUTBOUND_FRAME_BYTES)
+      throw new Error('Codex outbound queue limit reached');
+    const bytes = Buffer.from(json + '\n');
     if (this.#activeSecret && bytes.includes(this.#activeSecret))
       throw new Error('codexApiConfigRejected');
-    if (
-      bytes.length - 1 > OUTBOUND_FRAME_BYTES ||
-      this.queuedBytes + bytes.length > QUEUED_BYTES
-    )
+    if (this.queuedBytes + bytes.length > QUEUED_BYTES)
       throw new Error('Codex outbound queue limit reached');
     if (!this.child?.stdin) throw new Error('Codex stdin unavailable');
     this.queuedBytes += bytes.length;
@@ -732,7 +851,10 @@ export class CodexAppServerProcess {
   }
 
   private get toolsOff(): boolean {
-    return this.profile.consumer === 'background' && this.profile.background?.toolPolicy === 'none';
+    return (
+      this.profile.consumer === 'background' &&
+      this.profile.background?.toolPolicy === 'none'
+    );
   }
   private readonly onStderr = (chunk: unknown): void => {
     if (typeof chunk === 'string' || Buffer.isBuffer(chunk))
@@ -761,7 +883,11 @@ export class CodexAppServerProcess {
   };
 
   private readonly observeExit = (): void => {
-    if (this.profile.consumer === 'background' && process.platform !== 'win32' && this.child?.pid) {
+    if (
+      this.profile.consumer === 'background' &&
+      process.platform !== 'win32' &&
+      this.child?.pid
+    ) {
       this.treeStop ??= this.stopPosixTree(this.child.pid, true);
     }
     this.exitObserved = true;
@@ -773,9 +899,10 @@ export class CodexAppServerProcess {
   };
 
   private logCleanupError(message: string, error: Error): void {
-    this.logger?.error(message, this.profile.providerId === 'codex-api'
-      ? new Error(message)
-      : error);
+    this.logger?.error(
+      message,
+      this.profile.providerId === 'codex-api' ? new Error(message) : error,
+    );
   }
 
   private fail(message: string, cause?: unknown, method?: string): void {
@@ -794,8 +921,11 @@ export class CodexAppServerProcess {
       cause instanceof CodexHomeMismatchError ||
       cause instanceof CodexUnsupportedMethodError
         ? cause
-        : new CodexProcessFailureError(message, failedMethod,
-            this.profile.providerId === 'codex-api' ? undefined : { cause });
+        : new CodexProcessFailureError(
+            message,
+            failedMethod,
+            this.profile.providerId === 'codex-api' ? undefined : { cause },
+          );
     if (first) {
       const spawnStartedAt = this.spawnStartedAt;
       const initializeTimeout =
@@ -880,7 +1010,13 @@ export class CodexAppServerProcess {
         // stays attached until the child actually emits exit or close.
         if (!this.closed) {
           const child = this.child;
-          if (child && !this.treeStop && !this.forcedExit && !this.exitObserved && !childHasExited(child)) {
+          if (
+            child &&
+            !this.treeStop &&
+            !this.forcedExit &&
+            !this.exitObserved &&
+            !childHasExited(child)
+          ) {
             if (child.pid && process.platform === 'win32') {
               child.off('exit', this.onExit);
               this.treeStop = this.stopWindowsTree(child.pid);
@@ -891,16 +1027,22 @@ export class CodexAppServerProcess {
                 child.kill('SIGKILL');
               } catch (failure: unknown) {
                 const error =
-                  failure instanceof Error ? failure : new Error(String(failure));
-                this.failure ??= this.profile.providerId === 'codex-api' ? new Error('Codex process kill failed') : error;
+                  failure instanceof Error
+                    ? failure
+                    : new Error(String(failure));
+                this.failure ??=
+                  this.profile.providerId === 'codex-api'
+                    ? new Error('Codex process kill failed')
+                    : error;
                 this.logCleanupError('Codex process kill failed', error);
               }
             }
           }
-          if (!this.exitObserved) this.logger?.warn('Codex process settlement failed', {
-            code: 'settlement-timeout',
-            ...(child?.pid === undefined ? {} : { pid: child.pid }),
-          });
+          if (!this.exitObserved)
+            this.logger?.warn('Codex process settlement failed', {
+              code: 'settlement-timeout',
+              ...(child?.pid === undefined ? {} : { pid: child.pid }),
+            });
         }
         this.cleanup();
         this.finishClose?.();
@@ -929,7 +1071,7 @@ export class CodexAppServerProcess {
     void this.close();
     const terminate = async () => {
       if (!child) return;
-      const pid = child.pid ?? await child.whenSpawned;
+      const pid = child.pid ?? (await child.whenSpawned);
       if (pid && !this.exitObserved && !childHasExited(child)) {
         if (process.platform === 'win32') {
           child.off('exit', this.onExit);
@@ -944,9 +1086,11 @@ export class CodexAppServerProcess {
     try {
       await Promise.race([
         Promise.all([terminate(), this.exited]),
-        delay(3500, undefined, { ref: false, signal: timer.signal }).then(() => {
-          throw new Error('Codex emergency exit was not confirmed');
-        }),
+        delay(3500, undefined, { ref: false, signal: timer.signal }).then(
+          () => {
+            throw new Error('Codex emergency exit was not confirmed');
+          },
+        ),
       ]);
     } finally {
       timer.abort();
@@ -954,9 +1098,16 @@ export class CodexAppServerProcess {
   }
 
   private stopPosixTree(pid: number, groupOnly = false): Promise<void> {
-    return killProcessTree(pid, 'SIGKILL', () => {
-      this.settlementFailure ??= new Error('Codex process tree settlement failed');
-    }, { groupOnly });
+    return killProcessTree(
+      pid,
+      'SIGKILL',
+      () => {
+        this.settlementFailure ??= new Error(
+          'Codex process tree settlement failed',
+        );
+      },
+      { groupOnly },
+    );
   }
 
   private stopWindowsTree(pid: number): Promise<void> {
@@ -965,8 +1116,13 @@ export class CodexAppServerProcess {
     return killProcessTree(pid, 'SIGKILL', (failure: unknown) => {
       const error =
         failure instanceof Error ? failure : new Error(String(failure));
-      this.failure ??= this.profile.providerId === 'codex-api' ? new Error('Codex process tree kill failed') : error;
-      this.settlementFailure ??= new Error('Codex process tree settlement failed');
+      this.failure ??=
+        this.profile.providerId === 'codex-api'
+          ? new Error('Codex process tree kill failed')
+          : error;
+      this.settlementFailure ??= new Error(
+        'Codex process tree settlement failed',
+      );
       this.logCleanupError('Codex process tree kill failed', error);
       const child = this.child;
       if (!child) return;
@@ -995,20 +1151,32 @@ export class CodexAppServerProcess {
     if (this.orphanCleanupDone) return;
     const pid = child?.pid;
     const startedAt = this.spawnStartedAt;
-    if (process.platform !== 'win32' || !pid || !Number.isSafeInteger(pid) ||
-        pid <= 0 || startedAt === undefined) return;
+    if (
+      process.platform !== 'win32' ||
+      !pid ||
+      !Number.isSafeInteger(pid) ||
+      pid <= 0 ||
+      startedAt === undefined
+    )
+      return;
     const report = (error: Error) => {
-      this.settlementFailure ??= new Error('Codex orphan descendant settlement failed');
+      this.settlementFailure ??= new Error(
+        'Codex orphan descendant settlement failed',
+      );
       this.logCleanupError('Codex orphan descendant cleanup failed', error);
     };
     const orphans = new WindowsOrphanDescendants(
-      pid, startedAt, exitedAt ?? (this.orphanCleanup.now ?? Date.now)(),
+      pid,
+      startedAt,
+      exitedAt ?? (this.orphanCleanup.now ?? Date.now)(),
       this.orphanCleanup.query ?? queryOrphanProcesses,
       this.orphanCleanup.kill ?? killOrphanDescendant,
       report,
     );
     // degradation-audit: reported - orphan cleanup failures are reported through the `report` callback.
-    this.orphanCleanupDone = Promise.resolve().then(() => orphans.stop()).catch(report);
+    this.orphanCleanupDone = Promise.resolve()
+      .then(() => orphans.stop())
+      .catch(report);
   }
 
   private cleanup(): void {

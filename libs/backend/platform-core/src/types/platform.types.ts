@@ -43,6 +43,8 @@ export interface FileStat {
   readonly mode?: number;
   /** Hard-link count, supplied by Node-backed stat/lstat implementations. */
   readonly nlink?: number;
+  /** File serial number (inode), supplied by Node-backed lstat implementations. */
+  readonly ino?: number;
   readonly type: FileType;
   readonly ctime: number;
   readonly mtime: number;

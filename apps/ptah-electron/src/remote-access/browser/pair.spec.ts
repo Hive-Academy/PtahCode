@@ -3,6 +3,7 @@
  */
 // U3 /pair page (design-spec.md 5.2-5.5, implementation plan 4.13.3).
 // Lives outside src/assets because the Electron build ships every file there.
+import { webcrypto } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 
@@ -12,6 +13,33 @@ const pairJs = readFileSync(join(ASSETS, 'pair.js'), 'utf8');
 const bridgeJs = readFileSync(join(ASSETS, 'bridge.js'), 'utf8');
 
 const TOKEN_KEY = 'ptah.remote.deviceToken.v1';
+const PAIRING_ID_KEY = 'ptah.remote.pairingId.v1';
+const OTHER_KEYS = {
+  'ptah.remote.drafts': 'similar key',
+  'ptah.tabs.main': 'tabs',
+  unrelated: 'value',
+};
+
+function seedStorage(): void {
+  // Neighbours: a loop from the start would skip every second draft.
+  for (const id of ['a', 'b', 'c', 'd']) {
+    window.localStorage.setItem(`ptah.remote.drafts.v1.${id}`, '{}');
+  }
+  for (const [key, value] of Object.entries(OTHER_KEYS)) {
+    window.localStorage.setItem(key, value);
+  }
+}
+
+const draftCount = (): number =>
+  Object.keys(window.localStorage).filter((key) =>
+    key.startsWith('ptah.remote.drafts.v1.'),
+  ).length;
+
+function expectOtherKeysKept(): void {
+  for (const [key, value] of Object.entries(OTHER_KEYS)) {
+    expect(window.localStorage.getItem(key)).toBe(value);
+  }
+}
 const DUMMY_CODE = 'ABCD-EFGH';
 const DUMMY_TOKEN =
   'ptr1.ABCDEFGHJKMN.dummy-token-secret-value-for-tests-only-0000000';
@@ -27,9 +55,13 @@ interface Env {
 }
 
 interface LoadOptions {
+  removeItemThrows?: boolean;
   search?: string;
   storageBlocked?: boolean;
-  setItemThrows?: boolean;
+  setItemThrows?: string;
+  /** Runs before each write or removal, as another tab could. */
+  onChange?: (change: string) => void;
+  cryptoMissing?: boolean;
 }
 
 function makeResponse(status: number, body?: unknown): Response {
@@ -63,18 +95,32 @@ function load(options: LoadOptions = {}): Env {
   const fetchMock = jest.fn();
   const storage = {
     setItem: (key: string, value: string): void => {
-      if (options.setItemThrows && key === TOKEN_KEY) {
+      options.onChange?.(`set ${key}`);
+      if (options.setItemThrows === key) {
         throw new DOMException('quota', 'QuotaExceededError');
       }
       window.localStorage.setItem(key, value);
     },
-    removeItem: (key: string): void => window.localStorage.removeItem(key),
+    removeItem: (key: string): void => {
+      options.onChange?.(`remove ${key}`);
+      if (options.removeItemThrows && key.startsWith('ptah.remote.drafts')) {
+        throw new DOMException('blocked', 'SecurityError');
+      }
+      window.localStorage.removeItem(key);
+    },
     getItem: (key: string): string | null => window.localStorage.getItem(key),
+    key: (index: number): string | null => window.localStorage.key(index),
+    get length(): number {
+      return window.localStorage.length;
+    },
   };
   const fakeWindow = new Proxy(window, {
     get(target, prop) {
       if (prop === 'location') return location;
       if (prop === 'fetch') return fetchMock;
+      if (prop === 'crypto') {
+        return options.cryptoMissing ? undefined : webcrypto;
+      }
       if (prop === 'localStorage') {
         if (options.storageBlocked) {
           throw new DOMException('blocked', 'SecurityError');
@@ -455,8 +501,95 @@ describe('response map', () => {
     expect(env.text()).not.toContain(DUMMY_CODE);
   });
 
+  it('200 removes the unsent text of the earlier pairing', async () => {
+    seedStorage();
+    const env = load();
+    expect(draftCount()).toBe(4);
+    env.fetch.mockResolvedValue(makeResponse(200, { token: DUMMY_TOKEN }));
+    submit();
+    await flush();
+    expect(draftCount()).toBe(0);
+    expectOtherKeysKept();
+    expect(window.localStorage.getItem(TOKEN_KEY)).toBe(DUMMY_TOKEN);
+    expect(env.location.replace).toHaveBeenCalledWith('/');
+  });
+
+  it('200 clears old text, stores a new id, then the token, then clears again', async () => {
+    seedStorage();
+    window.localStorage.setItem(PAIRING_ID_KEY, 'old-id');
+    const changes: string[] = [];
+    const env = load({
+      onChange: (change) => {
+        changes.push(change);
+        // A page of the earlier pairing writes once more.
+        if (change === `set ${TOKEN_KEY}`)
+          window.localStorage.setItem('ptah.remote.drafts.v1.old-id.a', 'late');
+      },
+    });
+    changes.length = 0;
+    env.fetch.mockResolvedValue(makeResponse(200, { token: DUMMY_TOKEN }));
+    submit();
+    await flush();
+    expect(changes.slice(0, 4).every((c) => c.startsWith('remove '))).toBe(
+      true,
+    );
+    expect(changes.slice(4)).toEqual([
+      `set ${PAIRING_ID_KEY}`,
+      `set ${TOKEN_KEY}`,
+      'remove ptah.remote.drafts.v1.old-id.a',
+    ]);
+    expect(draftCount()).toBe(0);
+    expect(window.localStorage.getItem(PAIRING_ID_KEY)).toMatch(
+      /^[0-9a-f]{32}$/,
+    );
+    expectOtherKeysKept();
+    expect(env.location.replace).toHaveBeenCalledWith('/');
+  });
+
+  it('200 stores another id for each pairing', async () => {
+    const ids = new Set<string | null>();
+    for (let i = 0; i < 2; i += 1) {
+      await respond(makeResponse(200, { token: DUMMY_TOKEN }));
+      ids.add(window.localStorage.getItem(PAIRING_ID_KEY));
+    }
+    expect(ids.size).toBe(2);
+  });
+
+  it.each<[string, LoadOptions]>([
+    ['the first clean-up fails', { removeItemThrows: true }],
+    ['the browser has no crypto', { cryptoMissing: true }],
+    ['the id cannot be stored', { setItemThrows: PAIRING_ID_KEY }],
+    ['the token cannot be stored', { setItemThrows: TOKEN_KEY }],
+    [
+      'the second clean-up fails',
+      {
+        onChange: (change) => {
+          if (change === `set ${TOKEN_KEY}`)
+            window.localStorage.setItem('ptah.remote.drafts.v1.old.late', '{}');
+          if (change === 'remove ptah.remote.drafts.v1.old.late')
+            throw new DOMException('blocked', 'SecurityError');
+        },
+      },
+    ],
+  ])(
+    '200 does not pair and keeps no id or token when %s',
+    async (_name, options) => {
+      seedStorage();
+      const env = load(options);
+      env.fetch.mockResolvedValue(makeResponse(200, { token: DUMMY_TOKEN }));
+      submit();
+      await flush();
+      expect(window.localStorage.getItem(TOKEN_KEY)).toBeNull();
+      expect(window.localStorage.getItem(PAIRING_ID_KEY)).toBeNull();
+      expect(banner()?.textContent).toContain('did not save the sign-in');
+      expect(env.location.replace).not.toHaveBeenCalled();
+      expect(codeInput().disabled).toBe(false);
+      expectOtherKeysKept();
+    },
+  );
+
   it('a failed token write shows F15 and does not navigate', async () => {
-    const env = load({ setItemThrows: true });
+    const env = load({ setItemThrows: TOKEN_KEY });
     env.fetch.mockResolvedValue(makeResponse(200, { token: DUMMY_TOKEN }));
     submit();
     await flush();

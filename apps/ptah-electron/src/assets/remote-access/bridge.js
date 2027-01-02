@@ -54,6 +54,10 @@
     token: 'ptah.remote.deviceToken.v1',
     state: 'ptah.remote.webviewState.v1',
   };
+  /** Unsent chat text that the renderer keeps in this browser, one key per chat. */
+  const DRAFTS_KEY_PREFIX = 'ptah.remote.drafts.v1.';
+  /** The random id that only pair.js writes; the renderer derives the draft key prefix from it and the token. */
+  const PAIRING_ID_KEY = 'ptah.remote.pairingId.v1';
   const PROTOCOL_VERSION = 1;
   const FRAME_TYPES = {
     auth: 'auth',
@@ -230,6 +234,31 @@
     }
   }
 
+  function readPairingId() {
+    const result = readStorage(PAIRING_ID_KEY);
+    return result.ok && typeof result.value === 'string' && result.value
+      ? result.value
+      : null;
+  }
+
+  /**
+   * The page runs the renderer of another pairing than the one in use: it holds
+   * that pairing's text and cannot store new text. It must not stay.
+   */
+  function pairingChanged() {
+    return (
+      modulesStarted &&
+      (authToken !== startedToken || readPairingId() !== startedPairingId)
+    );
+  }
+
+  /** Another tab signed out or paired again: leave the old view at once. */
+  function onStorageChange(event) {
+    if (!modulesStarted || stopped) return;
+    if (event.key !== null && event.key !== STORAGE_KEYS.token) return;
+    if (readToken() !== startedToken) reloadPage();
+  }
+
   function readToken() {
     const result = readStorage(STORAGE_KEYS.token);
     return result.ok && typeof result.value === 'string' && result.value
@@ -237,9 +266,18 @@
       : null;
   }
 
+  /** The unsent chat text belongs to the pairing, so it goes with the token. */
   function deleteToken() {
     try {
       window.localStorage.removeItem(STORAGE_KEYS.token);
+      window.localStorage.removeItem(PAIRING_ID_KEY);
+      // From the end: a removal moves the keys after it.
+      for (let i = window.localStorage.length - 1; i >= 0; i -= 1) {
+        const key = window.localStorage.key(i);
+        if (key !== null && key.startsWith(DRAFTS_KEY_PREFIX)) {
+          window.localStorage.removeItem(key);
+        }
+      }
     } catch {
       // Storage became unavailable: nothing to delete.
     }
@@ -510,6 +548,14 @@
   let supportsPing = false;
   let started = false;
   let modulesStarted = false;
+  /**
+   * The token this connection authenticated with, and the token and pairing id
+   * the loaded renderer started with. The renderer keeps unsent chat text for
+   * that pairing only (never logged or sent anywhere).
+   */
+  let authToken = null;
+  let startedToken = null;
+  let startedPairingId = null;
   let moduleLoadFailed = false;
   let mainLoaded = false;
   let stopped = false;
@@ -905,16 +951,19 @@
   function onAuthOk(frame) {
     const nextConfig = buildConfig(frame.config, frame.capabilities);
     if (
-      modulesStarted &&
-      window.ptahConfig &&
-      capabilitiesKey(window.ptahConfig.remoteCapabilities) !==
-        capabilitiesKey(nextConfig.remoteCapabilities)
+      readToken() !== authToken ||
+      pairingChanged() ||
+      (modulesStarted &&
+        window.ptahConfig &&
+        capabilitiesKey(window.ptahConfig.remoteCapabilities) !==
+          capabilitiesKey(nextConfig.remoteCapabilities))
     ) {
+      // Another tab can change the token even before the first auth reply.
+      // Never start a renderer with a socket from a different pairing.
       // Another permission snapshot means another host build or setting. The
       // loaded renderer code and its mounted controls read the old one, so
       // start clean. Nothing reaches the old page and no reconnect push goes to
       // it. `stopped` (set by reloadPage) keeps this bridge from reconnecting.
-      // After the reload `modulesStarted` is false, so the reload cannot repeat.
       cancelSessionCheck();
       clearTimers();
       resetRetryState();
@@ -956,6 +1005,8 @@
 
   function startModules() {
     modulesStarted = true;
+    startedToken = authToken;
+    startedPairingId = readPairingId();
     let index = 0;
     const next = function () {
       if (index >= moduleList.length) {
@@ -1004,6 +1055,7 @@
       return;
     }
     socket = ws;
+    authToken = token;
     linkStartedAt = Date.now();
     authed = false;
     supportsPing = false;
@@ -2114,6 +2166,7 @@
     window.addEventListener('pageshow', openPeerChannel);
     window.addEventListener('pageshow', onWake);
     window.addEventListener('online', onWake);
+    window.addEventListener('storage', onStorageChange);
     window.addEventListener('focus', onWake);
     window.addEventListener('blur', markAway);
     showOverlay('connecting');

@@ -182,12 +182,18 @@ describe('ChatInputComponent Command Center lock', () => {
           provide: ComposerDraftStore,
           useValue: {
             get: (id: string) => draft.get(id),
+            restoreFor: (id: string) => draft.get(id),
             save: (
               id: string,
               value: { text: string; files: never[]; images: never[] },
             ) => draft.set(id, value),
             clear: (id: string) => draft.delete(id),
+            beginSend: () => undefined,
+            endSend: () => undefined,
+            revisionOf: () => 0,
+            settleSend: (id: string) => draft.delete(id),
             registerLiveComposer: () => () => undefined,
+            notKept: () => new Set<string>(),
           },
         },
         { provide: COMPOSER_TRIGGER_CACHE_ENABLED, useValue: false },

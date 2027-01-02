@@ -14,6 +14,7 @@ import type { DependencyContainer } from 'tsyringe';
 import {
   CODEX_RUNTIME_TOKENS,
   CodexRequestRejectedError,
+  CodexTurnTooLargeError,
   isCodexResumeProfileChangedError,
   type ApprovalSink,
   type CodexContext,
@@ -1899,6 +1900,9 @@ export class CodexChatAdapter implements NativeChatAdapter {
         } catch (error: unknown) {
           if (error instanceof CodexRequestRejectedError)
             return { ok: false, code: 'TURN_CHANGED' };
+          // Nothing was written. Keep the queued input and explain the limit.
+          if (error instanceof CodexTurnTooLargeError)
+            return { ok: false, code: 'TURN_TOO_LARGE' };
           this.ports.logger.warn(
             '[CodexChatAdapter] Steer outcome uncertain; consuming follow-up to prevent duplicate delivery.',
             error instanceof Error ? error : new Error(String(error)),

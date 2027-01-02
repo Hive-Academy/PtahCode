@@ -747,6 +747,10 @@ export function createElectronCodexHistoryPort(
         normalizedHome: savedHome,
         workspaceId: workspace,
         providerId: execution.providerId,
+        // The runtime refuses a codex-api thread that lacks its transport.
+        ...(execution.providerId === 'codex-api'
+          ? { apiTransport: 'env-key' as const }
+          : {}),
         profileFingerprint:
           session.codexThread?.profileFingerprint ?? profile.profileFingerprint,
       };

@@ -48,7 +48,9 @@ export class CliFileSystemProvider implements IFileSystemProvider {
 
   /** `open(2)` with `wx`: fails with EEXIST in the same syscall. */
   async writeFileExclusive(
-    filePath: string, content: string | Uint8Array, options?: { mode?: number },
+    filePath: string,
+    content: string | Uint8Array,
+    options?: { mode?: number },
   ): Promise<void> {
     const handle = await fs.open(filePath, 'wx', options?.mode ?? 0o666);
     try {
@@ -100,9 +102,18 @@ export class CliFileSystemProvider implements IFileSystemProvider {
   async lstat(filePath: string): Promise<FileStat> {
     const stats = await fs.lstat(filePath);
     return {
-      type: stats.isSymbolicLink() ? FileType.SymbolicLink : stats.isFile() ? FileType.File : stats.isDirectory() ? FileType.Directory : FileType.Unknown,
-      ctime: stats.ctimeMs, mtime: stats.mtimeMs, size: stats.size,
+      type: stats.isSymbolicLink()
+        ? FileType.SymbolicLink
+        : stats.isFile()
+          ? FileType.File
+          : stats.isDirectory()
+            ? FileType.Directory
+            : FileType.Unknown,
+      ctime: stats.ctimeMs,
+      mtime: stats.mtimeMs,
+      size: stats.size,
       nlink: stats.nlink,
+      ino: stats.ino,
       mode: stats.mode & 0o7777,
     };
   }
@@ -111,37 +122,81 @@ export class CliFileSystemProvider implements IFileSystemProvider {
     return fs.realpath(filePath);
   }
 
-  async readFileBoundedNoFollow(filePath: string, maxBytes: number): Promise<{ bytes: Uint8Array; truncated: boolean }> {
-    if (!Number.isSafeInteger(maxBytes) || maxBytes < 0) throw new RangeError('Invalid read bound');
+  async readFileBoundedNoFollow(
+    filePath: string,
+    maxBytes: number,
+  ): Promise<{ bytes: Uint8Array; truncated: boolean }> {
+    if (!Number.isSafeInteger(maxBytes) || maxBytes < 0)
+      throw new RangeError('Invalid read bound');
     return this.readRangeNoFollow(filePath, 0, maxBytes);
   }
 
-  async readFileRangeNoFollow(filePath: string, offset: number, maxBytes: number): Promise<{ bytes: Uint8Array; truncated: boolean }> {
-    if (!Number.isSafeInteger(offset) || offset < 0 || !Number.isSafeInteger(maxBytes) || maxBytes < 0 || maxBytes > 256 * 1024 || !Number.isSafeInteger(offset + maxBytes)) {
+  async readFileRangeNoFollow(
+    filePath: string,
+    offset: number,
+    maxBytes: number,
+  ): Promise<{ bytes: Uint8Array; truncated: boolean }> {
+    if (
+      !Number.isSafeInteger(offset) ||
+      offset < 0 ||
+      !Number.isSafeInteger(maxBytes) ||
+      maxBytes < 0 ||
+      maxBytes > 256 * 1024 ||
+      !Number.isSafeInteger(offset + maxBytes)
+    ) {
       throw new RangeError('Invalid file range');
     }
     return this.readRangeNoFollow(filePath, offset, maxBytes);
   }
 
-  private async readRangeNoFollow(filePath: string, offset: number, maxBytes: number): Promise<{ bytes: Uint8Array; truncated: boolean }> {
+  private async readRangeNoFollow(
+    filePath: string,
+    offset: number,
+    maxBytes: number,
+  ): Promise<{ bytes: Uint8Array; truncated: boolean }> {
     const before = await fs.lstat(filePath);
-    if (!before.isFile() || before.isSymbolicLink()) throw new Error('Not a regular file');
+    if (!before.isFile() || before.isSymbolicLink())
+      throw new Error('Not a regular file');
     // Windows has no O_NOFOLLOW; pre-open lstat, post-open dev/ino identity, and post-read lstat protect the read there.
-    const handle = await fs.open(filePath, fsConstants.O_RDONLY | (fsConstants.O_NOFOLLOW ?? 0));
+    const handle = await fs.open(
+      filePath,
+      fsConstants.O_RDONLY | (fsConstants.O_NOFOLLOW ?? 0),
+    );
     try {
       const opened = await handle.stat();
-      if (!opened.isFile() || opened.dev !== before.dev || opened.ino !== before.ino) throw new Error('File changed');
+      if (
+        !opened.isFile() ||
+        opened.dev !== before.dev ||
+        opened.ino !== before.ino
+      )
+        throw new Error('File changed');
       const buffer = Buffer.alloc(maxBytes + 1);
       let count = 0;
       while (count < buffer.length) {
-        const { bytesRead } = await handle.read(buffer, count, buffer.length - count, offset + count);
+        const { bytesRead } = await handle.read(
+          buffer,
+          count,
+          buffer.length - count,
+          offset + count,
+        );
         if (bytesRead === 0) break;
         count += bytesRead;
       }
       const after = await fs.lstat(filePath);
       const openedAfter = await handle.stat();
-      if (!after.isFile() || after.isSymbolicLink() || after.dev !== opened.dev || after.ino !== opened.ino || openedAfter.size !== opened.size || openedAfter.mtimeMs !== opened.mtimeMs) throw new Error('File changed');
-      return { bytes: new Uint8Array(buffer.subarray(0, Math.min(count, maxBytes))), truncated: count > maxBytes };
+      if (
+        !after.isFile() ||
+        after.isSymbolicLink() ||
+        after.dev !== opened.dev ||
+        after.ino !== opened.ino ||
+        openedAfter.size !== opened.size ||
+        openedAfter.mtimeMs !== opened.mtimeMs
+      )
+        throw new Error('File changed');
+      return {
+        bytes: new Uint8Array(buffer.subarray(0, Math.min(count, maxBytes))),
+        truncated: count > maxBytes,
+      };
     } finally {
       await handle.close();
     }
@@ -307,13 +362,12 @@ export class CliFileSystemProvider implements IFileSystemProvider {
             underlying = watcher;
           } catch (error: unknown) {
             // degradation-audit: reported - fallback load failure is logged at warn; returns a safe no-op watcher.
-            this.watchOptions.getLogger?.()?.warn(
-              '[file-watcher] chokidar unavailable, no-op watcher',
-              {
+            this.watchOptions
+              .getLogger?.()
+              ?.warn('[file-watcher] chokidar unavailable, no-op watcher', {
                 root: plan.watchRoot,
                 error: error instanceof Error ? error.message : String(error),
-              },
-            );
+              });
           }
         })();
 

@@ -78,7 +78,8 @@ function remap(
     stat: (p) => provider.stat(rewrite(p)),
     lstat: (p) => provider.lstat(rewrite(p)),
     realpath: (p) => provider.realpath(rewrite(p)),
-    readFileBoundedNoFollow: (p, maxBytes) => provider.readFileBoundedNoFollow(rewrite(p), maxBytes),
+    readFileBoundedNoFollow: (p, maxBytes) =>
+      provider.readFileBoundedNoFollow(rewrite(p), maxBytes),
     exists: (p) => provider.exists(rewrite(p)),
     rename: (src, dst) => provider.rename(rewrite(src), rewrite(dst)),
     delete: (p, opts) => provider.delete(rewrite(p), opts),
@@ -113,15 +114,34 @@ runFileSystemContract('ElectronFileSystemProvider', async () => {
   return remap(root, new ElectronFileSystemProvider());
 });
 
+it('lstat reports a file identity that survives a write and differs after a replacement', async () => {
+  const file = path.join(await makeTempDir(), 'rollout.jsonl');
+  const provider = new ElectronFileSystemProvider();
+  await fs.writeFile(file, 'a');
+  const { ino } = await provider.lstat(file);
+  expect(typeof ino).toBe('number');
+  await fs.appendFile(file, 'b');
+  expect((await provider.lstat(file)).ino).toBe(ino);
+  await fs.writeFile(`${file}.new`, 'ab');
+  await fs.rename(`${file}.new`, file);
+  expect((await provider.lstat(file)).ino).not.toBe(ino);
+});
+
 describe('ElectronFileSystemProvider directory junctions', () => {
   it('reports a junction as a link and resolves its target outside the workspace', async () => {
     const root = await makeTempDir();
     const outside = await makeTempDir();
     const junction = path.join(root, 'TASK_2026_001');
-    await fs.symlink(outside, junction, process.platform === 'win32' ? 'junction' : 'dir');
+    await fs.symlink(
+      outside,
+      junction,
+      process.platform === 'win32' ? 'junction' : 'dir',
+    );
     const provider = new ElectronFileSystemProvider();
     expect((await provider.lstat(junction)).type).toBe(FileType.SymbolicLink);
-    expect(path.relative(root, await provider.realpath(junction)).startsWith('..')).toBe(true);
+    expect(
+      path.relative(root, await provider.realpath(junction)).startsWith('..'),
+    ).toBe(true);
   });
 });
 
@@ -607,11 +627,11 @@ describe('findFiles — exclude behavior (TASK_2026_119)', () => {
   });
 });
 
- it('reports the actual hard-link count through the filesystem port', async () => {
-   const root = await makeTempDir();
-   const source = path.join(root, 'CLAUDE.md');
-   await fs.writeFile(source, 'user instructions');
-   await fs.link(source, path.join(root, 'linked.md'));
-   const provider = new ElectronFileSystemProvider();
-   expect((await provider.lstat(source)).nlink).toBe(2);
- });
+it('reports the actual hard-link count through the filesystem port', async () => {
+  const root = await makeTempDir();
+  const source = path.join(root, 'CLAUDE.md');
+  await fs.writeFile(source, 'user instructions');
+  await fs.link(source, path.join(root, 'linked.md'));
+  const provider = new ElectronFileSystemProvider();
+  expect((await provider.lstat(source)).nlink).toBe(2);
+});

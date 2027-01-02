@@ -1,6 +1,12 @@
 import { denySessionSpawnerHandoffAccess } from './__fixtures__/session-spawner-fs-access';
-import { SDK_TOKENS, SessionAdmissionRefusedError } from '@ptah-extension/agent-sdk';
-import { PLATFORM_TOKENS, type LiveChatSessionResolver } from '@ptah-extension/platform-core';
+import {
+  SDK_TOKENS,
+  SessionAdmissionRefusedError,
+} from '@ptah-extension/agent-sdk';
+import {
+  PLATFORM_TOKENS,
+  type LiveChatSessionResolver,
+} from '@ptah-extension/platform-core';
 import { makeHarness, PARENT } from './session-spawner.service.spec';
 
 // The spawner looks for the handoff file with real file I/O, which fake timers
@@ -14,11 +20,12 @@ const flush = async (): Promise<void> => {
 const requestHandoff = (
   h: ReturnType<typeof makeHarness>,
   childSessionId: string,
-) => h.spawner.succeed({
-  callerSessionId: childSessionId,
-  handoffPath: 'HANDOFF.md',
-  prompt: 'Continue the task',
-});
+) =>
+  h.spawner.succeed({
+    callerSessionId: childSessionId,
+    handoffPath: 'HANDOFF.md',
+    prompt: 'Continue the task',
+  });
 
 describe('SessionSpawnerService succession', () => {
   it('hands off a provider-native child through its bound runtime', async () => {
@@ -30,18 +37,27 @@ describe('SessionSpawnerService succession', () => {
     const resolver: LiveChatSessionResolver = {
       resolve: () => ({
         kind: 'resolved',
-        session: { runtime: 'codex-app-server', sessionId: nativeId, tabId: id },
+        session: {
+          runtime: 'codex-app-server',
+          sessionId: nativeId,
+          tabId: id,
+        },
       }),
     };
     const closeSession = jest.fn().mockResolvedValue(undefined);
-    h.scope.registerInstance(PLATFORM_TOKENS.LIVE_CHAT_SESSION_RESOLVER, resolver);
+    h.scope.registerInstance(
+      PLATFORM_TOKENS.LIVE_CHAT_SESSION_RESOLVER,
+      resolver,
+    );
     h.scope.registerInstance(SDK_TOKENS.CODEX_CHAT_ADAPTER, { closeSession });
     h.readLiveWork.mockReturnValue(undefined);
 
     const result = await requestHandoff(h, id);
     if (!result.ok) throw new Error('handoff should start');
     h.phases.set(id, 'idle');
-    expect(h.spawner.retireAcknowledgedPredecessor(result.successor.childSessionId)).toBe('retired');
+    expect(
+      h.spawner.retireAcknowledgedPredecessor(result.successor.childSessionId),
+    ).toBe('retired');
     await flush();
     expect(closeSession).toHaveBeenCalledWith(nativeId);
     expect(h.adapter.interruptSession).not.toHaveBeenCalled();
@@ -67,7 +83,9 @@ describe('SessionSpawnerService succession', () => {
     if (!result.ok) throw new Error('handoff should start');
     h.phases.set(id, 'idle');
     h.readLiveWork.mockReturnValue(['child-shell']);
-    expect(h.spawner.retireAcknowledgedPredecessor(result.successor.childSessionId)).toBe('awaiting-work');
+    expect(
+      h.spawner.retireAcknowledgedPredecessor(result.successor.childSessionId),
+    ).toBe('awaiting-work');
     expect(h.adapter.interruptSession).not.toHaveBeenCalled();
     expect(closer.close).not.toHaveBeenCalled();
 
@@ -131,7 +149,10 @@ describe('SessionSpawnerService succession', () => {
   });
 
   it('writes the limit of a successor under the successor session id', async () => {
-    const metadataStore = { get: jest.fn().mockResolvedValue(null), setChildLimit: jest.fn().mockResolvedValue('written') };
+    const metadataStore = {
+      get: jest.fn().mockResolvedValue(null),
+      setChildLimit: jest.fn().mockResolvedValue('written'),
+    };
     const h = makeHarness({ metadataStore });
     h.parentLevel.value = 'ask';
     const child = await h.startChild();
@@ -343,7 +364,9 @@ describe('SessionSpawnerService succession', () => {
     await flush();
     expect(h.adapter.sendMessageToSession).toHaveBeenCalledWith(
       child.childSessionId,
-      expect.stringContaining('This session has run for about 4 minutes. This is advice, not a stop.'),
+      expect.stringContaining(
+        'This session has run for about 4 minutes. This is advice, not a stop.',
+      ),
       expect.objectContaining({
         origin: expect.objectContaining({ kind: 'peer', name: 'Ptah host' }),
       }),
@@ -356,7 +379,9 @@ describe('SessionSpawnerService succession', () => {
     await flush();
     expect(h.adapter.sendMessageToSession).toHaveBeenCalledTimes(2);
     expect(h.adapter.sendMessageToSession).toHaveBeenLastCalledWith(
-      child.childSessionId, expect.stringContaining('has run for about 9 minutes'), expect.anything(),
+      child.childSessionId,
+      expect.stringContaining('has run for about 9 minutes'),
+      expect.anything(),
     );
   });
 
@@ -402,10 +427,16 @@ describe('SessionSpawnerService succession', () => {
     expect(record?.terminalStatus).toBeUndefined();
     expect(record?.paused).toBeUndefined();
     expect(record?.notice).toBeUndefined();
-    expect(h.dispositions.lookup({ tabId: child.childSessionId })).toBeUndefined();
+    expect(
+      h.dispositions.lookup({ tabId: child.childSessionId }),
+    ).toBeUndefined();
     expect(h.dispositions.lookup({ sdkSessionId })).toBeUndefined();
     expect(h.adapter.sendMessageToSession.mock.calls).toEqual([
-      [child.childSessionId, expect.stringContaining('Do not stop mid-task'), expect.anything()],
+      [
+        child.childSessionId,
+        expect.stringContaining('Do not stop mid-task'),
+        expect.anything(),
+      ],
     ]);
     expect(h.active.has(child.childSessionId)).toBe(true);
     expect(h.adapter.interruptSession).not.toHaveBeenCalled();
@@ -418,47 +449,66 @@ describe('SessionSpawnerService succession', () => {
 
     h.turnEnded(child.childSessionId);
     await flush();
-    expect(h.notifier.signalSessionChild).toHaveBeenCalledWith(expect.anything(),
-      expect.objectContaining({ status: 'completed' }));
+    expect(h.notifier.signalSessionChild).toHaveBeenCalledWith(
+      expect.anything(),
+      expect.objectContaining({ status: 'completed' }),
+    );
     expect(h.registry.get(child.childSessionId)?.paused).toBeUndefined();
-    expect(await requestHandoff(h, child.childSessionId)).toMatchObject({ ok: true });
+    expect(await requestHandoff(h, child.childSessionId)).toMatchObject({
+      ok: true,
+    });
     expect(h.host.startChildSession).toHaveBeenCalledTimes(2);
   });
 
-  it.each([5, 6])('delivers a parent send at minute %s without changing the reminder schedule', async (minute) => {
-    const h = makeHarness({
-      config: { 'agentSessions.maxRuntimeMinutes': 5, 'agentSessions.runtimeWarnLeadMinutes': 1 },
-    });
-    const child = await h.startChild();
-    const id = child.childSessionId;
-    h.markRan(id);
-    h.phases.set(id, 'generating');
-    const sdkSessionId = h.registry.get(id)?.sdkSessionId;
-    jest.advanceTimersByTime(minute * 60_000);
-    await flush();
-    expect(h.registry.get(id)?.paused).toBeUndefined();
+  it.each([5, 6])(
+    'delivers a parent send at minute %s without changing the reminder schedule',
+    async (minute) => {
+      const h = makeHarness({
+        config: {
+          'agentSessions.maxRuntimeMinutes': 5,
+          'agentSessions.runtimeWarnLeadMinutes': 1,
+        },
+      });
+      const child = await h.startChild();
+      const id = child.childSessionId;
+      h.markRan(id);
+      h.phases.set(id, 'generating');
+      const sdkSessionId = h.registry.get(id)?.sdkSessionId;
+      jest.advanceTimersByTime(minute * 60_000);
+      await flush();
+      expect(h.registry.get(id)?.paused).toBeUndefined();
 
-    expect(await h.spawner.send({
-      callerSessionId: PARENT, childSessionId: id, message: 'Continue with the tests', mode: 'queue',
-    })).toMatchObject({ delivered: true });
-    expect(h.adapter.sendMessageToSession).toHaveBeenCalledWith(
-      id, 'Continue with the tests', expect.anything(),
-    );
-    expect(h.registry.get(id)?.paused).toBeUndefined();
-    expect(h.registry.get(id)?.notice).toBeUndefined();
-    expect(h.dispositions.lookup({ tabId: id })).toBeUndefined();
-    expect(h.dispositions.lookup({ sdkSessionId })).toBeUndefined();
+      expect(
+        await h.spawner.send({
+          callerSessionId: PARENT,
+          childSessionId: id,
+          message: 'Continue with the tests',
+          mode: 'queue',
+        }),
+      ).toMatchObject({ delivered: true });
+      expect(h.adapter.sendMessageToSession).toHaveBeenCalledWith(
+        id,
+        'Continue with the tests',
+        expect.anything(),
+      );
+      expect(h.registry.get(id)?.paused).toBeUndefined();
+      expect(h.registry.get(id)?.notice).toBeUndefined();
+      expect(h.dispositions.lookup({ tabId: id })).toBeUndefined();
+      expect(h.dispositions.lookup({ sdkSessionId })).toBeUndefined();
 
-    jest.advanceTimersByTime((9 - minute) * 60_000 - 1);
-    expect(h.registry.get(id)?.paused).toBeUndefined();
-    jest.advanceTimersByTime(1);
-    await flush();
-    expect(h.registry.get(id)?.paused).toBeUndefined();
-    expect(h.adapter.sendMessageToSession).toHaveBeenLastCalledWith(
-      id, expect.stringContaining('has run for about 9 minutes'), expect.anything(),
-    );
-    expect(h.adapter.interruptSession).not.toHaveBeenCalled();
-  });
+      jest.advanceTimersByTime((9 - minute) * 60_000 - 1);
+      expect(h.registry.get(id)?.paused).toBeUndefined();
+      jest.advanceTimersByTime(1);
+      await flush();
+      expect(h.registry.get(id)?.paused).toBeUndefined();
+      expect(h.adapter.sendMessageToSession).toHaveBeenLastCalledWith(
+        id,
+        expect.stringContaining('has run for about 9 minutes'),
+        expect.anything(),
+      );
+      expect(h.adapter.interruptSession).not.toHaveBeenCalled();
+    },
+  );
 
   describe('a failed send keeps the pause', () => {
     async function pausedChild() {
@@ -469,7 +519,9 @@ describe('SessionSpawnerService succession', () => {
       const id = child.childSessionId;
       h.markRan(id);
       const sdkSessionId = h.registry.get(id)?.sdkSessionId;
-      expect(await requestHandoff(h, id)).toMatchObject({ refusal: 'max-successions-reached' });
+      expect(await requestHandoff(h, id)).toMatchObject({
+        refusal: 'max-successions-reached',
+      });
       await flush();
       expect(h.registry.get(id)?.paused).toBe(true);
       return { h, id, sdkSessionId };
@@ -481,22 +533,35 @@ describe('SessionSpawnerService succession', () => {
       sdkSessionId: string | undefined,
     ) {
       expect(h.registry.get(id)?.paused).toBe(true);
-      expect(h.registry.get(id)?.notice).toMatchObject({ reason: 'succession-limit' });
-      expect(h.dispositions.lookup({ tabId: id })).toMatchObject({ phase: 'paused' });
-      expect(h.dispositions.lookup({ sdkSessionId })).toMatchObject({ phase: 'paused' });
+      expect(h.registry.get(id)?.notice).toMatchObject({
+        reason: 'succession-limit',
+      });
+      expect(h.dispositions.lookup({ tabId: id })).toMatchObject({
+        phase: 'paused',
+      });
+      expect(h.dispositions.lookup({ sdkSessionId })).toMatchObject({
+        phase: 'paused',
+      });
     }
 
     it('after a refused if-idle send, with no second parent notice', async () => {
       const { h, id, sdkSessionId } = await pausedChild();
-      const notices = () => h.adapter.sendMessageToSession.mock.calls.filter(([t]) => t === PARENT).length;
+      const notices = () =>
+        h.adapter.sendMessageToSession.mock.calls.filter(([t]) => t === PARENT)
+          .length;
       const before = notices();
       h.adapter.sendMessageToSession.mockRejectedValueOnce(
         new SessionAdmissionRefusedError('busy', id),
       );
 
-      await expect(h.spawner.send({
-        callerSessionId: PARENT, childSessionId: id, message: 'm', mode: 'if-idle',
-      })).resolves.toMatchObject({ delivered: false, reason: 'busy' });
+      await expect(
+        h.spawner.send({
+          callerSessionId: PARENT,
+          childSessionId: id,
+          message: 'm',
+          mode: 'if-idle',
+        }),
+      ).resolves.toMatchObject({ delivered: false, reason: 'busy' });
 
       expectStillPaused(h, id, sdkSessionId);
       expect(notices()).toBe(before);
@@ -510,12 +575,19 @@ describe('SessionSpawnerService succession', () => {
     it('after a queued steer whose send fails', async () => {
       const { h, id, sdkSessionId } = await pausedChild();
       h.phases.set(id, 'generating');
-      h.adapter.sendMessageToSession.mockRejectedValueOnce(new SessionAdmissionRefusedError("busy", id));
+      h.adapter.sendMessageToSession.mockRejectedValueOnce(
+        new SessionAdmissionRefusedError('busy', id),
+      );
       const sends = h.adapter.sendMessageToSession.mock.calls.length;
 
-      await expect(h.spawner.send({
-        callerSessionId: PARENT, childSessionId: id, message: 'stop', mode: 'steer',
-      })).resolves.toMatchObject({ delivered: false, reason: 'busy' });
+      await expect(
+        h.spawner.send({
+          callerSessionId: PARENT,
+          childSessionId: id,
+          message: 'stop',
+          mode: 'steer',
+        }),
+      ).resolves.toMatchObject({ delivered: false, reason: 'busy' });
 
       expect(h.adapter.sendMessageToSession.mock.calls.length).toBe(sends + 1);
       expect(h.adapter.interruptCurrentTurn).not.toHaveBeenCalled();
@@ -526,16 +598,25 @@ describe('SessionSpawnerService succession', () => {
       const { h, id, sdkSessionId } = await pausedChild();
       let release: (() => void) | undefined;
       h.adapter.sendMessageToSession.mockImplementationOnce(
-        () => new Promise<void>((resolve) => { release = resolve; }),
+        () =>
+          new Promise<void>((resolve) => {
+            release = resolve;
+          }),
       );
       h.adapter.sendMessageToSession.mockRejectedValueOnce(
         new SessionAdmissionRefusedError('busy', id),
       );
       const first = h.spawner.send({
-        callerSessionId: PARENT, childSessionId: id, message: 'a', mode: 'queue',
+        callerSessionId: PARENT,
+        childSessionId: id,
+        message: 'a',
+        mode: 'queue',
       });
       const second = h.spawner.send({
-        callerSessionId: PARENT, childSessionId: id, message: 'b', mode: 'if-idle',
+        callerSessionId: PARENT,
+        childSessionId: id,
+        message: 'b',
+        mode: 'if-idle',
       });
       await expect(second).resolves.toMatchObject({ delivered: false });
       release?.();
@@ -547,42 +628,61 @@ describe('SessionSpawnerService succession', () => {
     });
   });
 
-  it.each(['end', 'dispose', 'sdk-resume'] as const)('clears both disposition aliases on %s', async (action) => {
-    const h = makeHarness({
-      config: { 'agentSessions.maxSuccessions': 0 },
-    });
-    const child = await h.startChild();
-    const id = child.childSessionId;
-    h.markRan(id);
-    const sdkSessionId = h.registry.get(id)?.sdkSessionId;
-    if (!sdkSessionId) throw new Error('child SDK id was not bound');
-    expect(await requestHandoff(h, id)).toMatchObject({ refusal: 'max-successions-reached' });
-    await flush();
-    expect(h.dispositions.lookup({ tabId: id })?.phase).toBe('paused');
-    expect(h.dispositions.lookup({ sdkSessionId })?.phase).toBe('paused');
+  it.each(['end', 'dispose', 'sdk-resume'] as const)(
+    'clears both disposition aliases on %s',
+    async (action) => {
+      const h = makeHarness({
+        config: { 'agentSessions.maxSuccessions': 0 },
+      });
+      const child = await h.startChild();
+      const id = child.childSessionId;
+      h.markRan(id);
+      const sdkSessionId = h.registry.get(id)?.sdkSessionId;
+      if (!sdkSessionId) throw new Error('child SDK id was not bound');
+      expect(await requestHandoff(h, id)).toMatchObject({
+        refusal: 'max-successions-reached',
+      });
+      await flush();
+      expect(h.dispositions.lookup({ tabId: id })?.phase).toBe('paused');
+      expect(h.dispositions.lookup({ sdkSessionId })?.phase).toBe('paused');
 
-    if (action === 'dispose') h.spawner.dispose();
-    else if (action === 'end') {
-      h.active.delete(id);
-      h.sessionEnd.notifyAll({ sessionId: sdkSessionId, workspaceRoot: child.worktreePath, cause: 'tab-close' });
-    } else {
-      h.idResolved.notifyAll({ tabId: id, realSessionId: sdkSessionId, timestamp: Date.now() });
-    }
-    expect(h.dispositions.lookup({ tabId: id })).toBeUndefined();
-    expect(h.dispositions.lookup({ sdkSessionId })).toBeUndefined();
-    expect(h.registry.get(id)?.notice).toBeUndefined();
-  });
+      if (action === 'dispose') h.spawner.dispose();
+      else if (action === 'end') {
+        h.active.delete(id);
+        h.sessionEnd.notifyAll({
+          sessionId: sdkSessionId,
+          workspaceRoot: child.worktreePath,
+          cause: 'tab-close',
+        });
+      } else {
+        h.idResolved.notifyAll({
+          tabId: id,
+          realSessionId: sdkSessionId,
+          timestamp: Date.now(),
+        });
+      }
+      expect(h.dispositions.lookup({ tabId: id })).toBeUndefined();
+      expect(h.dispositions.lookup({ sdkSessionId })).toBeUndefined();
+      expect(h.registry.get(id)?.notice).toBeUndefined();
+    },
+  );
 
   it('lets a child-requested handoff stay in flight past the former grace period', async () => {
     const h = makeHarness({
-      config: { 'agentSessions.maxRuntimeMinutes': 5, 'agentSessions.handoffGraceMinutes': 1 },
+      config: {
+        'agentSessions.maxRuntimeMinutes': 5,
+        'agentSessions.handoffGraceMinutes': 1,
+      },
     });
     const child = await h.startChild();
     const id = child.childSessionId;
     h.markRan(id);
     let failStart: () => void = () => undefined;
-    h.host.startChildSession.mockImplementationOnce(() =>
-      new Promise((_resolve, reject) => { failStart = () => reject(new Error('start failed')); }),
+    h.host.startChildSession.mockImplementationOnce(
+      () =>
+        new Promise((_resolve, reject) => {
+          failStart = () => reject(new Error('start failed'));
+        }),
     );
     jest.advanceTimersByTime(5 * 60_000);
     const pending = requestHandoff(h, id);
@@ -592,12 +692,18 @@ describe('SessionSpawnerService succession', () => {
       jest.advanceTimersByTime(60_000);
       await flush();
       expect(h.registry.get(id)?.paused).toBeUndefined();
-      expect(h.adapter.sendMessageToSession.mock.calls.filter(([target]) => target === PARENT)).toHaveLength(0);
+      expect(
+        h.adapter.sendMessageToSession.mock.calls.filter(
+          ([target]) => target === PARENT,
+        ),
+      ).toHaveLength(0);
     } finally {
       failStart();
     }
     expect(await pending).toMatchObject({ refusal: 'session-start-failed' });
-    expect(h.registry.get(id)?.notice).toMatchObject({ reason: 'successor-start-failed' });
+    expect(h.registry.get(id)?.notice).toMatchObject({
+      reason: 'successor-start-failed',
+    });
   });
 
   it('logs a dropped pause notice and carries it only on paused completions', async () => {
@@ -608,20 +714,38 @@ describe('SessionSpawnerService succession', () => {
     const id = child.childSessionId;
     h.markRan(id);
     h.active.delete(PARENT);
-    expect(await requestHandoff(h, id)).toMatchObject({ refusal: 'max-successions-reached' });
+    expect(await requestHandoff(h, id)).toMatchObject({
+      refusal: 'max-successions-reached',
+    });
     await flush();
-    expect(h.lines.join('\n')).toContain('parent notice dropped: verified parent is inactive');
-    h.notifier.signalSessionChild.mockImplementation(async (_subject, { turn }) => ({
-      delivered: false,
-      reason: 'parent-session-not-active',
-      envelope: { childSessionId: id, turn, verdict: 'unverified', text: 'turn completed' },
-    }));
+    expect(h.lines.join('\n')).toContain(
+      'parent notice dropped: verified parent is inactive',
+    );
+    h.notifier.signalSessionChild.mockImplementation(
+      async (_subject, { turn }) => ({
+        delivered: false,
+        reason: 'parent-session-not-active',
+        envelope: {
+          childSessionId: id,
+          turn,
+          verdict: 'unverified',
+          text: 'turn completed',
+        },
+      }),
+    );
     h.turnEnded(id);
     await flush();
-    expect(h.registry.get(id)?.heldCompletion?.envelope.notice).toMatchObject({ action: 'paused' });
+    expect(h.registry.get(id)?.heldCompletion?.envelope.notice).toMatchObject({
+      action: 'paused',
+    });
 
     h.active.add(PARENT);
-    await h.spawner.send({ callerSessionId: PARENT, childSessionId: id, message: 'Resume', mode: 'queue' });
+    await h.spawner.send({
+      callerSessionId: PARENT,
+      childSessionId: id,
+      message: 'Resume',
+      mode: 'queue',
+    });
     h.turnEnded(id, { timestamp: 2_000 });
     await flush();
     expect(h.registry.get(id)?.heldCompletion?.envelope.turn).toBe(2);
@@ -634,33 +758,55 @@ describe('SessionSpawnerService succession', () => {
     const first = await requestHandoff(h, child.childSessionId);
     if (!first.ok) throw new Error(first.detail);
     const id = first.successor.childSessionId;
-    expect(await requestHandoff(h, id)).toMatchObject({ refusal: 'max-successions-reached' });
-    expect(await requestHandoff(h, id)).toMatchObject({ refusal: 'max-successions-reached' });
+    expect(await requestHandoff(h, id)).toMatchObject({
+      refusal: 'max-successions-reached',
+    });
+    expect(await requestHandoff(h, id)).toMatchObject({
+      refusal: 'max-successions-reached',
+    });
     await flush();
     expect(h.registry.get(id)).toMatchObject({
-      paused: true, notice: { reason: 'succession-limit', measured: 1, limit: 1 },
+      paused: true,
+      notice: { reason: 'succession-limit', measured: 1, limit: 1 },
     });
     expect(h.registry.get(id)?.notice?.unit).toBeUndefined();
     expect(h.registry.get(id)?.terminalStatus).toBeUndefined();
-    expect(h.adapter.sendMessageToSession.mock.calls.filter(([target]) => target === PARENT)).toHaveLength(1);
+    expect(
+      h.adapter.sendMessageToSession.mock.calls.filter(
+        ([target]) => target === PARENT,
+      ),
+    ).toHaveLength(1);
     expect(h.adapter.interruptSession).not.toHaveBeenCalled();
   });
 
   it('escalates a failed successor start and keeps the predecessor live', async () => {
     const h = makeHarness();
     const child = await h.startChild();
-    (h.host.startChildSession as jest.Mock).mockResolvedValueOnce({ started: false, error: 'provider failed' });
-    expect(await requestHandoff(h, child.childSessionId)).toMatchObject({ refusal: 'session-start-failed' });
+    (h.host.startChildSession as jest.Mock).mockResolvedValueOnce({
+      started: false,
+      error: 'provider failed',
+    });
+    expect(await requestHandoff(h, child.childSessionId)).toMatchObject({
+      refusal: 'session-start-failed',
+    });
     await flush();
     expect(h.registry.get(child.childSessionId)).toMatchObject({
-      paused: true, notice: { reason: 'successor-start-failed' },
+      paused: true,
+      notice: { reason: 'successor-start-failed' },
     });
-    expect(h.registry.get(child.childSessionId)?.notice?.measured).toBeUndefined();
+    expect(
+      h.registry.get(child.childSessionId)?.notice?.measured,
+    ).toBeUndefined();
     expect(h.registry.get(child.childSessionId)?.notice?.unit).toBeUndefined();
-    expect(h.registry.get(child.childSessionId)?.terminalStatus).toBeUndefined();
+    expect(
+      h.registry.get(child.childSessionId)?.terminalStatus,
+    ).toBeUndefined();
     expect(h.active.has(child.childSessionId)).toBe(true);
-    expect(h.adapter.sendMessageToSession).toHaveBeenCalledWith(PARENT,
-      expect.stringContaining('the successor could not start'), expect.anything());
+    expect(h.adapter.sendMessageToSession).toHaveBeenCalledWith(
+      PARENT,
+      expect.stringContaining('the successor could not start'),
+      expect.anything(),
+    );
     expect(h.provisioner.rollback).not.toHaveBeenCalled();
     expect(h.adapter.interruptSession).not.toHaveBeenCalled();
   });
@@ -1162,8 +1308,7 @@ describe('SessionSpawnerService held messages during a handoff', () => {
       successorId,
       sent,
       succeed: () => finish({ started: true, uiAnnounced: true }),
-      fail: () =>
-        finish({ started: false, error: 'unavailable' } as never),
+      fail: () => finish({ started: false, error: 'unavailable' } as never),
     };
   };
 
@@ -1241,6 +1386,40 @@ describe('SessionSpawnerService held messages during a handoff', () => {
     // Queued behind the older held messages, never ahead of them.
     expect(t.sent().map(([, text]) => text)).toEqual(['one', 'two', 'new']);
     admit.forEach((resolve) => resolve());
+    expect((await t.pending).ok).toBe(true);
+    t.h.spawner.dispose();
+  });
+
+  it('arms the successor timers while a replayed message still waits for its turn', async () => {
+    const t = await handingOff(['one']);
+    let admit!: () => void;
+    t.h.adapter.sendMessageToSession.mockImplementationOnce(
+      (...args: unknown[]) =>
+        new Promise<void>((resolve) => {
+          admit = resolve;
+          (args[2] as { onQueued?: () => void }).onQueued?.();
+        }),
+    );
+    const runtimes = (
+      t.h.spawner as unknown as {
+        runtimes: Map<
+          string,
+          {
+            runtimeTimer?: unknown;
+            warnTimer?: unknown;
+            firstTurnTimer?: unknown;
+          }
+        >;
+      }
+    ).runtimes;
+    t.succeed();
+    await flush();
+    expect(t.sent()).toEqual([[t.successorId, 'one']]);
+    const runtime = runtimes.get(t.successorId);
+    expect(runtime?.runtimeTimer).toBeDefined();
+    expect(runtime?.warnTimer).toBeDefined();
+    expect(runtime?.firstTurnTimer).toBeDefined();
+    admit();
     expect((await t.pending).ok).toBe(true);
     t.h.spawner.dispose();
   });
@@ -1325,6 +1504,79 @@ describe('SessionSpawnerService held messages during a handoff', () => {
     t.h.spawner.dispose();
   });
 
+  it('returns a failed handoff after FIFO placement so the calling turn can finish before replay admission', async () => {
+    const t = await handingOff(['one', 'two', 'three']);
+    t.h.phases.set(t.id, 'generating');
+    const returned = jest.fn();
+    void t.pending.then(returned, returned);
+    const admissions: Array<{
+      accept: () => void;
+      refuse: (error: Error) => void;
+    }> = [];
+    let queueLast!: () => void;
+    t.h.adapter.sendMessageToSession.mockImplementation(
+      (target: string, text: string, options: { onQueued: () => void }) => {
+        if (target !== t.id || text === 'newer') return Promise.resolve();
+        return new Promise<void>((accept, refuse) => {
+          admissions.push({ accept, refuse });
+          if (text === 'three') queueLast = options.onQueued;
+          else options.onQueued();
+        });
+      },
+    );
+    const send = () =>
+      t.h.spawner.send({
+        callerSessionId: PARENT,
+        childSessionId: t.id,
+        message: 'newer',
+        mode: 'queue',
+      });
+    try {
+      t.fail();
+      await flush();
+      expect(admissions).toHaveLength(3);
+      expect(returned).not.toHaveBeenCalled();
+      await expect(send()).resolves.toMatchObject({
+        delivered: false,
+        reason: 'busy',
+      });
+
+      queueLast();
+      await flush();
+      // This tool call belongs to the active turn. The adapter cannot admit
+      // any replay until the tool returns and that turn ends.
+      expect(returned).toHaveBeenCalledWith(
+        expect.objectContaining({ ok: false, refusal: 'session-start-failed' }),
+      );
+      expect(t.lostNotices()).toEqual([]);
+      await expect(send()).resolves.toMatchObject({ delivered: true });
+      expect(t.sent().filter(([target]) => target === t.id)).toEqual([
+        [t.id, 'one'],
+        [t.id, 'two'],
+        [t.id, 'three'],
+        [t.id, 'newer'],
+      ]);
+
+      t.h.phases.set(t.id, 'idle');
+      admissions[2].refuse(new Error('last refused'));
+      admissions[1].accept();
+      await flush();
+      expect(t.lostNotices()).toEqual([]);
+      admissions[0].refuse(new Error('first refused'));
+      await flush();
+      expect(t.lostNotices()).toEqual([
+        [
+          PARENT,
+          `2 held message(s) to child session ${t.id} not delivered, because the handoff to ${t.successorId} failed: "one"; "three". Send again what is still needed.`,
+        ],
+      ]);
+    } finally {
+      for (const admission of admissions) admission.accept();
+      await flush();
+      t.h.spawner.dispose();
+    }
+  });
+
   it('returns claimed messages when the cleanup of a failed handoff throws', async () => {
     const t = await handingOff(['one']);
     t.h.agents.settleLaneAdoption.mockImplementationOnce(() => {
@@ -1367,9 +1619,9 @@ describe('SessionSpawnerService held messages during a handoff', () => {
       [t.successorId, 'one'],
       [t.successorId, 'two'],
     ]);
-    expect(
-      t.h.registry.get(t.successorId)?.undeliveredHeldMessages,
-    ).toEqual([{ index: 1, preview: 'one' }]);
+    expect(t.h.registry.get(t.successorId)?.undeliveredHeldMessages).toEqual([
+      { index: 1, preview: 'one' },
+    ]);
     t.h.spawner.dispose();
   });
 
@@ -1424,13 +1676,23 @@ describe('SessionSpawnerService paused predecessor retirement', () => {
     const id = child.childSessionId;
     h.markRan(id);
     h.phases.set(id, 'generating');
-    h.host.startChildSession.mockRejectedValueOnce(new Error('provider failed'));
-    expect(await requestHandoff(h, id)).toMatchObject({ refusal: 'session-start-failed' });
+    h.host.startChildSession.mockRejectedValueOnce(
+      new Error('provider failed'),
+    );
+    expect(await requestHandoff(h, id)).toMatchObject({
+      refusal: 'session-start-failed',
+    });
     expect(h.registry.get(id)?.paused).toBe(true);
     const result = await requestHandoff(h, id);
     if (!result.ok) throw new Error(result.detail);
     await flush();
-    return { h, id, closer, worktreePath: child.worktreePath, successorId: result.successor.childSessionId };
+    return {
+      h,
+      id,
+      closer,
+      worktreePath: child.worktreePath,
+      successorId: result.successor.childSessionId,
+    };
   }
 
   it('keeps the mid-turn predecessor without a retire timer', async () => {
@@ -1441,20 +1703,30 @@ describe('SessionSpawnerService paused predecessor retirement', () => {
     expect(h.adapter.interruptSession).not.toHaveBeenCalled();
     expect(h.adapter.interruptCurrentTurn).not.toHaveBeenCalled();
     expect(h.adapter.endSession).not.toHaveBeenCalled();
-    expect(h.lines.join('\n')).toContain(`${id} is paused; retires at its turn end`);
+    expect(h.lines.join('\n')).toContain(
+      `${id} is paused; retires at its turn end`,
+    );
   });
 
   it('releases the predecessor when its session ends', async () => {
     const { h, id, closer, worktreePath } = await handOffAfterFailedStart();
     const sdkSessionId = h.registry.get(id)?.sdkSessionId;
     h.active.delete(id);
-    h.sessionEnd.notifyAll({ sessionId: id, workspaceRoot: worktreePath, cause: 'stream-exit' });
+    h.sessionEnd.notifyAll({
+      sessionId: id,
+      workspaceRoot: worktreePath,
+      cause: 'stream-exit',
+    });
     await flush();
     expect(closer.close).toHaveBeenCalledWith(id, sdkSessionId);
     expect(h.registrar.releaseRoot).toHaveBeenCalledTimes(2);
     expect(h.dispositions.lookup({ tabId: id })).toBeUndefined();
-    expect(h.spawner.clearFinished({ callerSessionId: PARENT, childSessionIds: [id] }))
-      .toMatchObject({ skipped: [] });
+    expect(
+      h.spawner.clearFinished({
+        callerSessionId: PARENT,
+        childSessionIds: [id],
+      }),
+    ).toMatchObject({ skipped: [] });
     // The end is the predecessor's own: no successor, interrupt or second close.
     jest.advanceTimersByTime(60_000);
     await flush();
@@ -1469,7 +1741,10 @@ describe('SessionSpawnerService paused predecessor retirement', () => {
     h.turnEnded(id);
     await flush();
     expect(h.adapter.interruptSession).toHaveBeenCalledWith(id, 'parent-stop');
-    expect(h.adapter.interruptSession).not.toHaveBeenCalledWith(successorId, expect.anything());
+    expect(h.adapter.interruptSession).not.toHaveBeenCalledWith(
+      successorId,
+      expect.anything(),
+    );
     expect(closer.close).toHaveBeenCalledTimes(1);
     expect(h.active.has(successorId)).toBe(true);
   });
@@ -1483,8 +1758,12 @@ describe('SessionSpawnerService paused predecessor retirement', () => {
     const id = child.childSessionId;
     h.markRan(id);
     h.phases.set(id, 'idle');
-    h.host.startChildSession.mockRejectedValueOnce(new Error('provider failed'));
-    expect(await requestHandoff(h, id)).toMatchObject({ refusal: 'session-start-failed' });
+    h.host.startChildSession.mockRejectedValueOnce(
+      new Error('provider failed'),
+    );
+    expect(await requestHandoff(h, id)).toMatchObject({
+      refusal: 'session-start-failed',
+    });
     expect(await requestHandoff(h, id)).toMatchObject({ ok: true });
     await flush();
     expect(h.adapter.interruptSession).toHaveBeenCalledWith(id, 'parent-stop');
@@ -1494,16 +1773,26 @@ describe('SessionSpawnerService paused predecessor retirement', () => {
 
   it('ends the predecessor with parent-stop on the successor acknowledgement once it is idle', async () => {
     const { h, id, closer, successorId } = await handOffAfterFailedStart();
-    expect(h.spawner.retireAcknowledgedPredecessor(successorId)).toBe('awaiting-turn-end');
+    expect(h.spawner.retireAcknowledgedPredecessor(successorId)).toBe(
+      'awaiting-turn-end',
+    );
     expect(h.adapter.interruptSession).not.toHaveBeenCalled();
 
     // The turn-state phase reached idle, but no turn-end event retired it.
     h.phases.set(id, 'idle');
-    expect(h.spawner.retireAcknowledgedPredecessor(successorId)).toBe('retired');
+    expect(h.spawner.retireAcknowledgedPredecessor(successorId)).toBe(
+      'retired',
+    );
     await flush();
     expect(h.adapter.interruptSession).toHaveBeenCalledWith(id, 'parent-stop');
-    expect(h.adapter.interruptSession).not.toHaveBeenCalledWith(successorId, expect.anything());
-    expect(closer.close).toHaveBeenCalledWith(id, h.registry.get(id)?.sdkSessionId);
+    expect(h.adapter.interruptSession).not.toHaveBeenCalledWith(
+      successorId,
+      expect.anything(),
+    );
+    expect(closer.close).toHaveBeenCalledWith(
+      id,
+      h.registry.get(id)?.sdkSessionId,
+    );
     expect(h.registrar.releaseRoot).toHaveBeenCalledTimes(2);
     expect(h.spawner.retireAcknowledgedPredecessor(successorId)).toBe('none');
     expect(h.spawner.retireAcknowledgedPredecessor(id)).toBe('none');
@@ -1514,12 +1803,16 @@ describe('SessionSpawnerService paused predecessor retirement', () => {
     h.phases.set(id, 'idle');
     const queued: string[] = ['follow-up'];
     Object.assign(h.adapter, { listQueuedFollowUps: jest.fn(() => queued) });
-    expect(h.spawner.retireAcknowledgedPredecessor(successorId)).toBe('awaiting-turn-end');
+    expect(h.spawner.retireAcknowledgedPredecessor(successorId)).toBe(
+      'awaiting-turn-end',
+    );
     expect(h.adapter.interruptSession).not.toHaveBeenCalled();
 
     // The follow-up turn ran and ended: now the predecessor is idle.
     queued.length = 0;
-    expect(h.spawner.retireAcknowledgedPredecessor(successorId)).toBe('retired');
+    expect(h.spawner.retireAcknowledgedPredecessor(successorId)).toBe(
+      'retired',
+    );
     await flush();
     expect(h.adapter.interruptSession).toHaveBeenCalledWith(id, 'parent-stop');
     expect(closer.close).toHaveBeenCalledTimes(1);
@@ -1528,8 +1821,11 @@ describe('SessionSpawnerService paused predecessor retirement', () => {
 
 it('keeps reminders advisory when the succession allowance is exhausted', async () => {
   const h = makeHarness({
-    config: { 'agentSessions.maxRuntimeMinutes': 5, 'agentSessions.handoffGraceMinutes': 2,
-      'agentSessions.maxSuccessions': 0 },
+    config: {
+      'agentSessions.maxRuntimeMinutes': 5,
+      'agentSessions.handoffGraceMinutes': 2,
+      'agentSessions.maxSuccessions': 0,
+    },
   });
   const child = await h.startChild();
   h.markRan(child.childSessionId);
@@ -1538,8 +1834,11 @@ it('keeps reminders advisory when the succession allowance is exhausted', async 
   await flush();
   expect(h.registry.get(child.childSessionId)?.notice).toBeUndefined();
   expect(h.host.startChildSession).toHaveBeenCalledTimes(1);
-  expect(h.adapter.sendMessageToSession).toHaveBeenCalledWith(child.childSessionId,
-    expect.stringContaining('This is advice, not a stop'), expect.anything());
+  expect(h.adapter.sendMessageToSession).toHaveBeenCalledWith(
+    child.childSessionId,
+    expect.stringContaining('This is advice, not a stop'),
+    expect.anything(),
+  );
 });
 
 describe('SessionSpawnerService succession level', () => {
@@ -1589,10 +1888,13 @@ describe('SessionSpawnerService succession level', () => {
     ['auto-edit', 'plan', 'plan'],
     ['ask', 'yolo', 'yolo'],
     ['yolo', 'plan', 'plan'],
-  ] as const)('starts at %s, live %s: successor is %s', async (start, live, want) => {
-    const { input } = await succeeded(start, live);
-    expect(input?.permissionLevel).toBe(want);
-  });
+  ] as const)(
+    'starts at %s, live %s: successor is %s',
+    async (start, live, want) => {
+      const { input } = await succeeded(start, live);
+      expect(input?.permissionLevel).toBe(want);
+    },
+  );
 
   it('marks the policy of a successor lowered from yolo as limited', async () => {
     const { h, successorId } = await succeeded('yolo', 'plan');
@@ -1649,7 +1951,9 @@ describe('SessionSpawnerService succession level', () => {
       expect(result.ok).toBe(true);
       const input = h.host.startChildSession.mock.calls[1][0];
       expect(input.permissionLevel).toBe(after);
-      expect(input.prompt).toContain('Your permission mode limits file and command rights');
+      expect(input.prompt).toContain(
+        'Your permission mode limits file and command rights',
+      );
       expect(limitedAtStart).toBe(true);
       h.spawner.dispose();
     },
@@ -1666,7 +1970,9 @@ describe('SessionSpawnerService succession level', () => {
         detail: 'this host cannot save the limit of a limited child session',
       });
       expect(h.host.startChildSession).toHaveBeenCalledTimes(1);
-      expect(h.registry.get(child.childSessionId)?.terminalStatus).toBeUndefined();
+      expect(
+        h.registry.get(child.childSessionId)?.terminalStatus,
+      ).toBeUndefined();
     });
 
     it('refuses a yolo child whose parent goes lower while the successor is prepared', async () => {
@@ -1682,11 +1988,15 @@ describe('SessionSpawnerService succession level', () => {
         detail: 'this host cannot save the limit of a limited child session',
       });
       expect(h.host.startChildSession).toHaveBeenCalledTimes(1);
-      expect(h.registry.get(child.childSessionId)?.terminalStatus).toBeUndefined();
+      expect(
+        h.registry.get(child.childSessionId)?.terminalStatus,
+      ).toBeUndefined();
     });
 
     it('still hands off a yolo child that stays yolo', async () => {
-      const { result } = await succeedAt('yolo', 'yolo', { metadataStore: null });
+      const { result } = await succeedAt('yolo', 'yolo', {
+        metadataStore: null,
+      });
       expect(result.ok).toBe(true);
     });
   });

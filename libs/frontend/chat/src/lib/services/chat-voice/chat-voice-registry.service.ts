@@ -62,6 +62,25 @@ export interface ChatVoiceComposer {
 export type ChatVoiceStart = 'on' | 'no-provider' | 'send-locked' | 'cancelled';
 
 const INFO_TOAST_MS = 4000;
+
+/** Scripts in which a word follows a word without a space. */
+const NO_SPACE_SCRIPT =
+  /^[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Thai}]/u;
+
+/**
+ * The spoken words continue the stored text: they start with it, and the next
+ * character starts a new word ("use" is not the start of "user guide"). Scripts
+ * that are written without spaces always count as a new word.
+ */
+function wordsBuildOn(words: string, stored?: string): boolean {
+  const prefix = stored?.trim();
+  if (!prefix) return true;
+  const start = words.trim();
+  if (!start.startsWith(prefix)) return false;
+  const next = start.slice(prefix.length);
+  if (NO_SPACE_SCRIPT.test(next)) return true;
+  return !/^[\p{L}\p{N}\p{M}'’]/u.test(next);
+}
 /** Shown when a tap to listen waits for the send that still runs. */
 const LISTEN_AFTER_SEND = 'Ptah listens when the message is sent.';
 
@@ -98,6 +117,11 @@ export class ChatVoiceRegistry {
   private readonly composers = new Map<string, ChatVoiceComposer[]>();
   /** Bumped when a composer comes or goes; the map itself is not reactive. */
   private readonly composerRevision = signal(0);
+  /**
+   * The revision of a newer text that the stored draft kept through a send
+   * without a composer. The voice draft never held it.
+   */
+  private readonly newerStored = new WeakMap<ChatVoiceSession, number>();
   /** Tabs whose lost words no composer has reported yet. */
   private readonly lostWords = new Set<string>();
   /** Streamed spoken chunks already handled per tab; outlives a session so no sentence repeats. */
@@ -322,7 +346,11 @@ export class ChatVoiceRegistry {
     if (this.lostWords.delete(tabId)) composer.reportLostWords();
     // The caller is an effect: it must not depend on the voice state.
     const session = untracked(() => this.sessionFor(tabId));
-    if (session) session.shown = true;
+    if (session) {
+      session.shown = true;
+      // From here on the voice draft follows the text on screen.
+      this.newerStored.delete(session);
+    }
     this.composerRevision.update((revision) => revision + 1);
     return () => {
       const rest = (this.composers.get(tabId) ?? []).filter(
@@ -456,6 +484,14 @@ export class ChatVoiceRegistry {
     if (session.isSettling || session.lostWords) {
       session.store.setToast({
         message: 'Retry or remove the last part first.',
+        tone: 'info',
+      });
+      return false;
+    }
+    // In hands-free the loop does not refuse this itself: it drops the speech.
+    if (mode !== session.store.micMode() && session.loop.hasUnfinishedSpeech) {
+      session.store.setToast({
+        message: 'Finish or cancel to change the mode.',
         tone: 'info',
       });
       return false;
@@ -629,6 +665,17 @@ export class ChatVoiceRegistry {
       if (session.lostWords) composers.at(-1)?.reportLostWords();
       return;
     }
+    // The voice draft went out; an empty one must not erase what was typed since.
+    if (
+      !text &&
+      this.newerStored.get(session) === this.drafts.revisionOf(tabId)
+    )
+      return;
+    this.storeText(tabId, text);
+  }
+
+  /** Replaces the text of a tab without a composer; its attachments stay. */
+  private storeText(tabId: string, text: string): void {
     const stored = this.drafts.get(tabId);
     if (text || stored?.files.length || stored?.images.length)
       this.drafts.save(tabId, {
@@ -646,12 +693,19 @@ export class ChatVoiceRegistry {
     source: DraftSource,
   ): Promise<SubmitDraftResult> {
     const { tabId, store } = session;
+    const revision = this.drafts.revisionOf(tabId);
     const pending = this.pendingRequest(tabId);
     // Typed text keeps the chat behavior: it queues behind the open request.
     if (pending && source === 'voice') {
       if (pending.answer) {
+        const builds =
+          this.composers.has(tabId) ||
+          wordsBuildOn(text, this.drafts.get(tabId)?.text);
         pending.answer(text);
-        this.forgetSentText(session);
+        this.forgetSentText(session, text, revision, builds);
+        // An answer sends only the words. Keep any separate note and attachments.
+        if (!this.composers.has(tabId) && !this.newerStored.has(session))
+          this.storeText(tabId, '');
         return 'answered';
       }
       store.setSendError(pending.kind);
@@ -659,10 +713,15 @@ export class ChatVoiceRegistry {
     }
     const composer = this.composers.get(tabId)?.at(-1);
     let sent: boolean;
+    // Whether the stored text is the one that the words build on.
+    let builds = true;
     try {
-      sent = composer
-        ? await composer.send(text)
-        : await this.sendStored(tabId, text);
+      if (composer) sent = await composer.send(text);
+      else {
+        const outcome = await this.sendStored(tabId, text);
+        sent = outcome.sent;
+        builds = outcome.builds;
+      }
     } catch {
       // degradation-audit: reported — the draft is kept and the stage offers Retry send
       sent = false;
@@ -671,45 +730,124 @@ export class ChatVoiceRegistry {
       store.setSendError('failed');
       return 'failed';
     }
-    this.forgetSentText(session);
+    this.forgetSentText(session, text, revision, builds);
     this.silenceSpeech(tabId);
     return 'sent';
   }
 
   /**
    * Neither Cancel nor Undo may bring back text that has already gone out. One
-   * hands-free capture spans many sends, so its kept text goes, too.
+   * hands-free capture spans many sends, so its kept text goes, too. The draft in
+   * memory is not touched: a send has settled it already, and what it kept is newer.
    */
-  private forgetSentText(session: ChatVoiceSession): void {
+  private forgetSentText(
+    session: ChatVoiceSession,
+    text: string,
+    revision: number,
+    builds: boolean,
+  ): void {
     if (session.store.micMode() === 'hands-free')
       session.textBeforeCapture.set('');
     session.dropUndo();
+    const { tabId } = session;
+    // Stored text that the words do not build on was never part of the send.
+    if (!builds) {
+      if (!this.composers.has(tabId))
+        this.newerStored.set(session, this.drafts.revisionOf(tabId));
+      else this.newerStored.delete(session);
+      return;
+    }
+    const newer = this.drafts.retireStored(tabId, text, revision);
+    if (newer && !this.composers.has(tabId))
+      this.newerStored.set(session, this.drafts.revisionOf(tabId));
+    else this.newerStored.delete(session);
   }
 
   /** Sends for a tab whose composer is not on screen, with its stored attachments. */
-  private async sendStored(tabId: string, text: string): Promise<boolean> {
+  private async sendStored(
+    tabId: string,
+    text: string,
+  ): Promise<{ sent: boolean; builds: boolean }> {
     const tab = this.tabs.findTabByIdAcrossWorkspaces(tabId)?.tab;
-    if (!tab || tab.attachedBinding || this.sendLock.isHeld(tabId))
-      return false;
-    if (this.folders.forTab(tabId) !== null) return false;
+    if (!tab) return { sent: false, builds: true };
     const stored = this.drafts.get(tabId);
-    const outcome = await this.chat.sendOrQueueMessage(text, {
-      tabId,
-      files: stored?.files.length ? stored.files.map(fileForSend) : undefined,
-      images: stored?.images.length
-        ? stored.images.map(imageForSend)
-        : undefined,
-    });
-    // The tab moves to a new chat: nothing was sent.
-    if (outcome?.keepDraft) return false;
-    // The missing folder is the other failure that withdraws the message.
-    if (this.folders.forTab(tabId) !== null) return false;
-    if (this.drafts.get(tabId) === stored) this.drafts.clear(tabId);
-    // The user can have come back to the tab while the send ran.
-    if (stored)
-      for (const composer of this.composers.get(tabId) ?? [])
-        composer.dropAttachments(stored);
-    return true;
+    const revision = this.drafts.revisionOf(tabId);
+    // The composer saved the words typed so far, and the voice words build on
+    // them. Any other stored text is an edit that the voice words do not hold.
+    const builds = wordsBuildOn(text, stored?.text);
+    const marks = builds ? [text, stored?.text ?? ''] : [text];
+    // Nothing went out: the words stay unsent, all of them, unless the user
+    // has edited the draft since or the stored text is another one.
+    const keepWords = (): void => {
+      if (
+        builds &&
+        this.drafts.revisionOf(tabId) === revision &&
+        this.tabs.findTabByIdAcrossWorkspaces(tabId)
+      )
+        this.drafts.save(tabId, {
+          text,
+          files: stored?.files ?? [],
+          images: stored?.images ?? [],
+        });
+    };
+    if (
+      tab.attachedBinding ||
+      this.sendLock.isHeld(tabId) ||
+      this.folders.forTab(tabId) !== null
+    ) {
+      keepWords();
+      return { sent: false, builds };
+    }
+    this.drafts.beginSend(tabId, marks);
+    let sent = false;
+    try {
+      const outcome = await this.chat.sendOrQueueMessage(text, {
+        tabId,
+        files: stored?.files.length ? stored.files.map(fileForSend) : undefined,
+        images: stored?.images.length
+          ? stored.images.map(imageForSend)
+          : undefined,
+      });
+      // The tab moves to a new chat: nothing was sent.
+      if (outcome?.keepDraft) return { sent: false, builds };
+      // The missing folder is the other failure that withdraws the message.
+      if (this.folders.forTab(tabId) !== null) return { sent: false, builds };
+      // Without a build the stored text is another one: only content decides.
+      this.drafts.settleSend(
+        tabId,
+        { text, files: stored?.files ?? [], images: stored?.images ?? [] },
+        builds ? revision : null,
+      );
+      // That other text stays, but the attachments went out with the words.
+      if (!builds && stored) this.dropSentAttachments(tabId, stored);
+      // The user can have come back to the tab while the send ran.
+      if (stored)
+        for (const composer of this.composers.get(tabId) ?? [])
+          composer.dropAttachments(stored);
+      sent = true;
+      return { sent: true, builds };
+    } finally {
+      if (!sent) keepWords();
+      this.drafts.endSend(tabId, marks);
+    }
+  }
+
+  /** Takes the attachments of `sent` out of the draft of a tab; its text stays. */
+  private dropSentAttachments(tabId: string, sent: ComposerDraft): void {
+    const current = this.drafts.get(tabId);
+    if (!current) return;
+    const files = current.files.filter(
+      (file) => !sent.files.some((other) => other.path === file.path),
+    );
+    const images = current.images.filter(
+      (image) => !sent.images.some((other) => other.id === image.id),
+    );
+    if (
+      files.length === current.files.length &&
+      images.length === current.images.length
+    )
+      return;
+    this.drafts.save(tabId, { text: current.text, files, images });
   }
 
   /** The approval or question that waits in a tab. `answer` exists when speech can answer it. */

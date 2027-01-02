@@ -1,5 +1,7 @@
 import 'reflect-metadata';
 import type { UsageImportStatus } from '@ptah-extension/persistence-sqlite';
+import { UNATTRIBUTED_MODEL_ID } from '@ptah-extension/shared';
+import { codexModelKey } from './sources/codex.source';
 import {
   ROOT_LISTED_PROVIDER_SOURCE_IDS,
   type RootListedSourceId,
@@ -211,11 +213,14 @@ describe('valueLedgerRows with stored model rates', () => {
     };
   }
 
-  async function value(overrides: Partial<ValuationRow> = {}) {
+  async function value(
+    overrides: Partial<ValuationRow> = {},
+    models: ReadonlyMap<string, string | null> = new Map(),
+  ) {
     const pricing = priceStub();
     const result = await valueLedgerRows(
       [valuationRow(overrides)],
-      new Map(),
+      models,
       pricing,
       new AbortController().signal,
       new AbortController(),
@@ -284,5 +289,65 @@ describe('valueLedgerRows with stored model rates', () => {
     });
     expect(pricing.price).not.toHaveBeenCalled();
     expect(overrides).toEqual([]);
+  });
+
+  describe('for an unattributed Codex replay row', () => {
+    const codexRow = {
+      providerId: 'openai-codex',
+      modelId: UNATTRIBUTED_MODEL_ID,
+      nativeSessionId: 'thread-1',
+      producer: 'transcript-replay',
+    };
+    const models = new Map([[codexModelKey('ambient', 'thread-1'), 'gpt-5']]);
+
+    it('does not put the head-of-file model on a row whose model was withdrawn', async () => {
+      const { overrides, pricing } = await value(
+        { ...codexRow, cacheWriteTokens: 0 },
+        models,
+      );
+      expect(pricing.price).not.toHaveBeenCalled();
+      expect(overrides).toEqual([]);
+    });
+
+    it('still resolves the model of a legacy row without a cache-write count', async () => {
+      const { overrides } = await value(
+        { ...codexRow, cacheWriteTokens: null, needsPrice: 0 },
+        models,
+      );
+      expect(overrides).toMatchObject([{ rowId: 1, modelId: 'gpt-5' }]);
+    });
+
+    it('still resolves the model of a row from another producer that reports no cache writes', async () => {
+      const { overrides } = await value(
+        { ...codexRow, producer: 'codex-checkpoint', cacheWriteTokens: 0 },
+        models,
+      );
+      expect(overrides).toMatchObject([{ rowId: 1, modelId: 'gpt-5' }]);
+    });
+
+    it('leaves a withdrawn row with a positive cache-write count unresolved', async () => {
+      const { overrides, pricing } = await value(
+        { ...codexRow, cacheWriteTokens: 40 },
+        models,
+      );
+      expect(pricing.price).not.toHaveBeenCalled();
+      expect(overrides).toEqual([]);
+    });
+
+    it('resolves only the legacy rows of a thread that also has withdrawn rows', async () => {
+      const { overrides } = await valueLedgerRows(
+        [
+          valuationRow({ ...codexRow, rowId: 1, cacheWriteTokens: null }),
+          valuationRow({ ...codexRow, rowId: 2, cacheWriteTokens: 0 }),
+          valuationRow({ ...codexRow, rowId: 3, cacheWriteTokens: 40 }),
+        ],
+        models,
+        priceStub(),
+        new AbortController().signal,
+        new AbortController(),
+      );
+      expect(overrides).toMatchObject([{ rowId: 1, modelId: 'gpt-5' }]);
+      expect(overrides).toHaveLength(1);
+    });
   });
 });

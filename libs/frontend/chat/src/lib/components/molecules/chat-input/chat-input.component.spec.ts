@@ -67,6 +67,11 @@ import {
 import { ChatInputComponent } from './chat-input.component';
 import { readFileSync } from 'node:fs';
 import { ComposerDraftStore } from '../../../services/composer-draft.store';
+import { REMOTE_DRAFT_MAX_CHARS } from '../../../services/remote-draft-storage';
+import {
+  REMOTE_DEVICE_TOKEN_STORAGE_KEY,
+  RemoteDraftStorage,
+} from '../../../services/remote-draft-storage';
 import { ComposerCompactStore } from '../../../services/composer-compact.store';
 import { PeerSessionSendState } from '../peer-session-send/peer-session-send-state';
 import { ComposerAttachmentsService } from '../../../services/composer-attachments.service';
@@ -247,9 +252,13 @@ describe('ChatInputComponent', () => {
   };
 
   let mockIsElectron = false;
+  let mockIsRemoteClient = false;
   const mockVSCodeService = {
     get isElectron(): boolean {
       return mockIsElectron;
+    },
+    get isRemoteClient(): boolean {
+      return mockIsRemoteClient;
     },
   };
 
@@ -453,6 +462,154 @@ describe('ChatInputComponent', () => {
     expect(TestBed.inject(ComposerDraftStore).get('tile-A')).toBeUndefined();
   });
 
+  it('shows the stored text after a reload in the remote client and does not send it', () => {
+    mockIsRemoteClient = true;
+    window.localStorage.setItem(REMOTE_DEVICE_TOKEN_STORAGE_KEY, 'test-token');
+    new RemoteDraftStorage().write('tile-A', 'Typed before the reload');
+    try {
+      createComponent({ sessionContextTabId: 'tile-A' });
+      tabsSignal.set([{ id: 'tile-A', status: 'loaded' }]);
+      TestBed.tick();
+
+      expect(component.currentMessage()).toBe('Typed before the reload');
+      expect(mockChatStore.sendOrQueueMessage).not.toHaveBeenCalled();
+    } finally {
+      mockIsRemoteClient = false;
+      window.localStorage.clear();
+    }
+  });
+
+  it.each([
+    ['removes it after a successful send', { success: true }, undefined],
+    [
+      'stores it again when the draft is kept',
+      { keepDraft: true },
+      'Deploy it',
+    ],
+  ])(
+    'keeps the text marked while its send is in flight, and %s',
+    async (_name, outcome, storedAfter) => {
+      mockIsRemoteClient = true;
+      window.localStorage.setItem(
+        REMOTE_DEVICE_TOKEN_STORAGE_KEY,
+        'test-token',
+      );
+      const stored = () => {
+        window.dispatchEvent(new Event('pagehide'));
+        return new RemoteDraftStorage().read('tile-A');
+      };
+      try {
+        createComponent({ sessionContextTabId: 'tile-A' });
+        tabsSignal.set([{ id: 'tile-A', status: 'loaded' }]);
+        component.handleInput({
+          target: { value: 'Deploy it' },
+        } as unknown as Event);
+        TestBed.tick();
+        expect(stored()).toBe('Deploy it');
+        let resolveSend: (value: SendOutcome) => void = () => undefined;
+        mockChatStore.sendOrQueueMessage.mockReturnValueOnce(
+          new Promise<SendOutcome>((resolve) => (resolveSend = resolve)),
+        );
+
+        const sending = component.handleSend();
+        expect(stored()).toBe('Deploy it');
+        resolveSend(outcome as SendOutcome);
+        await sending;
+        TestBed.tick();
+        expect(stored()).toBe(storedAfter);
+      } finally {
+        mockIsRemoteClient = false;
+        window.localStorage.clear();
+      }
+    },
+  );
+
+  it.each([
+    ['', false],
+    [' ', false],
+    ['', true],
+  ])(
+    'removes the stored text in the input event that leaves "%s" (another edit in the same turn: %s)',
+    (blank, editFirst) => {
+      mockIsRemoteClient = true;
+      window.localStorage.setItem(
+        REMOTE_DEVICE_TOKEN_STORAGE_KEY,
+        'test-token',
+      );
+      const type = (value: string) =>
+        component.handleInput({ target: { value } } as unknown as Event);
+      const read = () => new RemoteDraftStorage().read('tile-A');
+      try {
+        createComponent({ sessionContextTabId: 'tile-A' });
+        tabsSignal.set([{ id: 'tile-A', status: 'loaded' }]);
+        type('Erase me');
+        TestBed.tick();
+        window.dispatchEvent(new Event('pagehide'));
+        expect(read()).toBe('Erase me');
+
+        // No TestBed.tick() from here: the save effect has not run.
+        if (editFirst) type('Erase me now');
+        type(blank);
+        expect(read()).toBeUndefined();
+        window.dispatchEvent(new Event('pagehide'));
+        expect(read()).toBeUndefined();
+      } finally {
+        mockIsRemoteClient = false;
+        window.localStorage.clear();
+      }
+    },
+  );
+
+  it('stores text typed just before the page hides, without a render in between', () => {
+    mockIsRemoteClient = true;
+    window.localStorage.setItem(REMOTE_DEVICE_TOKEN_STORAGE_KEY, 'test-token');
+    const type = (value: string) =>
+      component.handleInput({ target: { value } } as unknown as Event);
+    try {
+      createComponent({ sessionContextTabId: 'tile-A' });
+      tabsSignal.set([{ id: 'tile-A', status: 'loaded' }]);
+      type('old');
+      TestBed.tick();
+      window.dispatchEvent(new Event('pagehide'));
+      expect(new RemoteDraftStorage().read('tile-A')).toBe('old');
+
+      // No TestBed.tick() from here: the save effect has not run.
+      type('old and new');
+      window.dispatchEvent(new Event('pagehide'));
+      expect(new RemoteDraftStorage().read('tile-A')).toBe('old and new');
+    } finally {
+      mockIsRemoteClient = false;
+      window.localStorage.clear();
+    }
+  });
+
+  it('removes the stored text at once when the user erases it beside an attachment', () => {
+    mockIsRemoteClient = true;
+    window.localStorage.setItem(REMOTE_DEVICE_TOKEN_STORAGE_KEY, 'test-token');
+    const type = (value: string) => {
+      component.handleInput({ target: { value } } as unknown as Event);
+      TestBed.tick();
+    };
+    try {
+      createComponent({ sessionContextTabId: 'tile-A' });
+      tabsSignal.set([{ id: 'tile-A', status: 'loaded' }]);
+      const attachments = component as unknown as {
+        _selectedFiles: ReturnType<typeof signal<Array<{ path: string }>>>;
+      };
+      attachments._selectedFiles.set([{ path: '/project/a.ts' }]);
+      type('Erase me');
+      window.dispatchEvent(new Event('pagehide'));
+      expect(new RemoteDraftStorage().read('tile-A')).toBe('Erase me');
+
+      type('');
+      expect(new RemoteDraftStorage().read('tile-A')).toBeUndefined();
+      expect(component.selectedFiles()).toHaveLength(1);
+    } finally {
+      mockIsRemoteClient = false;
+      window.localStorage.clear();
+    }
+  });
+
   it('flushes typed text before a same-frame child-tab close check', () => {
     createComponent({ sessionContextTabId: 'tile-A' });
     tabsSignal.set([{ id: 'tile-A', status: 'loaded' }]);
@@ -596,6 +753,296 @@ describe('ChatInputComponent', () => {
     expect(TestBed.inject(ComposerDraftStore).get('tab-A')?.text).toBe(
       'Follow-up',
     );
+  });
+
+  describe('a draft that changes while its send is in flight', () => {
+    type Attachments = {
+      _selectedFiles: ReturnType<typeof signal<Array<{ path: string }>>>;
+      _pastedImages: ReturnType<typeof signal<Array<{ id: string }>>>;
+    };
+    const fields = () => component as unknown as Attachments;
+    const type = (value: string) =>
+      component.handleInput({ target: { value } } as unknown as Event);
+    const paths = () => component.selectedFiles().map((file) => file.path);
+
+    beforeEach(() => {
+      mockIsRemoteClient = true;
+      window.localStorage.setItem(
+        REMOTE_DEVICE_TOKEN_STORAGE_KEY,
+        'test-token',
+      );
+      createComponent({ sessionContextTabId: 'tile-A' });
+      tabsSignal.set([{ id: 'tile-A', status: 'loaded' }]);
+    });
+    afterEach(() => {
+      mockIsRemoteClient = false;
+      window.localStorage.clear();
+    });
+
+    /** Sends `Sent` with one file and one image; `change` runs before the reply. */
+    async function send(change: () => void): Promise<void> {
+      type('Sent');
+      fields()._selectedFiles.set([{ path: '/ws/a.ts' }]);
+      fields()._pastedImages.set([{ id: 'img-1' }]);
+      TestBed.tick();
+      let accept: (value: SendOutcome) => void = () => undefined;
+      mockChatStore.sendOrQueueMessage.mockReturnValueOnce(
+        new Promise<SendOutcome>((resolve) => (accept = resolve)),
+      );
+      const sending = component.handleSend();
+      change();
+      TestBed.tick();
+      accept({ success: true });
+      await sending;
+      TestBed.tick();
+    }
+
+    /** The page goes away and a new one opens the same chat. */
+    function reload(): string {
+      window.dispatchEvent(new Event('pagehide'));
+      TestBed.resetTestingModule();
+      createComponent({ sessionContextTabId: 'tile-A' });
+      return component.currentMessage();
+    }
+
+    it.each<[string, () => void]>([
+      ['nothing', () => undefined],
+      [
+        'the lists, but not what is in them',
+        () => {
+          fields()._selectedFiles.set([{ path: '/ws/a.ts' }]);
+          fields()._pastedImages.set([{ id: 'img-1' }]);
+        },
+      ],
+    ])('is cleared when the change is %s', async (_name, change) => {
+      await send(change);
+      expect(component.currentMessage()).toBe('');
+      expect(paths()).toEqual([]);
+      expect(component.pastedImages()).toEqual([]);
+      expect(TestBed.inject(ComposerDraftStore).get('tile-A')).toBeUndefined();
+      expect(reload()).toBe('');
+    });
+
+    it('keeps an added file and image without the sent text', async () => {
+      await send(() => {
+        fields()._selectedFiles.update((all) => [...all, { path: '/ws/b.ts' }]);
+        fields()._pastedImages.update((all) => [...all, { id: 'img-2' }]);
+      });
+      expect(component.currentMessage()).toBe('');
+      expect(paths()).toEqual(['/ws/b.ts']);
+      expect(component.pastedImages().map((image) => image.id)).toEqual([
+        'img-2',
+      ]);
+      const left = TestBed.inject(ComposerDraftStore).get('tile-A');
+      expect(left?.text).toBe('');
+      expect(left?.files.map((file) => file.path)).toEqual(['/ws/b.ts']);
+      expect(new RemoteDraftStorage().read('tile-A')).toBeUndefined();
+      expect(reload()).toBe('');
+    });
+
+    it('does not abort an upload that still runs when the send ends', async () => {
+      const aborted = jest.spyOn(
+        component.attachments as unknown as { abortPendingPicks(): void },
+        'abortPendingPicks',
+      );
+      await send(() =>
+        fields()._selectedFiles.update((all) => [...all, { path: '/ws/b.ts' }]),
+      );
+      expect(paths()).toEqual(['/ws/b.ts']);
+      expect(aborted).not.toHaveBeenCalled();
+    });
+
+    it('keeps a newer text and restores it after a reload', async () => {
+      await send(() => type('Newer'));
+      expect(component.currentMessage()).toBe('Newer');
+      expect(paths()).toEqual(['/ws/a.ts']);
+      expect(new RemoteDraftStorage().read('tile-A')).toBe('Newer');
+      expect(reload()).toBe('Newer');
+    });
+
+    it('keeps a file added in the same turn as the reply', async () => {
+      type('Sent');
+      TestBed.tick();
+      const sending = component.handleSend();
+      // No TestBed.tick(): the save effect has not seen the file.
+      fields()._selectedFiles.set([{ path: '/ws/b.ts' }]);
+      await sending;
+      TestBed.tick();
+      const left = TestBed.inject(ComposerDraftStore).get('tile-A');
+      expect(left?.text).toBe('');
+      expect(left?.files.map((file) => file.path)).toEqual(['/ws/b.ts']);
+    });
+
+    it('keeps nothing when an edit is undone in the same turn as the reply', async () => {
+      type('Sent');
+      TestBed.tick();
+      let accept: (value: SendOutcome) => void = () => undefined;
+      mockChatStore.sendOrQueueMessage.mockReturnValueOnce(
+        new Promise<SendOutcome>((resolve) => (accept = resolve)),
+      );
+      const sending = component.handleSend();
+      type('Sent more');
+      TestBed.tick();
+      // No TestBed.tick(): the store still holds the longer text.
+      type('Sent');
+      accept({ success: true });
+      await sending;
+      TestBed.tick();
+      expect(TestBed.inject(ComposerDraftStore).get('tile-A')).toBeUndefined();
+      expect(reload()).toBe('');
+    });
+
+    describe('with a second composer on the same tab', () => {
+      /** A composer with its own attachments, as each canvas tile has. */
+      function mount(tab = signal<string | null>('tile-A')) {
+        const injector = createEnvironmentInjector(
+          [
+            { provide: SESSION_CONTEXT, useValue: tab },
+            ComposerCompactStore,
+            PeerSessionSendState,
+            ComposerAttachmentsService,
+            ComposerInputController,
+          ],
+          TestBed.inject(EnvironmentInjector),
+        );
+        const composer = runInInjectionContext(
+          injector,
+          () => new ChatInputComponent(),
+        );
+        return {
+          composer,
+          files: (composer as unknown as Attachments)._selectedFiles,
+          type(value: string) {
+            composer.handleInput({ target: { value } } as unknown as Event);
+            TestBed.tick();
+          },
+          destroy() {
+            composer.ngOnDestroy();
+            injector.destroy();
+          },
+        };
+      }
+      const text = () =>
+        TestBed.inject(ComposerDraftStore).get('tile-A')?.text ?? '';
+
+      it.each([
+        ['stays mounted', false],
+        ['is destroyed during the send', true],
+      ])(
+        'does not bring back the sent text when the sender %s',
+        async (_name, destroyed) => {
+          const sender = mount();
+          sender.type('Sent');
+          let accept: (value: SendOutcome) => void = () => undefined;
+          mockChatStore.sendOrQueueMessage.mockReturnValueOnce(
+            new Promise<SendOutcome>((resolve) => (accept = resolve)),
+          );
+          const sending = sender.composer.handleSend();
+          if (destroyed) sender.destroy();
+          const other = mount();
+          TestBed.tick();
+          expect(other.composer.currentMessage()).toBe('Sent');
+          accept({ success: true });
+          await sending;
+          expect(other.composer.currentMessage()).toBe('');
+
+          other.files.set([{ path: '/ws/late.ts' }]);
+          TestBed.tick();
+          expect(text()).toBe('');
+          expect(reload()).toBe('');
+        },
+      );
+
+      it('keeps a newer text of the other composer', async () => {
+        const sender = mount();
+        const other = mount();
+        sender.type('Sent');
+        let accept: (value: SendOutcome) => void = () => undefined;
+        mockChatStore.sendOrQueueMessage.mockReturnValueOnce(
+          new Promise<SendOutcome>((resolve) => (accept = resolve)),
+        );
+        const sending = sender.composer.handleSend();
+        other.type('Newer');
+        accept({ success: true });
+        await sending;
+        TestBed.tick();
+        sender.destroy();
+        expect(sender.composer.currentMessage()).toBe('');
+        expect(other.composer.currentMessage()).toBe('Newer');
+        expect(text()).toBe('Newer');
+        expect(reload()).toBe('Newer');
+      });
+
+      describe.each(['before the send starts', 'during the send'])(
+        'keeps a text that the other composer saved %s',
+        (when) => {
+          it.each([
+            'stays',
+            'attaches a file just before the reply',
+            'shows another tab',
+            'is destroyed',
+          ])('when the sender %s', async (then) => {
+            tabsSignal.update((tabs) => [
+              ...tabs,
+              { id: 'tile-B', status: 'loaded' },
+            ]);
+            const senderTab = signal<string | null>('tile-A');
+            const sender = mount(senderTab);
+            const other = mount();
+            sender.type('Sent');
+            if (when === 'before the send starts') other.type('Newer');
+            let accept: (value: SendOutcome) => void = () => undefined;
+            mockChatStore.sendOrQueueMessage.mockClear();
+            mockChatStore.sendOrQueueMessage.mockReturnValueOnce(
+              new Promise<SendOutcome>((resolve) => (accept = resolve)),
+            );
+            const sending = sender.composer.handleSend();
+            expect(mockChatStore.sendOrQueueMessage.mock.calls[0][0]).toBe(
+              'Sent',
+            );
+            if (when === 'during the send') other.type('Newer');
+            expect(text()).toBe('Newer');
+            if (then === 'shows another tab') senderTab.set('tile-B');
+            if (then === 'is destroyed') sender.destroy();
+            TestBed.tick();
+            // No TestBed.tick(): the save effect has not seen the file.
+            if (then === 'attaches a file just before the reply')
+              sender.files.set([{ path: '/ws/late.ts' }]);
+            accept({ success: true });
+            await sending;
+            // The emptied fields of the sender must not clear the newer text.
+            TestBed.tick();
+            expect(text()).toBe('Newer');
+            if (then !== 'is destroyed') sender.destroy();
+
+            expect(sender.composer.currentMessage()).toBe('');
+            expect(other.composer.currentMessage()).toBe('Newer');
+            expect(text()).toBe('Newer');
+            expect(new RemoteDraftStorage().read('tile-A')).toBe('Newer');
+            expect(new RemoteDraftStorage().read('tile-B')).toBeUndefined();
+            expect(reload()).toBe('Newer');
+          });
+        },
+      );
+
+      it('forgets a file that was added during the send and goes out with the next one', async () => {
+        const sender = mount();
+        sender.type('Sent');
+        const first = sender.composer.handleSend();
+        sender.files.set([{ path: '/ws/b.ts' }]);
+        await first;
+        // No TestBed.tick(): the save effect has not run between the sends.
+        sender.composer.handleInput({
+          target: { value: 'Next' },
+        } as unknown as Event);
+        await sender.composer.handleSend();
+        TestBed.tick();
+        expect(sender.composer.selectedFiles()).toEqual([]);
+        expect(
+          TestBed.inject(ComposerDraftStore).get('tile-A'),
+        ).toBeUndefined();
+      });
+    });
   });
 
   it('dispatches an unchanged draft once when Send fires twice while it is pending', async () => {
@@ -2048,6 +2495,92 @@ describe('ChatInputComponent', () => {
       expect(fixture.componentInstance.currentMessage()).toBe(
         'Draft while folder missing',
       );
+
+      fixture.destroy();
+    });
+  });
+
+  describe('unsent text that a paired browser cannot keep', () => {
+    const TOKEN_KEY = 'ptah.remote.deviceToken.v1';
+
+    afterEach(() => window.localStorage.clear());
+
+    it('says so in the composer while the text is too long, and not otherwise', async () => {
+      window.localStorage.setItem(TOKEN_KEY, 'test-token');
+      window.localStorage.setItem('ptah.remote.pairingId.v1', 'id-1');
+      activeTabIdSignal.set('tab-1');
+      tabsSignal.set([{ id: 'tab-1', status: 'loaded' }]);
+
+      TestBed.resetTestingModule();
+      await TestBed.configureTestingModule({
+        imports: [ChatInputComponent],
+        providers: [
+          provideZonelessChangeDetection(),
+          { provide: ChatStore, useValue: mockChatStore },
+          { provide: TabManagerService, useValue: mockTabManager },
+          { provide: AutopilotStateService, useValue: mockAutopilotState },
+          { provide: AppStateManager, useValue: { setCurrentView: jest.fn() } },
+          {
+            provide: FilePickerService,
+            useValue: { ...mockFilePicker, fetchError: signal(null) },
+          },
+          { provide: CommandDiscoveryFacade, useValue: mockCommandDiscovery },
+          { provide: ClaudeRpcService, useValue: mockRpcService },
+          {
+            provide: VSCodeService,
+            useValue: {
+              ...mockVSCodeService,
+              isRemoteClient: true,
+              config: () => ({ workspaceRoot: '/ws' }),
+            },
+          },
+          { provide: VoiceInputService, useValue: mockVoiceInput },
+          {
+            provide: CommandCenterSendLockService,
+            useValue: { state: signal(null), isHeld: () => false },
+          },
+          {
+            provide: AuthStateService,
+            useValue: {
+              authMethodLabel: signal(null),
+              loadAuthStatus: jest.fn(),
+            },
+          },
+          { provide: COMPOSER_TRIGGER_CACHE_ENABLED, useValue: false },
+          ComposerCompactStore,
+          PeerSessionSendState,
+        ],
+      })
+        .overrideComponent(ChatInputComponent, {
+          set: {
+            imports: [ComposerTypeToExpandDirective],
+            providers: [ComposerAttachmentsService, ComposerInputController],
+            schemas: [CUSTOM_ELEMENTS_SCHEMA],
+          },
+        })
+        .compileComponents();
+
+      const fixture = TestBed.createComponent(ChatInputComponent);
+      fixture.detectChanges();
+      const root = fixture.nativeElement as HTMLElement;
+      const notice = () =>
+        root.querySelector('[data-testid="chat-draft-not-kept"]');
+      const type = (text: string) => {
+        const textarea = root.querySelector('textarea') as HTMLTextAreaElement;
+        textarea.value = text;
+        textarea.dispatchEvent(new Event('input', { bubbles: true }));
+        fixture.detectChanges();
+        // A page that is hidden stores at once.
+        window.dispatchEvent(new Event('pagehide'));
+        fixture.detectChanges();
+      };
+
+      type('short');
+      expect(notice()).toBeNull();
+      type('x'.repeat(REMOTE_DRAFT_MAX_CHARS + 1));
+      expect(notice()?.textContent).toContain('not be kept after a reload');
+      type('short again');
+      expect(notice()).toBeNull();
 
       fixture.destroy();
     });
