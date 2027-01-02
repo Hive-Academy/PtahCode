@@ -139,18 +139,19 @@ main agent, every subagent and every CLI lane. Repeat them in any task prompt yo
   them before more work starts. Create the worktree, copy the changed files, confirm they are
   identical (`cmp`), and only then revert them in the main checkout.
 - Cleanup is a standing rule. Never ask the user about it. Once the task PR is merged, its
-  reviews are done and `ptah_task_close_out` ran, the coordinating session removes the task
+  reviews are done, and `ptah_task_close_out` has run, the coordinating session removes the task
   worktree, deletes the local branch and deletes the merged remote branch, in this order. The
   session that merged the PR does it (the parent, if a child session delivered the PR), with the
   main checkout as its working directory.
   1. Wait until `ptah_task_close_out_status { runId }` shows that the learning step ended
      (finished, failed or skipped). Removal while it runs can delete files that it reads.
-  2. Skip the whole cleanup and report it if the worktree has uncommitted changes, an open PR or
-     a live session other than the one doing the cleanup.
+  2. Skip the whole cleanup and report it if the worktree has uncommitted changes or a live
+     session other than the one doing the cleanup, if the task PR is still open, or if another
+     PR from the same branch is open.
   3. `git worktree remove` also deletes git-ignored files. Run `git status --ignored --porcelain`
      in the worktree and list the ignored files that are not build output or the `node_modules`
      link. Move anything worth keeping (evidence, screenshots, transcripts, `.ptah/tmp` reports,
-     `HANDOFF.md`) to `.ptah/tmp/archive/<date>/<worktree>/` in the main checkout (git-ignored).
+     `HANDOFF.md`) to `.ptah/tmp/archive/<yyyymmdd>/<worktree>/` in the main checkout (git-ignored).
      If you cannot decide or cannot move it, skip the worktree and report it.
   4. Follow the `node_modules` paragraph after this list, then run
      `git worktree remove .claude-worktrees/<short-name>`.
@@ -253,8 +254,9 @@ main agent, every subagent and every CLI lane. Repeat them in any task prompt yo
   task in its own worktree".
 - This is also standing authorization for the coordinating session of a worktree to merge
   its task pull request with a merge commit on its exact head
-  (`gh pr merge <n> --merge --admin --match-head-commit <sha>`; `--admin` stays as it is; see
-  the `main` ruleset bullet below). All of these must be true for that `<sha>`:
+  (`gh pr merge <n> --merge --admin --match-head-commit <sha>`; `--admin` stays: the `main`
+  ruleset keeps its `pull_request` rule, and `--admin` lets the exact-head merge pass it). All of these
+  must be true for that `<sha>`:
   - Every check run and every workflow job on `<sha>` ended and passed, in all workflows
     (CI, privacy, task carrier, Semgrep, e2e, GitGuardian and the others). Only the cases
     under "CI results that do not block" are exceptions. A cancelled job is not a pass. A
