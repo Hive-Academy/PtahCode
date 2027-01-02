@@ -17,6 +17,7 @@ import type {
   ProviderTurnInput,
 } from '@ptah-extension/provider-session-contracts';
 import {
+  customAcpProviderId,
   MAX_IMAGE_SIZE_BYTES,
   resetPricingMapForTesting,
   SessionId,
@@ -220,6 +221,7 @@ function setup(
     | 'restoreChildLimit'
     | 'setChildUserLevel'
     | 'notifyLevelChange'
+    | 'backgroundUse'
   > = {},
   configureLive?: (live: FakeProviderSession) => void,
 ) {
@@ -5032,5 +5034,118 @@ describe('ProviderSessionChatAdapter peer messages during a turn', () => {
     await promptedTurn(live, 2);
     await expect(held).resolves.toBeUndefined();
     end();
+  });
+});
+
+describe('ProviderSessionChatAdapter injected messages to a custom ACP agent', () => {
+  const origins = [
+    { kind: 'peer', from: 'ptah-agent:lane', name: 'Lane' },
+    { kind: 'channel', server: 'ptah' },
+    { kind: 'task-notification' },
+    { kind: 'coordinator' },
+  ] as const;
+  const customSession = async () => {
+    const h = setup();
+    (h.ports.prepare as jest.Mock).mockResolvedValue({
+      seed: {
+        ...seed,
+        profile: 'custom-acp',
+        providerId: customAcpProviderId('my-agent'),
+      },
+      open: { ptahMcp: false, userMcp: [] },
+    });
+    return { h, ...(await startCompleted(h)) };
+  };
+
+  it.each(origins)(
+    'refuses a $kind message, and nothing is sent',
+    async (origin) => {
+      const { h, id, live } = await customSession();
+      const prompts = live.prompt.mock.calls.length;
+      await expectCode(
+        h.adapter.sendMessageToSession(id, 'lane report', { origin }),
+        'unsupported-option',
+      );
+      expect(live.prompt).toHaveBeenCalledTimes(prompts);
+      expect(h.adapter.queuedInputCount(id)).toBe(0);
+      await h.adapter.dispose();
+    },
+  );
+
+  it.each([undefined, { kind: 'human' } as const])(
+    'still sends a user message (origin %j)',
+    async (origin) => {
+      const { h, id, live } = await customSession();
+      const sent = h.adapter.sendMessageToSession(id, 'user text', {
+        ...(origin ? { origin } : {}),
+      });
+      await promptedTurn(live, 2);
+      await sent;
+      expect(live.prompt).toHaveBeenLastCalledWith(
+        expect.objectContaining({ text: 'user text' }),
+      );
+      await h.adapter.dispose();
+    },
+  );
+});
+
+describe('ProviderSessionChatAdapter background-use mark', () => {
+  const marker = () => {
+    const marked = new Set<string>();
+    return {
+      markBackgroundUseOff: jest.fn(async (id: string) => {
+        marked.add(id);
+      }),
+      isBackgroundUseOff: jest.fn(async (id: string) => marked.has(id)),
+      isKnownBackgroundUseOff: jest.fn((id: string) => marked.has(id)),
+    };
+  };
+  const prepareWith = (h: Harness, backgroundUse: 'off' | 'on') =>
+    (h.ports.prepare as jest.Mock).mockResolvedValue({
+      seed,
+      open: { ptahMcp: false, userMcp: [], backgroundUse },
+    });
+
+  it('marks a new session before its process opens and its id is announced', async () => {
+    const backgroundUse = marker();
+    const h = setup({ backgroundUse });
+    prepareWith(h, 'off');
+    const { id } = await startCompleted(h);
+    expect(backgroundUse.markBackgroundUseOff.mock.calls).toEqual([[id]]);
+    const [marked] =
+      backgroundUse.markBackgroundUseOff.mock.invocationCallOrder;
+    expect(marked).toBeLessThan(h.acquire.mock.invocationCallOrder[0]);
+    expect(marked).toBeLessThan(h.resolved.mock.invocationCallOrder[0]);
+    await h.adapter.dispose();
+  });
+
+  it('does not mark a session whose background use is on', async () => {
+    const backgroundUse = marker();
+    const h = setup({ backgroundUse });
+    prepareWith(h, 'on');
+    await startCompleted(h);
+    expect(backgroundUse.markBackgroundUseOff).not.toHaveBeenCalled();
+    await h.adapter.dispose();
+  });
+
+  it('refuses to open when the session cannot be marked', async () => {
+    const h = setup();
+    prepareWith(h, 'off');
+    await expectCode(
+      h.adapter.startChatSession({ tabId: 'tab-1', prompt: 'hello' }),
+      'unavailable',
+    );
+    expect(h.acquire).not.toHaveBeenCalled();
+  });
+
+  it('still announces the end of a marked session, so a child settles', async () => {
+    const h = setup({ backgroundUse: marker() });
+    prepareWith(h, 'off');
+    const { id } = await startCompleted(h);
+    await h.adapter.interruptSession(id, 'tab-close');
+    expect(h.sessionEnds.notifyAll).toHaveBeenCalledTimes(1);
+    expect(h.sessionEnds.notifyAll).toHaveBeenCalledWith(
+      expect.objectContaining({ sessionId: id, cause: 'tab-close' }),
+    );
   });
 });

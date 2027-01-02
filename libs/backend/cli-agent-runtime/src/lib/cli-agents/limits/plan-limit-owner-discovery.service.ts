@@ -570,7 +570,7 @@ export class PlanLimitOwnerDiscoveryService {
     }
     // The selected provider-session uses the same owner as its CLI lane.
     const profile = getProviderSessionProfile(driver);
-    if (profile !== undefined && profile !== 'pi') {
+    if (profile !== undefined && profile !== 'pi' && profile !== 'custom-acp') {
       return this.entryFor(this.providerSessionOwner(profile), origin);
     }
     return this.known(
@@ -584,7 +584,7 @@ export class PlanLimitOwnerDiscoveryService {
 
   /** The owner a provider-session profile bills, as its lane does. */
   private providerSessionOwner(
-    profile: ExternalProviderSessionProfileId,
+    profile: Exclude<ExternalProviderSessionProfileId, 'custom-acp'>,
   ): QuotaOwnerRef {
     switch (profile) {
       case 'antigravity':

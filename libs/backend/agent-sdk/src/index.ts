@@ -69,6 +69,11 @@ export {
   sessionQuestionCards,
 } from './lib/session-metadata-store';
 export {
+  hasBackgroundUseOff,
+  type SessionBackgroundUseMarker,
+  type SessionBackgroundUseReader,
+} from './lib/privacy/background-use';
+export {
   LegacySessionStoreMigrator,
   openReadOnlyJsonStateFile,
   type LegacySessionKeyMapping,

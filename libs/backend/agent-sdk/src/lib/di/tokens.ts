@@ -92,6 +92,12 @@ export const SDK_TOKENS = {
   PROVIDER_SESSION_HISTORY_PORT: Symbol.for('ProviderSessionHistoryPort'),
   SDK_AGENT_ADAPTER: Symbol.for('SdkAgentAdapter'),
   SDK_SESSION_METADATA_STORE: Symbol.for('SdkSessionMetadataStore'),
+  /**
+   * SessionBackgroundUseReader, an alias of the metadata store. The same
+   * literal is declared as `SESSION_BACKGROUND_USE` in the token files of
+   * memory-curator and task-end-hook; keep them identical.
+   */
+  SESSION_BACKGROUND_USE: Symbol.for('PtahSessionBackgroundUse'),
   HOST_ATTENTION_COORDINATOR: Symbol.for('HostAttentionCoordinator'),
   SDK_SESSION_IMPORTER: Symbol.for('SdkSessionImporter'),
   SDK_SESSION_HISTORY_READER: Symbol.for('SdkSessionHistoryReader'),

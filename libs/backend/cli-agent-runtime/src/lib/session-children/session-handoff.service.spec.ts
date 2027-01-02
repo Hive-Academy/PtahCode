@@ -252,6 +252,7 @@ function makeHarness(storage?: IStateStorage) {
       chain?: unknown;
       spawner?: unknown;
       liveChatSessions?: LiveChatSessionResolver;
+      backgroundUse?: unknown;
     } = {},
   ) =>
     new SessionHandoffService(
@@ -273,6 +274,8 @@ function makeHarness(storage?: IStateStorage) {
       ('spawner' in overrides ? overrides.spawner : null) as never,
       sessionEnds as never,
       overrides.liveChatSessions,
+      undefined,
+      overrides.backgroundUse as never,
     );
 
   const request = (
@@ -1099,6 +1102,68 @@ describe('SessionHandoffService', () => {
         }),
       ).resolves.toMatchObject({ status: 'retryable-failure' });
     });
+    describe('session-private', () => {
+      const readerFor = (marked: string | null) => ({
+        isBackgroundUseOff: jest.fn(async (id: string) => id === marked),
+      });
+
+      it('refuses a marked caller named by its tab id', async () => {
+        const h = makeHarness();
+        const service = h.build({ backgroundUse: readerFor(CALLER_SDK) });
+
+        await expect(service.handoff(h.request())).resolves.toEqual({
+          ok: false,
+          refusal: 'session-private',
+          detail: 'this session is private',
+        });
+        expect(h.host.startHandoffSession).not.toHaveBeenCalled();
+      });
+
+      it('refuses a marked child before its succession', async () => {
+        const h = makeHarness();
+        h.children.add(CALLER);
+        const spawner = { succeed: jest.fn() };
+        const service = h.build({
+          spawner,
+          backgroundUse: readerFor(CALLER_SDK),
+        });
+
+        await expect(service.handoff(h.request())).resolves.toMatchObject({
+          ok: false,
+          refusal: 'session-private',
+        });
+        expect(spawner.succeed).not.toHaveBeenCalled();
+      });
+
+      it('does not start a session when the mark cannot be read', async () => {
+        const h = makeHarness();
+        const service = h.build({
+          backgroundUse: {
+            isBackgroundUseOff: jest.fn().mockRejectedValue(new Error('io')),
+          },
+        });
+
+        await expect(service.handoff(h.request())).resolves.toMatchObject({
+          ok: false,
+          refusal: 'session-start-failed',
+        });
+        expect(h.host.startHandoffSession).not.toHaveBeenCalled();
+      });
+
+      it.each([
+        ['an unmarked caller', readerFor(null)],
+        ['a host without the reader', undefined],
+      ])('proceeds for %s', async (_name, backgroundUse) => {
+        const h = makeHarness();
+        const service = h.build({ backgroundUse });
+
+        await expect(service.handoff(h.request())).resolves.toMatchObject({
+          ok: true,
+        });
+        expect(h.host.startHandoffSession).toHaveBeenCalledTimes(1);
+      });
+    });
+
     it('chat-runtime-unavailable: no host registered', async () => {
       const h = makeHarness();
       const service = h.build({ container: null });

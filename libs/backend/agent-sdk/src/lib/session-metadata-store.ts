@@ -61,6 +61,10 @@ import {
   type SessionChildLimit,
 } from './permission/child-limit-record';
 import {
+  hasBackgroundUseOff,
+  type SessionBackgroundUseMarker,
+} from './privacy/background-use';
+import {
   PLATFORM_TOKENS,
   StateStorageCursorStaleError,
   StateStorageValueTooLargeError,
@@ -924,6 +928,13 @@ export interface SessionMetadata extends SessionEvidence {
    * absence of `botId` alone never proves ordinary ownership.
    */
   readonly sessionKind?: 'ordinary' | 'bot';
+
+  /**
+   * `off` closes the session to every background consumer. Written at creation
+   * and sticky: no later save, setting or agent removal clears it. Read it
+   * through {@link SessionMetadataStore.isBackgroundUseOff}.
+   */
+  readonly backgroundUse?: 'off';
 }
 
 /**
@@ -1632,7 +1643,7 @@ export async function flushSessionMetadataStores(): Promise<void> {
  * Relies on SDK's native ~/.claude/projects/ for message persistence.
  */
 @injectable()
-export class SessionMetadataStore {
+export class SessionMetadataStore implements SessionBackgroundUseMarker {
   private readonly codexStartLineage = new AsyncLocalStorage<
     readonly string[]
   >();
@@ -1694,6 +1705,13 @@ export class SessionMetadataStore {
    */
   private readonly strays = new Map<string, SessionMetadata>();
   private strayRestoreQueued = false;
+
+  /**
+   * Sessions this process knows are marked. It holds a mark set before the
+   * record exists, and it outlives a deleted record, so queued background work
+   * still sees the mark. Bounded by the marked sessions of this process.
+   */
+  private readonly backgroundUseOff = new Set<string>();
 
   /**
    * True when `workspaceId` is another registered workspace than the active
@@ -2768,6 +2786,9 @@ export class SessionMetadataStore {
       ...(metadata.questionCards === undefined && sessionQuestionCards(existing)
         ? { questionCards: sessionQuestionCards(existing) }
         : {}),
+      ...(hasBackgroundUseOff(existing)
+        ? { backgroundUse: 'off' as const }
+        : {}),
       ...(resolvedBotId ? { botId: resolvedBotId } : {}),
       ...(resolvedSessionKind ? { sessionKind: resolvedSessionKind } : {}),
       ...(existing?.cliSessions && !metadata.cliSessions
@@ -2805,7 +2826,13 @@ export class SessionMetadataStore {
     await this.persistMetadata(merged);
   }
 
-  private async persistMetadata(metadata: SessionMetadata): Promise<void> {
+  private async persistMetadata(record: SessionMetadata): Promise<void> {
+    // Every write passes here, so the first stored record already has the mark.
+    const metadata: SessionMetadata = this.backgroundUseOff.has(
+      record.sessionId,
+    )
+      ? { ...record, backgroundUse: 'off' }
+      : record;
     if (this.isForeignWorkspace(metadata.workspaceId)) {
       if (metadata.accountBinding)
         throw new SessionAccountBindingError('unavailable-storage');
@@ -2965,6 +2992,46 @@ export class SessionMetadataStore {
     return summary
       ? validateAccountLinkage(omitJsonPaths(summary, DETAIL_PROJECTION.omit))
       : null;
+  }
+
+  /**
+   * Close a session to background consumers, for good. Call it before the
+   * record exists to have the mark in the first stored record.
+   */
+  async markBackgroundUseOff(sessionId: string): Promise<void> {
+    if (blankToUndefined(sessionId) === undefined) {
+      throw new SdkError('Cannot mark a session with an empty sessionId');
+    }
+    this.backgroundUseOff.add(sessionId);
+    await this.enqueueWrite(async () => {
+      const existing = await this.get(sessionId);
+      if (!existing || hasBackgroundUseOff(existing)) return;
+      await this._saveInternal({ ...existing, backgroundUse: 'off' });
+    });
+  }
+
+  async isBackgroundUseOff(sessionId: string): Promise<boolean> {
+    if (this.backgroundUseOff.has(sessionId)) return true;
+    try {
+      if (!hasBackgroundUseOff(await this.get(sessionId))) return false;
+    } catch (error: unknown) {
+      // degradation-audit: reported - logged; an unreadable record counts as
+      // not marked, as a session without a record does.
+      this.logger.warn(
+        '[SessionMetadataStore] Could not read the background-use mark',
+        {
+          sessionId,
+          error: error instanceof Error ? error.message : String(error),
+        },
+      );
+      return false;
+    }
+    this.backgroundUseOff.add(sessionId);
+    return true;
+  }
+
+  isKnownBackgroundUseOff(sessionId: string): boolean {
+    return this.backgroundUseOff.has(sessionId);
   }
 
   /**

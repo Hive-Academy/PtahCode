@@ -31,6 +31,7 @@ import {
 } from '@ptah-extension/vscode-core';
 import {
   SETTINGS_TOKENS,
+  type CustomAcpAgentStore,
   type CustomProviderStore,
   type MigrationRunner,
   type IActiveWorkspaceSource,
@@ -137,6 +138,27 @@ export function loadCustomProviders(container: DependencyContainer): void {
   } catch (loadError: unknown) {
     console.warn(
       '[Ptah Electron] Custom provider load failed (non-fatal); only built-in providers are available:',
+      loadError instanceof Error ? loadError.message : String(loadError),
+    );
+  }
+}
+
+/**
+ * Publish user-defined ACP agents to the shared registry cache, as
+ * {@link loadCustomProviders} does for providers. Separate from it, so a
+ * failure of one load does not skip the other. The store logs a dropped entry.
+ */
+export function loadCustomAcpAgents(container: DependencyContainer): void {
+  try {
+    const agents = container
+      .resolve<CustomAcpAgentStore>(SETTINGS_TOKENS.CUSTOM_ACP_AGENT_STORE)
+      .load();
+    console.log(
+      `[Ptah Electron] Custom ACP agents published (${agents.length} agents)`,
+    );
+  } catch (loadError: unknown) {
+    console.warn(
+      '[Ptah Electron] Custom ACP agent load failed (non-fatal); custom agents are unavailable:',
       loadError instanceof Error ? loadError.message : String(loadError),
     );
   }
@@ -452,6 +474,7 @@ async function runBootstrap(
   // Outside the settings try: a failed migration must not leave user-defined
   // providers unpublished for the whole session.
   loadCustomProviders(container);
+  loadCustomAcpAgents(container);
   // Run outside the settings try so settings failures cannot skip key migration.
   await runCursorApiKeyMigration(container);
   {

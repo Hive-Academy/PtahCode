@@ -34,14 +34,18 @@ function row(overrides: Partial<PeerSessionRow> = {}): PeerSessionRow {
   };
 }
 
-function directoryReturning(...sessions: PeerSessionRow[]): PeerSessionDirectory {
+function directoryReturning(
+  ...sessions: PeerSessionRow[]
+): PeerSessionDirectory {
   const result: PeerSessionListResult = {
     sessions,
     currentWorkspace: 'D:\\projects\\ptah-extension',
     crossWorkspacePolicy: 'include-all-workspaces',
     livenessVerifiable: true,
   };
-  return { list: jest.fn().mockResolvedValue(result) } as unknown as PeerSessionDirectory;
+  return {
+    list: jest.fn().mockResolvedValue(result),
+  } as unknown as PeerSessionDirectory;
 }
 
 function adapter(overrides: Partial<IAgentAdapter> = {}): IAgentAdapter {
@@ -104,6 +108,26 @@ describe('PeerSessionMessenger.send — the accepted path', () => {
 });
 
 describe('PeerSessionMessenger.send — refusals', () => {
+  it.each([
+    ['acp-my-agent', 'refused', 0],
+    ['copilot-cli', 'accepted', 1],
+  ])('a sender that runs %s: %s', async (providerId, outcome, sends) => {
+    const sendMessageToSession = jest.fn().mockResolvedValue(undefined);
+    const get = jest
+      .fn()
+      .mockResolvedValue({ providerSessionExecution: { providerId } });
+    const result = await new PeerSessionMessenger(
+      logger(),
+      directoryReturning(row()),
+      adapter({ sendMessageToSession }),
+      { get },
+    ).send({ sessionId: PEER_ID, fromSessionId: MINE, message: 'hi' });
+
+    expect(get).toHaveBeenCalledWith(MINE);
+    expect(result.outcome).toBe(outcome);
+    expect(sendMessageToSession).toHaveBeenCalledTimes(sends);
+  });
+
   it('refuses an unknown session id rather than sending anywhere', async () => {
     const sendMessageToSession = jest.fn();
     const result = await messenger(

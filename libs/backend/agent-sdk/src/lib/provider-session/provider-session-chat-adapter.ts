@@ -8,6 +8,7 @@ import {
   MAX_IMAGE_SIZE_BYTES,
   SessionId,
   isBase64Text,
+  isCustomAcpProviderId,
   type AgentModelInfo,
   type AgentSessionResumeConfig,
   type AgentSessionStartConfig,
@@ -29,6 +30,7 @@ import type { SessionIdResolvedCallbackRegistry } from '../helpers/session-id-re
 import { SessionAdmissionRefusedError } from '../errors/session-admission-refused.error';
 import type { RestoredChildLimit } from '../permission/restore-child-limit';
 import { ProviderSessionChatAdapterError } from './provider-session-chat-adapter-error';
+import type { SessionBackgroundUseMarker } from '../privacy/background-use';
 import { toProviderSessionChatAdapterError } from './provider-session-error-mapping';
 import type {
   ProviderSessionChatPorts,
@@ -75,6 +77,8 @@ export interface ProviderSessionChatAdapterDependencies extends ProviderSessionC
   readonly usageSink?: SessionUsageSink | null;
   /** Runtime price catalog; the first priced turn waits (bounded) for it. */
   readonly pricing?: Pick<IPricingProvider, 'ensureHydrated'> | null;
+  /** Session marks; without it a session with `backgroundUse: 'off'` is refused. */
+  readonly backgroundUse?: SessionBackgroundUseMarker;
 }
 
 const clientMessageIdSchema = z.string().min(1).optional();
@@ -142,6 +146,8 @@ export class ProviderSessionChatAdapter implements NativeChatAdapter {
       ended: (session, cause) => {
         // The Pi host announces the end itself when its session is released.
         if (session.prepared.seed.profile === 'pi') return;
+        // Also for a session closed to background use: child settlement and
+        // host cleanup need it. A subscriber that learns checks the mark.
         this.sessionEndRegistry?.notifyAll({
           sessionId: session.id,
           workspaceRoot: session.prepared.seed.workspacePath,
@@ -537,6 +543,19 @@ export class ProviderSessionChatAdapter implements NativeChatAdapter {
           presentation: this.ports.presentation,
         },
       );
+      if (resumeId) {
+        // Loads the stored mark for the synchronous gates.
+        if (this.ports.backgroundUse)
+          await this.ports.backgroundUse.isBackgroundUseOff(id);
+      } else if (prepared.open?.backgroundUse === 'off') {
+        // Before the record exists and before any announcement of the session.
+        if (!this.ports.backgroundUse)
+          throw new ProviderSessionChatAdapterError(
+            'unavailable',
+            'background-use mark',
+          );
+        await this.ports.backgroundUse.markBackgroundUseOff(id);
+      }
       // Read alongside the attach; never rejects.
       const restoring = resumeId ? this.usage.restore(id) : undefined;
       await this.attach(
@@ -817,6 +836,15 @@ export class ProviderSessionChatAdapter implements NativeChatAdapter {
     const requireIdle =
       !!checkBeforeDispatch || options?.admission === 'require-idle';
     const current = this.sessions.get(id);
+    // A custom ACP agent is sent the user's text only. Every notice, report and
+    // parent message that the host injects carries a non-human origin.
+    if (
+      current &&
+      options?.origin &&
+      options.origin.kind !== 'human' &&
+      isCustomAcpProviderId(current.prepared.seed.providerId)
+    )
+      this.unsupported('injected message');
     if (requireIdle) {
       if (!current || current.closing)
         throw new SessionAdmissionRefusedError('session-ended', id);

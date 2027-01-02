@@ -1,9 +1,12 @@
+import 'reflect-metadata';
 import type {
   ISessionHandoff,
   ISessionSpawner,
   SessionChildSnapshot,
 } from '@ptah-extension/cli-agent-runtime';
+import { handleSessionToolCall } from '../mcp-core/session-tool-handlers';
 import {
+  SESSION_PRIVATE_MESSAGE,
   SESSION_HANDOFF_UNAVAILABLE_MESSAGE,
   SESSION_SPAWNER_UNAVAILABLE_MESSAGE,
   buildSessionNamespace,
@@ -304,5 +307,67 @@ describe('buildSessionNamespace', () => {
     it('takeHeldCompletions returns nothing', () => {
       expect(absent().takeHeldCompletions()).toEqual([]);
     });
+  });
+});
+
+describe('sessions closed to background use', () => {
+  const isSessionPrivate = async (id: string) => id === 'private';
+  const transcript = (sdkSessionId: string) => ({
+    ok: true as const,
+    result: {
+      child: { ...CHILD, sdkSessionId },
+      transcript: 'secret words',
+      truncated: false,
+      available: true,
+    },
+  });
+  const logger = { warn: jest.fn() } as never;
+
+  it('ptah_session_read refuses a marked child with no content', async () => {
+    const h = harness({ isSessionPrivate });
+    h.spawner.read.mockResolvedValue(transcript('private'));
+    const args = { sessionId: 'c0a8012e-0000-4000-8000-000000000001' };
+    const refused = await handleSessionToolCall(
+      'ptah_session_read',
+      args,
+      h.session,
+      logger,
+    );
+    expect(refused).toEqual({
+      isError: true,
+      text: `ptah_session_read failed: ${SESSION_PRIVATE_MESSAGE}`,
+    });
+
+    h.spawner.read.mockResolvedValue(transcript('open'));
+    const read = await handleSessionToolCall(
+      'ptah_session_read',
+      args,
+      h.session,
+      logger,
+    );
+    expect(read.isError).toBe(false);
+    expect(read.text).toContain('secret words');
+  });
+
+  it('ptah_session_handoff refuses a marked caller and serves another', async () => {
+    const h = harness({ isSessionPrivate });
+    const args = { handoffPath: '/repo/HANDOFF.md', prompt: 'continue' };
+    h.setCaller('private');
+    await expect(
+      handleSessionToolCall('ptah_session_handoff', args, h.session, logger),
+    ).resolves.toEqual({
+      isError: true,
+      text: `ptah_session_handoff failed: ${SESSION_PRIVATE_MESSAGE}`,
+    });
+    expect(h.handoff.handoff).not.toHaveBeenCalled();
+
+    h.setCaller('open');
+    await handleSessionToolCall(
+      'ptah_session_handoff',
+      args,
+      h.session,
+      logger,
+    );
+    expect(h.handoff.handoff).toHaveBeenCalledTimes(1);
   });
 });

@@ -159,6 +159,11 @@ import {
   type ChatRuntimeProfileService,
   type ResolvedChatExecution,
 } from './chat-runtime-profile.service';
+import {
+  CUSTOM_AGENT_CHILD_REFUSAL,
+  CUSTOM_AGENT_HANDOFF_REFUSAL,
+  isPromptIsolatedProvider,
+} from './prompt-isolation';
 import { providerSessionFailure } from './provider-session-failure';
 import {
   PREFERENCES_SEPARATOR,
@@ -386,6 +391,8 @@ interface SdkSessionLaunch {
   readonly mainChat?: true;
   readonly delegateFirst?: ChatStartParams['delegateFirst'];
   readonly phase?: PhaseDispatchV1;
+  /** The prompt is Ptah or agent text, which a custom ACP agent never gets. */
+  readonly promptAuthor?: 'agent';
   /** Label in the launch log lines (`chat:start` keeps its existing text). */
   readonly logLabel: string;
   readonly tabId: string;
@@ -2654,6 +2661,8 @@ export class ChatSessionService {
       provider === 'ptah-pi'
         ? this.savedPiChildConsent(projectPath)
         : undefined;
+    if (isPromptIsolatedProvider(provider))
+      throw new Error(CUSTOM_AGENT_CHILD_REFUSAL);
     // An unpinned Pi child uses the model of its saved consent, not the generic chat model.
     const model =
       input.model ||
@@ -2719,6 +2728,8 @@ export class ChatSessionService {
       if (refused) return refused;
       const preparationProviderId =
         this.activeProvider?.resolveActiveAuthForPath(workspaceRoot).providerId;
+      if (isPromptIsolatedProvider(preparationProviderId))
+        return { success: false, error: CUSTOM_AGENT_CHILD_REFUSAL };
       const piConsent =
         preparationProviderId === 'ptah-pi'
           ? this.savedPiChildConsent(worktreePath)
@@ -2749,6 +2760,7 @@ export class ChatSessionService {
       this.delegateFirst?.begin(tabId, 'child');
       const { toolProfileApplied } = await this.launchSdkSession({
         logLabel: 'agent child session',
+        promptAuthor: 'agent',
         preparationProviderId,
         piConsent,
         checkBeforeDispatch,
@@ -2852,6 +2864,9 @@ export class ChatSessionService {
           error: 'Pi does not support handoff sessions.',
         };
       }
+      if (isPromptIsolatedProvider(preparationProviderId)) {
+        return { success: false, error: CUSTOM_AGENT_HANDOFF_REFUSAL };
+      }
       // Before the first await, like the role: the source id is the tab id
       // while the SDK id is unknown, and stops matching once it resolves.
       this.delegateFirst?.inherit(
@@ -2939,6 +2954,7 @@ export class ChatSessionService {
 
       await this.launchSdkSession({
         logLabel: 'handoff session',
+        promptAuthor: 'agent',
         expectedRuntime: params.expectedRuntime,
         tabId,
         workspaceId: workspaceRoot,
@@ -4034,6 +4050,15 @@ export class ChatSessionService {
       workspaceId,
       false,
     );
+    // The early checks in the callers read the workspace provider before their
+    // awaits; this one reads the provider that the launch resolved.
+    if (
+      input.promptAuthor === 'agent' &&
+      execution.runtime === 'provider-session' &&
+      isPromptIsolatedProvider(execution.seed.providerId)
+    ) {
+      throw new Error('The custom agent accepts only messages from the user.');
+    }
     input.onCarryOverAdmitted?.();
     this.pendingLineage.set(tabId, {
       executionRoot: this.canonicalRoot(projectPath),
@@ -4826,12 +4851,17 @@ export class ChatSessionService {
       // After a restart the session's interrupted agents may live only in
       // metadata (no chat:resume yet); load them before deciding what to inject.
       await this.ensureResumeStateHydrated(sessionId);
-      const injection =
-        await this.subagentContextInjector.injectInterruptedAgentsContext(
-          prompt,
-          sessionId,
-          workspacePath,
-        );
+      const injection = isPromptIsolatedProvider(preparationProviderId)
+        ? {
+            prompt,
+            commit: async (): Promise<void> => undefined,
+            release: (): void => undefined,
+          }
+        : await this.subagentContextInjector.injectInterruptedAgentsContext(
+            prompt,
+            sessionId,
+            workspacePath,
+          );
       // A native resume (Codex thread or provider session) starts the turn
       // (prompt and attachments). Claude resume ignores them, so only a native
       // turn skips the second send.

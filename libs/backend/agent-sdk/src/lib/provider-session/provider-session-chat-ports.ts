@@ -67,6 +67,12 @@ export interface ProviderSessionOpenOptions {
    * one named `ptah`. Secret-bearing (headers): never logged.
    */
   readonly userMcp: readonly ProviderMcpAttachment[];
+  /**
+   * `off` marks a NEW session closed to every background consumer before its
+   * process opens. The mark is permanent. Ignored on a resume: the stored mark
+   * decides. Absent and `on` leave the session unmarked.
+   */
+  readonly backgroundUse?: 'off' | 'on';
 }
 
 /** What the host resolved for one start or resume, credential-free. */

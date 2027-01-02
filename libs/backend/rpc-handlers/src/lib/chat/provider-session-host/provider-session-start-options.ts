@@ -19,6 +19,7 @@ import {
 import type { ProviderHttpMcpAttachment } from '@ptah-extension/provider-session-contracts';
 import {
   isMcpServerEnabled,
+  parseCustomAcpProviderId,
   type AgentSessionResumeConfig,
   type AgentSessionStartConfig,
   type EffectiveCapabilitySet,
@@ -26,6 +27,7 @@ import {
   type McpHttpServerOverride,
 } from '@ptah-extension/shared';
 import type { Logger } from '@ptah-extension/vscode-core';
+import type { CustomAcpAgentsPort } from './custom-acp-agents-port';
 import { classifyProviderSessionChatOptions } from './provider-session-chat-options';
 
 export type ProviderSessionOpenOptions = NonNullable<
@@ -56,6 +58,8 @@ export interface ProviderSessionStartOptionsDeps {
   readonly capabilityResolver?: ICapabilityResolver;
   /** Absent: the harness is not synced to the policy before the open. */
   readonly harnessPolicySync?: Pick<HarnessPolicySync, 'apply'>;
+  /** Absent: no custom agent is known, so one gets no tools and stays private. */
+  readonly customAcpAgents?: Pick<CustomAcpAgentsPort, 'get'>;
 }
 
 export interface ProviderSessionStartContext {
@@ -68,6 +72,8 @@ export interface ProviderSessionStartContext {
   /** Main-chat sends fail visibly if policy allows Ptah but its server is down. */
   readonly requirePtahMcp?: boolean;
   readonly builtInPi?: boolean;
+  /** Set for a user-defined ACP agent: its provider id. */
+  readonly customAcpProviderId?: string;
 }
 
 export interface ProviderSessionStartOptions {
@@ -168,9 +174,51 @@ export function createProviderSessionStartOptions(
     return body.length > 0 ? body : undefined;
   };
 
+  /**
+   * A custom agent gets no Ptah text: no memory, no recall, no identity, no
+   * system prompt, and no harness sync. An agent that is no longer defined
+   * gets no tools, and its session stays closed to background use.
+   */
+  const customAcp = async (
+    config: AgentSessionStartConfig | AgentSessionResumeConfig,
+    workspacePath: string,
+    providerId: string,
+  ): Promise<ProviderSessionOpenOptions> => {
+    const id = parseCustomAcpProviderId(providerId);
+    const entry = id === undefined ? undefined : deps.customAcpAgents?.get(id);
+    // The workspace can turn Ptah's server off for every agent.
+    const ptahMcp =
+      entry?.ptahTools === 'on' &&
+      isMcpServerEnabled(
+        await resolveSessionCapabilityPolicy(
+          deps.capabilityResolver,
+          workspacePath,
+          deps.logger,
+          config.pluginConfigAncestorRoots,
+        ),
+        'ptah',
+      );
+    return {
+      ptahMcp,
+      ...(ptahMcp && config.mcpToolProfile
+        ? { mcpToolProfile: config.mcpToolProfile }
+        : {}),
+      userMcp: [],
+      ...(entry?.backgroundUse === 'on'
+        ? {}
+        : { backgroundUse: 'off' as const }),
+    };
+  };
+
   return {
     check,
     async resolve(config, context) {
+      if (context.customAcpProviderId !== undefined)
+        return customAcp(
+          config,
+          context.workspacePath,
+          context.customAcpProviderId,
+        );
       const policy = await resolveSessionCapabilityPolicy(
         deps.capabilityResolver,
         context.workspacePath,

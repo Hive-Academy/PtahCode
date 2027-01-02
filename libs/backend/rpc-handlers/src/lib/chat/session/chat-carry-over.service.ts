@@ -14,6 +14,7 @@ import { inject, injectable } from 'tsyringe';
 
 import {
   SDK_TOKENS,
+  hasBackgroundUseOff,
   type SessionHistoryRouter,
   type SessionMetadataStore,
 } from '@ptah-extension/agent-sdk';
@@ -39,6 +40,7 @@ import {
   getAnthropicProvider,
   isClaudeConnectionProviderId,
   isCodexConnectionId,
+  isCustomAcpProviderId,
   loggableErrorName,
   sameStoredProvider,
   type CarryOverResolutionTags,
@@ -214,7 +216,7 @@ export class ChatCarryOverService implements CarryOverResolutionTags {
 
   constructor(
     @inject(TOKENS.LOGGER)
-    private readonly logger: Pick<Logger, 'info' | 'warn'>,
+    private readonly logger: Pick<Logger, 'debug' | 'info' | 'warn'>,
     @inject(CHAT_TOKENS.SESSION)
     private readonly session: Pick<ChatSessionService, 'startSession'>,
     @inject(CHAT_TOKENS.HISTORY_READ)
@@ -611,11 +613,14 @@ export class ChatCarryOverService implements CarryOverResolutionTags {
 
     try {
       let source: CarryOverSource;
-      const identity = storedChatRuntimeIdentity(
-        sessionId,
-        await this.metadataStore.get(sessionId),
-        folder,
-      );
+      const metadata = await this.metadataStore.get(sessionId);
+      if (hasBackgroundUseOff(metadata)) {
+        this.logger.debug('[carry-over] skipped; background use is off', {
+          sessionId,
+        });
+        return null;
+      }
+      const identity = storedChatRuntimeIdentity(sessionId, metadata, folder);
       if (identity.runtime === 'claude-sdk') {
         // A proxy-era Codex Claude session keeps its own refusal (E2).
         if (identity.providerId === 'openai-codex') return null;
@@ -659,6 +664,8 @@ export class ChatCarryOverService implements CarryOverResolutionTags {
       return null;
     }
     if (sameStoredProvider(origin.providerId, activeId)) return null;
+    // A custom agent is never sent what another model was told.
+    if (isCustomAcpProviderId(activeId)) return null;
 
     try {
       if (!(await this.newSessionReady(folder, probeTabId, activeId, purpose)))

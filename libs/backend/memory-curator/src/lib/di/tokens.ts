@@ -69,6 +69,12 @@ export const MEMORY_TOKENS = {
    * refuses bot memory (`MemoryOwnerLiveness.assertAvailable`).
    */
   MEMORY_OWNERSHIP_GATE: Symbol.for('PtahMemoryOwnershipGate'),
+  /**
+   * SessionBackgroundUsePort. Bound by agent-sdk: same interned symbol as
+   * `SDK_TOKENS.SESSION_BACKGROUND_USE`, declared as its own literal so this
+   * library takes no agent-sdk import for it. Keep the two identical.
+   */
+  SESSION_BACKGROUND_USE: Symbol.for('PtahSessionBackgroundUse'),
 } as const;
 
 export type MemoryDIToken = keyof typeof MEMORY_TOKENS;

@@ -662,6 +662,7 @@ export class PtahAPIBuilder {
     @inject(SDK_SESSION_METADATA_STORE, { isOptional: true })
     private readonly sessionMetadata?: {
       get(sessionId: string): Promise<{ workspaceId?: string } | null>;
+      isBackgroundUseOff?(sessionId: string): Promise<boolean>;
     },
     @inject(TASK_SPECS_TOKENS.TASK_DOCTOR, { isOptional: true })
     private readonly taskDoctor?: TaskDoctorService,
@@ -1332,6 +1333,7 @@ export class PtahAPIBuilder {
           getSpawner: () => this.resolveSessionSpawner(),
           getHandoff: () => this.resolveSessionHandoff(),
           getCallerSessionId: () => this.resolveChildSessionCallerId(),
+          isSessionPrivate: (sessionId) => this.isSessionPrivate(sessionId),
           onWorktreeChanged: this.buildWorktreeChangeHandler(),
         }),
       ),
@@ -1452,6 +1454,15 @@ export class PtahAPIBuilder {
   private resolveChildSessionCallerId(): string | undefined {
     const raw = getCallerSessionId();
     return raw ? this.resolveNativeCallerId(raw) : raw;
+  }
+
+  private async isSessionPrivate(sessionId: string): Promise<boolean> {
+    if (!(await this.sessionMetadata?.isBackgroundUseOff?.(sessionId)))
+      return false;
+    this.logger.debug('[PtahAPIBuilder] refused; background use is off', {
+      sessionId,
+    });
+    return true;
   }
 
   private resolveNativeCallerId(raw: string): string {

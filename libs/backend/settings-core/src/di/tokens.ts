@@ -44,6 +44,9 @@ export const SETTINGS_TOKENS = {
   /** CustomProviderStore — user-defined provider entries (TASK_2026_236). */
   CUSTOM_PROVIDER_STORE: Symbol.for('CustomProviderStore'),
 
+  /** CustomAcpAgentStore — user-defined ACP agents and their secret env (TASK_2027_077). */
+  CUSTOM_ACP_AGENT_STORE: Symbol.for('CustomAcpAgentStore'),
+
   /** MigrationRunner (ISettingsMigrator implementation). */
   MIGRATION_RUNNER: Symbol.for('MigrationRunner'),
 

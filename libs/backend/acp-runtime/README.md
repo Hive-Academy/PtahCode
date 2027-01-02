@@ -21,6 +21,9 @@ Runs one Agent Client Protocol (ACP) agent process per session and maps its
   caller supplies the command-line policy (`AcpCommandPreparer`).
 - Vendor behaviour lives only in profiles (`AcpVendorProfile`: spawn spec,
   extension hooks, cancel behaviour, sign-in hint, error wording).
+- `createCustomAcpProfile` — the profile of a user-defined ACP agent: no
+  instructions, every permission goes to the user (`alwaysAsk`), and its
+  secret values are redacted (`secretValues`).
 - `grokAcpProfile` — the Grok vendor profile (`grok agent --no-leader stdio`).
 - `@ptah-extension/acp-runtime/testing` — the scripted fake ACP agent and the
   recorded-fixture reader for specs.

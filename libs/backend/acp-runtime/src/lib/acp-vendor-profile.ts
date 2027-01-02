@@ -26,7 +26,7 @@ import type {
 } from '@ptah-extension/provider-session-contracts';
 import type { AcpSpawnEnv } from './acp-spawn-env';
 import type {
-  CliType,
+  AcpVendorId,
   LanePermissionMode,
   SessionCredentialKind,
 } from '@ptah-extension/shared';
@@ -218,12 +218,25 @@ export interface AcpExtensionHooks {
 export interface AcpVendorProfile {
   readonly steersWithPrompt?: (init: InitializeResponse) => boolean;
   readonly coldStartChatCommands?: readonly ProviderAvailableCommand[];
-  /** The lane type this profile serves. */
-  readonly vendor: CliType;
+  /** The agent this profile serves: a lane type, or a user-defined agent. */
+  readonly vendor: AcpVendorId;
   /** Human name used in every message, e.g. "Grok". */
   readonly displayName: string;
   /** What the user runs to sign in; used for `auth-required` (m-3). */
   readonly signInHint: string;
+  /**
+   * When true, `answerPermission` never takes the `livePermission === 'yolo'`
+   * short-cut: every permission request goes to the approval sink. Without a
+   * sink the request is refused, whatever `autoApprove` and
+   * {@link grantsWithoutAutoApprove} say.
+   */
+  readonly alwaysAsk?: boolean;
+  /**
+   * Secret values the profile gives the child. The runtime removes them from
+   * stderr lines, error text and data, notices and its own logs, because an
+   * agent can echo its environment there. They are never logged or emitted.
+   */
+  readonly secretValues?: readonly string[];
   /** Default `kill`: interrupt is offered only for `await-reply`. */
   readonly cancelBehavior?: AcpCancelBehavior;
   /** True when `usage_update` marks the end of a model reply step (e.g. Antigravity). */

@@ -55,6 +55,7 @@ function makeHarness() {
     userPromptExpansionRegistry,
     { recordSkillEvent } as never,
     { extract } as never,
+    { isBackgroundUseOff: async (id) => id === 'private' },
   );
   return {
     service,
@@ -189,5 +190,29 @@ describe('SkillTriggerService retained hook integration', () => {
     await jest.advanceTimersByTimeAsync(90_000);
     expect(h.harvest).not.toHaveBeenCalled();
     h.service.stop();
+  });
+});
+
+describe('SkillTriggerService and sessions closed to background use', () => {
+  it('reads and records nothing for a marked session', async () => {
+    const h = makeHarness();
+    h.service.start();
+    for (const parentSessionId of ['private', 'open'])
+      h.subagentStopRegistry.notifyAll({
+        agentType: 'reviewer',
+        agentId: 'a1',
+        parentSessionId,
+        subagentSessionId: 'sub',
+        transcriptPath: `/t/${parentSessionId}.jsonl`,
+        workspaceRoot: '/ws',
+        timestamp: 1,
+      } as never);
+    for (let i = 0; i < 50 && !h.recordSkillEvent.mock.calls.length; i++)
+      await new Promise((resolve) => setImmediate(resolve));
+    expect(h.extract.mock.calls).toEqual([['/t/open.jsonl']]);
+    expect(h.recordSkillEvent).toHaveBeenCalledTimes(1);
+    expect(h.recordSkillEvent).toHaveBeenCalledWith(
+      expect.objectContaining({ sessionId: 'open' }),
+    );
   });
 });

@@ -31,6 +31,7 @@ import {
   SDK_TOKENS,
   type CodexChatAdapter,
   type ProviderSessionChatAdapter,
+  type SessionBackgroundUseReader,
   type SessionEndCallbackRegistry,
   type SessionIdResolvedCallbackRegistry,
   type SessionIdResolvedPayload,
@@ -271,6 +272,12 @@ export class SessionHandoffService
     /** Absent (no SQLite) → the sidebar keeps no parent to correct. */
     @inject(PLATFORM_TOKENS.SESSION_ORGANIZATION_RECORDER, { isOptional: true })
     private readonly organizationRecorder: ISessionOrganizationRecorder | null = null,
+    /** Absent → no session is closed to background use. */
+    @inject(SDK_TOKENS.SESSION_BACKGROUND_USE, { isOptional: true })
+    private readonly backgroundUse: Pick<
+      SessionBackgroundUseReader,
+      'isBackgroundUseOff'
+    > | null = null,
   ) {
     this.watchdogRecovery = new HandoffWatchdogRecovery({
       findSuccessor: async (id) =>
@@ -705,6 +712,17 @@ export class SessionHandoffService
     };
   }
 
+  /** The mark is on the real session id; a caller may be named by its tab id. */
+  private async isPrivate(
+    ...ids: ReadonlyArray<string | null | undefined>
+  ): Promise<boolean> {
+    if (!this.backgroundUse) return false;
+    for (const id of new Set(ids)) {
+      if (id && (await this.backgroundUse.isBackgroundUseOff(id))) return true;
+    }
+    return false;
+  }
+
   private async guardAndStart(
     request: SessionHandoffRequest,
   ): Promise<SessionHandoffResult> {
@@ -716,6 +734,16 @@ export class SessionHandoffService
         'ptah_session_handoff must be called from a live chat session; this ' +
           'caller has no live session id',
       );
+    }
+    // Before the child branch: a private child must not pass its work on either.
+    if (
+      await this.isPrivate(
+        caller,
+        callerRecord.tabId,
+        callerRecord.realSessionId,
+      )
+    ) {
+      return this.refuse('session-private', 'this session is private');
     }
     const record = { ...callerRecord };
     const predecessorRuntime = record.runtime ?? 'claude-sdk';

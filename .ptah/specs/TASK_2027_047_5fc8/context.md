@@ -76,9 +76,9 @@ suggested seven phases. The code needs ten, for these reasons:
 | P1 custom ACP agent runtime, always-ask, prompt isolation, privacy gates (TASK_2027_077_ffaa) | - | in progress | 0 of 4 |
 | P2 custom ACP agent settings entry and RPC | - | not started | - |
 | P3 Space names its custom agent in Open chat | - | not started | - |
-| P4 Spaces on paired remote devices | - | not started | - |
+| P4 Spaces on paired remote devices (TASK_2027_064_2f75) | - | in progress | - |
 | P5 agent connection per Space | - | not started | - |
-| P6 ui/message and ptah/space/submit-prompt | - | not started | - |
+| P6 ui/message and ptah/space/submit-prompt (TASK_2027_078_df44) | - | in progress | - |
 | P7 main chat view and composer inside Spaces | - | not started | - |
 | P8 Space layout and look | - | not started | - |
 | P9 #2016 gaps: save-file, model context, clipboard, open-link, Open in app | - | not started | - |
@@ -124,6 +124,7 @@ suggested seven phases. The code needs ten, for these reasons:
   (`provider:saveAcpAgent`, `provider:removeAcpAgent`, `provider:testAcpAgent`)
   stays host-only. D1 covers Space connections, not commands that the desktop
   runs. `provider:listAcpAgents` (no values) is shared, so a remote device can see
-  and pick an agent. Reported to the parent; reversible by one policy row.
+  and pick an agent. Accepted by the front desk as a default; the user can change
+  it (one policy row).
 - **A-C2.** The branch `feat/spaces-acp-agents-3` delivers P1 first. Other phases
   need their own branches. The parent decides how they start.

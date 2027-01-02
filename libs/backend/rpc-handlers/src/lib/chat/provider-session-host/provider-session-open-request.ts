@@ -24,11 +24,19 @@ import type {
 } from '@ptah-extension/provider-session-contracts';
 import {
   hasConsistentPiSessionPair,
+  isCustomAcpProviderId,
   type PermissionLevel,
   type ProviderSessionProfileId,
   type SessionId,
 } from '@ptah-extension/shared';
 import type { Logger } from '@ptah-extension/vscode-core';
+import type { CustomAcpAgentsPort } from './custom-acp-agents-port';
+import {
+  customAcpBaseEnv,
+  customAcpProcessFields,
+  requireCustomAcpEntry,
+  resolveCustomAcpOpen,
+} from './custom-acp-open';
 import type {
   ProviderSessionPoolOpenContext,
   ProviderSessionPoolRequest,
@@ -40,6 +48,8 @@ export interface ProviderSessionOpenRequestDeps {
   /** Each profile id is also the CLI type its binary is detected under. */
   readonly piRuntime?: Pick<PiChatRuntimePort, 'generation' | 'selection'>;
   readonly cliDetection: Pick<CliDetectionService, 'getDetection'>;
+  /** Absent: this host offers no custom agents, and an open of one is refused. */
+  readonly customAcpAgents?: CustomAcpAgentsPort;
   readSavedPermissionLevel(workspacePath: string): PermissionLevel;
   /** Whether the Ptah MCP server is running now (read at each open). */
   mcpServerRunning(): boolean;
@@ -329,6 +339,7 @@ export function createProviderSessionOpenRequests(
   const openOptionsKey = (
     input: ProviderSessionOpenInput,
     keyRevision?: number,
+    customAcp?: object,
   ): string =>
     createHash('sha256')
       .update(
@@ -338,6 +349,7 @@ export function createProviderSessionOpenRequests(
           ptahMcp: input.open?.ptahMcp !== false,
           toolProfile: input.open?.mcpToolProfile === 'apps' ? 'apps' : null,
           userMcp: userMcp(input),
+          customAcp,
         }),
       )
       .digest('hex');
@@ -378,6 +390,83 @@ export function createProviderSessionOpenRequests(
     return open ? { ...input, open } : input;
   };
 
+  /**
+   * A custom agent gets the user's content and nothing else from Ptah: no
+   * instructions, no Ptah MCP hint, no user servers, and Ptah's tools only
+   * when its entry turns them on (also for a history read, which has no open
+   * options). Its program comes from the entry, never from CLI detection.
+   */
+  const customAcpPoolRequest = (
+    requested: ProviderSessionOpenInput,
+    approvals: ProviderApprovalSink,
+  ): ProviderSessionPoolRequest => {
+    const port = deps.customAcpAgents;
+    const { providerId } = requested;
+    if (!port)
+      throw new ProviderSessionChatAdapterError('unavailable', 'acquire');
+    const entry = requireCustomAcpEntry(port, providerId);
+    const ptahTools =
+      entry.ptahTools === 'on' && requested.open?.ptahMcp !== false;
+    const input: ProviderSessionOpenInput = {
+      ...requested,
+      open: {
+        ptahMcp: ptahTools,
+        userMcp: [],
+        ...(requested.open?.mcpToolProfile
+          ? { mcpToolProfile: requested.open.mcpToolProfile }
+          : {}),
+      },
+    };
+    const started = JSON.stringify(customAcpProcessFields(entry));
+    const model = piRequestedModel(input.model);
+    return {
+      profile: 'custom-acp',
+      providerId,
+      workspaceRoot: input.workspacePath,
+      ...(input.nativeSessionId
+        ? { nativeSessionId: input.nativeSessionId }
+        : {}),
+      ptahMcp: ptahTools,
+      ...(ptahTools && input.requirePtahMcp ? { requirePtahMcp: true } : {}),
+      ...(input.open?.mcpToolProfile === 'apps'
+        ? { toolProfile: 'apps' as const }
+        : {}),
+      openOptionsKey: openOptionsKey(
+        input,
+        undefined,
+        customAcpProcessFields(entry),
+      ),
+      // The user may edit or delete the agent while the open waits.
+      assertCurrent() {
+        const now = requireCustomAcpEntry(port, providerId);
+        if (JSON.stringify(customAcpProcessFields(now)) !== started)
+          throw new ProviderSessionChatAdapterError('unavailable', 'acquire');
+      },
+      resolveCustomAcp: () => resolveCustomAcpOpen(port, entry),
+      build: (context) => {
+        if (!context.customAcp)
+          throw new ProviderSessionChatAdapterError('unavailable', 'acquire');
+        return {
+          profile: 'custom-acp',
+          binaryPath: context.customAcp.binaryPath,
+          policy: {
+            permission:
+              input.permission ??
+              deps.readSavedPermissionLevel(input.workspacePath),
+            cwd: input.workspacePath,
+          },
+          ...(model ? { model } : {}),
+          mcp: mcp(input, context),
+          ...(context.attach ? { attach: context.attach } : {}),
+          approvals,
+          baseEnv: customAcpBaseEnv(deps.baseEnv()),
+          consumer: 'chat',
+          runId: input.sessionId,
+        };
+      },
+    };
+  };
+
   return {
     request(requested) {
       const profile = requested.profile;
@@ -386,9 +475,16 @@ export function createProviderSessionOpenRequests(
           'unavailable',
           'provider-profile-mismatch',
         );
+      if (
+        isCustomAcpProviderId(requested.providerId) !==
+        (profile === 'custom-acp')
+      )
+        throw new ProviderSessionChatAdapterError('unavailable', 'acquire');
       const input = withChatOpen(requested);
       const approvals = relay(input.sessionId);
       if (profile === 'pi') return piPoolRequest(input, deps, approvals);
+      if (profile === 'custom-acp')
+        return customAcpPoolRequest(input, approvals);
       const api = input.providerId === 'gemini-api';
       const agy = input.profile === 'antigravity';
       if (agy !== (api || input.providerId === 'antigravity-cli'))

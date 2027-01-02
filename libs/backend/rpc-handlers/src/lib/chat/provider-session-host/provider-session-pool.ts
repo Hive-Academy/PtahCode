@@ -32,6 +32,7 @@ import type {
   ProviderSessionProfileId,
 } from '@ptah-extension/shared';
 import type { Logger } from '@ptah-extension/vscode-core';
+import type { CustomAcpLaunch, CustomAcpOpen } from './custom-acp-agents-port';
 import type { ProviderSessionPidLedger } from './provider-session-pid-ledger';
 import { ProviderLiveHistory } from './provider-live-history';
 import { sameWorkspaceRoot } from '../../utils/workspace-authorization';
@@ -92,6 +93,8 @@ export interface ProviderSessionPoolOpenContext {
   readonly mcpToken?: string;
   /** Chosen by the pool; absent for a new session. */
   readonly attach?: ProviderSessionAttach;
+  /** What `resolveCustomAcp` answered for this open. */
+  readonly customAcp?: CustomAcpOpen;
 }
 
 interface PoolRequestBase {
@@ -99,6 +102,11 @@ interface PoolRequestBase {
   readonly keyRevision?: number;
   /** Recheck after waiting on the lock or a process slot. */
   assertCurrent?(): void;
+  /**
+   * Custom agents only: finds the program and reads the secrets, once per
+   * open. It rejects before a live entry is closed and before any spawn.
+   */
+  resolveCustomAcp?(): Promise<CustomAcpOpen>;
   /** Workspace the credential is bound to. */
   readonly workspaceRoot: string;
   /** Stored native id. Antigravity tries to collect replay before sending. */
@@ -193,10 +201,17 @@ export interface ProviderSessionPoolDeps {
     sessionId: string;
     providerId?: string;
   }) => void;
-  /** The runtime injected for a profile; `undefined` when not bound in this host. */
+  /**
+   * The runtime injected for a profile; `undefined` when not bound in this
+   * host. Called for every open, and the pool keeps no answer. A `custom-acp`
+   * runtime carries the agent's secrets, so build a new one for each call
+   * that has `customAcp`.
+   */
   readonly runtimeFor: (
     profile: ProviderSessionProfileId,
     keyRevision?: number,
+    providerId?: string,
+    customAcp?: CustomAcpLaunch,
   ) => ProviderSessionPoolRuntime | undefined;
   readonly credentials?: Pick<IMcpCallerCredentials, 'issue' | 'revokeSubject'>;
   readonly pidLedger: ProviderSessionPidLedger;
@@ -335,7 +350,13 @@ export class ProviderSessionPool {
         return this.touch(live).session;
       // The runtime is checked before the close: an unbound profile keeps
       // the live entry rather than leaving the tab with nothing.
-      const runtime = this.runtimeOf(request, 'acquire');
+      const customAcp = request.resolveCustomAcp
+        ? await raceAbort(request.resolveCustomAcp(), signal)
+        : undefined;
+      // A turn may have started while the program and secrets were read.
+      if (customAcp && live?.session.isTurnRunning())
+        throw new ProviderSessionChatAdapterError('unavailable', 'acquire');
+      const runtime = this.runtimeOf(request, 'acquire', customAcp?.launch);
       if (live) {
         // Model switches and warm options changes on the same Pi chat keep its
         // background jobs alive, whereas switching to another native session or
@@ -390,6 +411,8 @@ export class ProviderSessionPool {
         runtime,
         attach,
         signal,
+        false,
+        customAcp,
       );
       return entry.session;
     });
@@ -420,9 +443,16 @@ export class ProviderSessionPool {
       }
       if (live?.session.isTurnRunning())
         throw new ProviderSessionHistoryError('busy');
+      const customAcp = request.resolveCustomAcp
+        ? await raceAbort(request.resolveCustomAcp(), signal)
+        : undefined;
+      if (customAcp && live?.session.isTurnRunning())
+        throw new ProviderSessionHistoryError('busy');
       const runtime = this.deps.runtimeFor(
         request.profile,
         request.keyRevision,
+        request.providerId,
+        customAcp?.launch,
       );
       if (this.disposed || !runtime?.load || !request.nativeSessionId)
         throw new ProviderSessionHistoryError('history-unavailable');
@@ -444,6 +474,8 @@ export class ProviderSessionPool {
             onFailure: 'error',
           },
           timeout.signal,
+          false,
+          customAcp,
         );
         if (!entry.history)
           throw new ProviderSessionHistoryError('history-unavailable');
@@ -548,10 +580,16 @@ export class ProviderSessionPool {
   private runtimeOf(
     request: ProviderSessionPoolRequest,
     operation: string,
+    customAcp?: CustomAcpLaunch,
   ): ProviderSessionPoolRuntime {
     const runtime = this.disposed
       ? undefined
-      : this.deps.runtimeFor(request.profile, request.keyRevision);
+      : this.deps.runtimeFor(
+          request.profile,
+          request.keyRevision,
+          request.providerId,
+          customAcp,
+        );
     if (!runtime)
       throw new ProviderSessionChatAdapterError('unavailable', operation);
     return runtime;
@@ -568,6 +606,7 @@ export class ProviderSessionPool {
     attach: ProviderSessionAttach | undefined,
     callerSignal: AbortSignal | undefined,
     sendLoad = false,
+    customAcp?: CustomAcpOpen,
   ): Promise<PoolEntry> {
     // Aborted by the caller or by `dispose`; the runtime stops the process.
     const abort = new AbortController();
@@ -579,6 +618,7 @@ export class ProviderSessionPool {
       attach,
       abort.signal,
       sendLoad,
+      customAcp,
     );
     const tracked: OpenInFlight = { abort, settled: opening };
     this.inFlight.add(tracked);
@@ -597,6 +637,7 @@ export class ProviderSessionPool {
     attach: ProviderSessionAttach | undefined,
     signal: AbortSignal,
     sendLoad: boolean,
+    customAcp: CustomAcpOpen | undefined,
   ): Promise<PoolEntry> {
     const { runtime } = binding;
     if (
@@ -637,6 +678,7 @@ export class ProviderSessionPool {
                         request,
                       ),
                 attach,
+                ...(customAcp ? { customAcp } : {}),
               }),
         ),
         signal,

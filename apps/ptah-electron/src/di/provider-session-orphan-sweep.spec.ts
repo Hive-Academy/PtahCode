@@ -189,6 +189,23 @@ describe('provider-session orphan sweep', () => {
     expect(expectedProviderSessionImage('opencode', 'darwin')).toBe('opencode');
     expect(expectedProviderSessionImage('kimi', 'win32')).toBe('kimi.exe');
     expect(expectedProviderSessionImage('kimi', 'linux')).toBe('kimi');
+    // Each user-defined agent has its own binary.
+    expect(expectedProviderSessionImage('custom-acp', 'linux')).toBeUndefined();
+    expect(expectedProviderSessionImage('custom-acp', 'win32')).toBeUndefined();
+  });
+
+  it('sweeps a custom agent only by its probed identity', async () => {
+    const d = deps({ 51: AGENT, 52: AGENT });
+    const custom = { profile: 'custom-acp', atSpawn: true } as const;
+    const result = await sweepProviderSessionOrphans(
+      [row(51, { ...custom, identity: AGENT }), row(52, custom)],
+      d,
+    );
+    expect(d.kill.mock.calls).toEqual([[51]]);
+    expect(result.outcomes.map((o) => o.outcome)).toEqual([
+      'stopped',
+      'unverifiable',
+    ]);
   });
 
   it('without a probed identity, kills by image and spawn time', async () => {

@@ -48,6 +48,7 @@ import {
 } from '@ptah-extension/cli-agent-runtime';
 import {
   SESSION_HANDOFF_UNAVAILABLE_MESSAGE,
+  SESSION_PRIVATE_MESSAGE,
   type SessionClearFinishedOutcome,
   type SessionCloseOutcome,
   type SessionNamespace,
@@ -913,16 +914,17 @@ function errorText(error: unknown): string {
  * Why a tool call threw, as text safe to log and return. A handoff carries
  * the continuation prompt, and anything below the tool may quote it in an
  * error's message, name or code, so for the handoff only the namespace's own
- * fixed "unavailable" text passes through; any other failure is reduced to
- * its allowlisted kind. The other session tools keep the thrown message.
+ * fixed "unavailable" and "private" texts pass through; any other failure is
+ * reduced to its allowlisted kind. The other session tools keep the thrown message.
  */
 function failureText(name: SessionToolName, error: unknown): string {
   if (name !== SESSION_HANDOFF_TOOL_NAME) return errorText(error);
   if (
     error instanceof Error &&
-    error.message === SESSION_HANDOFF_UNAVAILABLE_MESSAGE
+    (error.message === SESSION_HANDOFF_UNAVAILABLE_MESSAGE ||
+      error.message === SESSION_PRIVATE_MESSAGE)
   ) {
-    return SESSION_HANDOFF_UNAVAILABLE_MESSAGE;
+    return error.message;
   }
   return `unexpected error (${safeErrorKind(error)})`;
 }

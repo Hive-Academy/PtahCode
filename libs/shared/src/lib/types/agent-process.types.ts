@@ -118,6 +118,12 @@ export type SystemCliType = (typeof SYSTEM_CLI_TYPES)[number];
 export type CliType = SystemCliType | 'ptah-cli';
 
 /**
+ * The vendor of an ACP profile. A custom ACP agent is a chat provider and not
+ * a lane, so it is not a {@link CliType}.
+ */
+export type AcpVendorId = CliType | 'custom-acp';
+
+/**
  * A workspace role an agent can be spawned as, resolved from `.claude/agents/<name>.md`.
  *
  * `body` has the frontmatter stripped and is otherwise untransformed; adapters
@@ -288,7 +294,10 @@ export interface EffectiveLanePolicy {
 }
 
 export interface LaneSpawnPolicyRefusal {
-  readonly code: 'UNSUPPORTED_LANE_POLICY' | 'PARENT_FULL_AUTO_REFUSES_PROMPT' | 'MODEL_BELOW_EFFORT_FLOOR';
+  readonly code:
+    | 'UNSUPPORTED_LANE_POLICY'
+    | 'PARENT_FULL_AUTO_REFUSES_PROMPT'
+    | 'MODEL_BELOW_EFFORT_FLOOR';
   readonly field: 'permission' | 'network' | 'combination' | 'model';
   readonly cli: CliType | 'ptah-cli';
   readonly requested: EffectiveLanePolicy;
@@ -381,7 +390,10 @@ export interface AgentProcessInfo {
   /** Spawn policy requested for this lane; omitted fields use adapter defaults. */
   readonly effectivePolicy?: EffectiveLanePolicy;
   /** Permission and network explicitly supplied on the spawn call. */
-  readonly requestedPolicy?: Pick<EffectiveLanePolicy, 'permission' | 'network'>;
+  readonly requestedPolicy?: Pick<
+    EffectiveLanePolicy,
+    'permission' | 'network'
+  >;
   /** Workspace role name the agent was spawned as. */
   readonly role?: string;
   /** How the role was delivered (only set when `role` is set). */
@@ -473,7 +485,11 @@ export interface AgentProcessInfo {
   actionNotice?: AgentActionNotice;
 }
 
-const AGENT_BUDGET_STOP_REASONS = ['budget', 'telemetry-unavailable', 'duration'] as const;
+const AGENT_BUDGET_STOP_REASONS = [
+  'budget',
+  'telemetry-unavailable',
+  'duration',
+] as const;
 /**
  * Why the host ended a lane (TASK_2026_597, R9.4):
  * `repeat-call` — legacy: written only by builds before TASK_2026_2423, whose
@@ -485,7 +501,11 @@ const AGENT_BUDGET_STOP_REASONS = ['budget', 'telemetry-unavailable', 'duration'
  * resume can continue the CLI session.
  */
 export const LANE_STOP_REASONS = [
-  'repeat-call', 'usage-limit', 'auth', 'session-mismatch', 'host-restart',
+  'repeat-call',
+  'usage-limit',
+  'auth',
+  'session-mismatch',
+  'host-restart',
   ...AGENT_BUDGET_STOP_REASONS,
 ] as const;
 export type LaneStopReason = (typeof LANE_STOP_REASONS)[number];
@@ -508,8 +528,13 @@ export interface AgentBudgetRecord {
   readonly maxDurationMin?: number;
 }
 /** True for a budget-owned stop, including unavailable turn telemetry. */
-export function isAgentBudgetStopReason(reason: LaneStopReason | undefined): boolean {
-  return reason !== undefined && AGENT_BUDGET_STOP_REASONS.some((value) => value === reason);
+export function isAgentBudgetStopReason(
+  reason: LaneStopReason | undefined,
+): boolean {
+  return (
+    reason !== undefined &&
+    AGENT_BUDGET_STOP_REASONS.some((value) => value === reason)
+  );
 }
 
 /**
@@ -772,7 +797,10 @@ export interface SpawnAgentResult {
   readonly status: AgentStatus;
   readonly startedAt: string;
   readonly effectivePolicy?: EffectiveLanePolicy;
-  readonly requestedPolicy?: Pick<EffectiveLanePolicy, 'permission' | 'network'>;
+  readonly requestedPolicy?: Pick<
+    EffectiveLanePolicy,
+    'permission' | 'network'
+  >;
   /** CLI-native session ID captured from init event. Null if not yet available. */
   readonly cliSessionId?: string;
   /** Display name of the Ptah CLI agent (only set when cli === 'ptah-cli') */
@@ -878,9 +906,18 @@ export type UsageScope = 'message' | 'turn' | 'cumulative';
 export interface LaneSessionUsageEvidence {
   readonly sessionId?: string;
   readonly processGeneration: number;
-  readonly usage: Readonly<Pick<NonNullable<CliOutputSegment['usage']>,
-    'model' | 'inputTokens' | 'outputTokens' | 'cacheReadTokens' | 'cacheWriteTokens' |
-    'contextTokens' | 'costUsd'>> & {
+  readonly usage: Readonly<
+    Pick<
+      NonNullable<CliOutputSegment['usage']>,
+      | 'model'
+      | 'inputTokens'
+      | 'outputTokens'
+      | 'cacheReadTokens'
+      | 'cacheWriteTokens'
+      | 'contextTokens'
+      | 'costUsd'
+    >
+  > & {
     readonly contextWindow?: number;
     readonly cost?: { readonly amount: number; readonly currency: string };
   };
@@ -898,8 +935,13 @@ export interface CliOutputSegment {
   readonly usageScope?: UsageScope;
   readonly usage?: {
     readonly model?: string;
-    readonly models?: { modelId: string; inputTokens: number; outputTokens: number;
-      cacheReadTokens: number; cacheWriteTokens: number }[];
+    readonly models?: {
+      modelId: string;
+      inputTokens: number;
+      outputTokens: number;
+      cacheReadTokens: number;
+      cacheWriteTokens: number;
+    }[];
     readonly inputTokens?: number;
     readonly outputTokens?: number;
     /** Prompt-cache tokens served from an existing cache entry. */
@@ -969,7 +1011,10 @@ export interface CliSessionReference {
   /** Validated effective permission and network snapshot for cold resume. */
   readonly effectivePolicy?: EffectiveLanePolicy;
   /** Original explicit permission and network request for this lane. */
-  readonly requestedPolicy?: Pick<EffectiveLanePolicy, 'permission' | 'network'>;
+  readonly requestedPolicy?: Pick<
+    EffectiveLanePolicy,
+    'permission' | 'network'
+  >;
   /** Last observed turn number. Absent in older persisted references. */
   readonly turnSeq?: number;
   /** Immutable run snapshot. Malformed persisted values must refuse resume. */
@@ -993,7 +1038,10 @@ export interface CliSessionReference {
   /** Model selected for this lane, when known. */
   readonly model?: string;
   /** Lane-default exclusion for cold resume. The workspace supplies the live policy. */
-  readonly floorExclusion?: Pick<RouteSpawnFacts, 'routeId' | 'phaseId' | 'source' | 'effort'> & {
+  readonly floorExclusion?: Pick<
+    RouteSpawnFacts,
+    'routeId' | 'phaseId' | 'source' | 'effort'
+  > & {
     readonly belowFloorModel: string;
   };
   /** Ptah's branded AgentId that ran this session */

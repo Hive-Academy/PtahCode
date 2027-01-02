@@ -107,6 +107,7 @@ import {
   readJsonRpcError,
   readModeIds,
   readModels,
+  redactionNeedles,
 } from './acp-session-helpers';
 import type { AcpModelEntryShape } from './acp-session-helpers';
 import { buildAcpSpawnEnv } from './acp-spawn-env';
@@ -509,19 +510,26 @@ export function createAcpSession(config: AcpSessionConfig): AcpSession {
   const key = apiSession
     ? options.apiKeyEnv?.['GEMINI_API_KEY']?.trim()
     : undefined;
+  const secrets = redactionNeedles([
+    ...(key ? [key] : []),
+    ...(profile.secretValues ?? []),
+  ]);
   const redact = (text: string): string =>
-    key ? text.replaceAll(key, '[redacted]') : text;
+    secrets.reduce(
+      (cleaned, secret) => cleaned.replaceAll(secret, '[redacted]'),
+      text,
+    );
   /**
-   * Error data with the key removed. Rate-limit status and reset fields stay
+   * Error data with the secrets removed. Rate-limit status and reset fields stay
    * readable; data that cannot round-trip through JSON is dropped.
    */
   const redactData = (data: unknown): unknown => {
-    if (data === undefined || !key) return data;
+    if (data === undefined || secrets.length === 0) return data;
     try {
       const json = JSON.stringify(data);
       return json === undefined ? undefined : JSON.parse(redact(json));
     } catch {
-      // degradation-audit: reported - The RPC error retains its code and redacted message. Unsafe nested data may contain the key.
+      // degradation-audit: reported - The RPC error retains its code and redacted message. Unsafe nested data may contain a secret.
       return undefined;
     }
   };
@@ -922,10 +930,14 @@ export function createAcpSession(config: AcpSessionConfig): AcpSession {
     message: string,
     code: ProviderSessionErrorCode = 'turn-failed',
   ): void => {
-    emit({ type: 'error', error: { code, message } });
+    emit({ type: 'error', error: { code, message: redact(message) } });
   };
   const emitInfo = (message: string, notice?: 'permission-refused'): void => {
-    emit({ type: 'info', message, ...(notice ? { notice } : {}) });
+    emit({
+      type: 'info',
+      message: redact(message),
+      ...(notice ? { notice } : {}),
+    });
   };
 
   /** Kill a generation's child once, unless it already exited (an exited pid may be reused). */
@@ -1019,12 +1031,14 @@ export function createAcpSession(config: AcpSessionConfig): AcpSession {
     for (const body of permission.events) emit(body);
     if (!config.approvals) {
       const decision = decideAcpPermission(request, {
-        autoApprove: options.autoApprove,
-        grant: profile.grantsWithoutAutoApprove
-          ? (asked) =>
-              profile.grantsWithoutAutoApprove?.(asked, options) === true
-          : undefined,
-        mode: options.permission,
+        autoApprove: profile.alwaysAsk ? false : options.autoApprove,
+        grant:
+          profile.grantsWithoutAutoApprove && !profile.alwaysAsk
+            ? (asked) =>
+                profile.grantsWithoutAutoApprove?.(asked, options) === true
+            : undefined,
+        // The mode is not why an always-ask request is refused.
+        mode: profile.alwaysAsk ? undefined : options.permission,
       });
       if (decision.info) {
         emitInfo(
@@ -1037,7 +1051,7 @@ export function createAcpSession(config: AcpSessionConfig): AcpSession {
       }
       return decision.response;
     }
-    if (livePermission === 'yolo') {
+    if (livePermission === 'yolo' && !profile.alwaysAsk) {
       if (signal.aborted || !isLive(target) || turnApprovals?.signal.aborted) {
         return cancelledResponse();
       }
@@ -1619,17 +1633,13 @@ export function createAcpSession(config: AcpSessionConfig): AcpSession {
           raw.code,
         );
       }
-      // Nested wire data can echo the child environment: remove the key from
-      // it, but keep it so a rate limit still maps to quota with its reset.
-      const rpc = apiSession
-        ? {
-            code: raw.code,
-            message: rejected
-              ? 'Gemini API key rejected.'
-              : redact(raw.message),
-            data: rejected ? undefined : redactData(raw.data),
-          }
-        : raw;
+      // Nested wire data can echo the child environment: remove the secrets
+      // from it, but keep it so a rate limit still maps to quota with its reset.
+      const rpc = {
+        code: raw.code,
+        message: rejected ? 'Gemini API key rejected.' : redact(raw.message),
+        data: rejected ? undefined : redactData(raw.data),
+      };
       logger?.warn('[AcpSessionHandle] ACP request failed', {
         ...logContext,
         method,

@@ -437,7 +437,8 @@ export class ProviderRpcHandlers {
       // The shared agy catalogue needs only one CLI fetcher.
       if (providerId === 'gemini-api' || providerId === 'ptah-pi') continue;
       const profile = getProviderSessionProfile(providerId);
-      if (!profile || !admitted.includes(profile)) continue;
+      if (!profile || profile === 'custom-acp' || !admitted.includes(profile))
+        continue;
       this.providerModels.registerDynamicFetcher(providerId, async () => {
         const adapter = this.cliDetection.getAdapter(profile);
         if (!adapter?.listModels) throw new ModelListError('no-live-source');

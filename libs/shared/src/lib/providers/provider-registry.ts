@@ -30,6 +30,13 @@ import {
   isCodexConnectionId,
   isNativeApiProviderId,
 } from './native-connection-ids';
+import {
+  customAcpProviderId,
+  isCustomAcpProviderId,
+  type CustomAcpAgentEntry,
+  type CustomAcpProviderId,
+} from './custom-acp-agent';
+import { CUSTOM_PROVIDER_ID_PATTERN } from './custom-provider-id';
 import { isValidProviderBaseUrl } from './provider-base-url';
 import {
   CODEX_API_PROVIDER_ENTRY,
@@ -205,8 +212,8 @@ export interface AnthropicProvider {
    * The provider-session profile that runs this provider as a native chat
    * runtime (`@ptah-extension/provider-session-contracts`). Such a provider
    * never serves the Claude SDK: global auth, one-shot queries, proxies and
-   * the messaging gateway refuse it. Built-in entries only; a custom entry
-   * cannot set it.
+   * the messaging gateway refuse it. Built-in entries and custom ACP agents
+   * only; a custom provider entry cannot set it.
    */
   providerSession?: ProviderSessionProfileId;
 }
@@ -310,7 +317,7 @@ export const PROVIDER_SESSION_PROVIDER_IDS = [
 ] as const;
 
 export type ProviderSessionProviderId =
-  (typeof PROVIDER_SESSION_PROVIDER_IDS)[number];
+  (typeof PROVIDER_SESSION_PROVIDER_IDS)[number] | CustomAcpProviderId;
 
 /** Default provider when none is configured */
 export const DEFAULT_PROVIDER_ID: AnthropicProviderId = 'openrouter';
@@ -332,16 +339,7 @@ export { ANTHROPIC_DIRECT_PROVIDER_ID };
 export const CUSTOM_PROVIDER_LANES = ['anthropic', 'openai'] as const;
 export type CustomProviderLane = (typeof CUSTOM_PROVIDER_LANES)[number];
 
-/**
- * Allowed shape of a custom provider id.
- *
- * Deliberately the same character class as `PROVIDER_BASE_URL_PATTERN` /
- * `PROVIDER_SCOPED_TIER_PATTERN` in
- * `libs/backend/platform-core/src/file-settings-keys.ts` — an id outside this
- * class would produce settings keys those regexes reject, and the writes would
- * be silently dropped.
- */
-export const CUSTOM_PROVIDER_ID_PATTERN = /^[a-z0-9][a-z0-9-]*$/;
+export { CUSTOM_PROVIDER_ID_PATTERN };
 
 /** Matches `NON_AUTH_PROVIDER_KEY_SLOT_IDS.cursorAgentKey` in platform-core. */
 const CURSOR_AGENT_KEY_SLOT_ID = 'cursor';
@@ -634,12 +632,51 @@ export function isCustomProviderId(id: string): boolean {
 }
 
 /**
+ * Registry view of the custom ACP agents. It holds no command, argument or
+ * environment value; `CustomAcpAgentStore` owns those.
+ */
+let customAcpProviders: readonly AnthropicProvider[] = [];
+
+/** The agent signs in by itself: no base URL, no proxy and no API key. */
+function customAcpEntryToProvider(
+  entry: Pick<CustomAcpAgentEntry, 'id' | 'name'>,
+): AnthropicProvider {
+  return {
+    id: customAcpProviderId(entry.id),
+    name: entry.name,
+    baseUrl: '',
+    authEnvVar: 'ANTHROPIC_AUTH_TOKEN',
+    authType: 'oauth',
+    requiresProxy: false,
+    keyPrefix: '',
+    helpUrl: '',
+    description: 'Custom agent (ACP)',
+    keyPlaceholder: '',
+    maskedKeyDisplay: '',
+    providerSession: 'custom-acp',
+  };
+}
+
+/**
+ * Replace the custom ACP agent cache. The caller (`CustomAcpAgentStore`)
+ * supplies validated entries with unique ids.
+ */
+export function setCustomAcpAgentEntries(
+  entries: readonly Pick<CustomAcpAgentEntry, 'id' | 'name'>[],
+): void {
+  customAcpProviders = entries.map(customAcpEntryToProvider);
+}
+
+/**
  * Every provider the app should offer: built-ins first, user-defined after.
  *
  * Use this — NOT `ANTHROPIC_PROVIDERS` — anywhere a list of providers is
  * enumerated (tile grids, key-status scans, did-you-mean suggestions). Direct
  * iteration of the static array is how a custom entry ends up working in one
  * surface and invisible in another.
+ *
+ * Custom ACP agents are not in this list: its callers scan API keys, base URLs
+ * and Claude SDK lanes, and an agent has none of them.
  */
 export function getAllAnthropicProviders(): AnthropicProvider[] {
   return [...ANTHROPIC_PROVIDERS, ...customProviders];
@@ -648,8 +685,9 @@ export function getAllAnthropicProviders(): AnthropicProvider[] {
 /**
  * Get a provider by ID
  *
- * Built-in registry first, then the user-defined cache — a custom entry can
- * never shadow a shipped one (the setter rejects colliding ids outright).
+ * Built-in registry first, then the custom ACP agents, then the user-defined
+ * cache — a custom entry can never shadow a shipped one (the setter rejects
+ * colliding ids outright).
  *
  * @param id - Provider ID to look up
  * @returns Provider definition, or undefined if not found
@@ -659,17 +697,32 @@ export function getAnthropicProvider(
 ): AnthropicProvider | undefined {
   const builtIn = ANTHROPIC_PROVIDERS.find((p) => p.id === id);
   if (builtIn) return builtIn;
-  return customProviders.find((p) => p.id === id);
+  return (
+    customAcpProviders.find((p) => p.id === id) ??
+    customProviders.find((p) => p.id === id)
+  );
 }
 
 /**
- * The provider-session profile of a built-in entry, or `undefined`. Only an
- * id reserved in {@link PROVIDER_SESSION_PROVIDER_IDS} counts, so the
- * predicate below never narrows to an id outside that union.
+ * The provider-session profile of a built-in entry or a custom ACP agent, or
+ * `undefined`. Only an id reserved in {@link PROVIDER_SESSION_PROVIDER_IDS} or
+ * of the form `acp-<id>` counts, so the predicate below never narrows to an id
+ * outside that union.
+ *
+ * An `acp-<id>` that is not in the cache (a deleted agent, or a process that
+ * does not load the agents) still answers `custom-acp`, so its conversation
+ * can never fall back to the Claude SDK. The one exception is an existing
+ * custom provider that the user gave such an id.
  */
 export function getProviderSessionProfile(
   providerId: string,
 ): ProviderSessionProfileId | undefined {
+  if (isCustomAcpProviderId(providerId)) {
+    const isCustomProviderOnly =
+      isCustomProviderId(providerId) &&
+      !customAcpProviders.some((p) => p.id === providerId);
+    return isCustomProviderOnly ? undefined : 'custom-acp';
+  }
   if (
     !(PROVIDER_SESSION_PROVIDER_IDS as readonly string[]).includes(providerId)
   )
@@ -686,13 +739,13 @@ export function getProviderSessionProfile(
  * by the profile (`antigravity-cli` -> `antigravity`). Both direct Claude
  * connections use the `anthropic` owner prefix. A native API-key connection
  * (`gemini-api` or `codex-api`) bills its own key, never the sign-in plan, so it
- * keeps its own id.
+ * keeps its own id. Each custom ACP agent is its own owner.
  */
 export function planOwnerProviderId(providerId: string): string {
   if (isNativeApiProviderId(providerId)) return providerId;
-  return (
-    getProviderSessionProfile(providerId) ?? toCatalogueProviderId(providerId)
-  );
+  const profile = getProviderSessionProfile(providerId);
+  if (profile === 'custom-acp') return providerId;
+  return profile ?? toCatalogueProviderId(providerId);
 }
 
 /** True when `providerId` names a registry entry with a provider session. */
@@ -704,13 +757,14 @@ export function isProviderSessionProviderId(
 
 /**
  * True when the user signs in to `providerId` through that provider's own CLI.
- * Native API keys and Pi are set up in Ptah's settings, so a CLI sign-in check
- * can never recover them.
+ * Native API keys and Pi are set up in Ptah's settings, and Ptah knows no
+ * sign-in for a custom ACP agent, so a CLI sign-in check can never recover them.
  */
 export function signsInThroughProviderCli(providerId: string): boolean {
   return (
     providerId !== 'ptah-pi' &&
     isProviderSessionProviderId(providerId) &&
+    !isCustomAcpProviderId(providerId) &&
     !isNativeApiProviderId(providerId)
   );
 }

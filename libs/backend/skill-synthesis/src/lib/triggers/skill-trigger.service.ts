@@ -9,6 +9,7 @@ import {
 import {
   SDK_TOKENS,
   type SubagentStopCallbackRegistry,
+  type SessionBackgroundUseReader,
   type SubagentStopPayload,
   type PostToolUseCallbackRegistry,
   type PostToolUsePayload,
@@ -48,6 +49,12 @@ export class SkillTriggerService {
     private readonly recorder: SkillInvocationRecorder,
     @inject(SKILL_SYNTHESIS_TOKENS.SUBAGENT_METRICS_EXTRACTOR)
     private readonly metricsExtractor: SubagentMetricsExtractor,
+    /** Unbound: no session is closed to background use. */
+    @inject(SDK_TOKENS.SESSION_BACKGROUND_USE, { isOptional: true })
+    private readonly backgroundUse?: Pick<
+      SessionBackgroundUseReader,
+      'isBackgroundUseOff'
+    >,
   ) {}
 
   start(): void {
@@ -169,6 +176,15 @@ export class SkillTriggerService {
     transcriptPath?: string;
   }): Promise<void> {
     try {
+      if (
+        this.backgroundUse &&
+        (await this.backgroundUse.isBackgroundUseOff(input.sessionId))
+      ) {
+        this.logger.debug('[skill-synthesis] skipped; background use is off', {
+          sessionId: input.sessionId,
+        });
+        return;
+      }
       let contextId: string | null = null;
       try {
         const { fp } = await deriveWorkspaceFingerprint(

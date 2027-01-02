@@ -73,6 +73,7 @@ import {
 } from '../session-stats/session-usage-sink';
 import type { IPricingProvider } from '../pricing.port';
 import { SdkTranscriptReaderAdapter } from '../sdk-transcript-reader.adapter';
+import type { SessionBackgroundUseMarker } from '../privacy/background-use';
 import { SessionMetadataStore } from '../session-metadata-store';
 import {
   SDK_SESSION_IMPORT_BINDING_LOOKUP,
@@ -323,6 +324,9 @@ export function registerSdkServices(
     { useClass: SessionMetadataStore },
     { lifecycle: Lifecycle.Singleton },
   );
+  container.register(SDK_TOKENS.SESSION_BACKGROUND_USE, {
+    useToken: SDK_TOKENS.SDK_SESSION_METADATA_STORE,
+  });
   container.register(
     SDK_TOKENS.HOST_ATTENTION_COORDINATOR,
     { useClass: HostAttentionCoordinator },
@@ -1421,6 +1425,12 @@ export function registerCodexChatServices(
           pricing: c.isRegistered(SDK_TOKENS.PRICING_PROVIDER, true)
             ? c.resolve<IPricingProvider | null>(SDK_TOKENS.PRICING_PROVIDER)
             : null,
+          // Absent: a session that must be marked is refused.
+          backgroundUse: c.isRegistered(SDK_TOKENS.SESSION_BACKGROUND_USE, true)
+            ? c.resolve<SessionBackgroundUseMarker>(
+                SDK_TOKENS.SESSION_BACKGROUND_USE,
+              )
+            : undefined,
         },
         c.resolve<SessionTurnStateRegistry>(
           SDK_TOKENS.SDK_SESSION_TURN_STATE_REGISTRY,

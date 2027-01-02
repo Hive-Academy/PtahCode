@@ -1,5 +1,6 @@
 import 'reflect-metadata';
 import { EventEmitter } from 'node:events';
+import { join } from 'node:path';
 import { PassThrough } from 'node:stream';
 import which from 'which';
 import { container, type DependencyContainer } from 'tsyringe';
@@ -54,7 +55,15 @@ import {
   type ProviderSessionBackgroundRunnerOptions,
 } from '@ptah-extension/cli-agent-runtime';
 import {
+  CustomAcpAgentStore,
+  ReactiveSettingsStore,
+  SETTINGS_TOKENS,
+} from '@ptah-extension/settings-core';
+import {
   SessionId,
+  setCustomAcpAgentEntries,
+  type CustomAcpProviderId,
+  type PermissionLevel,
   type ProviderSessionProfileId,
 } from '@ptah-extension/shared';
 import { ContainedCommandTemplates } from '@ptah-extension/workspace-intelligence';
@@ -1061,6 +1070,196 @@ describe('Electron provider-session composition', () => {
     expect(dispose).toHaveBeenCalledTimes(1);
     expect(hasElectronProviderSessionBindings()).toBe(false);
     await h.scope.dispose();
+  });
+});
+
+describe('custom ACP agents', () => {
+  const cleanup: Array<() => Promise<void>> = [];
+
+  afterEach(async () => {
+    for (const dispose of cleanup.splice(0)) await dispose();
+    jest
+      .mocked(createAcpProviderSessionRuntime)
+      .mockImplementation(() => ({ open: jest.fn() }) as never);
+    setCustomAcpAgentEntries([]);
+  });
+
+  function setup() {
+    const h = harness();
+    const settings = new Map<string, unknown>();
+    const secrets = new Map<string, string>();
+    const none = () => ({ dispose: () => undefined });
+    const store = new CustomAcpAgentStore(
+      new ReactiveSettingsStore({
+        readGlobal: <T>(key: string) => settings.get(key) as T | undefined,
+        writeGlobal: async (key, value) => void settings.set(key, value),
+        readSecret: async () => undefined,
+        writeSecret: async () => undefined,
+        deleteSecret: async () => undefined,
+        watchGlobal: none,
+        watchSecret: none,
+        flushSync: () => undefined,
+      }),
+      {
+        getStorageBackend: () => 'protected',
+        getValueProtection: (key) =>
+          secrets.has(key) ? 'protected' : 'missing',
+        storeProtected: async (key, value) => void secrets.set(key, value),
+        get: async (key) => secrets.get(key),
+        store: async () => undefined,
+        delete: async (key) => void secrets.delete(key),
+        onDidChange: none,
+      },
+    );
+    h.scope.registerInstance(SETTINGS_TOKENS.CUSTOM_ACP_AGENT_STORE, store);
+
+    const acp = jest.requireActual<
+      typeof import('@ptah-extension/acp-runtime')
+    >('@ptah-extension/acp-runtime');
+    const agents: ReturnType<typeof createFakeAcpAgent>[] = [];
+    const approve = jest.fn(async (_request: unknown) => 'decline' as const);
+    const transportFactory = jest.fn<
+      ReturnType<
+        NonNullable<ProviderSessionBackgroundRunnerOptions['transportFactory']>
+      >,
+      Parameters<
+        NonNullable<ProviderSessionBackgroundRunnerOptions['transportFactory']>
+      >
+    >(() => {
+      const agent = createFakeAcpAgent({ sessionId: 'native' });
+      agents.push(agent);
+      return createFakeAcpTransport(agent);
+    });
+    const runtimes = jest.mocked(createAcpProviderSessionRuntime);
+    runtimes.mockClear();
+    runtimes.mockImplementation((deps) =>
+      acp.createAcpProviderSessionRuntime({ ...deps, transportFactory }),
+    );
+    const find: (binary: string) => Promise<string> = which;
+    jest
+      .mocked(find)
+      .mockImplementation(async (command) => join('/opt/agents', command));
+    const binding = bindElectronProviderSessionChat(
+      h.scope,
+      { lookup } as never,
+      {
+        ...input(),
+        baseEnv: () => ({ HOME: '/home/u' }),
+        prepareCommand: async (command) => ({ command, prefixArgs: [] }),
+      },
+    );
+    binding.register();
+    cleanup.push(async () => {
+      await binding.dispose();
+      await h.scope.dispose();
+      for (const agent of agents) await agent.close();
+    });
+    const ports = h.scope.resolve<ProviderSessionChatHostPorts>(
+      SDK_TOKENS.PROVIDER_SESSION_CHAT_PORTS,
+    );
+    const open = (
+      sessionId: SessionId,
+      providerId: CustomAcpProviderId,
+      permission: PermissionLevel = 'ask',
+    ) =>
+      ports.acquire(
+        {
+          sessionId,
+          permission,
+          approvals: { request: approve },
+          open: { ptahMcp: false, userMcp: [] },
+          seed: {
+            providerId,
+            profile: 'custom-acp',
+            consumer: 'chat',
+            workspacePath: __dirname,
+            workspaceId: __dirname,
+          },
+        },
+        new AbortController().signal,
+      );
+    return {
+      store,
+      binding,
+      open,
+      runtimes,
+      transportFactory,
+      agents,
+      approve,
+    };
+  }
+
+  it('admits the profile only while one or more agents exist', async () => {
+    const h = setup();
+    expect(h.binding.profiles).not.toContain('custom-acp');
+    await h.store.save({ id: 'a', name: 'A', command: 'agent-a' });
+    expect(h.binding.profiles).toContain('custom-acp');
+    await h.store.remove('a');
+    expect(h.binding.profiles).not.toContain('custom-acp');
+  });
+
+  it('opens each agent through its own runtime, with the secrets of this launch', async () => {
+    const h = setup();
+    await h.store.save({
+      id: 'a',
+      name: 'Agent A',
+      command: 'agent-a',
+      args: ['--acp'],
+      env: { PLAIN: 'visible' },
+      secretEnvNames: ['A_KEY'],
+    });
+    await h.store.save({ id: 'b', name: 'Agent B', command: 'agent-b' });
+    // Saved after the binding and the entry: the value is read at launch.
+    await h.store.setSecretEnv('a', 'A_KEY', 'secret-of-a');
+    h.runtimes.mockClear();
+
+    await h.open(SESSION, 'acp-a');
+    await h.open(
+      SessionId.from('22222222-2222-4222-8222-222222222222'),
+      'acp-b',
+    );
+
+    expect(
+      h.runtimes.mock.calls.map(([deps]) =>
+        deps.profiles.map(({ vendor, displayName }) => [vendor, displayName]),
+      ),
+    ).toEqual([[['custom-acp', 'Agent A']], [['custom-acp', 'Agent B']]]);
+    const [a, b] = h.transportFactory.mock.calls.map(([spawn]) => spawn);
+    expect(a).toMatchObject({
+      command: join('/opt/agents', 'agent-a'),
+      args: ['--acp'],
+      env: { HOME: '/home/u', PLAIN: 'visible', A_KEY: 'secret-of-a' },
+    });
+    expect(b.command).toBe(join('/opt/agents', 'agent-b'));
+    expect(JSON.stringify(b)).not.toContain('secret-of-a');
+  });
+
+  it('asks the user for each permission, also in full auto', async () => {
+    const h = setup();
+    await h.store.save({ id: 'a', name: 'Agent A', command: 'agent-a' });
+    const live = await h.open(SESSION, 'acp-a', 'yolo');
+    const answered = new Promise<unknown>((resolve) => {
+      h.approve.mockImplementationOnce(async (request) => {
+        resolve(request);
+        return 'decline';
+      });
+    });
+    const [agent] = h.agents;
+    agent.handle('session/prompt', async () => {
+      await agent.request('session/request_permission', {
+        sessionId: 'native',
+        toolCall: { toolCallId: 'call-1', title: 'Run tests', kind: 'execute' },
+        options: [
+          { optionId: 'yes', name: 'Allow', kind: 'allow_once' },
+          { optionId: 'no', name: 'Reject', kind: 'reject_once' },
+        ],
+      });
+      return { result: { stopReason: 'end_turn' } };
+    });
+    await live.prompt({ text: 'go' });
+    expect(await answered).toMatchObject({
+      title: 'Custom agent "Agent A": Run tests',
+    });
   });
 });
 

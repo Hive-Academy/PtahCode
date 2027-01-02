@@ -7,7 +7,8 @@ import type { ProcessIdentityProbe } from './provider-session-orphan-sweep';
 
 function memoryStorage(initial?: unknown) {
   const values = new Map<string, unknown>();
-  if (initial !== undefined) values.set(PROVIDER_SESSION_PID_LEDGER_KEY, initial);
+  if (initial !== undefined)
+    values.set(PROVIDER_SESSION_PID_LEDGER_KEY, initial);
   return {
     values,
     get<T>(key: string): T | undefined {
@@ -31,15 +32,27 @@ const identityOf = (pid: number): ProcessIdentity => ({
 const alive: ProcessIdentityProbe = async (pid) => identityOf(pid);
 /** A probe that finds no process (identity cannot be recorded). */
 const none: ProcessIdentityProbe = async () => undefined;
-const win = (identify: ProcessIdentityProbe) => ({ platform: 'win32' as const, identify });
+const win = (identify: ProcessIdentityProbe) => ({
+  platform: 'win32' as const,
+  identify,
+});
 /** What every row gets without a probe on Windows. */
 const IMAGE = { expectedImage: 'agy.exe' };
 
 describe('Electron provider-session pid ledger store', () => {
   it('records live pids with their process identity, and removes them', async () => {
     const storage = memoryStorage();
-    const store = createElectronProviderSessionPidLedgerStore(storage, logger(), win(alive));
-    store.ledger.record({ pid: 41, profile: 'antigravity', startedAt: 1000, atSpawn: true });
+    const store = createElectronProviderSessionPidLedgerStore(
+      storage,
+      logger(),
+      win(alive),
+    );
+    store.ledger.record({
+      pid: 41,
+      profile: 'antigravity',
+      startedAt: 1000,
+      atSpawn: true,
+    });
     store.ledger.record({ pid: 42, profile: 'antigravity', startedAt: 2000 });
     await store.flush();
     expect(storage.values.get(PROVIDER_SESSION_PID_LEDGER_KEY)).toEqual({
@@ -53,7 +66,13 @@ describe('Electron provider-session pid ledger store', () => {
           ...IMAGE,
           identity: identityOf(41),
         },
-        { pid: 42, profile: 'antigravity', startedAt: 2000, ...IMAGE, identity: identityOf(42) },
+        {
+          pid: 42,
+          profile: 'antigravity',
+          startedAt: 2000,
+          ...IMAGE,
+          identity: identityOf(42),
+        },
       ],
     });
     store.ledger.remove(41);
@@ -62,43 +81,110 @@ describe('Electron provider-session pid ledger store', () => {
     expect(storage.values.get(PROVIDER_SESSION_PID_LEDGER_KEY)).toEqual({
       version: 1,
       entries: [
-        { pid: 42, profile: 'antigravity', startedAt: 2000, ...IMAGE, identity: identityOf(42) },
+        {
+          pid: 42,
+          profile: 'antigravity',
+          startedAt: 2000,
+          ...IMAGE,
+          identity: identityOf(42),
+        },
       ],
     });
   });
 
+  it('records a custom agent without an expected image, and loads the row again', async () => {
+    const storage = memoryStorage();
+    const store = createElectronProviderSessionPidLedgerStore(
+      storage,
+      logger(),
+      win(alive),
+    );
+    store.ledger.record({
+      pid: 45,
+      profile: 'custom-acp',
+      startedAt: 1000,
+      atSpawn: true,
+    });
+    await store.flush();
+    expect(
+      createElectronProviderSessionPidLedgerStore(
+        storage,
+        logger(),
+        win(alive),
+      ).previous(),
+    ).toEqual([
+      {
+        pid: 45,
+        profile: 'custom-acp',
+        startedAt: 1000,
+        atSpawn: true,
+        identity: identityOf(45),
+      },
+    ]);
+  });
+
   it('persists the probe-free identity before any probe resolves', async () => {
     const storage = memoryStorage();
-    const store = createElectronProviderSessionPidLedgerStore(storage, logger(), {
-      platform: 'linux',
-      identify: () => new Promise<undefined>(() => undefined),
-      flushProbeWaitMs: 10,
+    const store = createElectronProviderSessionPidLedgerStore(
+      storage,
+      logger(),
+      {
+        platform: 'linux',
+        identify: () => new Promise<undefined>(() => undefined),
+        flushProbeWaitMs: 10,
+      },
+    );
+    store.ledger.record({
+      pid: 43,
+      profile: 'antigravity',
+      startedAt: 3000,
+      atSpawn: true,
     });
-    store.ledger.record({ pid: 43, profile: 'antigravity', startedAt: 3000, atSpawn: true });
     // A crash now still leaves a row the sweep can verify by image and time.
     await store.flush();
     expect(storage.values.get(PROVIDER_SESSION_PID_LEDGER_KEY)).toEqual({
       version: 1,
       entries: [
-        { pid: 43, profile: 'antigravity', startedAt: 3000, atSpawn: true, expectedImage: 'agy' },
+        {
+          pid: 43,
+          profile: 'antigravity',
+          startedAt: 3000,
+          atSpawn: true,
+          expectedImage: 'agy',
+        },
       ],
     });
   });
 
   it('caps the wait for a slow probe at flush', async () => {
     const storage = memoryStorage();
-    const store = createElectronProviderSessionPidLedgerStore(storage, logger(), {
-      ...win(() => new Promise<undefined>(() => undefined)),
-      flushProbeWaitMs: 20,
+    const store = createElectronProviderSessionPidLedgerStore(
+      storage,
+      logger(),
+      {
+        ...win(() => new Promise<undefined>(() => undefined)),
+        flushProbeWaitMs: 20,
+      },
+    );
+    store.ledger.record({
+      pid: 44,
+      profile: 'antigravity',
+      startedAt: 4000,
+      atSpawn: true,
     });
-    store.ledger.record({ pid: 44, profile: 'antigravity', startedAt: 4000, atSpawn: true });
     const started = Date.now();
     await store.flush();
     expect(Date.now() - started).toBeLessThan(1_000);
     expect(storage.values.get(PROVIDER_SESSION_PID_LEDGER_KEY)).toEqual({
       version: 1,
       entries: [
-        { pid: 44, profile: 'antigravity', startedAt: 4000, atSpawn: true, ...IMAGE },
+        {
+          pid: 44,
+          profile: 'antigravity',
+          startedAt: 4000,
+          atSpawn: true,
+          ...IMAGE,
+        },
       ],
     });
   });
@@ -147,18 +233,51 @@ describe('Electron provider-session pid ledger store', () => {
     const storage = memoryStorage({
       version: 1,
       entries: [
-        { pid: 7, profile: 'antigravity', startedAt: 500, identity: identityOf(7) },
-        { pid: 10, profile: 'antigravity', startedAt: 500, atSpawn: true, ...IMAGE, sweepAttempts: 1 },
+        {
+          pid: 7,
+          profile: 'antigravity',
+          startedAt: 500,
+          identity: identityOf(7),
+        },
+        {
+          pid: 10,
+          profile: 'antigravity',
+          startedAt: 500,
+          atSpawn: true,
+          ...IMAGE,
+          sweepAttempts: 1,
+        },
         { pid: -1, profile: 'antigravity', startedAt: 500 },
         { pid: 8, profile: 'unknown', startedAt: 500 },
-        { pid: 11, profile: 'antigravity', startedAt: 500, identity: { createdAtMs: 1, image: '' } },
+        {
+          pid: 11,
+          profile: 'antigravity',
+          startedAt: 500,
+          identity: { createdAtMs: 1, image: '' },
+        },
         'junk',
       ],
     });
-    const store = createElectronProviderSessionPidLedgerStore(storage, logger(), win(none));
+    const store = createElectronProviderSessionPidLedgerStore(
+      storage,
+      logger(),
+      win(none),
+    );
     expect(store.previous()).toEqual([
-      { pid: 7, profile: 'antigravity', startedAt: 500, identity: identityOf(7) },
-      { pid: 10, profile: 'antigravity', startedAt: 500, atSpawn: true, ...IMAGE, sweepAttempts: 1 },
+      {
+        pid: 7,
+        profile: 'antigravity',
+        startedAt: 500,
+        identity: identityOf(7),
+      },
+      {
+        pid: 10,
+        profile: 'antigravity',
+        startedAt: 500,
+        atSpawn: true,
+        ...IMAGE,
+        sweepAttempts: 1,
+      },
     ]);
     store.ledger.record({ pid: 9, profile: 'antigravity', startedAt: 900 });
     await store.flush();
@@ -167,8 +286,20 @@ describe('Electron provider-session pid ledger store', () => {
     expect(storage.values.get(PROVIDER_SESSION_PID_LEDGER_KEY)).toEqual({
       version: 1,
       entries: [
-        { pid: 7, profile: 'antigravity', startedAt: 500, identity: identityOf(7) },
-        { pid: 10, profile: 'antigravity', startedAt: 500, atSpawn: true, ...IMAGE, sweepAttempts: 1 },
+        {
+          pid: 7,
+          profile: 'antigravity',
+          startedAt: 500,
+          identity: identityOf(7),
+        },
+        {
+          pid: 10,
+          profile: 'antigravity',
+          startedAt: 500,
+          atSpawn: true,
+          ...IMAGE,
+          sweepAttempts: 1,
+        },
         nine,
       ],
     });
@@ -188,7 +319,11 @@ describe('Electron provider-session pid ledger store', () => {
     });
     // A restart loads the retained row with its attempt count.
     expect(
-      createElectronProviderSessionPidLedgerStore(storage, logger(), win(none)).previous(),
+      createElectronProviderSessionPidLedgerStore(
+        storage,
+        logger(),
+        win(none),
+      ).previous(),
     ).toEqual(expect.arrayContaining([retry]));
 
     await store.settlePrevious([]);
@@ -215,7 +350,11 @@ describe('Electron provider-session pid ledger store', () => {
       update: jest.fn(async () => undefined),
     };
     expect(
-      createElectronProviderSessionPidLedgerStore(throwing, log, win(none)).previous(),
+      createElectronProviderSessionPidLedgerStore(
+        throwing,
+        log,
+        win(none),
+      ).previous(),
     ).toEqual([]);
     expect(log.warn).toHaveBeenCalledTimes(2);
   });
@@ -224,7 +363,11 @@ describe('Electron provider-session pid ledger store', () => {
     const log = logger();
     const storage = memoryStorage();
     storage.update.mockRejectedValueOnce(new Error('disk full'));
-    const store = createElectronProviderSessionPidLedgerStore(storage, log, win(none));
+    const store = createElectronProviderSessionPidLedgerStore(
+      storage,
+      log,
+      win(none),
+    );
     expect(() =>
       store.ledger.record({ pid: 3, profile: 'antigravity', startedAt: 1 }),
     ).not.toThrow();

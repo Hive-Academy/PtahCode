@@ -7,6 +7,7 @@ import {
 } from '@ptah-extension/provider-session-contracts';
 import type { FlatStreamEventUnion } from '@ptah-extension/shared';
 
+import type { CustomAcpOpen } from './custom-acp-agents-port';
 import { ProviderLiveHistory } from './provider-live-history';
 import {
   PROVIDER_SESSION_CLOSE_TIMEOUT_MS,
@@ -15,6 +16,7 @@ import {
   PROVIDER_SESSION_SWEEP_INTERVAL_MS,
   ProviderSessionHistoryError,
   ProviderSessionPool,
+  type ProviderSessionPoolDeps,
   type ProviderSessionPoolOpenContext,
   type ProviderSessionPoolRequest,
 } from './provider-session-pool';
@@ -2248,5 +2250,164 @@ describe('B4a journal eviction across steered roots', () => {
     ]);
     expect(starts(dropped.rows)).not.toContain('t:assistant');
     expectEveryRowStarted(dropped.rows);
+  });
+});
+
+describe('custom ACP agents', () => {
+  const launchOf = (key: string): CustomAcpOpen => ({
+    binaryPath: '/opt/mine',
+    launch: {
+      entry: {
+        id: 'mine',
+        name: 'Mine',
+        command: 'mine',
+        args: [],
+        env: {},
+        secretEnvNames: ['KEY'],
+        backgroundUse: 'off',
+        ptahTools: 'off',
+      },
+      secretEnv: { KEY: key },
+    },
+  });
+
+  function fixture() {
+    const h = harness();
+    const runtimeFor = jest.fn<
+      ReturnType<ProviderSessionPoolDeps['runtimeFor']>,
+      Parameters<ProviderSessionPoolDeps['runtimeFor']>
+    >(() => ({
+      profile: 'custom-acp',
+      runtime: { open: h.open },
+      load: true,
+    }));
+    const pool = new ProviderSessionPool({
+      runtimeFor,
+      credentials: h.credentials,
+      pidLedger: h.pidLedger,
+      logger: h.logger as never,
+    });
+    const contexts: ProviderSessionPoolOpenContext[] = [];
+    const request = (
+      resolveCustomAcp: () => Promise<CustomAcpOpen>,
+      overrides: { providerId?: string; openOptionsKey?: string } = {},
+    ): Exclude<ProviderSessionPoolRequest, { profile: 'pi' }> => ({
+      profile: 'custom-acp',
+      providerId: 'acp-mine',
+      workspaceRoot: '/work',
+      nativeSessionId: 'native-1',
+      ptahMcp: false,
+      openOptionsKey: 'key-1',
+      resolveCustomAcp,
+      build: (context) => {
+        contexts.push(context);
+        return {
+          profile: 'custom-acp',
+          binaryPath: context.customAcp?.binaryPath ?? '',
+          policy: { permission: 'ask', cwd: '/work' },
+          mcp: [],
+          approvals: { request: async () => 'decline' },
+          baseEnv: {},
+          consumer: 'chat',
+          runId: 'id',
+        };
+      },
+      ...overrides,
+    });
+    return { ...h, pool, runtimeFor, contexts, request };
+  }
+
+  it('asks for a runtime with the provider id and fresh secrets on every open', async () => {
+    const h = fixture();
+    const first = await h.pool.acquire(
+      'id',
+      h.request(async () => launchOf('one')),
+    );
+    expect(h.runtimeFor).toHaveBeenLastCalledWith(
+      'custom-acp',
+      undefined,
+      'acp-mine',
+      launchOf('one').launch,
+    );
+    expect(h.contexts[0].customAcp).toEqual(launchOf('one'));
+
+    // A send to the live process reads no secret and builds nothing.
+    const unused = jest.fn(async () => launchOf('unused'));
+    expect(await h.pool.acquire('id', h.request(unused))).toBe(first);
+    expect(unused).not.toHaveBeenCalled();
+
+    // Another agent never gets this process.
+    await h.pool.acquire(
+      'id',
+      h.request(async () => launchOf('two'), { providerId: 'acp-other' }),
+    );
+    expect(first.close).toHaveBeenCalledTimes(1);
+    expect(h.runtimeFor).toHaveBeenCalledTimes(2);
+    expect(h.runtimeFor).toHaveBeenLastCalledWith(
+      'custom-acp',
+      undefined,
+      'acp-other',
+      launchOf('two').launch,
+    );
+    await h.pool.dispose();
+  });
+
+  it('passes the launch to a history read too', async () => {
+    const h = fixture();
+    await h.pool.acquireForHistory(
+      'id',
+      h.request(async () => launchOf('one')),
+    );
+    expect(h.runtimeFor).toHaveBeenCalledWith(
+      'custom-acp',
+      undefined,
+      'acp-mine',
+      launchOf('one').launch,
+    );
+    await h.pool.dispose();
+  });
+
+  it('keeps the live process and spawns nothing when the launch is refused', async () => {
+    const h = fixture();
+    const first = await h.pool.acquire(
+      'id',
+      h.request(async () => launchOf('one')),
+    );
+    await expect(
+      h.pool.acquire(
+        'id',
+        h.request(
+          async () => {
+            throw new Error('unavailable');
+          },
+          { openOptionsKey: 'key-2' },
+        ),
+      ),
+    ).rejects.toThrow('unavailable');
+    expect(h.pool.holds('id', first)).toBe(true);
+    expect(h.open).toHaveBeenCalledTimes(1);
+    await h.pool.dispose();
+  });
+
+  it('does not close a process whose turn started while the launch was read', async () => {
+    const h = fixture();
+    const first = await h.pool.acquire(
+      'id',
+      h.request(async () => launchOf('one')),
+    );
+    await expect(
+      h.pool.acquire(
+        'id',
+        h.request(
+          async () => {
+            h.sessions[0].running = true;
+            return launchOf('two');
+          },
+          { openOptionsKey: 'key-2' },
+        ),
+      ),
+    ).rejects.toMatchObject({ code: 'unavailable' });
+    expect(h.pool.holds('id', first)).toBe(true);
+    await h.pool.dispose();
   });
 });

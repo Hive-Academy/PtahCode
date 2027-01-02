@@ -103,5 +103,10 @@ export {
 } from './lib/profiles/antigravity-acp-profile';
 export { grokAcpProfile } from './lib/profiles/grok-acp-profile';
 
-export { copilotAcpProfile, copilotPromptLimit, type CopilotPromptLimit } from './lib/profiles/copilot-acp-profile';
+export {
+  copilotAcpProfile,
+  copilotPromptLimit,
+  type CopilotPromptLimit,
+} from './lib/profiles/copilot-acp-profile';
 export { kimiAcpProfile } from './lib/profiles/kimi-acp-profile';
+export { createCustomAcpProfile } from './lib/profiles/custom-acp-profile';

@@ -43,7 +43,7 @@ export interface ProviderSessionChatHostPortsDeps
     ChatRuntimeAdmissionDeps,
     Pick<
       ProviderSessionStartOptionsDeps,
-      'memory' | 'capabilityResolver' | 'harnessPolicySync'
+      'memory' | 'capabilityResolver' | 'harnessPolicySync' | 'customAcpAgents'
     > {
   readonly logger: Pick<Logger, 'debug' | 'info' | 'warn' | 'error'>;
   readonly info: ProviderInfo;
@@ -170,7 +170,9 @@ export function createProviderSessionChatHostPorts(
         workspacePath: piCwd ?? execution.seed.workspacePath,
         ...(execution.seed.profile === 'pi'
           ? { builtInPi: true }
-          : { requirePtahMcp: true }),
+          : execution.seed.profile === 'custom-acp'
+            ? { customAcpProviderId: execution.seed.providerId }
+            : { requirePtahMcp: true }),
       });
       // A process opened earlier (e.g. for a history read) keeps the level it
       // opened at, so a session without a level re-applies the saved one.

@@ -471,3 +471,78 @@ it('resolves Pi memory and tool policy without reading listener or user servers'
   await expect(h.options.resolve(config, context)).rejects.toThrow();
   expect(forbidden).not.toHaveBeenCalled();
 });
+
+describe('a custom ACP agent', () => {
+  const entry = {
+    id: 'mine',
+    name: 'Mine',
+    command: 'mine',
+    args: [],
+    env: {},
+    secretEnvNames: [],
+    backgroundUse: 'off' as const,
+    ptahTools: 'off' as const,
+  };
+  const context = {
+    workspacePath: workspace,
+    customAcpProviderId: 'acp-mine',
+  };
+  const config = start({
+    prompt: 'fix the login bug',
+    mcpServerRunning: true,
+    ptahUiFence: true,
+    systemPrompt: 'User system prompt.',
+    outputStyleBody: 'Style body.',
+    enhancedPromptsContent: 'Enhanced guidance.',
+    mcpServersOverride: {
+      mine: { type: 'http', url: 'https://example.test/mcp' },
+    },
+  });
+
+  it('gets no text, server or memory from Ptah and is closed to background use', async () => {
+    const get = jest.fn(() => entry);
+    const h = harness({ customAcpAgents: { get } });
+    await expect(h.options.resolve(config, context)).resolves.toStrictEqual({
+      ptahMcp: false,
+      userMcp: [],
+      backgroundUse: 'off',
+    });
+    expect(get).toHaveBeenCalledWith('mine');
+    expect(h.memory.buildSessionStartBlock).not.toHaveBeenCalled();
+    expect(h.memory.buildBlock).not.toHaveBeenCalled();
+    expect(h.apply).not.toHaveBeenCalled();
+  });
+
+  it('follows both switches, still without text or memory', async () => {
+    const h = harness({
+      customAcpAgents: {
+        get: () => ({ ...entry, ptahTools: 'on', backgroundUse: 'on' }),
+      },
+    });
+    await expect(
+      h.options.resolve({ ...config, mcpToolProfile: 'apps' }, context),
+    ).resolves.toStrictEqual({
+      ptahMcp: true,
+      mcpToolProfile: 'apps',
+      userMcp: [],
+    });
+    expect(h.memory.buildSessionStartBlock).not.toHaveBeenCalled();
+    expect(h.memory.buildBlock).not.toHaveBeenCalled();
+    h.resolve.mockResolvedValue(mockPolicy({ ptahEnabled: false }));
+    await expect(h.options.resolve(config, context)).resolves.toMatchObject({
+      ptahMcp: false,
+    });
+  });
+
+  it.each([
+    ['a deleted agent', { customAcpAgents: { get: () => undefined } }],
+    ['a host without custom agents', {}],
+  ])('fails closed for %s', async (_label, deps) => {
+    const h = harness(deps);
+    await expect(h.options.resolve(config, context)).resolves.toStrictEqual({
+      ptahMcp: false,
+      userMcp: [],
+      backgroundUse: 'off',
+    });
+  });
+});

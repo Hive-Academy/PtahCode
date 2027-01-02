@@ -49,6 +49,9 @@ export const SESSION_HANDOFF_UNAVAILABLE_MESSAGE =
   'in this host, so there is no session handoff service. Register ' +
   'cli-agent-runtime services during container setup.';
 
+/** A session closed to background use is never read or handed off. */
+export const SESSION_PRIVATE_MESSAGE = 'this session is private';
+
 /** Start arguments; the caller is supplied by the namespace, never by the agent. */
 export type SessionStartInput = Omit<
   SessionChildStartRequest,
@@ -124,6 +127,11 @@ export interface SessionNamespaceDependencies {
   readonly getHandoff: () => ISessionHandoff | undefined;
   /** The transport-derived caller (`/session/{id}`). */
   readonly getCallerSessionId: () => string | undefined;
+  /**
+   * Whether a session is closed to background use, by its real session id.
+   * Absent: no session is.
+   */
+  readonly isSessionPrivate?: (sessionId: string) => Promise<boolean>;
   /** Fired after a successful start, so the UI lists the new worktree. */
   readonly onWorktreeChanged?: (event: {
     action: 'created';
@@ -141,6 +149,12 @@ export function buildSessionNamespace(
     return spawner;
   };
   const caller = (): string | undefined => deps.getCallerSessionId();
+  const refusePrivate = async (
+    sessionId: string | undefined,
+  ): Promise<void> => {
+    if (sessionId && (await deps.isSessionPrivate?.(sessionId)))
+      throw new Error(SESSION_PRIVATE_MESSAGE);
+  };
 
   return {
     start: async (input) => {
@@ -187,12 +201,17 @@ export function buildSessionNamespace(
     status: async (childSessionId) =>
       requireSpawner().status({ callerSessionId: caller(), childSessionId }),
 
-    read: async (childSessionId, tailKiB) =>
-      requireSpawner().read({
+    read: async (childSessionId, tailKiB) => {
+      const outcome = await requireSpawner().read({
         callerSessionId: caller(),
         childSessionId,
         tailKiB,
-      }),
+      });
+      // The argument is the child's tab id; the mark is on its session id,
+      // which only the outcome names. A refused outcome is dropped here.
+      if (outcome.ok) await refusePrivate(outcome.result.child.sdkSessionId);
+      return outcome;
+    },
 
     stop: async (childSessionId, options) =>
       requireSpawner().stop({
@@ -220,7 +239,9 @@ export function buildSessionNamespace(
     handoff: async (input) => {
       const handoff = deps.getHandoff();
       if (!handoff) throw new Error(SESSION_HANDOFF_UNAVAILABLE_MESSAGE);
-      return handoff.handoff({ ...input, callerSessionId: caller() });
+      const callerSessionId = caller();
+      await refusePrivate(callerSessionId);
+      return handoff.handoff({ ...input, callerSessionId });
     },
 
     acknowledge: async (input) => {

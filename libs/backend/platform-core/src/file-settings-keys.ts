@@ -328,6 +328,9 @@ export const FILE_BASED_SETTINGS_KEYS = new Set<string>([
   // NON-SECRET metadata. API keys never live here; they stay in SecretStorage
   // via AuthSecretsService.setProviderKey().
   'provider.custom.entries',
+  // User-defined ACP agents. Secret environment values stay in protected
+  // secret storage; the array holds only their names.
+  'provider.customAcp.entries',
   ...KNOWN_AUTH_KEYS_FOR_FILE_ROUTING.flatMap((k) => [
     `provider.${k}.selectedModel`,
     `provider.${k}.reasoningEffort`,
@@ -542,6 +545,7 @@ export const FILE_BASED_SETTINGS_DEFAULTS: Record<string, unknown> = {
   'tasks.activeViewId': '',
   // No custom providers until the user adds one.
   'provider.custom.entries': [],
+  'provider.customAcp.entries': [],
   ...Object.fromEntries(
     KNOWN_AUTH_KEYS_FOR_FILE_ROUTING.flatMap((k) => [
       [`provider.${k}.selectedModel`, ''],

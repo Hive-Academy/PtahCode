@@ -14,6 +14,7 @@ import { TASK_END_TOKENS } from '../di/tokens';
 import type { ITaskEndStore } from '../persistence/task-end-store.interface';
 import type { ActivityPort } from '../ports/activity.port';
 import type { CurationPort } from '../ports/curation.port';
+import type { SessionBackgroundUsePort } from '../ports/session-background-use.port';
 import type { SessionLinkPort } from '../ports/session-link.port';
 
 /**
@@ -265,6 +266,9 @@ export class CloseCurateStep {
     private readonly activity: ActivityPort,
     @inject(TOKENS.LOGGER)
     private readonly logger: Pick<Logger, 'debug' | 'warn'>,
+    /** Unbound: no session is marked. */
+    @inject(TASK_END_TOKENS.SESSION_BACKGROUND_USE, { isOptional: true })
+    private readonly backgroundUse?: SessionBackgroundUsePort,
   ) {}
 
   /**
@@ -310,6 +314,7 @@ export class CloseCurateStep {
         });
         return [this.record(run.runId, '', CURATOR_FAILED)];
       }
+      sessionIds = await this.withoutMarked(sessionIds);
 
       if (sessionIds.length === 0) {
         return [
@@ -325,7 +330,9 @@ export class CloseCurateStep {
 
     const current = this.store.getRun(run.runId);
     if (current === null) {
-      throw new Error(`task-end run ${run.runId} disappeared during close-curate`);
+      throw new Error(
+        `task-end run ${run.runId} disappeared during close-curate`,
+      );
     }
 
     const recorded: CloseCurateRecorded[] = [];
@@ -369,7 +376,28 @@ export class CloseCurateStep {
     return this.curateSession(run, sessionId, 2, signal);
   }
 
-  private gateOutcome(gates: CloseCurateGates): TaskEndCloseCurateOutcome | null {
+  /** Drops linked sessions that are closed to background use. */
+  private async withoutMarked(
+    sessionIds: readonly string[],
+  ): Promise<readonly string[]> {
+    if (!this.backgroundUse) return sessionIds;
+    const open: string[] = [];
+    for (const sessionId of sessionIds) {
+      if (await this.backgroundUse.isBackgroundUseOff(sessionId)) {
+        this.logger.debug(
+          '[task-end-hook] close-curate skipped; background use is off',
+          { sessionId },
+        );
+      } else {
+        open.push(sessionId);
+      }
+    }
+    return open;
+  }
+
+  private gateOutcome(
+    gates: CloseCurateGates,
+  ): TaskEndCloseCurateOutcome | null {
     if (!gates.memoryEnabled) {
       return { step: STEP, state: 'skipped', reason: 'memory-disabled' };
     }
@@ -452,7 +480,11 @@ export class CloseCurateStep {
         kind: result.kind,
       });
     }
-    return this.record(run.runId, sessionId, mapCurationResult(result, attempt));
+    return this.record(
+      run.runId,
+      sessionId,
+      mapCurationResult(result, attempt),
+    );
   }
 
   private interrupted(runId: string, sessionId: string): void {

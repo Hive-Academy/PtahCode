@@ -35,8 +35,10 @@ import {
   type IProcessSpawner,
 } from '@ptah-extension/platform-core';
 import {
+  SETTINGS_TOKENS,
   providerReasoningEffortDef,
   providerSelectedModelDef,
+  type CustomAcpAgentStore,
 } from '@ptah-extension/settings-core';
 import {
   SDK_TOKENS,
@@ -83,6 +85,7 @@ import {
   AcpProviderSessionError,
   copilotPromptLimit,
   createAcpProviderSessionRuntime,
+  createCustomAcpProfile,
   kimiAcpProfile,
   type AcpCommandPreparer,
   type AcpVendorProfile,
@@ -126,6 +129,7 @@ import type { ElectronCodexIdentityLookup } from './codex-binding.types';
 import type { ElectronNativeChatCore } from './native-chat-core-composition';
 import { recordAntigravityPromptLimit } from './chat-limit-evidence';
 import { trackElectronProviderSessionBinding } from './provider-session-binding-registry';
+import { createElectronCustomAcpAgentsPort } from './custom-acp-composition';
 import { createElectronBackgroundMcpAttachmentFactory } from './background-mcp-attachment-factory';
 
 /** The profiles this host admits for native chat. */
@@ -386,10 +390,14 @@ export function createProviderSessionContextDeps(
 
 const COPILOT_AUTH_PROBE_TIMEOUT_MS = 10_000;
 
-/** The lane adapter surface of one profile, read on every probe. */
+/**
+ * The lane adapter surface of one built-in profile, read on every probe. A
+ * custom ACP agent has no lane adapter and no sign-in, so like Pi it never
+ * comes here.
+ */
 function authLane(
   cliDetection: Pick<CliDetectionService, 'getAdapter'>,
-  profile: ProviderSessionProfileId,
+  profile: AdmittedProfile,
 ): ProviderSessionAuthLane {
   const lane = cliDetection.getAdapter(profile);
   return {
@@ -682,13 +690,16 @@ export function bindElectronProviderSessionChat(
   let copilotAuthentication: 'deferred' | 'signed-out' | 'authenticated' =
     'deferred';
   let copilotAuthRevision = 0;
-  const acpRuntime = createAcpProviderSessionRuntime({
+  const acpDeps = {
     spawner,
     logger,
-    profiles: profiles.map((profile) => PROFILE_TABLE[profile].acp),
     // Same spawn policy as the Antigravity lane: a Windows `.cmd` shim is
     // resolved to its target, then the command-line length is checked.
     prepareCommand: input.prepareCommand ?? laneAcpCommandPreparer,
+  };
+  const acpRuntime = createAcpProviderSessionRuntime({
+    ...acpDeps,
+    profiles: profiles.map((profile) => PROFILE_TABLE[profile].acp),
     onPromptError: (request, error) => {
       if (request.profile === 'antigravity')
         return recordAntigravityPromptLimit(container, request, error);
@@ -754,8 +765,28 @@ export function bindElectronProviderSessionChat(
     ]),
   );
   const piRuntime = input.piRuntime;
-  const chatProfiles = (): readonly ProviderSessionProfileId[] =>
-    piRuntime?.generation() === undefined ? profiles : [...profiles, 'pi'];
+  // Absent when the settings registration failed at start: no custom agents.
+  const customAcpStore = container.isRegistered(
+    SETTINGS_TOKENS.CUSTOM_ACP_AGENT_STORE,
+    true,
+  )
+    ? container.resolve<CustomAcpAgentStore>(
+        SETTINGS_TOKENS.CUSTOM_ACP_AGENT_STORE,
+      )
+    : undefined;
+  const customAcpAgents =
+    customAcpStore && createElectronCustomAcpAgentsPort(customAcpStore);
+  // Kept from the change event: each routing decision reads the profiles, and
+  // a store read parses the whole list again.
+  let hasCustomAcpAgents = (customAcpStore?.list().length ?? 0) > 0;
+  const customAcpChanges = customAcpStore?.onChange((entries) => {
+    hasCustomAcpAgents = entries.length > 0;
+  });
+  const chatProfiles = (): readonly ProviderSessionProfileId[] => [
+    ...profiles,
+    ...(hasCustomAcpAgents ? (['custom-acp'] as const) : []),
+    ...(piRuntime?.generation() === undefined ? [] : (['pi'] as const)),
+  ];
   if (piRuntime) {
     runtimes.set('pi', {
       profile: 'pi',
@@ -800,13 +831,32 @@ export function bindElectronProviderSessionChat(
         logger.warn('Command invalidation failed.', { error });
       });
     },
-    runtimeFor: (profile, keyRevision) =>
-      profile === 'antigravity' && keyRevision !== undefined
+    runtimeFor: (profile, keyRevision, _providerId, customAcp) => {
+      if (profile === 'custom-acp')
+        // One runtime per open, for one agent: the runtime selects its profile
+        // by vendor, which every custom agent shares, and the profile keeps
+        // the secrets that were read for this launch.
+        return (
+          customAcp && {
+            profile,
+            runtime: createAcpProviderSessionRuntime({
+              ...acpDeps,
+              profiles: [
+                createCustomAcpProfile(customAcp.entry, {
+                  secretEnv: customAcp.secretEnv,
+                }),
+              ],
+            }),
+            load: true,
+          }
+        );
+      return profile === 'antigravity' && keyRevision !== undefined
         ? {
             runtime: geminiRuntime(acpRuntime, gemini, keyRevision, logger),
             load: PROFILE_TABLE.antigravity.load,
           }
-        : runtimes.get(profile),
+        : runtimes.get(profile);
+    },
     ...(credentials ? { credentials } : {}),
     pidLedger: input.pidLedger,
     logger,
@@ -829,6 +879,7 @@ export function bindElectronProviderSessionChat(
     );
   const openRequests = createProviderSessionOpenRequests({
     piRuntime,
+    customAcpAgents,
     cliDetection,
     readSavedPermissionLevel,
     mcpServerRunning: () =>
@@ -882,6 +933,7 @@ export function bindElectronProviderSessionChat(
         ProviderSessionChatHostPortsDeps['platformInfo']
       >(PLATFORM_TOKENS.PLATFORM_INFO),
       hostCapabilities,
+      customAcpAgents,
       webviewManager,
       logger,
       info: PROVIDER_SESSION_INFO,
@@ -1168,6 +1220,7 @@ export function bindElectronProviderSessionChat(
   const dispose = (): Promise<void> => {
     if (!disposed) {
       unsubscribeKeys?.();
+      customAcpChanges?.dispose();
       unregisterBackground?.();
       unregisterBackground = undefined;
       const refresh = copilotRefresh;

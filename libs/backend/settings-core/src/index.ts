@@ -85,6 +85,15 @@ export type {
   CustomProviderLoadResult,
   CustomProviderStoreLogger,
 } from './repositories/custom-provider-store';
+export {
+  CustomAcpAgentStore,
+  CustomAcpAgentStoreError,
+} from './repositories/custom-acp-agent-store';
+export type {
+  CustomAcpAgentStoreErrorReason,
+  CustomAcpAgentStoreLogger,
+  CustomAcpSecretState,
+} from './repositories/custom-acp-agent-store';
 export { MigrationRunner } from './migrations/runner';
 export type { MigrationFn } from './migrations/runner';
 export { runV1Migration } from './migrations/v1-migration';

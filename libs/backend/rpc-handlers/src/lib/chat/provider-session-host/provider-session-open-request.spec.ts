@@ -1,6 +1,11 @@
 import 'reflect-metadata';
 import type { ProviderApprovalSink } from '@ptah-extension/provider-session-contracts';
-import { SessionId, type CliDetectionResult } from '@ptah-extension/shared';
+import {
+  SessionId,
+  type CliDetectionResult,
+  type CustomAcpAgentEntry,
+} from '@ptah-extension/shared';
+import type { CustomAcpAgentsPort } from './custom-acp-agents-port';
 import {
   createProviderSessionOpenRequests,
   piRequestedModel,
@@ -523,5 +528,208 @@ describe('Pi admission', () => {
     expect(rotated.assertCurrent).toThrow();
     expect(() => requests.request(pi)).toThrow();
     expect(transport).not.toHaveBeenCalled();
+  });
+});
+
+describe('a custom ACP agent', () => {
+  const SECRET = 'sentinel-secret-value';
+  const entry: CustomAcpAgentEntry = {
+    id: 'mine',
+    name: 'Mine',
+    command: 'mine-acp',
+    args: ['--acp'],
+    env: { MODE: 'chat' },
+    secretEnvNames: ['MINE_KEY'],
+    backgroundUse: 'off',
+    ptahTools: 'off',
+  };
+  const custom = {
+    sessionId,
+    providerId: 'acp-mine',
+    profile: 'custom-acp' as const,
+    workspacePath: '/workspace',
+  };
+  const hostEnv = {
+    PATH: '/bin',
+    HOME: '/home/u',
+    LANG: 'C.UTF-8',
+    LC_ALL: 'C',
+    TMPDIR: '/tmp',
+    ANTHROPIC_API_KEY: SECRET,
+    PTAH_MCP_TOKEN: SECRET,
+    PTAH_HOME: '/home/u/.ptah',
+    GITHUB_TOKEN: SECRET,
+    HTTPS_PROXY: `http://u:${SECRET}@proxy`,
+    NODE_OPTIONS: '--require x',
+    UNDEFINED_NAME: undefined,
+  };
+
+  function customHarness(
+    port: Partial<CustomAcpAgentsPort> = {},
+    bound = true,
+  ) {
+    const get = jest.fn<CustomAcpAgentEntry | undefined, [string]>((id) =>
+      id === 'mine' ? entry : undefined,
+    );
+    const agents = {
+      get,
+      list: () => [entry],
+      getSecretEnv: jest.fn(async () => ({
+        MINE_KEY: SECRET,
+        STALE_KEY: 'removed from the entry',
+      })),
+      secretEnvState: jest.fn((): Record<string, 'set' | 'missing'> => ({
+        MINE_KEY: 'set',
+      })),
+      resolveCommand: jest.fn(
+        async (): Promise<string | undefined> => '/opt/mine-acp',
+      ),
+      ...port,
+    };
+    const getDetection = jest.fn();
+    const logger = { debug: jest.fn(), info: jest.fn() };
+    const requests = createProviderSessionOpenRequests({
+      cliDetection: { getDetection },
+      readSavedPermissionLevel: () => 'yolo',
+      mcpServerRunning: () => true,
+      baseEnv: () => hostEnv,
+      ...(bound ? { customAcpAgents: agents } : {}),
+      logger,
+    });
+    return { requests, agents, get, getDetection, logger };
+  }
+
+  it('builds the open from the entry, with a minimal environment and no instructions', async () => {
+    const h = customHarness();
+    const request = h.requests.request({
+      ...custom,
+      model: 'mine-large',
+      requirePtahMcp: true,
+      open: {
+        ptahMcp: false,
+        userMcp: [{ name: 'other', url: 'https://example.test', headers: [] }],
+        instructions: 'Never sent.',
+      },
+    });
+    expect(request).toMatchObject({
+      profile: 'custom-acp',
+      providerId: 'acp-mine',
+      ptahMcp: false,
+    });
+    expect(request.requirePtahMcp).toBeUndefined();
+    expect(h.agents.getSecretEnv).not.toHaveBeenCalled();
+    const customAcp = await request.resolveCustomAcp?.();
+    expect(customAcp).toEqual({
+      launch: { entry, secretEnv: { MINE_KEY: SECRET } },
+      binaryPath: '/opt/mine-acp',
+    });
+    expect(h.agents.resolveCommand).toHaveBeenCalledWith('mine-acp');
+    const open = await request.build({ mcpToken: token, customAcp });
+    expect(open).toMatchObject({
+      profile: 'custom-acp',
+      binaryPath: '/opt/mine-acp',
+      model: 'mine-large',
+      mcp: [],
+    });
+    expect(open).not.toHaveProperty('instructions');
+    expect(open.baseEnv).toEqual({
+      PATH: '/bin',
+      HOME: '/home/u',
+      LANG: 'C.UTF-8',
+      LC_ALL: 'C',
+      TMPDIR: '/tmp',
+    });
+    expect(JSON.stringify([open, request])).not.toContain(SECRET);
+    expect(h.getDetection).not.toHaveBeenCalled();
+  });
+
+  it.each([undefined, 'default'])('sends no model for %s', async (model) => {
+    const request = customHarness().requests.request({ ...custom, model });
+    const open = await request.build({
+      customAcp: await request.resolveCustomAcp?.(),
+    });
+    expect(open).not.toHaveProperty('model');
+  });
+
+  it('attaches Ptah tools only when the entry turns them on, and adds no hint', async () => {
+    const build = async (ptahTools: 'on' | 'off') => {
+      const h = customHarness({ get: () => ({ ...entry, ptahTools }) });
+      // A history read: no open options.
+      const request = h.requests.request(custom);
+      return request.build({
+        mcpToken: token,
+        customAcp: await request.resolveCustomAcp?.(),
+      });
+    };
+    expect((await build('off')).mcp).toEqual([]);
+    const on = await build('on');
+    expect(on.mcp?.map(({ name }) => name)).toEqual(['ptah']);
+    expect(on).not.toHaveProperty('instructions');
+  });
+
+  it.each([
+    ['an unknown entry', { get: () => undefined }, true],
+    ['an absent port', {}, false],
+  ])('refuses %s', (_label, port, bound) => {
+    const h = customHarness(port, bound);
+    expect(() => h.requests.request(custom)).toThrow(
+      expect.objectContaining({ code: 'unavailable', operation: 'acquire' }),
+    );
+  });
+
+  it('refuses a provider id and profile that do not belong together', () => {
+    const { requests } = customHarness();
+    expect(() =>
+      requests.request({ ...custom, providerId: 'grok-cli' }),
+    ).toThrow();
+    expect(() =>
+      requests.request({ ...input, providerId: 'acp-mine' }),
+    ).toThrow();
+  });
+
+  it.each<[string, Partial<CustomAcpAgentsPort>]>([
+    ['a missing program', { resolveCommand: async () => undefined }],
+    ['a missing secret', { secretEnvState: () => ({ MINE_KEY: 'missing' }) }],
+    ['a secret that is gone', { getSecretEnv: async () => ({}) }],
+    [
+      'a storage failure',
+      {
+        getSecretEnv: async () => {
+          throw new Error(`cannot read ${SECRET}`);
+        },
+      },
+    ],
+  ])('refuses %s without disclosing a value', async (_label, port) => {
+    const h = customHarness(port);
+    const error = await h.requests
+      .request(custom)
+      .resolveCustomAcp?.()
+      .then(
+        () => undefined,
+        (reason: unknown) => reason,
+      );
+    expect(error).toMatchObject({ code: 'unavailable', operation: 'acquire' });
+    expect((error as Error).message).not.toContain(SECRET);
+    expect((error as Error).cause).toBeUndefined();
+    expect(
+      JSON.stringify([h.logger.debug.mock.calls, h.logger.info.mock.calls]),
+    ).not.toContain(SECRET);
+  });
+
+  it('fences an open of an agent the user changed and reopens it with a new key', () => {
+    const h = customHarness();
+    const first = h.requests.request(custom);
+    expect(() => first.assertCurrent?.()).not.toThrow();
+    h.get.mockReturnValue({ ...entry, backgroundUse: 'on' });
+    expect(h.requests.request(custom).openOptionsKey).toBe(
+      first.openOptionsKey,
+    );
+    h.get.mockReturnValue({ ...entry, args: ['--other'] });
+    expect(() => first.assertCurrent?.()).toThrow();
+    expect(h.requests.request(custom).openOptionsKey).not.toBe(
+      first.openOptionsKey,
+    );
+    h.get.mockReturnValue(undefined);
+    expect(() => first.assertCurrent?.()).toThrow();
   });
 });

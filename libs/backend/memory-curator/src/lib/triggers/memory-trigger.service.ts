@@ -39,6 +39,7 @@ import {
   type CuratorRateLimitService,
 } from '@ptah-extension/agent-sdk';
 import { MEMORY_TOKENS } from '../di/tokens';
+import type { SessionBackgroundUsePort } from '../ports/session-background-use.port';
 import {
   MemoryCuratorService,
   type CuratorRunStats,
@@ -364,11 +365,14 @@ export class MemoryTriggerService {
      */
     @inject(MEMORY_CONTRACT_TOKENS.MEMORY_OWNER_RESOLVER, { isOptional: true })
     private readonly ownerResolver: IMemoryOwnerResolver | null = null,
+    /** Unbound: no session is closed to background use. */
+    @inject(MEMORY_TOKENS.SESSION_BACKGROUND_USE, { isOptional: true })
+    private readonly backgroundUse: SessionBackgroundUsePort | null = null,
   ) {
     this.rekeyHold = new PendingRekeyHold(logger);
     // PreCompact curates through the curator's own listener, not this
     // trigger, so it shares the hold to defer a held id too (review fix 5).
-    this.curator.setCaptureHoldCheck((id) => this.rekeyHold.isHeld(id));
+    this.curator.setCaptureHoldCheck((id) => this.captureBlocked(id));
   }
 
   start(): void {
@@ -502,7 +506,7 @@ export class MemoryTriggerService {
     // unrelated setting. `idleMs <= 0` disables the per-session idle TIMER; it
     // does not mean the user stopped typing.
     this.lastActivityAt = Date.now();
-    if (this.rekeyHold.isHeld(payload.sessionId)) return;
+    if (this.captureBlocked(payload.sessionId)) return;
 
     const idleMs = this.readIdleMs();
     if (idleMs <= 0) return;
@@ -523,6 +527,32 @@ export class MemoryTriggerService {
     state.idleTimer = setTimeout(() => {
       this.fireIdle(payload.sessionId);
     }, idleMs);
+  }
+
+  /** Nothing is captured for a held id or for a marked session. */
+  private captureBlocked(sessionId: string): boolean {
+    return this.rekeyHold.isHeld(sessionId) || this.knownMarked(sessionId);
+  }
+
+  /** The mark as this process knows it, for the synchronous handlers. */
+  private knownMarked(sessionId: string): boolean {
+    if (!this.backgroundUse?.isKnownBackgroundUseOff(sessionId)) return false;
+    this.logMarked(sessionId);
+    return true;
+  }
+
+  /** The stored mark, read before any transcript or queue access. */
+  private async storedMarked(sessionId: string): Promise<boolean> {
+    if (!(await this.backgroundUse?.isBackgroundUseOff(sessionId)))
+      return false;
+    this.logMarked(sessionId);
+    return true;
+  }
+
+  private logMarked(sessionId: string): void {
+    this.logger.debug('[memory-curator] skipped; background use is off', {
+      sessionId,
+    });
   }
 
   /**
@@ -779,7 +809,7 @@ export class MemoryTriggerService {
   private onStop(payload: StopPayload): void {
     if (!this.readMemoryEnabled()) return;
     if (blankToUndefined(payload.sessionId) === undefined) return;
-    if (this.rekeyHold.isHeld(payload.sessionId)) return;
+    if (this.captureBlocked(payload.sessionId)) return;
     const assistantMessage =
       payload.lastAssistantMessage == null
         ? null
@@ -811,7 +841,7 @@ export class MemoryTriggerService {
   private onToolFailure(payload: ToolFailurePayload): void {
     if (!this.readMemoryEnabled()) return;
     if (blankToUndefined(payload.sessionId) === undefined) return;
-    if (this.rekeyHold.isHeld(payload.sessionId)) return;
+    if (this.captureBlocked(payload.sessionId)) return;
     if (payload.isInterrupt) return;
     this.enqueueObservation({
       sessionId: payload.sessionId,
@@ -913,6 +943,10 @@ export class MemoryTriggerService {
       if (!this.readSessionEndEnabled()) {
         return { kind: 'gated', gate: 'session-end-disabled' };
       }
+      // For this session the session-end pass is off for good.
+      if (this.backgroundUse && (await this.storedMarked(sessionId))) {
+        return { kind: 'gated', gate: 'session-end-disabled' };
+      }
       if (this.inFlightCurates.has(sessionId)) {
         // The claim can belong to a background pass that now lives for many
         // minutes in the curator queue. The close-out step waits on this gate
@@ -1011,7 +1045,7 @@ export class MemoryTriggerService {
 
   private onUserPromptSubmit(payload: UserPromptSubmitPayload): void {
     if (!this.readMemoryEnabled()) return;
-    if (this.rekeyHold.isHeld(payload.sessionId)) return;
+    if (this.captureBlocked(payload.sessionId)) return;
     if (blankToUndefined(payload.sessionId) !== undefined) {
       this.enqueueObservation({
         sessionId: payload.sessionId,
@@ -1082,7 +1116,7 @@ export class MemoryTriggerService {
     // memory off the serialisation is pure waste.
     if (!this.readMemoryEnabled()) return;
     if (blankToUndefined(payload.sessionId) === undefined) return;
-    if (this.rekeyHold.isHeld(payload.sessionId)) return;
+    if (this.captureBlocked(payload.sessionId)) return;
     // Serialised exactly once here; the store owns the byte caps
     // (`OBSERVATION_TOOL_INPUT_MAX_BYTES` / `_TOOL_RESPONSE_MAX_BYTES`) so no
     // second pass over the text happens on the way to SQLite.
@@ -1223,6 +1257,7 @@ export class MemoryTriggerService {
     ending?: { sessionId: string },
   ): Promise<void> | null {
     if (!this.readMemoryEnabled()) return null;
+    if (this.knownMarked(sessionId)) return null;
     if (this.shouldCoalesce(sessionId)) {
       this.logger.debug(
         '[memory-curator] curate trigger coalesced (in-flight or recent)',
@@ -1582,6 +1617,13 @@ export class MemoryTriggerService {
       this.rateLimiter.refund(RATE_LIMIT_KEY);
       return this.deferPass(sessionId, source, detachedEpisode, 'read-failed');
     }
+    // Skipped while unbound, so a pass then starts with no extra async step.
+    if (this.backgroundUse && (await this.storedMarked(sessionId))) {
+      this.releaseCurate(claim);
+      this.rateLimiter.refund(RATE_LIMIT_KEY);
+      // The detached episode is dropped, not put back: it is never curated.
+      return this.deferPass(sessionId, source, null, 'read-failed');
+    }
     let jsonlText: string;
     let transcriptRead: CurateTranscriptRead = 'read';
     try {
@@ -1925,6 +1967,11 @@ export class MemoryTriggerService {
           if (!this.readMemoryEnabled()) {
             this.bootScanOwed = true;
             return 'stalled';
+          }
+          // Done, not deferred: a marked session is never read, so the
+          // watermark moves past it. No slot is spent.
+          if (this.backgroundUse && (await this.storedMarked(scanSessionId))) {
+            return 'ran';
           }
           // The boot scan draws from the SAME hourly budget as the cue path
           // (`onUserPromptSubmit`) and the episode path (`tryEpisodeCurate`).
@@ -2300,6 +2347,13 @@ export class MemoryTriggerService {
     let cancelled = false;
     for (const candidate of candidates) {
       if (dispatched >= BACKLOG_RECOVERY_BATCH) break;
+      // First, so nothing awaits between the checks below and the claim.
+      if (
+        this.backgroundUse &&
+        (await this.storedMarked(candidate.sessionId))
+      ) {
+        continue;
+      }
       // Re-checked before every dispatch, not only once above (CodeRabbit
       // review): a boot scan cancelled after `runner.run()` already returned,
       // or the master switch turned off mid-batch, must stop this batch from

@@ -246,6 +246,11 @@ export {
   type ProviderSessionHistoryErrorReason,
 } from './lib/chat/provider-session-host/provider-session-pool';
 export type {
+  CustomAcpAgentsPort,
+  CustomAcpLaunch,
+  CustomAcpOpen,
+} from './lib/chat/provider-session-host/custom-acp-agents-port';
+export type {
   ProviderSessionPidEntry,
   ProviderSessionPidLedger,
 } from './lib/chat/provider-session-host/provider-session-pid-ledger';

@@ -59,23 +59,32 @@ const PROBE_TIMEOUT_MS = 5_000;
 /** Printed by the Windows probe when no process has the pid. */
 export const WINDOWS_NO_PROCESS_MARKER = 'PTAH_NO_PROCESS';
 
-/** The binary each provider-session profile spawns (Windows adds `.exe`). */
+/**
+ * The binary each provider-session profile spawns (Windows adds `.exe`).
+ * Undefined for `custom-acp`: each user-defined agent has its own binary, so a
+ * row of it is swept only by its probed identity, never by image and spawn time.
+ */
 const PROFILE_BINARIES: Readonly<
-  Record<ExternalProviderSessionProfileId, string>
+  Record<ExternalProviderSessionProfileId, string | undefined>
 > = {
   antigravity: 'agy',
   copilot: 'copilot',
+  'custom-acp': undefined,
   grok: 'grok',
   kimi: 'kimi',
   opencode: 'opencode',
 };
 
-/** The image name a live agent of `profile` reports on `platform`. */
+/**
+ * The image name a live agent of `profile` reports on `platform`; undefined
+ * when the profile does not fix it.
+ */
 export function expectedProviderSessionImage(
   profile: ExternalProviderSessionProfileId,
   platform: NodeJS.Platform,
-): string {
+): string | undefined {
   const binary = PROFILE_BINARIES[profile];
+  if (!binary) return undefined;
   return platform === 'win32' ? `${binary}.exe` : binary;
 }
 

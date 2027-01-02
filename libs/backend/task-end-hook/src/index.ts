@@ -14,6 +14,7 @@ export type {
 } from './lib/ports/harvest.port';
 export type { CensusPort } from './lib/ports/census.port';
 export type { SessionLinkPort } from './lib/ports/session-link.port';
+export type { SessionBackgroundUsePort } from './lib/ports/session-background-use.port';
 export type {
   ActivityPort,
   TaskEndProbeResult,

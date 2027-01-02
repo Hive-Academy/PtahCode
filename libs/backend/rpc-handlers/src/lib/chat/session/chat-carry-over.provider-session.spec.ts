@@ -999,3 +999,51 @@ describe('ChatCarryOverService: Claude to another Claude-SDK provider on one tab
     },
   );
 });
+
+describe('ChatCarryOverService: sessions closed to background use', () => {
+  const open = providerSessionMetadata('kimi', 'kimi');
+
+  it('does not offer, read or carry a marked session', async () => {
+    const h = harness({
+      ...ANTIGRAVITY,
+      observed: CHECKED_ON_OPEN,
+      metadata: { ...open, backgroundUse: 'off' },
+    });
+    await expect(h.service.check(check)).resolves.toEqual({ eligible: false });
+    await expect(h.service.carryOver(launch)).resolves.toMatchObject({
+      success: false,
+      reason: 'NOT_ELIGIBLE',
+    });
+    expect(h.read).not.toHaveBeenCalled();
+    expect(h.startSession).not.toHaveBeenCalled();
+  });
+
+  it('offers the same session without the mark', async () => {
+    const h = harness({
+      ...ANTIGRAVITY,
+      observed: CHECKED_ON_OPEN,
+      metadata: open,
+    });
+    await expect(h.service.check(check)).resolves.toMatchObject({
+      eligible: true,
+    });
+  });
+});
+
+describe('a custom ACP agent as the target', () => {
+  it('is refused before the old chat is read', async () => {
+    const h = harness({
+      active: 'acp-mine',
+      execution: providerSession('acp-mine', 'custom-acp'),
+      metadata: codexMetadata('openai-codex'),
+      rows: { 'custom-acp': { installed: true, authenticated: true } },
+    });
+    await expect(h.service.check(check)).resolves.toEqual({ eligible: false });
+    await expect(h.service.carryOver(launch)).resolves.toMatchObject({
+      reason: 'NOT_ELIGIBLE',
+    });
+    expect(h.prepare).not.toHaveBeenCalled();
+    expect(h.read).not.toHaveBeenCalled();
+    expect(h.startSession).not.toHaveBeenCalled();
+  });
+});

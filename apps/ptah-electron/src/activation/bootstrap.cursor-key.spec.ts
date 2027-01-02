@@ -17,7 +17,7 @@ import { runCursorApiKeyMigration } from '@ptah-extension/rpc-handlers';
 import { createMockLogger } from '@ptah-extension/shared/testing';
 import { TOKENS } from '@ptah-extension/vscode-core';
 import { SETTINGS_TOKENS } from '@ptah-extension/settings-core';
-import { loadCustomProviders } from './bootstrap';
+import { loadCustomAcpAgents, loadCustomProviders } from './bootstrap';
 
 const LEGACY_KEY = 'electron-553-plain-cursor-key';
 
@@ -95,7 +95,10 @@ describe('bootstrapElectron — Cursor key migration', () => {
   describe('startup survives a rejecting settings write (TASK_2026_553)', () => {
     it('the settings catch around runMigrations() logs and never rethrows', () => {
       const settingsCatch = BODY.indexOf('catch (settingsError)');
-      const catchBody = BODY.slice(settingsCatch, findCatchEnd(BODY, settingsCatch));
+      const catchBody = BODY.slice(
+        settingsCatch,
+        findCatchEnd(BODY, settingsCatch),
+      );
       const tryStart = BODY.lastIndexOf(
         'try {',
         BODY.indexOf('await migrationRunner.runMigrations()'),
@@ -110,7 +113,9 @@ describe('bootstrapElectron — Cursor key migration', () => {
     it('the Cursor key step resolves and warns without the key when setConfiguration rejects', async () => {
       const h = makeRejectingContainer();
 
-      await expect(runCursorApiKeyMigration(h.container)).resolves.toBeUndefined();
+      await expect(
+        runCursorApiKeyMigration(h.container),
+      ).resolves.toBeUndefined();
 
       expect(h.setConfiguration).toHaveBeenCalledWith(
         'ptah',
@@ -145,6 +150,9 @@ describe('bootstrapElectron — Cursor key migration', () => {
       expect(load).toBeGreaterThan(settingsCatchEnd);
       // Published before anything later in startup resolves a provider.
       expect(load).toBeLessThan(cursor);
+      const agents = BODY.indexOf('loadCustomAcpAgents(container);');
+      expect(agents).toBeGreaterThan(settingsCatchEnd);
+      expect(agents).toBeLessThan(cursor);
       // The load no longer lives inside the migration try.
       expect(BODY).not.toContain('customProviders.load()');
     });
@@ -180,6 +188,22 @@ describe('bootstrapElectron — Cursor key migration', () => {
       expect(console.warn).toHaveBeenCalledWith(
         expect.stringContaining('Custom provider load failed (non-fatal)'),
         'Settings could not be saved to disk (EACCES)',
+      );
+    });
+
+    it('loads the custom ACP agents and never throws', () => {
+      const c = rootContainer.createChildContainer();
+      expect(() => loadCustomAcpAgents(c)).not.toThrow();
+      expect(console.warn).toHaveBeenCalledWith(
+        expect.stringContaining('Custom ACP agent load failed (non-fatal)'),
+        expect.any(String),
+      );
+      const load = jest.fn(() => [{ id: 'a' }]);
+      c.registerInstance(SETTINGS_TOKENS.CUSTOM_ACP_AGENT_STORE, { load });
+      loadCustomAcpAgents(c);
+      expect(load).toHaveBeenCalledTimes(1);
+      expect(console.log).toHaveBeenCalledWith(
+        expect.stringContaining('(1 agents)'),
       );
     });
 

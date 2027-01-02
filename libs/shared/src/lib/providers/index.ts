@@ -9,6 +9,7 @@
  */
 
 export * from './provider-registry';
+export * from './custom-acp-agent';
 export * from './claude-connection-ids';
 export * from './native-connection-ids';
 export * from './native-session-restore';

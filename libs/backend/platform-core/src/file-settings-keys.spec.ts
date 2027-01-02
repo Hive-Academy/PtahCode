@@ -156,6 +156,8 @@ describe('isFileBasedSettingKey', () => {
       'provider.thirdParty.my-vllm-box.reasoningEffort',
       'provider.thirdParty.custom-requesty-eu.selectedModel',
       'provider.thirdParty.litellm.reasoningEffort',
+      'provider.thirdParty.acp-my-agent.selectedModel',
+      'provider.thirdParty.acp-my-agent.reasoningEffort',
     ] as const;
 
     it.each(customKeys)('routes %s to file-based storage', (key) => {
@@ -202,6 +204,15 @@ describe('isFileBasedSettingKey', () => {
       expect(isFileBasedSettingKey('provider.thirdParty.selectedModel')).toBe(
         false,
       );
+    });
+  });
+
+  describe('provider.customAcp.entries', () => {
+    it('is file-based and defaults to an empty list', () => {
+      expect(isFileBasedSettingKey('provider.customAcp.entries')).toBe(true);
+      expect(
+        FILE_BASED_SETTINGS_DEFAULTS['provider.customAcp.entries'],
+      ).toEqual([]);
     });
   });
 

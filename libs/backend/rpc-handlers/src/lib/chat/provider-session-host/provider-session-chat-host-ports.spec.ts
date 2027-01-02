@@ -852,6 +852,38 @@ describe('provider-session chat host ports', () => {
       );
     });
 
+    it('carries the privacy switch of a custom agent to the open options, with no Ptah text', async () => {
+      const buildSessionStartBlock = jest.fn(async () => '## Roster');
+      const buildBlock = jest.fn(async () => '## Recall');
+      const get = jest.fn(() => undefined);
+      const h = harness(undefined, {
+        memory: { buildSessionStartBlock, buildBlock },
+        customAcpAgents: { get },
+        hostCapabilities: {
+          nativeCodex: false,
+          providerSessions: ['custom-acp'],
+        },
+      });
+      h.resolveExecutionProfile.mockResolvedValue({
+        runtime: 'provider-session',
+        seed: { ...seed(), providerId: 'acp-mine', profile: 'custom-acp' },
+      });
+      const prepared = await h.ports.prepare({
+        tabId: 'tab-1',
+        projectPath: workspace,
+        prompt: 'hi',
+        systemPrompt: 'Be brief.',
+      });
+      expect(get).toHaveBeenCalledWith('mine');
+      expect(prepared.open).toEqual({
+        ptahMcp: false,
+        userMcp: [],
+        backgroundUse: 'off',
+      });
+      expect(buildSessionStartBlock).not.toHaveBeenCalled();
+      expect(buildBlock).not.toHaveBeenCalled();
+    });
+
     it('refuses an unsupported option before anything resolves', async () => {
       const h = harness();
       await expect(

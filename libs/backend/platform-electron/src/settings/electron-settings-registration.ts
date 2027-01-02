@@ -11,7 +11,10 @@ import * as os from 'os';
 import * as path from 'path';
 import type { DependencyContainer } from 'tsyringe';
 import { PLATFORM_TOKENS } from '@ptah-extension/platform-core';
-import type { IPlatformInfo } from '@ptah-extension/platform-core';
+import type {
+  IPlatformInfo,
+  ISecretStorage,
+} from '@ptah-extension/platform-core';
 import {
   SETTINGS_TOKENS,
   ReactiveSettingsStore,
@@ -26,6 +29,7 @@ import {
   AgentModelSettings,
   CronSettings,
   TasksSettings,
+  CustomAcpAgentStore,
   CustomProviderStore,
   MigrationRunner,
   SecretsFileStore,
@@ -54,7 +58,7 @@ import type { IUserInteraction } from '@ptah-extension/platform-core';
  * 5. Per-namespace repositories (AuthSettings, ReasoningSettings, …)
  * 6. MigrationRunner (v1-v4, pointed at the resolved settings directory)
  *
- * @param container - tsyringe DI container (must already have WORKSPACE_PROVIDER registered)
+ * @param container - tsyringe DI container (must already have WORKSPACE_PROVIDER, USER_INTERACTION and SECRET_STORAGE registered)
  */
 export function registerElectronSettings(container: DependencyContainer): void {
   const ptahDir = path.join(os.homedir(), '.ptah');
@@ -138,17 +142,30 @@ export function registerElectronSettings(container: DependencyContainer): void {
   container.register(SETTINGS_TOKENS.CUSTOM_PROVIDER_STORE, {
     useValue: new CustomProviderStore(reactiveStore),
   });
-  const boundV3 = (dir: string) => runV3Migration(dir, masterKeyProvider, ptahDir);
+  // User-defined ACP agents (TASK_2027_077). The host calls `load()` at
+  // bootstrap, as for the custom providers.
+  container.register(SETTINGS_TOKENS.CUSTOM_ACP_AGENT_STORE, {
+    useValue: new CustomAcpAgentStore(
+      reactiveStore,
+      container.resolve<ISecretStorage>(PLATFORM_TOKENS.SECRET_STORAGE),
+      { warn: (message) => console.warn(message) },
+    ),
+  });
+  const boundV3 = (dir: string) =>
+    runV3Migration(dir, masterKeyProvider, ptahDir);
   const boundV4 = (dir: string) => runV4Migration(dir, appPrefix);
-  const settingsDir = path.dirname(workspaceProvider.fileSettings.getFilePath());
-  const markerPrefix = process.env['NODE_ENV'] === 'development' ? 'dev-v' : 'v';
+  const settingsDir = path.dirname(
+    workspaceProvider.fileSettings.getFilePath(),
+  );
+  const markerPrefix =
+    process.env['NODE_ENV'] === 'development' ? 'dev-v' : 'v';
   container.register(SETTINGS_TOKENS.MIGRATION_RUNNER, {
-    useValue: new MigrationRunner(settingsDir, [
-      runV1Migration,
-      runV2Migration,
-      boundV3,
-      boundV4,
-    ], settingsDir, markerPrefix),
+    useValue: new MigrationRunner(
+      settingsDir,
+      [runV1Migration, runV2Migration, boundV3, boundV4],
+      settingsDir,
+      markerPrefix,
+    ),
   });
 }
 

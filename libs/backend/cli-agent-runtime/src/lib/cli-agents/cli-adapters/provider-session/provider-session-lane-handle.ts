@@ -87,7 +87,11 @@ import {
   type LaneTurnSettingsResult,
   type SdkHandle,
 } from '../cli-adapter.interface';
-import { filterLaneCommands, leadingLaneCommand, matchesLaneCommand } from '../lane-command-filter';
+import {
+  filterLaneCommands,
+  leadingLaneCommand,
+  matchesLaneCommand,
+} from '../lane-command-filter';
 import { buildTaskPrompt, createBufferedEmitter } from '../cli-adapter.utils';
 import {
   LANE_ACP_PROMPT_TIMEOUT_MS,
@@ -133,10 +137,13 @@ function readBoundedGuidanceFile(
   const entry = lstatSync(path, { throwIfNoEntry: false });
   if (!entry) return undefined;
   if (!entry.isFile()) {
-    logger?.warn('[AcpSessionHandle] Skipped Grok workspace guidance that is not a regular file', {
-      path,
-      symlink: entry.isSymbolicLink(),
-    });
+    logger?.warn(
+      '[AcpSessionHandle] Skipped Grok workspace guidance that is not a regular file',
+      {
+        path,
+        symlink: entry.isSymbolicLink(),
+      },
+    );
     return undefined;
   }
   const fd = openSync(path, 'r');
@@ -146,9 +153,12 @@ function readBoundedGuidanceFile(
     // that passed the lstat check.
     const opened = fstatSync(fd);
     if (!opened.isFile() || !isSameFile(entry, opened)) {
-      logger?.warn('[AcpSessionHandle] Skipped Grok workspace guidance that changed while opened', {
-        path,
-      });
+      logger?.warn(
+        '[AcpSessionHandle] Skipped Grok workspace guidance that changed while opened',
+        {
+          path,
+        },
+      );
       return undefined;
     }
     const buffer = Buffer.alloc(maxBytes);
@@ -165,7 +175,10 @@ function readBoundedGuidanceFile(
 }
 
 /** Grok does not load the workspace AGENTS.md that Codex and Claude receive natively. */
-function grokWorkspaceGuidance(cwd: string, logger?: Logger): string | undefined {
+function grokWorkspaceGuidance(
+  cwd: string,
+  logger?: Logger,
+): string | undefined {
   const root = resolveHarnessWorkspaceRoot(cwd);
   const guidance: string[] = [];
   const directories: string[] = [];
@@ -183,22 +196,32 @@ function grokWorkspaceGuidance(cwd: string, logger?: Logger): string | undefined
   for (const directory of directories) {
     if (budget <= 0) break;
     try {
-      const content = readBoundedGuidanceFile(join(directory, 'AGENTS.md'), budget, logger)?.trim();
+      const content = readBoundedGuidanceFile(
+        join(directory, 'AGENTS.md'),
+        budget,
+        logger,
+      )?.trim();
       if (!content) continue;
       guidance.unshift(content);
       // Reserve the `\n\n` separator too, so the joined text stays within the cap.
       budget -= Buffer.byteLength(content) + 2;
     } catch (error: unknown) {
-      if (error instanceof Error && 'code' in error && error.code === 'ENOENT') continue;
-      logger?.warn('[AcpSessionHandle] Could not read Grok workspace guidance', {
-        directory,
-        error: error instanceof Error ? error.message : String(error),
-      });
+      if (error instanceof Error && 'code' in error && error.code === 'ENOENT')
+        continue;
+      logger?.warn(
+        '[AcpSessionHandle] Could not read Grok workspace guidance',
+        {
+          directory,
+          error: error instanceof Error ? error.message : String(error),
+        },
+      );
     }
   }
   if (guidance.length === 0) return undefined;
   // Keep the first prompt bounded even when a project has large guidance files.
-  return Buffer.from(guidance.join('\n\n')).subarray(0, GROK_GUIDANCE_MAX_BYTES).toString('utf8');
+  return Buffer.from(guidance.join('\n\n'))
+    .subarray(0, GROK_GUIDANCE_MAX_BYTES)
+    .toString('utf8');
 }
 
 /**
@@ -217,7 +240,10 @@ export function acpLaneManifestSections(
     effort: { state: 'supported', appliesAt: 'next-turn' },
     images: { state: 'supported', onSteer: false },
     files: { state: 'supported', delivery: 'reference' },
-    commands: { state: 'supported', blocked: [...(profile.hiddenLaneCommands ?? [])] },
+    commands: {
+      state: 'supported',
+      blocked: [...(profile.hiddenLaneCommands ?? [])],
+    },
     skills: { state: 'supported' },
   };
   return {
@@ -243,7 +269,10 @@ export function acpLaneManifestSections(
  * lane (its record's model) derive the same list. A profile without
  * `sessionConfig` or with strict advertised controls gives none.
  */
-export function acpProfileEfforts(profile: AcpVendorProfile, model?: string): string[] {
+export function acpProfileEfforts(
+  profile: AcpVendorProfile,
+  model?: string,
+): string[] {
   if (profile.strictAdvertisedControls) return [];
   return EFFORT_LEVELS.filter((effort) =>
     (profile.sessionConfig?.({ model, reasoningEffort: effort }) ?? []).some(
@@ -253,7 +282,9 @@ export function acpProfileEfforts(profile: AcpVendorProfile, model?: string): st
 }
 
 /** An advertised ACP command as a composer entry: a `SKILL.md` path marks a skill (D10). */
-export function acpLaneCommandOption(command: AcpAvailableCommand): LaneComposerCommandOption {
+export function acpLaneCommandOption(
+  command: AcpAvailableCommand,
+): LaneComposerCommandOption {
   return {
     name: command.name,
     ...(command.description ? { description: command.description } : {}),
@@ -338,10 +369,13 @@ export function createProviderSessionLaneHandle(
    * answered; a "telemetry unavailable" turn total is dropped, because a
    * command that called no model has no usage to miss (no budget handoff).
    */
-  const commandTurnSegment = (item: CliOutputSegment): CliOutputSegment | undefined => {
+  const commandTurnSegment = (
+    item: CliOutputSegment,
+  ): CliOutputSegment | undefined => {
     if (!commandTurn) return item;
     if (item.turnTelemetry?.status === 'unavailable') return undefined;
-    if (item.type !== 'info' || item.usage === undefined) commandTurn.output = true;
+    if (item.type !== 'info' || item.usage === undefined)
+      commandTurn.output = true;
     return item;
   };
 
@@ -356,7 +390,10 @@ export function createProviderSessionLaneHandle(
     if (event.type === 'textDelta') output.emit(event.delta);
     // A refused tool request reaches the lane's output too: the parent reads
     // the output, and a refusal must never look like a silent empty turn.
-    if (event.type === 'error' || (event.type === 'info' && event.notice === 'permission-refused')) {
+    if (
+      event.type === 'error' ||
+      (event.type === 'info' && event.notice === 'permission-refused')
+    ) {
       output.emit(
         `\n[${name}] ${event.type === 'error' ? event.error.message : event.message}\n`,
       );
@@ -389,11 +426,15 @@ export function createProviderSessionLaneHandle(
 
   type SessionUsage = Extract<ProviderSessionEvent, { type: 'sessionUsage' }>;
   let latestSessionUsage: SessionUsage | undefined;
-  let onSessionUsage: Parameters<NonNullable<SdkHandle['onSessionUsage']>>[0] | undefined;
+  let onSessionUsage:
+    Parameters<NonNullable<SdkHandle['onSessionUsage']>>[0] | undefined;
   const onEvent = (event: ProviderSessionEvent): void => {
     if (event.type === 'sessionUsage') {
-      const previous = latestSessionUsage?.processGeneration === event.processGeneration &&
-        latestSessionUsage.sessionId === event.sessionId ? latestSessionUsage.usage : undefined;
+      const previous =
+        latestSessionUsage?.processGeneration === event.processGeneration &&
+        latestSessionUsage.sessionId === event.sessionId
+          ? latestSessionUsage.usage
+          : undefined;
       latestSessionUsage = { ...event, usage: { ...previous, ...event.usage } };
       onSessionUsage?.(latestSessionUsage);
       return;
@@ -408,7 +449,10 @@ export function createProviderSessionLaneHandle(
     profile,
     options: {
       ...options,
-      mcp: buildLaneMcpAttachments(options, profile.vendor === 'grok' ? 'grok' : undefined),
+      mcp: buildLaneMcpAttachments(
+        options,
+        profile.vendor === 'grok' ? 'grok' : undefined,
+      ),
       attachMethod: 'resume',
       attachFailure: 'new-session',
       promptTimeoutMs: LANE_ACP_PROMPT_TIMEOUT_MS,
@@ -421,7 +465,11 @@ export function createProviderSessionLaneHandle(
     logger,
     signal: abort.signal,
     onEvent,
-    onPromptError: observesPromptError ? (error) => { promptError = error; } : undefined,
+    onPromptError: observesPromptError
+      ? (error) => {
+          promptError = error;
+        }
+      : undefined,
     onSessionResolved: sessionResolved.emit,
   });
 
@@ -472,8 +520,7 @@ export function createProviderSessionLaneHandle(
         );
         segment.emit({
           type: 'info',
-          content:
-            `Ptah MCP connected, but its tool catalog was not confirmed within ${MCP_ATTACHMENT_TIMEOUT_MS / 1000}s; retry Ptah tool discovery and report missing tools.`,
+          content: `Ptah MCP connected, but its tool catalog was not confirmed within ${MCP_ATTACHMENT_TIMEOUT_MS / 1000}s; retry Ptah tool discovery and report missing tools.`,
         });
         return true;
       }
@@ -511,7 +558,9 @@ export function createProviderSessionLaneHandle(
    * as Cursor's does: the lane is healthy and the router continues it, so it
    * must not be recorded as a failed lane. A whole-lane abort stays 1.
    */
-  const runTurn = (text: Parameters<AcpSession['prompt']>[0]): Promise<number> => {
+  const runTurn = (
+    text: Parameters<AcpSession['prompt']>[0],
+  ): Promise<number> => {
     // An interrupted turn can leave a tool or its message open in the
     // projector; the next turn starts from a clean projection.
     if (lastTerminalStatus === 'interrupted') {
@@ -520,20 +569,18 @@ export function createProviderSessionLaneHandle(
     interruptRequested = false;
     lastTerminalStatus = undefined;
     promptError = undefined;
-    return session
-      .prompt(text)
-      .then((code) =>
-        // Only a turn whose process takes the next prompt is healthy: a
-        // process retired by a failed cancel reports `interrupted` too, but
-        // the lane cannot continue on it (PR #1450 review).
-        code !== 0 &&
-        interruptRequested &&
-        lastTerminalStatus === 'interrupted' &&
-        !session.isClosed() &&
-        !abort.signal.aborted
-          ? 0
-          : code,
-      );
+    return session.prompt(text).then((code) =>
+      // Only a turn whose process takes the next prompt is healthy: a
+      // process retired by a failed cancel reports `interrupted` too, but
+      // the lane cannot continue on it (PR #1450 review).
+      code !== 0 &&
+      interruptRequested &&
+      lastTerminalStatus === 'interrupted' &&
+      !session.isClosed() &&
+      !abort.signal.aborted
+        ? 0
+        : code,
+    );
   };
 
   /**
@@ -544,11 +591,18 @@ export function createProviderSessionLaneHandle(
    * binding is incomplete or the checkpoint rejects.
    */
   const persistAccountBinding = async (sessionId: string): Promise<boolean> => {
-    if (options.accountBinding === undefined && options.accountBindingId === undefined) {
+    if (
+      options.accountBinding === undefined &&
+      options.accountBindingId === undefined
+    ) {
       return true;
     }
     try {
-      if (!options.accountBinding || !options.accountBindingId || !options.onAccountBinding) {
+      if (
+        !options.accountBinding ||
+        !options.accountBindingId ||
+        !options.onAccountBinding
+      ) {
         throw new Error('the lane account binding is incomplete');
       }
       await options.onAccountBinding(
@@ -581,10 +635,13 @@ export function createProviderSessionLaneHandle(
   };
   const releaseCredentialOnExit = (): void => {
     session.exited.then(releaseCredential, (error: unknown) => {
-      logger?.warn('[AcpSessionHandle] agent exit watch failed; revoking the lane credential', {
-        ...logContext,
-        error: error instanceof Error ? error.message : String(error),
-      });
+      logger?.warn(
+        '[AcpSessionHandle] agent exit watch failed; revoking the lane credential',
+        {
+          ...logContext,
+          error: error instanceof Error ? error.message : String(error),
+        },
+      );
       releaseCredential();
     });
   };
@@ -624,18 +681,20 @@ export function createProviderSessionLaneHandle(
           ...(setup.restoredContext
             ? {}
             : {
-                projectGuidance: [
-                  options.projectGuidance,
-                  vendorWorkspaceContext(),
-                ].filter(Boolean).join('\n\n') || undefined,
+                projectGuidance:
+                  [options.projectGuidance, vendorWorkspaceContext()]
+                    .filter(Boolean)
+                    .join('\n\n') || undefined,
               }),
           mcpToken: mcpConnected ? options.mcpToken : undefined,
           resumeRestoresContext: setup.restoredContext,
-          ptahMcpDisplayName: profile.vendor === 'antigravity'
-            ? ANTIGRAVITY_ACP_PTAH_MCP_NAME
-            : undefined,
+          ptahMcpDisplayName:
+            profile.vendor === 'antigravity'
+              ? ANTIGRAVITY_ACP_PTAH_MCP_NAME
+              : undefined,
         },
-        profile.vendor,
+        // A custom agent is not a built-in CLI, so it has no role renderer.
+        profile.vendor === 'custom-acp' ? undefined : profile.vendor,
       ),
     );
   };
@@ -673,7 +732,10 @@ export function createProviderSessionLaneHandle(
       throw new Error(`${name} did not advertise image input`);
     return toAcpPromptContent({
       text: message,
-      images: images.map((image) => ({ mimeType: image.mediaType, data: image.data })),
+      images: images.map((image) => ({
+        mimeType: image.mediaType,
+        data: image.data,
+      })),
       files: files.map((path) => ({ path, name: baseName(path) })),
     });
   };
@@ -692,7 +754,9 @@ export function createProviderSessionLaneHandle(
     }
     if (!taskPromptSent) {
       return Promise.reject(
-        new Error(`${name} has not sent its task prompt yet; send the message after it`),
+        new Error(
+          `${name} has not sent its task prompt yet; send the message after it`,
+        ),
       );
     }
     if (session.isTurnRunning()) {
@@ -702,13 +766,21 @@ export function createProviderSessionLaneHandle(
     try {
       prompt = turnPrompt(message, content);
     } catch (error: unknown) {
-      return Promise.reject(error instanceof Error ? error : new Error(String(error)));
+      return Promise.reject(
+        error instanceof Error ? error : new Error(String(error)),
+      );
     }
     // A raw command arrives as typed (no Ptah header), led by an advertised name.
-    const command = typeof prompt === 'string' ? leadingLaneCommand(prompt) : undefined;
-    commandTurn = command !== undefined && matchesLaneCommand(message, laneCommands().map((entry) => entry.name))
-      ? { name: command, output: false }
-      : undefined;
+    const command =
+      typeof prompt === 'string' ? leadingLaneCommand(prompt) : undefined;
+    commandTurn =
+      command !== undefined &&
+      matchesLaneCommand(
+        message,
+        laneCommands().map((entry) => entry.name),
+      )
+        ? { name: command, output: false }
+        : undefined;
     // Counts only: no image data or file path reaches the log.
     if (typeof prompt !== 'string')
       logger?.info('[AcpSessionHandle] turn with content blocks', {
@@ -729,8 +801,11 @@ export function createProviderSessionLaneHandle(
   const endCommandTurn = (code: number): number => {
     const ended = commandTurn;
     commandTurn = undefined;
-    const ranToEnd = lastTerminalStatus === 'completed' && !interruptRequested &&
-      !abort.signal.aborted && !session.isClosed();
+    const ranToEnd =
+      lastTerminalStatus === 'completed' &&
+      !interruptRequested &&
+      !abort.signal.aborted &&
+      !session.isClosed();
     if (ended && !ended.output && code === 0 && ranToEnd)
       segment.emit({
         type: 'info',
@@ -762,16 +837,30 @@ export function createProviderSessionLaneHandle(
       );
     // Both fields are checked before anything is sent (M2): an effort the
     // profile maps to no config entry would otherwise apply nothing.
-    if (reasoningEffort !== undefined &&
-        !profile.strictAdvertisedControls &&
-        !profileEfforts().includes(reasoningEffort))
+    if (
+      reasoningEffort !== undefined &&
+      !profile.strictAdvertisedControls &&
+      !profileEfforts().includes(reasoningEffort)
+    )
       throw effortRefused();
-    const previousModel = session.getModels().find((entry) => entry.isDefault)?.id;
+    const previousModel = session
+      .getModels()
+      .find((entry) => entry.isDefault)?.id;
     if (model !== undefined && !(await session.setModel(model)))
-      throw new LaneTurnSettingRefusal('model', `${name} did not accept the model "${model}".`);
-    if (reasoningEffort !== undefined && !(await session.setEffort(reasoningEffort))) {
+      throw new LaneTurnSettingRefusal(
+        'model',
+        `${name} did not accept the model "${model}".`,
+      );
+    if (
+      reasoningEffort !== undefined &&
+      !(await session.setEffort(reasoningEffort))
+    ) {
       // A refusal leaves the settings as they were: the model is rolled back.
-      if (model !== undefined && model !== previousModel && !(await rollBackModel(previousModel)))
+      if (
+        model !== undefined &&
+        model !== previousModel &&
+        !(await rollBackModel(previousModel))
+      )
         throw new LaneTurnSettingRefusal(
           'reasoningEffort',
           `${name} did not accept the effort level "${reasoningEffort}"; the model change could not be undone.`,
@@ -786,7 +875,9 @@ export function createProviderSessionLaneHandle(
   };
 
   /** Restores `previous` after a refused effort; false when it cannot. */
-  const rollBackModel = async (previous: string | undefined): Promise<boolean> => {
+  const rollBackModel = async (
+    previous: string | undefined,
+  ): Promise<boolean> => {
     if (previous === undefined) return false;
     try {
       return await session.setModel(previous);
@@ -801,7 +892,8 @@ export function createProviderSessionLaneHandle(
   };
 
   /** Effort values the profile maps for the lane's model. */
-  const profileEfforts = (): string[] => acpProfileEfforts(profile, options.model);
+  const profileEfforts = (): string[] =>
+    acpProfileEfforts(profile, options.model);
 
   const reportedSession = (): LaneReportedSession => {
     const reported = session.getReportedState();
@@ -828,7 +920,10 @@ export function createProviderSessionLaneHandle(
     const models = session.getModels();
     const { model, effort, efforts } = reportedSession();
     return {
-      models: models.map((model) => ({ id: model.id, name: model.name ?? model.id })),
+      models: models.map((model) => ({
+        id: model.id,
+        name: model.name ?? model.id,
+      })),
       efforts: efforts.provenance === 'unknown' ? [] : efforts.supported,
       ...(model === null ? {} : { currentModel: model }),
       ...(effort === null ? {} : { currentEffort: effort }),
@@ -840,10 +935,16 @@ export function createProviderSessionLaneHandle(
   const turnInputSupport = (): Partial<LaneTurnInputCapabilities> => ({
     images: imageInputAdvertised()
       ? { state: 'supported', onSteer: false }
-      : { state: 'unsupported', reason: `${name} did not advertise image input.` },
+      : {
+          state: 'unsupported',
+          reason: `${name} did not advertise image input.`,
+        },
     skills: laneCommands().some((command) => command.group === 'skill')
       ? { state: 'supported' }
-      : { state: 'unsupported', reason: `${name} advertises no skills to lanes.` },
+      : {
+          state: 'unsupported',
+          reason: `${name} advertises no skills to lanes.`,
+        },
   });
 
   /** Cancel the running turn; the process and session stay for `continue`. */

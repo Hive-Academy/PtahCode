@@ -35,10 +35,10 @@ type MutableEntry = {
   attempts: number;
 };
 
-class InMemoryStepStore
-  implements
-    Pick<ITaskEndStore, 'getRun' | 'markStepRunning' | 'upsertStep' | 'expandStep'>
-{
+class InMemoryStepStore implements Pick<
+  ITaskEndStore,
+  'getRun' | 'markStepRunning' | 'upsertStep' | 'expandStep'
+> {
   readonly entries: MutableEntry[];
   readonly calls: string[] = [];
 
@@ -56,7 +56,11 @@ class InMemoryStepStore
     return { ...this.base, steps: this.entries.map(toRecord) };
   }
 
-  markStepRunning(runId: string, step: TaskEndStepKind, subject: string): number {
+  markStepRunning(
+    runId: string,
+    step: TaskEndStepKind,
+    subject: string,
+  ): number {
     this.calls.push(`running:${step}:${subject}`);
     const entry = this.find(runId, step, subject);
     entry.outcome = { state: 'running' };
@@ -81,26 +85,33 @@ class InMemoryStepStore
   ): void {
     this.calls.push(`expand:${step}:${subjects.join(',')}`);
     if (runId !== this.base.runId || subjects.length === 0) return;
-    const at = this.entries.findIndex((e) => e.step === step && e.subject === '');
-    if (at === -1) return;
-    const rows = [...new Set(subjects)].map(
-      (subject): MutableEntry => ({
-        step,
-        subject,
-        outcome: { state: 'pending' },
-        attempts: 0,
-      }),
+    const at = this.entries.findIndex(
+      (e) => e.step === step && e.subject === '',
     );
+    if (at === -1) return;
+    const rows = [...new Set(subjects)].map((subject): MutableEntry => ({
+      step,
+      subject,
+      outcome: { state: 'pending' },
+      attempts: 0,
+    }));
     this.entries.splice(at, 1, ...rows);
   }
 
   outcomeOf(subject: string): MutableEntry['outcome'] | undefined {
-    return this.entries.find((e) => e.step === 'close-curate' && e.subject === subject)
-      ?.outcome;
+    return this.entries.find(
+      (e) => e.step === 'close-curate' && e.subject === subject,
+    )?.outcome;
   }
 
-  private find(runId: string, step: TaskEndStepKind, subject: string): MutableEntry {
-    const entry = this.entries.find((e) => e.step === step && e.subject === subject);
+  private find(
+    runId: string,
+    step: TaskEndStepKind,
+    subject: string,
+  ): MutableEntry {
+    const entry = this.entries.find(
+      (e) => e.step === step && e.subject === subject,
+    );
     if (runId !== this.base.runId || entry === undefined) {
       throw new Error(`no step entry ${step}/${subject}`);
     }
@@ -112,7 +123,8 @@ function toRecord(entry: MutableEntry): TaskEndStepRecord {
   return {
     step: entry.step,
     subject: entry.subject,
-    outcome: entry.outcome.state === 'running' ? { state: 'pending' } : entry.outcome,
+    outcome:
+      entry.outcome.state === 'running' ? { state: 'pending' } : entry.outcome,
     message: '',
     updatedAt: 0,
     attempts: entry.attempts,
@@ -177,6 +189,7 @@ function harness(
     sessions?: readonly string[];
     curate?: (sessionId: string) => Promise<TaskEndCurationResult>;
     live?: (sessionId: string) => TaskEndProbeResult<boolean>;
+    marked?: readonly string[];
   } = {},
 ): Harness {
   const run = options.run ?? makeRun();
@@ -184,7 +197,8 @@ function harness(
   const curate = jest.fn(options.curate ?? (async () => RAN));
   const linked = jest.fn(() => options.sessions ?? ['s1']);
   const live = jest.fn(
-    options.live ?? ((): TaskEndProbeResult<boolean> => ({ kind: 'ok', value: false })),
+    options.live ??
+      ((): TaskEndProbeResult<boolean> => ({ kind: 'ok', value: false })),
   );
   const curation: CurationPort = { curateEndedSession: curate };
   const links: SessionLinkPort = {
@@ -206,6 +220,9 @@ function harness(
     links,
     activity,
     logger,
+    options.marked && {
+      isBackgroundUseOff: async (id) => options.marked?.includes(id) ?? false,
+    },
   );
   return { step, store, curate, linked, live, logger };
 }
@@ -254,62 +271,84 @@ const ROWS: readonly Row[] = [
       ['session-end-disabled', 'session-end-disabled'],
       ['in-flight', 'curation-in-flight'],
     ] as const
-  ).map(
-    ([gate, reason]): Row => ({
-      name: `gated/${gate}`,
-      result: { kind: 'gated', gate },
-      first: { step: 'close-curate', state: 'skipped', reason },
-      retry: { step: 'close-curate', state: 'skipped', reason },
-    }),
-  ),
+  ).map(([gate, reason]): Row => ({
+    name: `gated/${gate}`,
+    result: { kind: 'gated', gate },
+    first: { step: 'close-curate', state: 'skipped', reason },
+    retry: { step: 'close-curate', state: 'skipped', reason },
+  })),
   {
     name: 'gated/hourly-limit',
     result: { kind: 'gated', gate: 'hourly-limit' },
     first: { step: 'close-curate', state: 'deferred', reason: 'hourly-limit' },
     retry: { step: 'close-curate', state: 'failed', reason: 'hourly-limit' },
   },
-  ...TASK_END_RETRYABLE_CURATOR_REASONS.map(
-    (reason): Row => ({
-      name: `stalled/${reason}`,
-      result: { kind: 'stalled', reason, transcript: 'read' },
-      first: { step: 'close-curate', state: 'deferred', reason },
-      retry: { step: 'close-curate', state: 'failed', reason },
-    }),
-  ),
+  ...TASK_END_RETRYABLE_CURATOR_REASONS.map((reason): Row => ({
+    name: `stalled/${reason}`,
+    result: { kind: 'stalled', reason, transcript: 'read' },
+    first: { step: 'close-curate', state: 'deferred', reason },
+    retry: { step: 'close-curate', state: 'failed', reason },
+  })),
   {
     name: 'stalled/provider-unsupported',
-    result: { kind: 'stalled', reason: 'provider-unsupported', transcript: 'not-read' },
-    first: { step: 'close-curate', state: 'failed', reason: 'provider-unsupported' },
-    retry: { step: 'close-curate', state: 'failed', reason: 'provider-unsupported' },
+    result: {
+      kind: 'stalled',
+      reason: 'provider-unsupported',
+      transcript: 'not-read',
+    },
+    first: {
+      step: 'close-curate',
+      state: 'failed',
+      reason: 'provider-unsupported',
+    },
+    retry: {
+      step: 'close-curate',
+      state: 'failed',
+      reason: 'provider-unsupported',
+    },
   },
   ...(['curator-error', 'auth-required'] as const).flatMap((reason) =>
-    (['kept', 'marked-uncurated'] as const).map(
-      (observations): Row => ({
-        name: `failed/${reason}/${observations}`,
-        result: { kind: 'failed', reason, observations, transcript: 'read-failed' },
-        first: { step: 'close-curate', state: 'failed', reason, observations },
-        retry: { step: 'close-curate', state: 'failed', reason, observations },
-      }),
-    ),
+    (['kept', 'marked-uncurated'] as const).map((observations): Row => ({
+      name: `failed/${reason}/${observations}`,
+      result: {
+        kind: 'failed',
+        reason,
+        observations,
+        transcript: 'read-failed',
+      },
+      first: { step: 'close-curate', state: 'failed', reason, observations },
+      retry: { step: 'close-curate', state: 'failed', reason, observations },
+    })),
   ),
-  ...(['curator-error', 'auth-required'] as const).map(
-    (reason): Row => ({
-      name: `stalled/${reason} (cannot occur after #957)`,
-      result: { kind: 'stalled', reason, transcript: 'read' },
-      first: { step: 'close-curate', state: 'failed', reason, observations: 'kept' },
-      retry: { step: 'close-curate', state: 'failed', reason, observations: 'kept' },
-    }),
-  ),
+  ...(['curator-error', 'auth-required'] as const).map((reason): Row => ({
+    name: `stalled/${reason} (cannot occur after #957)`,
+    result: { kind: 'stalled', reason, transcript: 'read' },
+    first: {
+      step: 'close-curate',
+      state: 'failed',
+      reason,
+      observations: 'kept',
+    },
+    retry: {
+      step: 'close-curate',
+      state: 'failed',
+      reason,
+      observations: 'kept',
+    },
+  })),
   ...TASK_END_CURATOR_REASONS.filter(
     (reason) => reason !== 'curator-error' && reason !== 'auth-required',
-  ).map(
-    (reason): Row => ({
-      name: `failed/${reason} (cannot occur after #957)`,
-      result: { kind: 'failed', reason, observations: 'kept', transcript: 'read' },
-      first: CURATOR_FAILED,
-      retry: CURATOR_FAILED,
-    }),
-  ),
+  ).map((reason): Row => ({
+    name: `failed/${reason} (cannot occur after #957)`,
+    result: {
+      kind: 'failed',
+      reason,
+      observations: 'kept',
+      transcript: 'read',
+    },
+    first: CURATOR_FAILED,
+    retry: CURATOR_FAILED,
+  })),
   {
     name: 'stalled/null',
     result: { kind: 'stalled', reason: null, transcript: 'read' },
@@ -318,25 +357,30 @@ const ROWS: readonly Row[] = [
   },
   {
     name: 'failed/null',
-    result: { kind: 'failed', reason: null, observations: 'kept', transcript: 'read' },
+    result: {
+      kind: 'failed',
+      reason: null,
+      observations: 'kept',
+      transcript: 'read',
+    },
     first: CURATOR_FAILED,
     retry: CURATOR_FAILED,
   },
-  ...(['pass', 'unexpected'] as const).map(
-    (stage): Row => ({
-      name: `threw/${stage}`,
-      result: { kind: 'threw', stage },
-      first: CURATOR_FAILED,
-      retry: CURATOR_FAILED,
-    }),
-  ),
+  ...(['pass', 'unexpected'] as const).map((stage): Row => ({
+    name: `threw/${stage}`,
+    result: { kind: 'threw', stage },
+    first: CURATOR_FAILED,
+    retry: CURATOR_FAILED,
+  })),
 ];
 
 describe('mapCurationResult', () => {
-  it.each(ROWS.flatMap((row) => [
-    [row.name, 1, row] as const,
-    [row.name, 2, row] as const,
-  ]))('%s, attempt %i', (_name, attempt: CloseCurateAttempt, row) => {
+  it.each(
+    ROWS.flatMap((row) => [
+      [row.name, 1, row] as const,
+      [row.name, 2, row] as const,
+    ]),
+  )('%s, attempt %i', (_name, attempt: CloseCurateAttempt, row) => {
     expect(mapCurationResult(row.result, attempt)).toEqual(
       attempt === 1 ? row.first : row.retry,
     );
@@ -370,7 +414,14 @@ describe('CloseCurateStep.run', () => {
       signal(),
     );
     expect(recorded).toEqual([
-      { subject: '', outcome: { step: 'close-curate', state: 'skipped', reason: 'memory-disabled' } },
+      {
+        subject: '',
+        outcome: {
+          step: 'close-curate',
+          state: 'skipped',
+          reason: 'memory-disabled',
+        },
+      },
     ]);
     expect(h.linked).not.toHaveBeenCalled();
     expect(h.curate).not.toHaveBeenCalled();
@@ -379,7 +430,11 @@ describe('CloseCurateStep.run', () => {
 
   it('records session-end-disabled on the placeholder (no per-session rows)', async () => {
     const h = harness({ sessions: ['s1', 's2'] });
-    await h.step.run(makeRun(), { memoryEnabled: true, sessionEndEnabled: false }, signal());
+    await h.step.run(
+      makeRun(),
+      { memoryEnabled: true, sessionEndEnabled: false },
+      signal(),
+    );
     expect(h.store.outcomeOf('')).toEqual({
       step: 'close-curate',
       state: 'skipped',
@@ -407,8 +462,14 @@ describe('CloseCurateStep.run', () => {
       '/repo/.claude-worktrees/wt',
     ]);
 
-    const same = harness({ run: makeRun({ mainRoot: '/repo', seenRoot: '/repo' }) });
-    await same.step.run(makeRun({ mainRoot: '/repo', seenRoot: '/repo' }), OPEN, signal());
+    const same = harness({
+      run: makeRun({ mainRoot: '/repo', seenRoot: '/repo' }),
+    });
+    await same.step.run(
+      makeRun({ mainRoot: '/repo', seenRoot: '/repo' }),
+      OPEN,
+      signal(),
+    );
     expect(same.linked).toHaveBeenCalledWith('TASK_2026_001_abcd', ['/repo']);
 
     const noMain = harness({ run: makeRun({ mainRoot: null }) });
@@ -426,12 +487,24 @@ describe('CloseCurateStep.run', () => {
   it('replaces the placeholder with one row per session and curates each', async () => {
     const h = harness({ sessions: ['s1', 's2'] });
     const recorded = await h.step.run(makeRun(), OPEN, signal());
-    expect(h.store.entries.filter((e) => e.step === 'close-curate').map((e) => e.subject)).toEqual(
-      ['s1', 's2'],
-    );
+    expect(
+      h.store.entries
+        .filter((e) => e.step === 'close-curate')
+        .map((e) => e.subject),
+    ).toEqual(['s1', 's2']);
     expect(recorded.map((r) => r.subject)).toEqual(['s1', 's2']);
-    expect(h.curate).toHaveBeenNthCalledWith(1, 's1', '/repo', expect.anything());
-    expect(h.curate).toHaveBeenNthCalledWith(2, 's2', '/repo', expect.anything());
+    expect(h.curate).toHaveBeenNthCalledWith(
+      1,
+      's1',
+      '/repo',
+      expect.anything(),
+    );
+    expect(h.curate).toHaveBeenNthCalledWith(
+      2,
+      's2',
+      '/repo',
+      expect.anything(),
+    );
     expect(h.store.calls).toEqual([
       'expand:close-curate:s1,s2',
       'running:close-curate:s1',
@@ -455,12 +528,14 @@ describe('CloseCurateStep.run', () => {
     });
     expect(h.curate).toHaveBeenCalledTimes(1);
     expect(h.curate).toHaveBeenCalledWith('ended', '/repo', expect.anything());
-    expect(isRetryableCloseCurateOutcome({
-      step: 'close-curate',
-      state: 'deferred',
-      reason: 'session-active',
-      handedOffTo: 'session-end-trigger',
-    })).toBe(false);
+    expect(
+      isRetryableCloseCurateOutcome({
+        step: 'close-curate',
+        state: 'deferred',
+        reason: 'session-active',
+        handedOffTo: 'session-end-trigger',
+      }),
+    ).toBe(false);
   });
 
   it('records curator-failed when liveness cannot be probed', async () => {
@@ -482,15 +557,18 @@ describe('CloseCurateStep.run', () => {
       (): Promise<TaskEndCurationResult> =>
         Promise.reject(new Error('token sk-test-123 at /home/secret')),
     ],
-  ])('a port that %s records failed/curator-failed with no error text', async (_n, curate) => {
-    const h = harness({ curate });
-    const recorded = await h.step.run(makeRun(), OPEN, signal());
-    expect(recorded).toEqual([{ subject: 's1', outcome: CURATOR_FAILED }]);
-    const stored = JSON.stringify(h.store.getRun('run-1'));
-    expect(stored).not.toContain('sk-test-123');
-    expect(stored).not.toContain('/home/secret');
-    expect(JSON.stringify(recorded)).not.toContain('sk-test-123');
-  });
+  ])(
+    'a port that %s records failed/curator-failed with no error text',
+    async (_n, curate) => {
+      const h = harness({ curate });
+      const recorded = await h.step.run(makeRun(), OPEN, signal());
+      expect(recorded).toEqual([{ subject: 's1', outcome: CURATOR_FAILED }]);
+      const stored = JSON.stringify(h.store.getRun('run-1'));
+      expect(stored).not.toContain('sk-test-123');
+      expect(stored).not.toContain('/home/secret');
+      expect(JSON.stringify(recorded)).not.toContain('sk-test-123');
+    },
+  );
 
   it('records curator-failed on the placeholder when links are unavailable', async () => {
     const h = harness();
@@ -499,12 +577,18 @@ describe('CloseCurateStep.run', () => {
     });
     await h.step.run(makeRun(), OPEN, signal());
     expect(h.store.outcomeOf('')).toEqual(CURATOR_FAILED);
-    expect(JSON.stringify(h.store.getRun('run-1'))).not.toContain('sk-test-123');
+    expect(JSON.stringify(h.store.getRun('run-1'))).not.toContain(
+      'sk-test-123',
+    );
   });
 
   it('warns curator-reason-missing for a pass without a curator code', async () => {
     const h = harness({
-      curate: async () => ({ kind: 'stalled', reason: null, transcript: 'read' }),
+      curate: async () => ({
+        kind: 'stalled',
+        reason: null,
+        transcript: 'read',
+      }),
     });
     await h.step.run(makeRun(), OPEN, signal());
     expect(h.store.outcomeOf('s1')).toEqual(CURATOR_FAILED);
@@ -554,7 +638,9 @@ describe('CloseCurateStep.run', () => {
       expect(recorded).toEqual([]);
       expect(h.store.calls).not.toContain('upsert:close-curate:s1');
       expect(h.store.outcomeOf('s1')).toEqual({ state: 'running' });
-      expect(h.store.getRun('run-1')?.steps.find((e) => e.subject === 's1')?.outcome).toEqual({
+      expect(
+        h.store.getRun('run-1')?.steps.find((e) => e.subject === 's1')?.outcome,
+      ).toEqual({
         state: 'pending',
       });
       expect(h.curate).toHaveBeenCalledTimes(1);
@@ -598,7 +684,10 @@ describe('CloseCurateStep.run', () => {
       const recorded = await h.step.run(restarted, OPEN, signal());
       expect(h.curate).toHaveBeenCalledTimes(2);
       expect(recorded).toEqual([
-        { subject: 's1', outcome: expect.objectContaining({ state: 'succeeded' }) },
+        {
+          subject: 's1',
+          outcome: expect.objectContaining({ state: 'succeeded' }),
+        },
       ]);
       expect(h.store.entries.find((e) => e.subject === 's1')?.attempts).toBe(2);
     });
@@ -647,7 +736,11 @@ describe('CloseCurateStep.retry', () => {
     const retried = await h.step.retry(run, 's1', signal());
     expect(retried).toEqual({
       subject: 's1',
-      outcome: { step: 'close-curate', state: 'failed', reason: 'hourly-limit' },
+      outcome: {
+        step: 'close-curate',
+        state: 'failed',
+        reason: 'hourly-limit',
+      },
     });
     expect(h.store.entries.find((e) => e.subject === 's1')?.attempts).toBe(2);
   });
@@ -657,14 +750,21 @@ describe('CloseCurateStep.retry', () => {
     const h = harness({
       curate: async () =>
         calls++ === 0
-          ? { kind: 'stalled', reason: 'provider-cooling-down', transcript: 'not-read' }
+          ? {
+              kind: 'stalled',
+              reason: 'provider-cooling-down',
+              transcript: 'not-read',
+            }
           : RAN,
     });
     await h.step.run(makeRun(), OPEN, signal());
     const run = h.store.getRun('run-1');
     if (run === null) throw new Error('run missing');
     await h.step.retry(run, 's1', signal());
-    expect(h.store.outcomeOf('s1')).toMatchObject({ state: 'succeeded', reason: 'curated' });
+    expect(h.store.outcomeOf('s1')).toMatchObject({
+      state: 'succeeded',
+      reason: 'curated',
+    });
   });
 
   it('an abort during the retry returns null and leaves the entry resumable', async () => {
@@ -694,5 +794,27 @@ describe('CloseCurateStep.retry', () => {
     expect(await h.step.retry(run, 's1', signal())).toBeNull();
     expect(await h.step.retry(run, 'unknown', signal())).toBeNull();
     expect(h.curate).not.toHaveBeenCalled();
+  });
+});
+
+describe('sessions closed to background use', () => {
+  it('curates only the unmarked linked sessions', async () => {
+    const h = harness({ sessions: ['private', 'open'], marked: ['private'] });
+    await h.step.run(makeRun(), OPEN, signal());
+    expect(h.curate.mock.calls.map(([id]) => id)).toEqual(['open']);
+    expect(h.store.outcomeOf('private')).toBeUndefined();
+    expect(h.logger.debug.mock.calls).toEqual([
+      [expect.any(String), { sessionId: 'private' }],
+    ]);
+  });
+
+  it('records no-linked-sessions when every linked session is marked', async () => {
+    const h = harness({ sessions: ['private'], marked: ['private'] });
+    await h.step.run(makeRun(), OPEN, signal());
+    expect(h.curate).not.toHaveBeenCalled();
+    expect(h.store.outcomeOf('')).toMatchObject({
+      state: 'skipped',
+      reason: 'no-linked-sessions',
+    });
   });
 });

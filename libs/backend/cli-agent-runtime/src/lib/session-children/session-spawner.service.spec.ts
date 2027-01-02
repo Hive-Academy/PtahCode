@@ -427,6 +427,7 @@ export function makeHarness(
       mcpStatus?: unknown;
       container?: DependencyContainer | null;
       router?: unknown;
+      backgroundUse?: unknown;
     } = {},
   ) =>
     new SessionSpawnerService(
@@ -467,6 +468,7 @@ export function makeHarness(
             setChildLimit: jest.fn().mockResolvedValue('written'),
           }
         : options.metadataStore) as never,
+      overrides.backgroundUse as never,
     );
   const scope = containerWith(host);
   const spawner = build({ container: scope });
@@ -7155,6 +7157,32 @@ describe('SessionSpawnerService.read', () => {
       result: { available: true, truncated: true },
     });
     if (result.ok) expect(result.result.transcript).toHaveLength(2048);
+  });
+
+  it.each([
+    ['never reads the transcript of a child closed to background use', true],
+    ['reads an unmarked child', false],
+  ])('%s', async (_name, marked) => {
+    const h = makeHarness();
+    const child = await h.startChild();
+    h.registry.bindSdkSessionId(child.childSessionId, CHILD_SDK);
+    h.transcripts.read.mockResolvedValue('USER: hi');
+    const isBackgroundUseOff = jest.fn().mockResolvedValue(marked);
+    const spawner = h.build({ backgroundUse: { isBackgroundUseOff } });
+
+    const result = await spawner.read({
+      callerSessionId: PARENT,
+      childSessionId: child.childSessionId,
+    });
+
+    expect(isBackgroundUseOff).toHaveBeenCalledWith(CHILD_SDK);
+    expect(result).toMatchObject({
+      ok: true,
+      result: marked
+        ? { available: false, transcript: 'this session is private' }
+        : { available: true, transcript: 'USER: hi' },
+    });
+    expect(h.transcripts.read).toHaveBeenCalledTimes(marked ? 0 : 1);
   });
 
   it('uses 32 KiB by default and caps at 256', async () => {

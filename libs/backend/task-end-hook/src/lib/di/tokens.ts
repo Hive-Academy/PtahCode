@@ -35,6 +35,12 @@ export const TASK_END_TOKENS = {
   GIT_CLEANUP_PORT: Symbol.for('PtahTaskEndGitCleanupPort'),
   /** SessionClosePort — closes linked child sessions at task close-out (P6). */
   SESSION_CLOSE_PORT: Symbol.for('PtahTaskEndSessionClosePort'),
+  /**
+   * SessionBackgroundUsePort. Bound by agent-sdk: same interned symbol as
+   * `SDK_TOKENS.SESSION_BACKGROUND_USE`, declared as its own literal so this
+   * library takes no agent-sdk import for it. Keep the two identical.
+   */
+  SESSION_BACKGROUND_USE: Symbol.for('PtahSessionBackgroundUse'),
 
   // Library classes (registered by registerTaskEndHook)
   /** ITaskEndStore — the only writer of the migration 0072 tables. */

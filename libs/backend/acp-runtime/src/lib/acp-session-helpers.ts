@@ -17,28 +17,51 @@ const acpUsageFieldsSchema = z
     outputTokens: z.number().int().nonnegative().optional().catch(undefined),
     model: z.string().optional().catch(undefined),
     cacheReadTokens: z.number().int().nonnegative().optional().catch(undefined),
-    cacheWriteTokens: z.number().int().nonnegative().optional().catch(undefined),
+    cacheWriteTokens: z
+      .number()
+      .int()
+      .nonnegative()
+      .optional()
+      .catch(undefined),
     contextTokens: z.number().int().nonnegative().optional().catch(undefined),
     contextWindow: z.number().int().positive().optional().catch(undefined),
     costUsd: z.number().finite().nonnegative().optional().catch(undefined),
   })
   .strip();
 
-const grokUsageSchema = acpUsageFieldsSchema.extend({
-  cachedReadTokens: acpUsageFieldsSchema.shape.cacheReadTokens,
-  cacheCreationTokens: acpUsageFieldsSchema.shape.cacheWriteTokens,
-  costUsdTicks: acpUsageFieldsSchema.shape.cacheReadTokens,
-}).transform(({ cachedReadTokens, cacheCreationTokens, costUsdTicks, ...fields }) => ({
-  ...fields,
-  inputTokens: fields.inputTokens === undefined ? undefined
-    : Math.max(0, fields.inputTokens - (cachedReadTokens ?? 0) - (cacheCreationTokens ?? 0)),
-  cacheReadTokens: cachedReadTokens ?? fields.cacheReadTokens,
-  cacheWriteTokens: cacheCreationTokens ?? fields.cacheWriteTokens,
-  costUsd: fields.costUsd ?? (costUsdTicks === undefined ? undefined : costUsdTicks / 1e10),
-}));
+const grokUsageSchema = acpUsageFieldsSchema
+  .extend({
+    cachedReadTokens: acpUsageFieldsSchema.shape.cacheReadTokens,
+    cacheCreationTokens: acpUsageFieldsSchema.shape.cacheWriteTokens,
+    costUsdTicks: acpUsageFieldsSchema.shape.cacheReadTokens,
+  })
+  .transform(
+    ({ cachedReadTokens, cacheCreationTokens, costUsdTicks, ...fields }) => ({
+      ...fields,
+      inputTokens:
+        fields.inputTokens === undefined
+          ? undefined
+          : Math.max(
+              0,
+              fields.inputTokens -
+                (cachedReadTokens ?? 0) -
+                (cacheCreationTokens ?? 0),
+            ),
+      cacheReadTokens: cachedReadTokens ?? fields.cacheReadTokens,
+      cacheWriteTokens: cacheCreationTokens ?? fields.cacheWriteTokens,
+      costUsd:
+        fields.costUsd ??
+        (costUsdTicks === undefined ? undefined : costUsdTicks / 1e10),
+    }),
+  );
 
-export function readAcpUsageFields(value: unknown, vendor?: string): Partial<ProviderUsage> {
-  const parsed = (vendor === 'grok' ? grokUsageSchema : acpUsageFieldsSchema).safeParse(value);
+export function readAcpUsageFields(
+  value: unknown,
+  vendor?: string,
+): Partial<ProviderUsage> {
+  const parsed = (
+    vendor === 'grok' ? grokUsageSchema : acpUsageFieldsSchema
+  ).safeParse(value);
   if (!parsed.success) return {};
   // Merge only observed fields. An invalid field must leave prior evidence intact.
   for (const [field, observed] of Object.entries(parsed.data)) {
@@ -91,10 +114,13 @@ export const acpUsageUpdateSchema = z
     used: z.number().int().nonnegative(),
     /** The context window size (ACP `usage_update.size`). */
     size: z.number().int().positive().nullish().catch(null),
-    cost: z.object({
-      amount: z.number().finite().nonnegative(),
-      currency: z.string().regex(/^[A-Z]{3}$/),
-    }).nullish().catch(null),
+    cost: z
+      .object({
+        amount: z.number().finite().nonnegative(),
+        currency: z.string().regex(/^[A-Z]{3}$/),
+      })
+      .nullish()
+      .catch(null),
     _meta: z
       .object({ usage: z.unknown().optional() })
       .passthrough()
@@ -114,7 +140,9 @@ export function isRecord(value: unknown): value is Record<string, unknown> {
 }
 
 /** The JSON-RPC error carried by a rejected request, if it is one (SDK `RequestError`). */
-export function readJsonRpcError(error: unknown): JsonRpcErrorShape | undefined {
+export function readJsonRpcError(
+  error: unknown,
+): JsonRpcErrorShape | undefined {
   if (!(error instanceof Error)) return undefined;
   const { code, data } = error as Error & { code?: unknown; data?: unknown };
   if (typeof code !== 'number') return undefined;
@@ -240,7 +268,9 @@ export function modelEntriesOf(
       ? [
           {
             id: entry['value'],
-            ...(typeof entry['name'] === 'string' ? { name: entry['name'] } : {}),
+            ...(typeof entry['name'] === 'string'
+              ? { name: entry['name'] }
+              : {}),
           },
         ]
       : [];
@@ -269,4 +299,30 @@ export function mergeAcpMeta(
       isRecord(existing) && isRecord(value) ? { ...existing, ...value } : value;
   }
   return merged;
+}
+
+/** A shorter line of a multi-line secret is not searched on its own. */
+const MIN_SECRET_LINE_LENGTH = 8;
+
+/**
+ * The strings to remove from text so that `secrets` do not show: each value,
+ * its JSON-escaped form (error data is serialized) and the lines of a
+ * multi-line value (stderr arrives line by line). Longest first, so a secret
+ * inside another one leaves no remainder.
+ */
+export function redactionNeedles(
+  secrets: readonly string[],
+): readonly string[] {
+  const needles = new Set<string>();
+  for (const secret of secrets) {
+    const value = secret.trim();
+    if (!value) continue;
+    needles.add(value);
+    needles.add(JSON.stringify(value).slice(1, -1));
+    for (const line of value.split(/\r?\n/)) {
+      const text = line.trim();
+      if (text.length >= MIN_SECRET_LINE_LENGTH) needles.add(text);
+    }
+  }
+  return [...needles].sort((a, b) => b.length - a.length);
 }

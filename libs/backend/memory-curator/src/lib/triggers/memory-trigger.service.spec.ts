@@ -56,6 +56,7 @@ import type {
 } from '../observation-queue.store';
 import { OBSERVATION_DRAIN_BYTE_BUDGET } from '../observation-queue.store';
 import { captureQueueScope } from '../memory-owner-resolver';
+import type { SessionBackgroundUsePort } from '../ports/session-background-use.port';
 import { BootScanRunner } from './boot-scan-runner';
 import type {
   BootScanItemOutcome,
@@ -434,6 +435,7 @@ function buildService(opts?: {
   sqlite?: SqliteConnectionService;
   /** Omitted: a fake resolving every session as ordinary. `null`: unbound. */
   ownerResolver?: IMemoryOwnerResolver | null;
+  backgroundUse?: SessionBackgroundUsePort;
 }): {
   service: MemoryTriggerService;
   activity: ActivityHarness;
@@ -510,6 +512,7 @@ function buildService(opts?: {
     transcriptReader,
     sessionIdResolved.registry as unknown as SessionIdResolvedCallbackRegistry,
     ownerResolver,
+    opts?.backgroundUse,
   );
   return {
     service,
@@ -6638,5 +6641,108 @@ describe('MemoryTriggerService — backlog recovery (TASK_2026_2561, finding B)'
 
     expect(h.curate).not.toHaveBeenCalled();
     expect(h.queue.markProcessed).not.toHaveBeenCalled();
+  });
+});
+
+describe('MemoryTriggerService — sessions closed to background use', () => {
+  const PRIVATE = 'private-1';
+  const OPEN = 'open-1';
+  type Run = Parameters<BootScanRunner['run']>[0]['run'];
+
+  function harness(known = true) {
+    return buildService({
+      transcriptText: 'User: hello',
+      workspace: makeWorkspace({ 'memory.triggers.maxCuratesPerHour': 100 }),
+      backgroundUse: {
+        isBackgroundUseOff: async (id) => id === PRIVATE,
+        isKnownBackgroundUseOff: (id) => known && id === PRIVATE,
+      },
+    });
+  }
+  const curated = (h: ReturnType<typeof harness>) =>
+    (h.curator.curate as jest.Mock).mock.calls.map(
+      ([input]) => input.sessionId,
+    );
+  const settle = async () => {
+    for (let i = 0; i < 20; i++) await Promise.resolve();
+  };
+
+  afterEach(() => jest.restoreAllMocks());
+
+  it.each([true, false])(
+    'session end curates only the unmarked session (mark already read: %s)',
+    async (known) => {
+      const h = harness(known);
+      h.service.start();
+      for (const sessionId of [PRIVATE, OPEN]) {
+        h.stop.fire(stopPayload({ sessionId }));
+        h.sessionEnd.endActive.current?.({
+          sessionId,
+          workspaceRoot: '/ws',
+          cause: 'tab-close',
+        });
+      }
+      await settle();
+      expect(curated(h)).toEqual([OPEN]);
+      expect(h.transcriptReader.read).toHaveBeenCalledTimes(1);
+      if (known)
+        expect(h.queue.inserts.map((row) => row.sessionId)).toEqual([OPEN]);
+      h.service.stop();
+    },
+  );
+
+  it('the task-end pass skips a marked session and runs for another', async () => {
+    const h = harness(false);
+    await expect(
+      h.service.curateSessionForTaskEnd(PRIVATE, '/ws'),
+    ).resolves.toEqual({ kind: 'gated', gate: 'session-end-disabled' });
+    expect(h.transcriptReader.read).not.toHaveBeenCalled();
+    await expect(
+      h.service.curateSessionForTaskEnd(OPEN, '/ws'),
+    ).resolves.toMatchObject({ kind: 'ran' });
+  });
+
+  it('the boot scan and backlog recovery skip a marked session', async () => {
+    const h = harness(false);
+    const outcomes: unknown[] = [];
+    jest
+      .spyOn(BootScanRunner.prototype, 'run')
+      .mockImplementation(async (options: { run: Run }) => {
+        for (const id of [PRIVATE, OPEN])
+          outcomes.push(await options.run(id, '/ws'));
+        return {
+          scanned: 2,
+          succeeded: 2,
+          skipped: 0,
+          stalled: 0,
+          failed: 0,
+          retried: 0,
+          recovered: 0,
+          givenUp: 0,
+          retriesDeferred: 0,
+        };
+      });
+    for (const sessionId of [PRIVATE, 'open-2'])
+      h.queue.store.enqueue({
+        sessionId,
+        workspaceRoot: '/ws',
+        kind: 'tool-use',
+        toolName: 'Read',
+      });
+    jest.useFakeTimers({ now: FAKE_CLOCK_EPOCH });
+    try {
+      for (const row of h.queue.rowsBySession.values())
+        for (const entry of row)
+          (entry as { capturedAt: number }).capturedAt = Date.now();
+      await (
+        h.service as unknown as {
+          runBootScan(signal: AbortSignal, generation: number): Promise<void>;
+        }
+      ).runBootScan(new AbortController().signal, 1);
+    } finally {
+      jest.useRealTimers();
+    }
+    expect(outcomes).toEqual(['ran', 'ran']);
+    expect(curated(h)).toEqual([OPEN, 'open-2']);
   });
 });

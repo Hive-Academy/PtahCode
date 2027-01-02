@@ -28,6 +28,8 @@ export interface SessionHandoffRequest {
 export type SessionHandoffRefusalCode =
   /** No live chat session is behind the caller id. */
   | 'unattributed-caller'
+  /** The caller is closed to background use, so its work is not passed on. */
+  | 'session-private'
   /** Child succession is unavailable or its configured limit was reached. */
   | 'child-session'
   /** This caller already started a handoff session. */
@@ -76,8 +78,12 @@ export type SessionHandoffResult =
 export interface ISessionHandoff {
   /** Never throws: every failure is a closed refusal. */
   handoff(request: SessionHandoffRequest): Promise<SessionHandoffResult>;
-  acknowledge(request: SessionHandoffAckRequest): Promise<SessionHandoffAckResult>;
-  status(request: SessionHandoffStatusRequest): Promise<SessionHandoffStatusResult>;
+  acknowledge(
+    request: SessionHandoffAckRequest,
+  ): Promise<SessionHandoffAckResult>;
+  status(
+    request: SessionHandoffStatusRequest,
+  ): Promise<SessionHandoffStatusResult>;
 }
 
 export interface SessionHandoffStatusRequest {
@@ -87,9 +93,16 @@ export interface SessionHandoffStatusRequest {
 }
 
 export interface SessionHandoffStatusResult {
-  readonly state: 'absent' | 'starting' | 'recorded' | 'closePending' | 'closeCompleted' | 'unavailable';
+  readonly state:
+    | 'absent'
+    | 'starting'
+    | 'recorded'
+    | 'closePending'
+    | 'closeCompleted'
+    | 'unavailable';
   readonly successorSessionId: string | null;
-  readonly retirementDeferred?: 'live-work' | 'work-state-unknown' | 'turn-in-flight';
+  readonly retirementDeferred?:
+    'live-work' | 'work-state-unknown' | 'turn-in-flight';
   readonly retirementWorkCount?: number;
 }
 
@@ -100,18 +113,26 @@ export interface SessionHandoffAckRequest {
 }
 
 export type SessionHandoffAckResult = {
-  readonly status: 'closed' | 'already-closed' | 'retryable-failure' | 'refused';
+  readonly status:
+    'closed' | 'already-closed' | 'retryable-failure' | 'refused';
   readonly reason: string;
 };
 
 /** Host bridge must close only the exact predecessor binding supplied here. */
 export interface HandoffPredecessorCloser {
-  close(predecessorTabId: string, predecessorSdkId: string | null): Promise<HandoffCloseResult>;
+  close(
+    predecessorTabId: string,
+    predecessorSdkId: string | null,
+  ): Promise<HandoffCloseResult>;
 }
 
 export type HandoffCloseResult =
   | { readonly kind: 'closed' | 'absent' | 'timeout' | 'broadcast-failed' }
-  | { readonly kind: 'blocked'; readonly code: import('@ptah-extension/shared').HandoffCloseBlockerCode | 'unknown' };
+  | {
+      readonly kind: 'blocked';
+      readonly code:
+        import('@ptah-extension/shared').HandoffCloseBlockerCode | 'unknown';
+    };
 
 /**
  * Notice from the chat stream broadcaster after a turn's terminal flush.

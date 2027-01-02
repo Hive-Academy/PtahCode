@@ -51,7 +51,10 @@ export interface ProcessIdentity {
 export interface StoredProviderSessionPidEntry extends ProviderSessionPidEntry {
   /** Absent when the probe could not read the process at record time. */
   readonly identity?: ProcessIdentity;
-  /** The image the profile's agent runs as, known without a probe. */
+  /**
+   * The image the profile's agent runs as, known without a probe. Absent for
+   * a user-defined ACP agent, whose binary the profile does not fix.
+   */
   readonly expectedImage?: string;
   /** Starts whose sweep failed to stop this row. */
   readonly sweepAttempts?: number;
@@ -161,12 +164,16 @@ export function createElectronProviderSessionPidLedgerStore(
   return {
     ledger: {
       record(entry) {
+        const expectedImage = expectedProviderSessionImage(
+          entry.profile,
+          platform,
+        );
         const row: StoredProviderSessionPidEntry = {
           pid: entry.pid,
           profile: entry.profile,
           startedAt: entry.startedAt,
           ...(entry.atSpawn ? { atSpawn: true } : {}),
-          expectedImage: expectedProviderSessionImage(entry.profile, platform),
+          ...(expectedImage ? { expectedImage } : {}),
         };
         live.set(entry.pid, row);
         void persist();

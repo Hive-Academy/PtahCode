@@ -327,6 +327,19 @@ Backend only. No UI, no RPC.
   - CREATE `libs/frontend/chat/src/lib/settings/providers/custom-acp-agent-form.component.ts` and its spec
   - MODIFY `providers-settings.component.ts`, to mount the form
 
+**Carried over from P1 (findings of its batches), P2 must also do:**
+- Renderer prompt isolation: `message-sender.service.ts` adds the live-voice
+  instruction, the hidden first-message preamble and the Command Center status
+  before a message reaches the host. Skip all three when the chat provider is a
+  custom ACP agent (P1's host gate cannot strip them safely).
+- Auth status: add one `auth:getAuthStatus` row per custom agent, keyed by provider
+  id. P1 deliberately adds no "always signed in" `custom-acp` row.
+- Deleting an agent does not close its running chat, because the session pool has no
+  close-by-provider call. Add one, or refuse delete while a chat runs.
+- A changed secret applies only when the agent process next opens; say so in the form.
+- Proxy, CA, `DISPLAY` and D-Bus variables are not inherited by a custom agent
+  (minimal base env); the form should tell the user to set them in the entry.
+
 ### P3. Space names its custom agent in Open chat
 
 - **Purpose:** "Open chat" beside a Space talks to the agent the user chose for

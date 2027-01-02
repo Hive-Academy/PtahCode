@@ -80,6 +80,7 @@ import {
   type SdkAdapterTurnEndedEvent,
   type SdkAdapterTurnFailedEvent,
   type SdkPermissionHandler,
+  type SessionBackgroundUseReader,
   type SessionBudgetService,
   type SessionEndCallbackRegistry,
   type SessionEndPayload,
@@ -671,6 +672,12 @@ export class SessionSpawnerService implements ISessionSpawner {
     private readonly metadataStore: Pick<
       SessionMetadataStore,
       'get' | 'setChildLimit' | 'setChildUserLevel' | 'narrowChildLevel'
+    > | null = null,
+    /** Absent: no session is closed to background use. */
+    @inject(SDK_TOKENS.SESSION_BACKGROUND_USE, { isOptional: true })
+    private readonly backgroundUse: Pick<
+      SessionBackgroundUseReader,
+      'isBackgroundUseOff'
     > | null = null,
   ) {
     const admissionSettings = () => readSessionChildSettings(this.workspace);
@@ -2712,6 +2719,17 @@ export class SessionSpawnerService implements ISessionSpawner {
           child: snapshot,
           transcript:
             'No transcript yet: the child has not been assigned its SDK session id.',
+          truncated: false,
+          available: false,
+        },
+      };
+    }
+    if (await this.backgroundUse?.isBackgroundUseOff(child.sdkSessionId)) {
+      return {
+        ok: true,
+        result: {
+          child: snapshot,
+          transcript: 'this session is private',
           truncated: false,
           available: false,
         },

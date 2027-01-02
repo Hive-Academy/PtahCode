@@ -21,7 +21,7 @@
 
 import { inject, injectable } from 'tsyringe';
 import { TOKENS, type Logger } from '@ptah-extension/vscode-core';
-import { SessionId } from '@ptah-extension/shared';
+import { SessionId, isCustomAcpProviderId } from '@ptah-extension/shared';
 import type {
   IAgentAdapter,
   PeerSessionRow,
@@ -30,6 +30,7 @@ import type {
   PeerSessionTargetRef,
 } from '@ptah-extension/shared';
 import { SDK_TOKENS } from '../di/tokens';
+import type { SessionMetadataStore } from '../session-metadata-store';
 import { PeerSessionDirectory } from './peer-session-directory.service';
 import {
   PEER_SEND_ACCEPTANCE_CAVEAT,
@@ -66,6 +67,12 @@ export class PeerSessionMessenger {
      */
     @inject(TOKENS.AGENT_ADAPTER, { isOptional: true })
     private readonly agentAdapter: IAgentAdapter | null = null,
+    /** Names the sender's provider; absent means no sender is a custom agent. */
+    @inject(SDK_TOKENS.SDK_SESSION_METADATA_STORE, { isOptional: true })
+    private readonly metadataStore: Pick<
+      SessionMetadataStore,
+      'get'
+    > | null = null,
   ) {}
 
   async send(input: PeerSessionSendInput): Promise<PeerSessionSendResult> {
@@ -115,7 +122,10 @@ export class PeerSessionMessenger {
     }
 
     const originSessionId = SessionId.safeParse(fromSessionId.trim());
-    if (!originSessionId || !this.agentAdapter.isSessionActive(originSessionId)) {
+    if (
+      !originSessionId ||
+      !this.agentAdapter.isSessionActive(originSessionId)
+    ) {
       return refuse('origin-session-not-active', {
         target,
         detail:
@@ -125,6 +135,19 @@ export class PeerSessionMessenger {
     }
 
     try {
+      const sender = await this.metadataStore?.get(originSessionId);
+      if (
+        isCustomAcpProviderId(
+          sender?.providerSessionExecution?.providerId ?? '',
+        )
+      ) {
+        return refuse('dispatch-failed', {
+          target,
+          detail:
+            'the sending session runs a custom agent, which is sent only the ' +
+            "user's own messages",
+        });
+      }
       await this.agentAdapter.sendMessageToSession(
         originSessionId,
         composePeerMessageRequest(target, message),

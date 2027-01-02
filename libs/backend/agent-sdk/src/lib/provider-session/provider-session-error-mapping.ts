@@ -1,5 +1,6 @@
 import type { ProviderSessionErrorCode } from '@ptah-extension/provider-session-contracts';
 import {
+  isCustomAcpProviderId,
   PROVIDER_SESSION_PROVIDER_IDS,
   type ProviderSessionProviderId,
   type ProviderSessionSeed,
@@ -9,30 +10,33 @@ import {
   type ProviderSessionChatAdapterErrorCode,
 } from './provider-session-chat-adapter-error';
 
-const RUNTIME_ERROR_CODES: ReadonlySet<string> = new Set<ProviderSessionErrorCode>([
-  'binary-missing',
-  'handshake-timeout',
-  'auth-required',
-  'resume-failed',
-  'server-start-failed',
-  'server-auth-failed',
-  'protocol-unsupported',
-  'prompt-timeout',
-  'process-exited',
-  'cancelled',
-  'request-failed',
-  'turn-failed',
-]);
+const RUNTIME_ERROR_CODES: ReadonlySet<string> =
+  new Set<ProviderSessionErrorCode>([
+    'binary-missing',
+    'handshake-timeout',
+    'auth-required',
+    'resume-failed',
+    'server-start-failed',
+    'server-auth-failed',
+    'protocol-unsupported',
+    'prompt-timeout',
+    'process-exited',
+    'cancelled',
+    'request-failed',
+    'turn-failed',
+  ]);
 
 /**
  * The reserved provider-session ids, not the registry entries (those are
- * added per phase; plan A5), so a sign-in error names its provider early.
+ * added per phase; plan A5), so a sign-in error names its provider early. A
+ * custom ACP agent's id is accepted by its shape, so a deleted one is named too.
  */
 function isReservedProviderSessionId(
   providerId: string,
 ): providerId is ProviderSessionProviderId {
-  return (PROVIDER_SESSION_PROVIDER_IDS as readonly string[]).includes(
-    providerId,
+  return (
+    isCustomAcpProviderId(providerId) ||
+    (PROVIDER_SESSION_PROVIDER_IDS as readonly string[]).includes(providerId)
   );
 }
 
@@ -94,7 +98,9 @@ export function toProviderSessionChatAdapterError(
   if (error instanceof ProviderSessionChatAdapterError) return error;
   const code = adapterCode(providerSessionRuntimeErrorCode(error));
   if (code !== 'auth-required')
-    return new ProviderSessionChatAdapterError(code, operation, { cause: error });
+    return new ProviderSessionChatAdapterError(code, operation, {
+      cause: error,
+    });
   return new ProviderSessionChatAdapterError(code, operation, {
     cause: error,
     ...(seed && isReservedProviderSessionId(seed.providerId)
