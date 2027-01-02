@@ -95,3 +95,12 @@ from harness sync, which the rollback still refuses (it reports the counts). Fol
   catalog reads (the launch and `prepare` still check it). Optional early refusal.
 - Reviews at `0e787d2fc4`: logic and style, 0 Critical, 0 Major. Three minors fixed in the next
   commit (fallback warn and specs, trimmed live root, empty path in the slash router).
+- Re-review of `9502264922` (logic and security/privacy, 0 confirmed defects). Low items, all
+  already present before this task, left as follow-ups:
+  - `resolveAgentChildModel` puts a raw catalog error message into the refusal text; use a fixed
+    string and log only the error name.
+  - Other rollback step details (`checkedGit` stderr of `git worktree remove`, lock reasons) can
+    name files; keep stderr out of the step detail.
+  - `childAuthRoot` does not check the stored workspace against the open folders before the
+    catalog reads (the launch still does); a closed parent workspace falls through.
+  - Windows junctions were not tested for the harness-file exception in the rollback.
