@@ -47,11 +47,7 @@ export interface MemoryPurgeRequest {
         class="mt-[var(--ptah-gap-group)] flex flex-col gap-[var(--ptah-gap-field)] md:flex-row md:items-end"
         aria-label="Purge memory entries by subject pattern"
       >
-        <ptah-field
-          label="Purge by subject pattern"
-          [hint]="hint()"
-          class="flex-1"
-        >
+        <ptah-field label="Purge by subject pattern" class="flex-1">
           <input
             ptahInput
             size="md"
@@ -63,9 +59,14 @@ export interface MemoryPurgeRequest {
             (input)="onPatternInput($event)"
             [disabled]="purging()"
             aria-label="Pattern to match against memory subject"
+            aria-describedby="memory-purge-pattern-hint"
           />
         </ptah-field>
-        <ptah-field label="Mode" hint="Substring or SQL LIKE pattern">
+        <ptah-field
+          label="Mode"
+          info="Substring or SQL LIKE pattern"
+          class="md:w-48 md:shrink-0"
+        >
           <ptah-select
             id="memory-purge-mode"
             aria-label="Pattern match mode"
@@ -92,6 +93,12 @@ export interface MemoryPurgeRequest {
           Purge
         </button>
       </section>
+      <p
+        id="memory-purge-pattern-hint"
+        class="mt-1 text-xs text-base-content-muted break-words"
+      >
+        {{ hint() }}
+      </p>
 
       @if (!hasWorkspace()) {
         <p class="mt-2 text-xs text-base-content-muted">
