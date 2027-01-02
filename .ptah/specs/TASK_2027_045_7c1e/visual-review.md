@@ -99,3 +99,30 @@ Not measured beyond static captures. Data was mocked.
 - Recommendation: REVISE
 - Confidence: HIGH for the captured states
 - Key concern: light-theme contrast of the "Reconciliation required" line.
+
+## Resolution note
+
+- Finding 1 (contrast) is fixed in 94010a0a3b. The "Reconciliation required" text measures
+  15.92:1 in the light theme and 14.86:1 in the dark theme.
+- Provider badge: PASS in both themes. Reconciliation Dismiss: PASS in both themes.
+- Before/after comparison is now done. Before is main at 9b5725ae6d (no provider badge, no
+  Dismiss on the reconciliation card, orange text). After is this branch with the fix. No other
+  difference was seen in the compared captures.
+- Correction: the "400x800" after captures cited above (`dialog-400-*`, `dismiss-focus-400-*`,
+  `after-dismiss-400-light.png`) are 1280x800 images, so they do not show 400px behaviour. The
+  width was recaptured with an asserted 400px viewport: PASS in both themes, no horizontal
+  overflow in the list, Dismiss 70x44, reached in 3 Tabs. Enter on Dismiss (light) moved focus
+  to search and announced the result.
+- The older `dialog-*` and `dismiss-focus-*` captures also predate the contrast fix. Use the
+  `after-*` files below.
+
+Files in `shots/` (git-ignored):
+
+| Before | After |
+| --- | --- |
+| `before-dialog-1280-{dark,light}.png` | `after-dialog-1280-{dark,light}.png` |
+| `before-dialog-800-{dark,light}[-scrolled].png` | `after-dialog-800-{dark,light}[-scrolled].png` |
+| `before-dialog-400-{dark,light}[-scrolled].png` | `after-dialog-400-{dark,light}[-scrolled].png` |
+| `before-rows-crop-{dark,light}.png` | `after-rows-crop-{dark,light}.png` |
+| `before-card-contrast-{dark,light}.png` | `after-card-contrast-{dark,light}.png` |
+| none | `after-dismiss-focus-400-{dark,light}.png`, `after-dismissed-400-light.png` |
