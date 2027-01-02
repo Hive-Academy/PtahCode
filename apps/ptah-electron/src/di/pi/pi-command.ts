@@ -1,3 +1,8 @@
+import {
+  expandPiCodexCommand,
+  type PiCommandExpansion,
+  type PiCodexGate,
+} from './pi-codex-commands';
 import { RpcUserError } from '@ptah-extension/vscode-core';
 import { ProviderSessionChatAdapterError } from '@ptah-extension/agent-sdk';
 import type { CommandDiscoveryService } from '@ptah-extension/workspace-intelligence';
@@ -18,10 +23,24 @@ export async function expandPiCommand(
   discover: PiDiscoverCommands,
   skills: NativeToolSession['skills'],
   signal: AbortSignal,
-): Promise<string> {
+  codexGate?: PiCodexGate,
+): Promise<PiCommandExpansion> {
+  signal.throwIfAborted();
   const typed = parsePiCommand(text);
-  if (!typed) return text;
+  if (!typed) {
+    if (/^\/codex:/i.test(text.trim()))
+      return expandPiCodexCommand('codex:', '', workspaceRoot);
+    return { text };
+  }
   const { name, args } = typed;
+  signal.throwIfAborted();
+  if (/^codex:/i.test(name))
+    return expandPiCodexCommand(
+      name.toLowerCase(),
+      args,
+      workspaceRoot,
+      codexGate,
+    );
   const result = await discover(workspaceRoot);
   signal.throwIfAborted();
   if (!result.success)
@@ -44,7 +63,9 @@ export async function expandPiCommand(
       'Unknown Pi command. To send it as text, put a word before the slash.',
       'PROVIDER_SESSION_UNSUPPORTED_OPTION',
     );
-  return body.includes('$ARGUMENTS')
-    ? body.replaceAll('$ARGUMENTS', () => args)
-    : [body, args].filter(Boolean).join('\n\n');
+  return {
+    text: body.includes('$ARGUMENTS')
+      ? body.replaceAll('$ARGUMENTS', () => args)
+      : [body, args].filter(Boolean).join('\n\n'),
+  };
 }

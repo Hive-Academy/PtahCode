@@ -1,3 +1,4 @@
+import { piCodexRequiredTool, type PiCodexGate } from './pi-codex-commands';
 import { createHash, randomUUID } from 'node:crypto';
 import { existsSync, mkdtempSync, realpathSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -67,7 +68,11 @@ import {
   type NativeToolSession,
   type NativeToolBridge,
 } from '@ptah-extension/vscode-lm-tools';
-import { expandPiCommand, type PiDiscoverCommands } from './pi-command';
+import {
+  parsePiCommand,
+  expandPiCommand,
+  type PiDiscoverCommands,
+} from './pi-command';
 import { acceptsImages } from './pi-capabilities';
 import { fitToolImages } from './pi-images';
 import { isPiHostTool, leavePiPlanMode, piCallLimit } from './pi-child-policy';
@@ -159,6 +164,8 @@ type Services = Pick<
 type Context = Parameters<PiRuntimePorts['describe']>[1];
 type Chat = {
   readonly id: string;
+  codexGate?: PiCodexGate;
+  changedTurn?: string;
   mode: Mode;
   revision: number;
   owner: Owner;
@@ -210,6 +217,25 @@ function abortableDelay(ms: number, signal: AbortSignal): Promise<void> {
       resolve();
     }, ms);
     signal.addEventListener('abort', onAbort, { once: true });
+  });
+}
+/**
+ * Settle with `work`, or reject with `cancel()` as soon as `signal` aborts.
+ * `work` keeps a rejection handler after an abort, so a late failure of
+ * abandoned work is never an unhandled rejection.
+ */
+function untilAborted<T>(
+  work: Promise<T>,
+  signal: AbortSignal,
+  cancel: () => Error,
+): Promise<T> {
+  return new Promise<T>((resolve, reject) => {
+    const onAbort = () => reject(cancel());
+    if (signal.aborted) onAbort();
+    else signal.addEventListener('abort', onAbort, { once: true });
+    void work
+      .then(resolve, reject)
+      .finally(() => signal.removeEventListener('abort', onAbort));
   });
 }
 export interface PiComposition extends PiChatRuntimePort {
@@ -340,16 +366,18 @@ export function createPiComposition(options: {
     run: (
       hooks: PiHooks,
       session: { sessionId: string; workspaceRoot: string },
-    ) => void,
+    ) => string | void,
   ) {
     const workspaceRoot = started.get(id);
     if (!workspaceRoot) return;
     hooks ??= createPiHooks({
+      codexGateEnabled: (sessionId) =>
+        chats.get(sessionId)?.codexGate?.enabled === true,
       registries: services.hooks ?? {},
       redact: redactText,
       logger: options.logger,
     });
-    run(hooks, { sessionId: id, workspaceRoot });
+    return run(hooks, { sessionId: id, workspaceRoot });
   }
   function removeLedgerDir(dir: string) {
     ledgerDirs.delete(dir);
@@ -633,18 +661,22 @@ export function createPiComposition(options: {
     source: NativeToolBridge,
     refreshGeneration: number,
     signal: AbortSignal,
+    mcpSnapshot?: PiMcpToolSet,
   ) {
     const catalog = buildPiCatalog(await source.list(), live.catalog.profile);
     catalog.entries.push(piAgentTool);
-    const mcp = await loadPiMcpTools({
-      gateway: services.mcpGateway,
-      workspaceRoot: live.root,
-      redact: redactText,
-      toolProfile: live.toolProfile,
-      existingNames: new Set(catalog.entries.map((entry) => entry.name)),
-      logger: services.logger,
-      signal,
-    });
+    const existingNames = new Set(catalog.entries.map((entry) => entry.name));
+    const mcp = mcpSnapshot
+      ? reconcilePiMcpToolSet(mcpSnapshot, existingNames)
+      : await loadPiMcpTools({
+          gateway: services.mcpGateway,
+          workspaceRoot: live.root,
+          redact: redactText,
+          toolProfile: live.toolProfile,
+          existingNames,
+          logger: services.logger,
+          signal,
+        });
     if (
       !current(chat, live) ||
       signal.aborted ||
@@ -710,6 +742,7 @@ export function createPiComposition(options: {
     live: Live,
     signal: AbortSignal,
     publish: boolean,
+    mcpSnapshot?: PiMcpToolSet,
   ) {
     const source = live.bridge;
     if (!source) {
@@ -736,6 +769,7 @@ export function createPiComposition(options: {
         source,
         myGeneration,
         refreshSignal,
+        mcpSnapshot,
       );
       if (!loaded) return;
       const { catalog, mcp } = loaded;
@@ -889,6 +923,7 @@ export function createPiComposition(options: {
           active(op);
           if (!history) throw new Error('Pi history is unavailable.');
           history.checkpoint(op, change);
+          if (change.original !== change.after) chat.changedTurn = op.turnId;
         },
         toolProfile: live.toolProfile,
         agentProcessManager: services.manager,
@@ -947,13 +982,37 @@ export function createPiComposition(options: {
             if (target === 'Agent') return agent;
             const user = live.mcp?.resolve(target);
             fromMcp = !!user;
-            return user ?? resolve(target);
+            const operation = user ?? resolve(target);
+            if (!user && target === 'bash' && operation)
+              return {
+                ...operation,
+                async prepare(input, check) {
+                  const prepared = await operation.prepare(input, check);
+                  return {
+                    ...prepared,
+                    execute(check, signal, lease) {
+                      check();
+                      chat.changedTurn = op.turnId;
+                      return prepared.execute(check, signal, lease);
+                    },
+                  };
+                },
+              };
+            return operation;
           },
           op.request.approvals,
           modeSignal,
         ),
         fromMcp || name === 'ptah_browser_screenshot',
       );
+      if (
+        !fromMcp &&
+        name === 'ptah_agent_spawn' &&
+        args['cli'] === 'codex' &&
+        args['permission'] !== 'plan' &&
+        reply.outcome === 'completed'
+      )
+        chat.changedTurn = op.turnId;
       const output = redactText(reply.output);
       if (!PI_NATIVE_TOOLS.has(name)) return { ...reply, output };
       // This output is the approved path, so it must not change.
@@ -974,10 +1033,14 @@ export function createPiComposition(options: {
     const live = chat?.live;
     if (!chat || !live || live.processGeneration !== event.processGeneration)
       return;
-    if (event.type === 'turn-started') live.turnId = event.turnId;
+    if (event.type === 'turn-started') {
+      live.turnId = event.turnId;
+      chat.changedTurn = undefined;
+    }
     if (event.type === 'turn-stopped' && event.turnId)
       chat.stopped.add(event.turnId);
     if (event.type === 'turn-ended' || event.type === 'turn-stopped') {
+      if (event.type === 'turn-ended') chat.changedTurn = undefined;
       live.gate = undefined;
       live.turnId = undefined;
     }
@@ -1245,8 +1308,21 @@ export function createPiComposition(options: {
             notify(id, (h, session) =>
               h.toolCompleted({ ...session, ...event }),
             ),
-          turnEnded: (id, event) =>
-            notify(id, (h, session) => h.turnEnded({ ...session, ...event })),
+          gateNotice: (id, event) =>
+            notify(id, (h, session) => {
+              const chat = chats.get(id);
+              const filesChanged =
+                event.turnId !== undefined &&
+                chat?.changedTurn === event.turnId;
+              if (chat && filesChanged) chat.changedTurn = undefined;
+              return h.gateNotice({ ...session, ...event, filesChanged });
+            }),
+          turnEnded: (id, event) => {
+            const chat = chats.get(id);
+            if (chat && chat.changedTurn === event.turnId)
+              chat.changedTurn = undefined;
+            notify(id, (h, session) => h.turnEnded({ ...session, ...event }));
+          },
           compactionStarted: (id, event) =>
             notify(id, (h, session) =>
               h.compactionStarted({ ...session, ...event }),
@@ -1321,12 +1397,14 @@ export function createPiComposition(options: {
               'Pi command session closed',
             );
           const signal = live.controller.signal;
+          signal.throwIfAborted();
           const expanded = await expandPiCommand(
             input.text,
             live.root,
             services.discoverCommands,
             live.skills,
             signal,
+            (chat.codexGate ??= { enabled: false }),
           );
           signal.throwIfAborted();
           if (!current(chat, live))
@@ -1334,13 +1412,101 @@ export function createPiComposition(options: {
               'cancelled',
               'Pi command',
             );
-          const text = turnText({ ...input, text: redactText(expanded) });
+          const command = parsePiCommand(input.text)?.name.toLowerCase();
+          if (command?.startsWith('codex:') && command !== 'codex:gate') {
+            if (live.toolProfile === 'disabled')
+              throw new RpcUserError(
+                'Enable tools to use this Codex command.',
+                'PROVIDER_SESSION_UNSUPPORTED_OPTION',
+              );
+            const planRefuses = () =>
+              chat.mode === 'plan' &&
+              [
+                'codex:review',
+                'codex:adversarial-review',
+                'codex:rescue',
+                'codex:cancel',
+              ].includes(command);
+            const leavePlan = () =>
+              new RpcUserError(
+                'Leave Plan mode to use this Codex command.',
+                'PROVIDER_SESSION_UNSUPPORTED_OPTION',
+              );
+            if (planRefuses()) throw leavePlan();
+            const requiredTool = piCodexRequiredTool(command);
+            if (requiredTool) {
+              const cancelled = () =>
+                new ProviderSessionChatAdapterError('cancelled', 'Pi command');
+              // A mode-change rebuild still running keeps its revoke
+              // fail-safe: the command's rebuild would abort it. The native
+              // listing does not observe the chat signal, so every wait races
+              // it: closing the chat cancels the command at once.
+              await untilAborted(catalogReady(live), signal, cancelled);
+              if (signal.aborted || !current(chat, live)) throw cancelled();
+              // The catalog omits the lane tools when the agent namespace is
+              // disabled. The bridge reads that setting on every call, so the
+              // catalog is rebuilt here instead of trusting the last snapshot.
+              // The required tools are native, so a settled MCP listing is
+              // reused rather than paying an MCP discovery timeout again. A
+              // retained or failed listing (retries pending) is loaded anew.
+              const mcpSnapshot =
+                live.mcp &&
+                (live.mcp === live.lastGoodMcp ||
+                  live.mcp.status === 'disabled')
+                  ? live.mcp
+                  : undefined;
+              const refresh = refreshCatalog(
+                chat,
+                live,
+                live.controller.signal,
+                true,
+                mcpSnapshot,
+              );
+              live.refresh = refresh.catch(() => {
+                services.logger.warn('PI_COMMAND_CATALOG_REFRESH_FAILED');
+              });
+              try {
+                await untilAborted(
+                  refresh.then(() => catalogReady(live)),
+                  signal,
+                  cancelled,
+                );
+              } catch {
+                // live.refresh logs the failure; the user gets a coded error.
+                if (signal.aborted || !current(chat, live)) throw cancelled();
+                throw new RpcUserError(
+                  'Pi could not load its tools. Try the Codex command again.',
+                  'PROVIDER_SESSION_UNAVAILABLE',
+                );
+              }
+              if (signal.aborted || !current(chat, live)) throw cancelled();
+            }
+            // The mode can change to Plan while the catalog loads.
+            if (planRefuses()) throw leavePlan();
+            if (
+              requiredTool &&
+              !live.catalog.entries.some((entry) => entry.name === requiredTool)
+            )
+              throw new RpcUserError(
+                'Enable the Agent tools to use this Codex command.',
+                'PROVIDER_SESSION_UNSUPPORTED_OPTION',
+              );
+          }
+          const text = turnText({ ...input, text: redactText(expanded.text) });
           if (!live.commandFits?.(text))
             throw new ProviderSessionChatAdapterError(
               'unsupported-option',
               'Expanded Pi command exceeds the model window',
             );
-          return text;
+          const nextGate = expanded.nextGate;
+          if (nextGate === undefined) return text;
+          // The change applies only after the runtime accepts the turn.
+          return {
+            text,
+            commit: () => {
+              if (current(chat, live)) chat.codexGate = { enabled: nextGate };
+            },
+          };
         },
         async inference(op, body, onChunk) {
           const { chat } = active(op);

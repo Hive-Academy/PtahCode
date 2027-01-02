@@ -116,7 +116,11 @@ export interface PiJournalPort {
 }
 export interface PiRuntimePorts {
   discoverAgents?: PiDiscoverAgents;
-  expandCommand?(request: Request, input: ProviderTurnInput): Promise<string>;
+  /** A `commit` runs once the expanded turn was accepted by the runtime. */
+  expandCommand?(
+    request: Request,
+    input: ProviderTurnInput,
+  ): Promise<string | { text: string; commit?: () => void }>;
   generation: PiChatRuntimePort['generation'];
   selection: PiChatRuntimePort['selection'];
   describe(
@@ -175,6 +179,7 @@ export interface PiRuntimePorts {
       expansion?: PiPromptExpansion,
     ): void;
     toolCompleted(runId: string, event: PiToolHookEvent): void;
+    gateNotice?(runId: string, event: PiTurnEndHookEvent): string | void;
     turnEnded(runId: string, event: PiTurnEndHookEvent): void;
     compactionStarted(runId: string, event: PiCompactionHookEvent): void;
   };
@@ -1216,6 +1221,27 @@ export class PiLiveSession implements ProviderSession {
       code = 'journal-failed';
     }
     if (this.closing) broken = true;
+    if (
+      turn.admitted &&
+      turn.kind === 'prompt' &&
+      (status !== 'failed' || this.outputTurnId === turn.id)
+    ) {
+      this.hook((h) => {
+        const notice = h.gateNotice?.(this.request.runId, {
+          turnId: turn.id,
+          status,
+          lastAssistantMessage: turn.lastAssistantText || null,
+          effortLevel: turn.effort ?? null,
+          hasBackgroundWork: false,
+        });
+        if (notice)
+          this.event({
+            type: 'textDelta',
+            itemId: 'pi-codex-gate/' + turn.id,
+            delta: notice,
+          });
+      });
+    }
     // Standalone usage completes an open assistant message. Keep it open
     // through the error and let the terminal carry the counts in that case.
     const usageOnTerminal =
@@ -1246,6 +1272,7 @@ export class PiLiveSession implements ProviderSession {
       });
       this.hook((h) =>
         h.turnEnded(this.request.runId, {
+          turnId: turn.id,
           status,
           lastAssistantMessage: turn.lastAssistantText || null,
           effortLevel: turn.effort ?? null,
@@ -1539,14 +1566,18 @@ export class PiLiveSession implements ProviderSession {
     if (input.userTypedSlash) {
       if (!this.ports.expandCommand) throw failure('request-failed');
       const expanded = await this.ports.expandCommand(this.request, input);
-      return this.begin(
+      const text = typeof expanded === 'string' ? expanded : expanded.text;
+      const turn = this.begin(
         'prompt',
-        expanded,
+        text,
         input.text,
         checkBeforeDispatch,
         images,
         input,
-      ).admission.promise;
+      );
+      const admitted = await turn.admission.promise;
+      if (typeof expanded !== 'string') expanded.commit?.();
+      return admitted;
     }
     return this.begin(
       'prompt',

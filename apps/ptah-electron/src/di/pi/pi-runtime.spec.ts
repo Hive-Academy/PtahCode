@@ -1,3 +1,4 @@
+import { createFlatStreamProjector } from '@ptah-extension/provider-session-contracts';
 import { PiGate } from './pi-gate';
 import { piAgentTool } from './pi-subagent';
 import { randomUUID } from 'node:crypto';
@@ -433,6 +434,22 @@ describe('Pi session supervision', () => {
       }),
     ).rejects.toThrow('revoked');
     expect(child.messages.some((m) => m.type === 'prompt')).toBe(false);
+    await session.close();
+  });
+  it('commits a command expansion only after the turn is accepted', async () => {
+    const child = new Child();
+    const { runtime, ports } = fixture(child);
+    const commit = jest.fn();
+    ports.expandCommand = async () => ({ text: 'body', commit });
+    const session = await runtime.open(request());
+    await expect(
+      session.guardedPrompt!({ text: '/fixture', userTypedSlash: true }, () => {
+        throw Error('revoked');
+      }),
+    ).rejects.toThrow('revoked');
+    expect(commit).not.toHaveBeenCalled();
+    await session.prompt({ text: '/fixture', userTypedSlash: true });
+    expect(commit).toHaveBeenCalledTimes(1);
     await session.close();
   });
   it.each([
@@ -2761,6 +2778,81 @@ describe('Pi runtime hooks', () => {
     };
   }
 
+  it('emits a host gate notice before the terminal event', async () => {
+    const child = new Child();
+    const { runtime, ports } = fixture(child);
+    ports.hooks = {
+      ...makeHooks(),
+      gateNotice: jest.fn(() => 'Run /codex:review'),
+    };
+    const session = await runtime.open(request());
+    if (!(session instanceof PiLiveSession)) throw Error();
+    let terminalSeen = false;
+    const emit = session['event'].bind(session);
+    session['event'] = (event) => {
+      if (event.type === 'terminal') terminalSeen = true;
+      emit(event);
+    };
+    const ended = jest.fn(() => terminalSeen);
+    ports.hooks.turnEnded = ended;
+    const events = session.events(new AbortController().signal);
+    const { turnId } = await session.prompt({ text: 'change files' });
+    child.send({
+      type: 'inference',
+      turnId,
+      requestId: 'gate-inference',
+      body: {},
+    });
+    await tick();
+    child.send({ type: 'settled', turnId, status: 'completed' });
+    await tick();
+    const seen = [];
+    for await (const event of events) {
+      seen.push(event);
+      if (event.type === 'terminal') break;
+    }
+    expect(seen.at(-3)).toMatchObject({
+      type: 'textDelta',
+      delta: 'Run /codex:review',
+    });
+    expect(seen.at(-2)).toMatchObject({ type: 'usage' });
+    expect(seen.at(-1)).toMatchObject({ type: 'terminal' });
+    const projector = createFlatStreamProjector();
+    const projected = seen.flatMap((event) => projector.project(event));
+    expect(
+      projected.filter((event) => event.eventType === 'message_start'),
+    ).toHaveLength(1);
+    const completions = projected.filter(
+      (event) => event.eventType === 'message_complete',
+    );
+    expect(completions).toHaveLength(1);
+    expect(completions[0]).toMatchObject({
+      tokenUsage: expect.objectContaining({ input: 0, output: 0 }),
+    });
+    expect(ended).toHaveBeenCalledTimes(1);
+    expect(ended.mock.results[0].value).toBe(true);
+    await runtime.dispose();
+  });
+  it('does not open a gate notice for a failed turn without output', async () => {
+    const child = new Child();
+    const { runtime, ports } = fixture(child);
+    const gateNotice = jest.fn(() => 'Run /codex:review');
+    ports.hooks = { ...makeHooks(), gateNotice };
+    const session = await runtime.open(request());
+    const events = session.events(new AbortController().signal);
+    const { turnId } = await session.prompt({ text: 'fail' });
+    child.send({ type: 'settled', turnId, status: 'failed' });
+    await tick();
+    const seen = [];
+    for await (const event of events) {
+      seen.push(event);
+      if (event.type === 'terminal') break;
+    }
+    expect(gateNotice).not.toHaveBeenCalled();
+    expect(seen.some((event) => event.type === 'textDelta')).toBe(false);
+    expect(seen.at(-1)).toMatchObject({ type: 'terminal', status: 'failed' });
+    await runtime.dispose();
+  });
   it('notifies hooks for a succeeded tool, a failed tool, and a denied tool', async () => {
     const child = new Child();
     const { runtime, ports, gate } = fixture(child);
@@ -2926,6 +3018,7 @@ describe('Pi runtime hooks', () => {
         'a',
         {
           status: 'completed',
+          turnId: expect.any(String),
           lastAssistantMessage: 'final answer',
           effortLevel: null,
           hasBackgroundWork: false,
@@ -2935,6 +3028,7 @@ describe('Pi runtime hooks', () => {
         'a',
         {
           status: 'interrupted',
+          turnId: second.turnId,
           lastAssistantMessage: 'partial',
           effortLevel: null,
           hasBackgroundWork: false,

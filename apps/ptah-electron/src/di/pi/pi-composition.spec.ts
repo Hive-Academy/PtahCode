@@ -1,4 +1,5 @@
 import type { PiDiscoverCommands } from './pi-command';
+import * as commands from './pi-command';
 import 'reflect-metadata';
 import {
   PAGE_QUESTION_DENY_MESSAGE,
@@ -1102,6 +1103,435 @@ describe('Pi Electron host', () => {
     expect(
       live.child.messages.filter((m) => m.type === 'prompt').map((m) => m.text),
     ).toEqual(['hello', 'Task one']);
+  });
+  it('wires reserved codex commands and the chat gate without discovery', async () => {
+    const services = f.services();
+    f.services.mockReturnValue(services);
+    const live = await f.open();
+    await live.finish();
+    await live.session.prompt({ text: '/codex:gate on', userTypedSlash: true });
+    expect(
+      live.child.messages.filter((m) => m.type === 'prompt').at(-1),
+    ).toMatchObject({ text: expect.stringContaining('gate is on') });
+    expect(services.discoverCommands).not.toHaveBeenCalled();
+  });
+  it('checks the changed turn id and clears gate activity between turns', async () => {
+    const services = f.services();
+    services.manager.previewPiLane.mockResolvedValue({
+      ...f.card,
+      effectiveMode: 'auto-edit',
+      proposedMode: 'auto-edit',
+    });
+    f.services.mockReturnValue(services);
+    const a = await f.open();
+    await a.storeUser();
+    if (!(a.session instanceof PiLiveSession)) throw Error();
+    const ports = a.session['ports'];
+    const expansion = await ports.expandCommand?.(a.session['request'], {
+      text: '/codex:gate on',
+      userTypedSlash: true,
+    });
+    if (typeof expansion === 'object') expansion.commit?.();
+    const turn = a.turn;
+    const op = a.session['operation'](
+      required(a.session['turn']),
+      'write-gate',
+    );
+    const changed = await ports.gate(op, 'write', {
+      path: 'gate-test.ts',
+      content: 'changed',
+    });
+    expect(changed.errorText).toBeUndefined();
+    expect(changed.outcome).toBe('completed');
+    expect(
+      ports.hooks?.gateNotice?.('one', {
+        turnId: turn.turnId,
+        status: 'completed',
+      }),
+    ).toContain('/codex:review');
+    // Another write followed by a mismatched turn must not produce a notice.
+    await ports.gate({ ...op, requestId: 'write-again' }, 'write', {
+      path: 'gate-test.ts',
+      content: 'again',
+    });
+    expect(
+      ports.hooks?.gateNotice?.('one', {
+        turnId: 'stale',
+        status: 'completed',
+      }),
+    ).toBeUndefined();
+    // A stale turn id must not erase the marker of the active turn.
+    expect(
+      ports.hooks?.gateNotice?.('one', {
+        turnId: turn.turnId,
+        status: 'completed',
+      }),
+    ).toContain('/codex:review');
+    expect(
+      ports.hooks?.gateNotice?.('one', {
+        turnId: turn.turnId,
+        status: 'completed',
+      }),
+    ).toBeUndefined();
+    const shell = await ports.gate({ ...op, requestId: 'bash-gate' }, 'bash', {
+      command: 'printf gate',
+    });
+    expect(shell.outcome).toBe('completed');
+    expect(
+      ports.hooks?.gateNotice?.('one', {
+        turnId: turn.turnId,
+        status: 'completed',
+      }),
+    ).toContain('/codex:review');
+    // Exercise post-spawn tracking with a completed host lane call.
+    const call = jest
+      .spyOn(NativeToolBridge.prototype, 'call')
+      .mockResolvedValueOnce({
+        agentId: 'rescue',
+        cli: 'codex',
+        status: 'running',
+      });
+    try {
+      const spawned = await ports.gate(
+        { ...op, requestId: 'spawn-gate' },
+        'ptah_agent_spawn',
+        { ...spawn, permission: 'auto-edit', network: 'deny' },
+      );
+      expect(spawned.errorText).toBeUndefined();
+      expect(spawned.outcome).toBe('completed');
+    } finally {
+      call.mockRestore();
+    }
+    expect(
+      ports.hooks?.gateNotice?.('one', {
+        turnId: turn.turnId,
+        status: 'completed',
+      }),
+    ).toContain('/codex:review');
+    a.child.send({ ...turn, type: 'settled', status: 'completed' });
+    await until(() => !a.session.isTurnRunning());
+    const next = await a.session.prompt({ text: 'read only' });
+    expect(
+      ports.hooks?.gateNotice?.('one', {
+        turnId: next.turnId,
+        status: 'completed',
+      }),
+    ).toBeUndefined();
+    const b = await f.open('two');
+    await b.finish();
+    await b.session.prompt({
+      text: '/codex:gate status',
+      userTypedSlash: true,
+    });
+    expect(
+      b.child.messages.filter((m) => m.type === 'prompt').at(-1),
+    ).toMatchObject({ text: expect.stringContaining('gate is off') });
+  });
+  it('does not apply a gate toggle rejected by the model window check', async () => {
+    const a = await f.open();
+    await a.finish();
+    const expansion = jest
+      .spyOn(commands, 'expandPiCommand')
+      .mockResolvedValueOnce({ text: 'large '.repeat(100000), nextGate: true });
+    try {
+      await expect(
+        a.session.prompt({ text: '/codex:gate on', userTypedSlash: true }),
+      ).rejects.toThrow('model window');
+    } finally {
+      expansion.mockRestore();
+    }
+    await a.session.prompt({
+      text: '/codex:gate status',
+      userTypedSlash: true,
+    });
+    expect(
+      a.child.messages.filter((m) => m.type === 'prompt').at(-1),
+    ).toMatchObject({ text: expect.stringContaining('gate is off') });
+  });
+  it('refuses unavailable commands in Plan mode but permits read commands and gate control', async () => {
+    const a = await f.open();
+    await a.finish();
+    await a.session.setPermission('plan');
+    for (const command of [
+      'review',
+      'adversarial-review',
+      'rescue task',
+      'cancel lane',
+    ]) {
+      await expect(
+        a.session.prompt({ text: '/codex:' + command, userTypedSlash: true }),
+      ).rejects.toThrow('Leave Plan mode');
+    }
+    for (const command of [
+      'status',
+      'result lane',
+      'setup',
+      'gate on',
+      'gate status',
+      'gate off',
+    ]) {
+      const turn = await a.session.prompt({
+        text: '/codex:' + command,
+        userTypedSlash: true,
+      });
+      a.child.send({ ...turn, type: 'settled', status: 'completed' });
+      await until(() => !a.session.isTurnRunning());
+    }
+  });
+  it('refuses lane commands when the agent tools are absent from the catalog', async () => {
+    const list = jest
+      .spyOn(NativeToolBridge.prototype, 'list')
+      .mockResolvedValue([
+        {
+          name: 'ptah_grep',
+          description: 'test',
+          inputSchema: { type: 'object', properties: {} },
+        },
+      ]);
+    try {
+      const a = await f.open();
+      await a.finish();
+      for (const command of [
+        'review',
+        'adversarial-review',
+        'rescue task',
+        'cancel lane',
+        'status',
+        'result lane',
+        'setup',
+      ]) {
+        await expect(
+          a.session.prompt({ text: '/codex:' + command, userTypedSlash: true }),
+        ).rejects.toThrow('Enable the Agent tools');
+      }
+      const turn = await a.session.prompt({
+        text: '/codex:gate status',
+        userTypedSlash: true,
+      });
+      a.child.send({ ...turn, type: 'settled', status: 'completed' });
+    } finally {
+      list.mockRestore();
+    }
+  });
+  it('reads the agent tools at command time, not from the opening catalog', async () => {
+    const real = NativeToolBridge.prototype.list;
+    let agentTools = true;
+    const list = jest
+      .spyOn(NativeToolBridge.prototype, 'list')
+      .mockImplementation(async function (this: NativeToolBridge) {
+        const tools = await real.call(this);
+        return agentTools
+          ? tools
+          : tools.filter((tool) => !tool.name.startsWith('ptah_agent_'));
+      });
+    try {
+      const a = await f.open();
+      await a.finish();
+      // The namespace is disabled after the chat opened.
+      agentTools = false;
+      await expect(
+        a.session.prompt({ text: '/codex:review', userTypedSlash: true }),
+      ).rejects.toThrow('Enable the Agent tools');
+      // It is enabled again in the same chat.
+      agentTools = true;
+      const turn = await a.session.prompt({
+        text: '/codex:review',
+        userTypedSlash: true,
+      });
+      a.child.send({ ...turn, type: 'settled', status: 'completed' });
+      await until(() => !a.session.isTurnRunning());
+    } finally {
+      list.mockRestore();
+    }
+  });
+  it('names Plan mode when the chat enters it while the catalog loads', async () => {
+    const a = await f.open();
+    await a.finish();
+    const real = NativeToolBridge.prototype.list;
+    let release!: () => void;
+    const gate = new Promise<void>((resolve) => (release = resolve));
+    const list = jest
+      .spyOn(NativeToolBridge.prototype, 'list')
+      .mockImplementation(async function (this: NativeToolBridge) {
+        await gate;
+        return (await real.call(this)).filter(
+          (tool) => !tool.name.startsWith('ptah_agent_'),
+        );
+      });
+    try {
+      const prompt = a.session.prompt({
+        text: '/codex:review',
+        userTypedSlash: true,
+      });
+      await until(() => list.mock.calls.length > 0);
+      // The mode change rebuilds the catalog too, so it settles after release.
+      const planned = a.session.setPermission('plan');
+      release();
+      await planned;
+      await expect(prompt).rejects.toThrow('Leave Plan mode');
+    } finally {
+      release();
+      list.mockRestore();
+    }
+  });
+  it('reports a failed command rebuild with a coded error', async () => {
+    const a = await f.open();
+    await a.finish();
+    const list = jest
+      .spyOn(NativeToolBridge.prototype, 'list')
+      .mockRejectedValue(new Error('bridge down'));
+    try {
+      const prompt = a.session.prompt({
+        text: '/codex:review',
+        userTypedSlash: true,
+      });
+      await expect(prompt).rejects.toMatchObject({
+        name: 'RpcUserError',
+        errorCode: 'PROVIDER_SESSION_UNAVAILABLE',
+        message: expect.stringContaining('could not load its tools'),
+      });
+    } finally {
+      list.mockRestore();
+    }
+  });
+  it('cancels the command when the chat closes during the rebuild', async () => {
+    const a = await f.open();
+    await a.finish();
+    let fail!: (error: Error) => void;
+    const held = new Promise<never>((_, reject) => (fail = reject));
+    const list = jest
+      .spyOn(NativeToolBridge.prototype, 'list')
+      .mockReturnValue(held);
+    try {
+      const prompt = a.session.prompt({
+        text: '/codex:review',
+        userTypedSlash: true,
+      });
+      await until(() => list.mock.calls.length > 0);
+      await a.session.close({ idle: true });
+      fail(new Error('bridge closed'));
+      await expect(prompt).rejects.toThrow('cancelled');
+    } finally {
+      fail(new Error('done'));
+      list.mockRestore();
+    }
+  });
+  it('cancels the command at once when the chat closes during a stalled rebuild', async () => {
+    const a = await f.open();
+    await a.finish();
+    let fail!: (error: Error) => void;
+    const held = new Promise<never>((_, reject) => (fail = reject));
+    const list = jest
+      .spyOn(NativeToolBridge.prototype, 'list')
+      .mockReturnValue(held);
+    try {
+      const prompt = a.session.prompt({
+        text: '/codex:review',
+        userTypedSlash: true,
+      });
+      await until(() => list.mock.calls.length > 0);
+      await a.session.close({ idle: true });
+      // The native listing never settles; the close alone cancels.
+      await expect(prompt).rejects.toThrow('cancelled');
+    } finally {
+      // The abandoned listing fails late without an unhandled rejection.
+      fail(new Error('bridge closed'));
+      list.mockRestore();
+    }
+  });
+  it('cancels the command at once when the chat closes during a stalled mode rebuild', async () => {
+    const a = await f.open();
+    await a.finish();
+    let fail!: (error: Error) => void;
+    const held = new Promise<never>((_, reject) => (fail = reject));
+    const list = jest
+      .spyOn(NativeToolBridge.prototype, 'list')
+      .mockReturnValue(held);
+    try {
+      const changed = a.session.setPermission('auto-edit');
+      void changed.catch(() => undefined);
+      await until(() => list.mock.calls.length > 0);
+      const prompt = a.session.prompt({
+        text: '/codex:review',
+        userTypedSlash: true,
+      });
+      await a.session.close({ idle: true });
+      await expect(prompt).rejects.toThrow('cancelled');
+      // Only the mode rebuild listed: the command never started its own.
+      expect(list).toHaveBeenCalledTimes(1);
+    } finally {
+      fail(new Error('bridge closed'));
+      list.mockRestore();
+    }
+  });
+  it('reuses a settled MCP listing for a command that needs a native tool', async () => {
+    const gateway = f.services().mcpGateway;
+    if (!gateway) throw new Error('Expected mock MCP gateway');
+    const listTools = jest.spyOn(gateway, 'listTools');
+    try {
+      const a = await f.open();
+      await a.finish();
+      const before = listTools.mock.calls.length;
+      expect(before).toBeGreaterThan(0);
+      const turn = await a.session.prompt({
+        text: '/codex:review',
+        userTypedSlash: true,
+      });
+      expect(listTools).toHaveBeenCalledTimes(before);
+      a.child.send({ ...turn, type: 'settled', status: 'completed' });
+      await until(() => !a.session.isTurnRunning());
+    } finally {
+      listTools.mockRestore();
+    }
+  });
+  it('keeps the revoke of a failed mode rebuild that a command waits for', async () => {
+    const a = await f.open();
+    await a.finish();
+    let fail!: (error: Error) => void;
+    const held = new Promise<never>((_, reject) => (fail = reject));
+    const list = jest
+      .spyOn(NativeToolBridge.prototype, 'list')
+      .mockReturnValue(held);
+    try {
+      // The mode change settles only after its rebuild does.
+      const changed = a.session.setPermission('auto-edit');
+      await until(() => list.mock.calls.length > 0);
+      const prompt = a.session.prompt({
+        text: '/codex:review',
+        userTypedSlash: true,
+      });
+      fail(new Error('bridge down'));
+      await changed.catch(() => undefined);
+      // The mode rebuild fails and revokes the chat, so the command is
+      // cancelled instead of reporting its own rebuild failure.
+      await expect(prompt).rejects.toThrow('cancelled');
+    } finally {
+      fail(new Error('done'));
+      list.mockRestore();
+    }
+  });
+  it('refuses tool commands when tools are disabled but permits gate control', async () => {
+    const key = 'provider.ptah-pi.selection';
+    await f.settings.writeGlobal(key, {
+      ...f.settings.readGlobal<Record<string, unknown>>(key),
+      toolProfile: 'disabled',
+    });
+    const a = await f.open();
+    await a.finish();
+    for (const command of [
+      'review',
+      'adversarial-review',
+      'rescue task',
+      'cancel lane',
+      'status',
+      'result lane',
+      'setup',
+    ]) {
+      await expect(
+        a.session.prompt({ text: '/codex:' + command, userTypedSlash: true }),
+      ).rejects.toThrow('Enable tools');
+    }
+    await a.session.prompt({ text: '/codex:gate on', userTypedSlash: true });
   });
   it('is inert until a model is saved', async () => {
     await f.settings.writeGlobal(saved, undefined);

@@ -1,3 +1,4 @@
+import { PI_CODEX_GATE_NOTICE } from './pi-codex-commands';
 import type { DependencyContainer } from 'tsyringe';
 import { redactDesktopToolInput } from '@ptah-extension/shared';
 import { SDK_TOKENS, parseSessionEndCause } from '@ptah-extension/agent-sdk';
@@ -35,10 +36,12 @@ export interface PiToolHookEvent {
   readonly errorText?: string;
 }
 export interface PiTurnEndHookEvent {
+  readonly turnId?: string;
   readonly status: 'completed' | 'failed' | 'interrupted';
   readonly lastAssistantMessage?: string | null;
   readonly effortLevel?: string | null;
   readonly hasBackgroundWork?: boolean;
+  readonly filesChanged?: boolean;
 }
 export interface PiCompactionHookEvent {
   readonly trigger: 'manual' | 'auto';
@@ -111,6 +114,7 @@ export function resolvePiHookRegistries(
 }
 
 export function createPiHooks(ports: {
+  readonly codexGateEnabled?: (sessionId: string) => boolean;
   readonly registries: PiHookRegistries;
   readonly redact: (text: string) => string;
   readonly logger: Pick<Logger, 'warn'>;
@@ -224,6 +228,21 @@ export function createPiHooks(ports: {
           : clean(e.errorText?.trim() || fallback),
         isInterrupt: e.outcome === 'cancelled',
       }));
+    },
+    gateNotice(e: Session & PiTurnEndHookEvent) {
+      let notice: string | undefined;
+      try {
+        if (
+          !disposed &&
+          e.filesChanged &&
+          ports.codexGateEnabled?.(e.sessionId)
+        )
+          notice = PI_CODEX_GATE_NOTICE;
+      } catch {
+        logger.warn('PI_CODEX_GATE_FAILED');
+        notice = 'Codex review gate unavailable. Run /codex:review manually.';
+      }
+      return notice;
     },
     turnEnded(e: Session & PiTurnEndHookEvent) {
       if (e.status !== 'completed') return;
