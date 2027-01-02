@@ -298,6 +298,23 @@ describe('buildAstNamespace — analyze', () => {
     expect(parser.queryExports).not.toHaveBeenCalled();
   });
 
+  it('24a classifies a padded export request by its trimmed name', async () => {
+    const coverageOf = async (file: string): Promise<unknown> => {
+      const { deps } = makeDeps();
+      const failure = await buildAstNamespace(deps)
+        .queryExports(file)
+        .then(
+          () => undefined,
+          (error: unknown) => error,
+        );
+      const message = failure instanceof Error ? failure.message : '';
+      return JSON.parse(message.slice(0, message.indexOf('} ') + 1));
+    };
+    expect(await coverageOf('  Main.java  ')).toEqual(
+      await coverageOf('Main.java'),
+    );
+  });
+
   it('resolves workspace-relative paths, reads the file and delegates to analyzeSource', async () => {
     const { deps, analysis, fs } = makeDeps();
     analysis.analyzeSource.mockResolvedValue(
@@ -312,10 +329,11 @@ describe('buildAstNamespace — analyze', () => {
     const out = await buildAstNamespace(deps).analyze('src/a.ts');
 
     expect(fs.readFile).toHaveBeenCalledWith(expect.stringContaining('a.ts'));
+    // The requested name, not the canonical read path, names the source.
     expect(analysis.analyzeSource).toHaveBeenCalledWith(
       'code',
       'typescript',
-      expect.stringContaining('a.ts'),
+      'src/a.ts',
     );
     expect(out).toEqual({
       parseStatus: 'unknown',

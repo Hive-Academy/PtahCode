@@ -82,13 +82,19 @@ export function buildAstNamespace(
       filePath: string,
       workspaceRoot?: string,
     ): Promise<AstCodeInsights> => {
-      const { content, language, absolutePath, requestedName } =
-        await readFileForAst(filePath, deps, workspaceRoot);
+      const { content, language, requestedName } = await readFileForAst(
+        filePath,
+        deps,
+        workspaceRoot,
+      );
 
+      // The file name drives name-based extraction (a Python `__init__.py`
+      // re-exports), so it is the requested name, not the canonical path
+      // the content was read from.
       const result = await astAnalysis.analyzeSource(
         content,
         language,
-        absolutePath,
+        requestedName,
       );
 
       if (result.isErr()) {
@@ -224,11 +230,14 @@ export function buildAstNamespace(
     },
 
     queryExports: async (filePath: string): Promise<AstExportInfo[]> => {
-      const { content, language } = await readFileForAst(filePath, deps);
+      const { content, language, requestedName } = await readFileForAst(
+        filePath,
+        deps,
+      );
 
       if (!hasCapability(language, 'publicSymbols')) {
         throw new Error(
-          `${JSON.stringify({ coverage: compactCoverage(fileCoverage(filePath, 'publicSymbols', 'unknown')) })} ` +
+          `${JSON.stringify({ coverage: compactCoverage(fileCoverage(requestedName, 'publicSymbols', 'unknown')) })} ` +
             `Export query unsupported for ${language}. Supported: ${supportedLanguagesFor('publicSymbols').join(', ')}`,
         );
       }
@@ -241,13 +250,13 @@ export function buildAstNamespace(
 
       const { exports, unextracted } = extractExportsFromMatches(
         result.value ?? [],
-        { fileName: filePath },
+        { fileName: requestedName },
       );
       if (unextracted.length > 0) {
         // A bare array has no room for the disclosure, so a partial
         // extraction is refused rather than returned as if complete.
         throw new Error(
-          `${JSON.stringify({ coverage: compactCoverage(fileCoverage(filePath, 'publicSymbols', 'ok', true)) })} ` +
+          `${JSON.stringify({ coverage: compactCoverage(fileCoverage(requestedName, 'publicSymbols', 'ok', true)) })} ` +
             `Export extraction is partial for ${filePath}: ${exports.length} export(s) read, ` +
             `these forms could not be read: ${unextracted.join('; ')}. ` +
             'Use ptah.ast.analyze(file) for the known exports with this disclosure.',
@@ -371,7 +380,6 @@ async function readFileForAst(
 ): Promise<{
   content: string;
   language: SupportedLanguage;
-  absolutePath: string;
   /** The name the caller asked for, which classifies the file's coverage. */
   requestedName: string;
 }> {
@@ -405,7 +413,7 @@ async function readFileForAst(
     );
   }
 
-  return { content, language, absolutePath, requestedName };
+  return { content, language, requestedName };
 }
 
 /**
