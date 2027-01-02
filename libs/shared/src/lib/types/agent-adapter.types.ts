@@ -380,6 +380,12 @@ export interface HeldPeerMessagesDropped {
   readonly messages: readonly HeldPeerMessage[];
 }
 
+/** What the caller of `interruptSession` knows about the views of a session. */
+export interface InterruptSessionOptions {
+  /** Another renderer view still shows the session. */
+  readonly stillDisplayed?: boolean;
+}
+
 /**
  * Unified agent adapter contract.
  *
@@ -484,10 +490,15 @@ export interface IAgentAdapter
     cause?: TurnStopCause,
   ): Promise<boolean>;
 
-  /** Interrupt and clean up the session entirely. */
+  /**
+   * Interrupt and clean up the session entirely. With `stillDisplayed`, another
+   * view still shows the session that a `tab-close` names: Codex and provider
+   * sessions then interrupt only the turn. Claude ends the session either way.
+   */
   interruptSession(
     sessionId: SessionId,
     cause?: SessionEndCause,
+    options?: InterruptSessionOptions,
   ): Promise<void>;
 
   /**

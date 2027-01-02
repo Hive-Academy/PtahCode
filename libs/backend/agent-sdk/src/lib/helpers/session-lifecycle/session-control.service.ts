@@ -42,6 +42,7 @@ import {
   recordAbortSafely,
   type AbortDiagnostic,
 } from './false-cancellation-guard';
+import { authWorkspaceOf } from '../auth-workspace';
 import { isRootBusy } from './root-quiet';
 import { LEVEL_FROM_SDK_MODE } from './permission-mode-map';
 import { applyExactEffort } from '../../remote-admission';
@@ -71,15 +72,6 @@ export type EndSessionOutcome = 'ended' | 'already-ended';
 
 /** Upper bound on one session's live auto-compact window change. */
 const AUTO_COMPACT_APPLY_TIMEOUT_MS = 5000;
-
-/**
- * The workspace a session's provider and auth were resolved for: its
- * `workspaceId`, else its `projectPath`. They differ for an agent child
- * session, which runs in a worktree but uses its parent workspace's auth.
- */
-function authWorkspaceOf(rec: SessionRecord): string | undefined {
-  return rec.config.workspaceId?.trim() || rec.config.projectPath;
-}
 
 /**
  * The shared port, the option the end of a handed-over tab needs, and the
@@ -875,7 +867,7 @@ export class SessionControl {
   getLiveWorkspaceRoots(): string[] {
     const roots = new Set<string>();
     for (const [, rec] of this.registry.entries()) {
-      const root = authWorkspaceOf(rec);
+      const root = authWorkspaceOf(rec.config);
       if (root) roots.add(root);
     }
     return [...roots];
@@ -887,7 +879,7 @@ export class SessionControl {
     return Array.from(this.registry.entries())
       .map(([, rec]) => rec)
       .filter((rec) => {
-        const root = authWorkspaceOf(rec);
+        const root = authWorkspaceOf(rec.config);
         return !!root && normalizeWorkspaceRoot(root) === wanted;
       });
   }

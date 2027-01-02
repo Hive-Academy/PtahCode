@@ -942,6 +942,33 @@ describe('ChatSessionService — backend-owned follow-up queue', () => {
       expect(h.interruptSession).toHaveBeenCalledTimes(1);
     });
 
+    it.each([
+      ['Claude or Codex', undefined],
+      ['Pi', 'pi'],
+    ] as const)(
+      'tells the %s adapter whether another view still shows the closed session',
+      async (_name, provider) => {
+        const h = makeHarness({ busy: true, ...(provider && { provider }) });
+        const close = (stillDisplayed?: boolean) =>
+          h.service.abortSession({
+            sessionId: SESSION_ID,
+            source: 'tab-close',
+            tabId: TAB_ID,
+            ...(stillDisplayed === undefined ? {} : { stillDisplayed }),
+          });
+
+        await close(true);
+        await close(false);
+        await close();
+
+        expect(h.interruptSession.mock.calls).toEqual([
+          [SESSION_ID, 'tab-close', { stillDisplayed: true }],
+          [SESSION_ID, 'tab-close'],
+          [SESSION_ID, 'tab-close'],
+        ]);
+      },
+    );
+
     it('forgets pending reader resync on a tab reset or rebind', () => {
       const h = makeHarness({ busy: true, provider: true });
       for (const tabId of [TAB_ID, OTHER_TAB, 'reset', 'rebound']) {
@@ -1163,7 +1190,10 @@ describe('ChatSessionService — backend-owned follow-up queue', () => {
       expect(clear).not.toHaveBeenCalled();
       expect(h.withdrawAll).toHaveBeenCalledWith(SESSION_ID);
       expect(h.interruptSession).toHaveBeenCalledTimes(1);
-      expect(h.interruptSession).toHaveBeenCalledWith(SESSION_ID, cause);
+      expect(h.interruptSession.mock.calls[0].slice(0, 2)).toEqual([
+        SESSION_ID,
+        cause,
+      ]);
     },
   );
 });
