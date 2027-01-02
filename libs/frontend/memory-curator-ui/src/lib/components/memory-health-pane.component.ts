@@ -96,6 +96,7 @@ export class MemoryHealthPaneComponent {
     try {
       linked = (await this.rpc.stats(root, 'workspace')).linkedWorktree;
     } catch (error: unknown) {
+      // degradation-audit: reported - the purge error state tells the user the check failed.
       console.warn('[memory-tab] purge scope check failed', error);
       this.state.patchPurge({
         running: false,
