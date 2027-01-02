@@ -49,6 +49,13 @@ export interface McpRequestContext {
    * stdio calls, which stay privileged. Later checks read this value.
    */
   readonly callerBinding?: McpCallerBinding;
+  /** Canonical agent cwd checked against open folders and their worktrees. */
+  readonly validatedSpawnRoot?: string;
+  /**
+   * Workspace the HOST recorded for the calling session, looked up by the
+   * dispatcher. Never the root the caller declared.
+   */
+  readonly callerSessionRoot?: string;
   /** Privilege copied from the binding. Absent means privileged. */
   readonly callerCapability?: McpCallerCapability;
   /** Authenticated HTTP connection owner, stamped by the transport. */
@@ -109,6 +116,16 @@ export function getCallerWorkspaceRoot(): string | undefined {
   return storage.getStore()?.callerWorkspaceRoot;
 }
 
+/** Pin a search provider to the directory that passed the navigation check. */
+export function withCheckedSearchRoot<T>(
+  root: string | undefined,
+  search: () => T,
+): T {
+  return root === undefined
+    ? search()
+    : storage.run({ ...storage.getStore(), callerWorkspaceRoot: root }, search);
+}
+
 /**
  * The spawned-agent id of the in-flight MCP tool call, or `undefined` when the
  * URL named no agent or when not running inside `runWithMcpRequestContext`.
@@ -120,6 +137,30 @@ export function getCallerAgentId(): string | undefined {
 /** Credential binding of the in-flight call, if the HTTP gate stamped one. */
 export function getCallerBinding(): McpCallerBinding | undefined {
   return storage.getStore()?.callerBinding;
+}
+
+/**
+ * Only the dispatcher validates an agent's working directory. The credential
+ * alone records where it ran, which can include a caller-selected directory.
+ */
+export function getCallerSpawnRoot(): string | undefined {
+  const context = storage.getStore();
+  return context?.callerBinding?.kind === 'agent'
+    ? context.validatedSpawnRoot
+    : undefined;
+}
+
+/**
+ * The roots the host recorded for the in-flight caller, beside its open
+ * folders: a lane's validated working directory, then the workspace of the
+ * calling session. Every read tool that checks a path takes the caller's own
+ * roots from here. A root the caller only declared is never included. The
+ * first entry is the base of a relative path. Empty off an MCP call.
+ */
+export function getCallerReadRoots(): readonly string[] {
+  return [getCallerSpawnRoot(), storage.getStore()?.callerSessionRoot].filter(
+    (root): root is string => root !== undefined && root.trim() !== '',
+  );
 }
 
 export function getAuthenticatedExternalOwner(): ExternalOwnerKey | undefined {

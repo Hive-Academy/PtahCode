@@ -509,113 +509,67 @@ describe('buildMemoryNamespace — purgeBySubjectPattern', () => {
 // ---------------------------------------------------------------------------
 
 describe('ptah.memory.search input validation', () => {
-  it('{ workspaceRoot: 123 } → does NOT throw; treated as no opts; reader called with workspaceRoot=undefined', async () => {
-    const reader = makeReader([makeHit()]);
-    const ns = buildMemoryNamespace(
-      makeDeps({ getMemorySearch: () => reader }),
-    );
+  // An options value that fails the schema returns an error envelope and
+  // runs no search, so it never changes the scope of the search.
+  it.each([
+    ['{ workspaceRoot: 123 }', { workspaceRoot: 123 }, 'workspaceRoot'],
+    ['{ workspaceRoot: null }', { workspaceRoot: null }, 'workspaceRoot'],
+    ['{ workspaceRoot: "" }', { workspaceRoot: '' }, 'workspaceRoot'],
+    ['{ workspace: "yes" }', { workspace: 'yes' }, 'workspace'],
+    ['{ maxResults: -1 }', { maxResults: -1 }, 'maxResults'],
+    ['{ maxResults: 100 }', { maxResults: 100 }, 'maxResults'],
+    [
+      '{ workspace: true, maxResults: 100 }',
+      { workspace: true, maxResults: 100 },
+      'maxResults',
+    ],
+    ['{ maxResults: "5" }', { maxResults: '5' }, 'maxResults'],
+  ])(
+    '%s returns an error envelope and runs no search',
+    async (_label, options, field) => {
+      const reader = makeReader([makeHit()]);
+      const ns = buildMemoryNamespace(
+        makeDeps({
+          getMemorySearch: () => reader,
+          getWorkspaceRoot: () => 'D:/ws',
+        }),
+      );
 
-    // Cast through unknown to simulate untrusted MCP JSON with wrong type
-    let threw = false;
-    let result: Awaited<ReturnType<typeof ns.search>> | undefined;
-    try {
-      result = await ns.search('query', { workspaceRoot: 123 } as unknown);
-    } catch {
-      threw = true;
-    }
+      let threw = false;
+      let result: Awaited<ReturnType<typeof ns.search>> | undefined;
+      try {
+        result = await ns.search('query', options as unknown);
+      } catch {
+        threw = true;
+      }
 
-    expect(threw).toBe(false);
-    expect(reader.search).toHaveBeenCalledWith('query', 10, undefined);
-    expect(result && 'scope' in result && result.scope).toBe('global');
-  });
+      expect(threw).toBe(false);
+      expect(reader.search).not.toHaveBeenCalled();
+      expect(result?.hits).toEqual([]);
+      expect(result && 'error' in result && result.error).toMatch(
+        new RegExp(`^Invalid search options: .*${field}`),
+      );
+    },
+  );
 
-  it('{ workspaceRoot: null } → does NOT throw; treated as no opts; global search', async () => {
-    const reader = makeReader();
-    const ns = buildMemoryNamespace(
-      makeDeps({ getMemorySearch: () => reader }),
-    );
+  it.each([
+    ['null', null],
+    ['a string', 'oops'],
+    ['an array', [1]],
+  ])(
+    '%s as options returns an error envelope and runs no search',
+    async (_label, options) => {
+      const reader = makeReader();
+      const ns = buildMemoryNamespace(
+        makeDeps({ getMemorySearch: () => reader }),
+      );
 
-    let threw = false;
-    try {
-      await ns.search('query', { workspaceRoot: null } as unknown);
-    } catch {
-      threw = true;
-    }
+      const result = await ns.search('query', options as unknown);
 
-    expect(threw).toBe(false);
-    expect(reader.search).toHaveBeenCalledWith('query', 10, undefined);
-  });
-
-  it('{ workspace: "yes" } → string is not boolean; Zod rejects; treated as no workspace opt-in → global', async () => {
-    const reader = makeReader();
-    const ns = buildMemoryNamespace(
-      makeDeps({ getMemorySearch: () => reader }),
-    );
-
-    const result = await ns.search('query', { workspace: 'yes' } as unknown);
-
-    expect(reader.search).toHaveBeenCalledWith('query', 10, undefined);
-    expect('scope' in result && result.scope).toBe('global');
-  });
-
-  it('{ maxResults: -1 } → negative fails .positive(); whole opts bag invalid; falls back to default maxResults=10', async () => {
-    const reader = makeReader();
-    const ns = buildMemoryNamespace(
-      makeDeps({ getMemorySearch: () => reader }),
-    );
-
-    await ns.search('query', { maxResults: -1 } as unknown);
-
-    expect((reader.search as jest.Mock).mock.calls[0][1]).toBe(10);
-  });
-
-  it('{ maxResults: 100 } → exceeds max(50) cap; whole opts bag invalid; falls back to default maxResults=10', async () => {
-    const reader = makeReader();
-    const ns = buildMemoryNamespace(
-      makeDeps({ getMemorySearch: () => reader }),
-    );
-
-    await ns.search('query', { maxResults: 100 } as unknown);
-
-    expect((reader.search as jest.Mock).mock.calls[0][1]).toBe(10);
-  });
-
-  it('null opts → treated as no opts; global search', async () => {
-    const reader = makeReader();
-    const ns = buildMemoryNamespace(
-      makeDeps({ getMemorySearch: () => reader }),
-    );
-
-    const result = await ns.search('query', null as unknown);
-
-    expect(reader.search).toHaveBeenCalledWith('query', 10, undefined);
-    expect('scope' in result && result.scope).toBe('global');
-  });
-
-  it('"oops" string opts → treated as no opts; global search', async () => {
-    const reader = makeReader();
-    const ns = buildMemoryNamespace(
-      makeDeps({ getMemorySearch: () => reader }),
-    );
-
-    const result = await ns.search('query', 'oops' as unknown);
-
-    expect(reader.search).toHaveBeenCalledWith('query', 10, undefined);
-    expect('scope' in result && result.scope).toBe('global');
-  });
-
-  it('{ workspaceRoot: "" } → empty string rejected by min(1); whole opts bag invalid; treated as no workspaceRoot → global', async () => {
-    const reader = makeReader();
-    const ns = buildMemoryNamespace(
-      makeDeps({
-        getMemorySearch: () => reader,
-        getWorkspaceRoot: () => 'D:/ws',
-      }),
-    );
-
-    const result = await ns.search('query', { workspaceRoot: '' } as unknown);
-
-    expect(reader.search).toHaveBeenCalledWith('query', 10, undefined);
-    expect('scope' in result && result.scope).toBe('global');
-  });
+      expect(reader.search).not.toHaveBeenCalled();
+      expect('error' in result && result.error).toMatch(
+        /^Invalid search options/,
+      );
+    },
+  );
 });

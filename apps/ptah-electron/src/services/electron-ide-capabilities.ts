@@ -406,6 +406,17 @@ interface IndexCandidates {
 type FileScanStatus = 'scanned' | 'unreadable' | 'too-large';
 
 /**
+ * realpath failures of a scanned file that are skipped without marking the
+ * scan truncated: the entry is missing or is a dangling or cyclic link, which
+ * must answer the same as a link that resolves outside the root.
+ */
+const SILENT_REALPATH_FAILURES: ReadonlySet<string> = new Set([
+  'ENOENT',
+  'ENOTDIR',
+  'ELOOP',
+]);
+
+/**
  * The narrowing decision for one query: the files to scan, and the exact
  * coverage object it was certified against, which is re-checked after the
  * scan (Batch 26b r1 B3).
@@ -428,6 +439,12 @@ export class ElectronIDECapabilities implements IIDECapabilities {
     private readonly logger: Logger,
     private readonly realpath: RealpathFn = (filePath) =>
       nodeFs.realpath(filePath),
+    /**
+     * Roots the host recorded for the MCP caller (a lane's directory, the
+     * session's workspace), which may not be open folders. The first is the
+     * base of a relative path. Empty off an MCP call.
+     */
+    private readonly getCallerRoots: () => readonly string[] = () => [],
   ) {}
 
   readonly lsp: IIDECapabilities['lsp'] = {
@@ -444,19 +461,22 @@ export class ElectronIDECapabilities implements IIDECapabilities {
       reportOf(await this.referenceLookup(file, line, col)),
 
     getHover: async (file, line, col): Promise<HoverInfo | null> => {
-      const identifier = await this.identifierAt(file, line, col);
-      if (!identifier || !this.symbolReader) return null;
-      const wsRoot = this.normalize(this.workspaceProvider.getWorkspaceRoot());
-      const page = await this.symbolReader.searchSymbols(
-        identifier,
-        DEFINITION_TOP_K,
-        wsRoot,
-      );
-      const contents = page.hits
-        .filter((h) => h.symbolName === identifier)
-        .map((h) => h.text)
-        .slice(0, 5);
-      return contents.length > 0 ? { contents } : null;
+      const cursor = await this.cursorIdentifier(file, line, col);
+      if ('unavailable' in cursor || !this.symbolReader) return null;
+      const { identifier } = cursor;
+      for (const root of indexRootsOf(cursor)) {
+        const page = await this.symbolReader.searchSymbols(
+          identifier,
+          DEFINITION_TOP_K,
+          root,
+        );
+        const contents = page.hits
+          .filter((h) => h.symbolName === identifier)
+          .map((h) => h.text)
+          .slice(0, 5);
+        if (contents.length > 0) return { contents };
+      }
+      return null;
     },
 
     getTypeDefinition: async (file, line, col) =>
@@ -500,20 +520,25 @@ export class ElectronIDECapabilities implements IIDECapabilities {
 
   /**
    * The identifier under a 0-based cursor, with the cursor file's path and
-   * content (read once), or why the lookup cannot run.
+   * content (read once) and the root the lookup runs in, or why it cannot run.
    */
   private async cursorIdentifier(
     file: string,
     line: number,
     col: number,
   ): Promise<
-    | { cursorPath: string; content: string; identifier: string }
+    | {
+        cursorPath: string;
+        content: string;
+        identifier: string;
+        lookupRoot: string;
+        openFolderRoot?: string;
+      }
     | LookupUnavailable
   > {
-    const cursorPath = this.resolveAbsolutePath(file);
-    if (!cursorPath) {
-      return { unavailable: `no workspace root to resolve ${file}` };
-    }
+    const resolved = await this.cursorFilePath(file);
+    if ('unavailable' in resolved) return resolved;
+    const cursorPath = resolved.path;
     const content = await this.safeReadFile(cursorPath);
     if (content === null) {
       return { unavailable: `could not read ${cursorPath}` };
@@ -529,7 +554,13 @@ export class ElectronIDECapabilities implements IIDECapabilities {
         unavailable: `no identifier at ${cursorPath}:${line}:${col} (zero-based)`,
       };
     }
-    return { cursorPath, content, identifier };
+    return {
+      cursorPath,
+      content,
+      identifier,
+      lookupRoot: resolved.lookupRoot,
+      openFolderRoot: resolved.openFolderRoot,
+    };
   }
 
   /**
@@ -544,24 +575,28 @@ export class ElectronIDECapabilities implements IIDECapabilities {
   ): Promise<LookupResult> {
     const cursor = await this.cursorIdentifier(file, line, col);
     if ('unavailable' in cursor) return cursor;
-    const { cursorPath, content, identifier } = cursor;
-    const indexed = await this.indexedDeclarations(
-      cursorPath,
-      content,
-      identifier,
-    );
-    if (indexed.locations.length > 0) {
-      return lspReport(
+    const { cursorPath, content, identifier, lookupRoot } = cursor;
+    for (const root of indexRootsOf(cursor)) {
+      const indexed = await this.indexedDeclarations(
         cursorPath,
-        indexed.locations,
-        'symbol-index',
-        indexed.saturated,
+        content,
+        identifier,
+        root,
       );
+      if (indexed.locations.length > 0) {
+        return lspReport(
+          cursorPath,
+          indexed.locations,
+          'symbol-index',
+          indexed.saturated,
+        );
+      }
     }
     const fallback = await this.declarationsWithoutIndex(
       cursorPath,
       content,
       identifier,
+      lookupRoot,
     );
     switch (fallback.kind) {
       case 'failed':
@@ -593,8 +628,9 @@ export class ElectronIDECapabilities implements IIDECapabilities {
     cursorPath: string,
     cursorContent: string,
     identifier: string,
+    lookupRoot: string,
   ): Promise<IndexCandidates> {
-    const all = await this.indexCandidates(identifier);
+    const all = await this.indexCandidates(identifier, lookupRoot);
     const { locations: candidates, saturated } = all;
     if (candidates.length === 0) return all;
 
@@ -619,13 +655,15 @@ export class ElectronIDECapabilities implements IIDECapabilities {
   }
 
   /** Exact-name declaration candidates from the symbol index (none without one). */
-  private async indexCandidates(identifier: string): Promise<IndexCandidates> {
+  private async indexCandidates(
+    identifier: string,
+    lookupRoot: string,
+  ): Promise<IndexCandidates> {
     if (!this.symbolReader) return { locations: [], saturated: false };
-    const wsRoot = this.normalize(this.workspaceProvider.getWorkspaceRoot());
     const page = await this.symbolReader.searchSymbols(
       identifier,
       DEFINITION_TOP_K,
-      wsRoot,
+      lookupRoot,
     );
 
     const seen = new Set<string>();
@@ -663,6 +701,7 @@ export class ElectronIDECapabilities implements IIDECapabilities {
     cursorPath: string,
     cursorContent: string,
     identifier: string,
+    lookupRoot: string,
   ): Promise<FallbackOutcome> {
     const cursorNorm = this.normalize(cursorPath) as string;
     const local = await this.findDeclaration(
@@ -687,7 +726,7 @@ export class ElectronIDECapabilities implements IIDECapabilities {
       identifier,
     );
     if (!modulePath) return { kind: 'not-found' };
-    const target = await this.findModuleFile(modulePath);
+    const target = await this.findModuleFile(modulePath, lookupRoot);
     if (!target) return { kind: 'not-found' };
     const targetLanguage = declarationLanguage(target.file);
     if (!targetLanguage) return { kind: 'not-found' };
@@ -749,20 +788,78 @@ export class ElectronIDECapabilities implements IIDECapabilities {
   /**
    * First existing file for an extensionless module path, probing the module
    * file suffixes in order. Returns null when no candidate exists, or when the
-   * module lies outside the workspace root either lexically (a `../../..`
+   * module lies outside the lookup root either by its directory (a `../../..`
    * import) or physically (a junction or symlink inside the workspace that
-   * points outside it) — checked BEFORE the file is read.
+   * points outside it) — checked BEFORE any candidate is probed or read. The
+   * directory is compared by real path, which also covers a cursor and a
+   * root that spell a folder opened through a symlink differently.
    */
-  private async findModuleFile(modulePath: string): Promise<ModuleFile | null> {
-    const wsRoot = this.normalize(this.workspaceProvider.getWorkspaceRoot());
-    if (!wsRoot || !isInsideDirectory(modulePath, wsRoot)) return null;
-    for (const suffix of MODULE_FILE_SUFFIXES) {
+  private async findModuleFile(
+    modulePath: string,
+    lookupRoot: string,
+  ): Promise<ModuleFile | null> {
+    // An import of the root itself (`from '..'` one level down, `from '.'`
+    // at the top) has its parent outside the root, so only the `/index.*`
+    // candidates under the root are probed: the sibling suffixes would name
+    // files next to the root, which lie outside it.
+    const isLookupRoot =
+      comparablePath(modulePath) === comparablePath(lookupRoot);
+    if (
+      isUncPath(modulePath) &&
+      !isLookupRoot &&
+      !isInsideDirectory(modulePath, lookupRoot)
+    ) {
+      return null;
+    }
+    // The module's directory is compared by real path before any suffix is
+    // probed, so a directory link inside the root that leads outside is never
+    // probed through (`exists` would follow it).
+    if (
+      !isLookupRoot &&
+      !(await this.directoryResolvesInside(
+        parentDirectory(modulePath),
+        lookupRoot,
+      ))
+    ) {
+      return null;
+    }
+    const suffixes = isLookupRoot
+      ? MODULE_FILE_SUFFIXES.filter((suffix) => suffix.startsWith('/'))
+      : MODULE_FILE_SUFFIXES;
+    let directoryChecked = false;
+    for (const suffix of suffixes) {
+      if (suffix.startsWith('/') && !directoryChecked) {
+        // The `/index.*` candidates sit under `modulePath` itself. A
+        // directory link there that leads outside, or nowhere, ends the
+        // probe before anything under it is touched.
+        directoryChecked = true;
+        if (await this.entryLeadsOutside(modulePath, lookupRoot)) return null;
+      }
       const candidate = `${modulePath}${suffix}`;
-      if (!(await this.fs.exists(candidate))) continue;
-      const readPath = await this.canonicalPathInside(candidate, wsRoot);
+      if (!(await this.fs.exists(candidate))) {
+        // `exists` follows links, so a dangling link answers false. Probing
+        // on past it would answer differently from a link to an outside
+        // file that exists, and so tell whether that file exists: an entry
+        // that is present stops the probe, whatever it leads to.
+        if (await this.entryExists(candidate)) return null;
+        continue;
+      }
+      const readPath = await this.canonicalPathInside(candidate, lookupRoot);
       return readPath ? { file: candidate, readPath } : null;
     }
     return null;
+  }
+
+  /**
+   * Whether an entry is present at `entry` (without following a link) and
+   * does not resolve inside `root`: a link that leads outside, or nowhere.
+   */
+  private async entryLeadsOutside(
+    entry: string,
+    root: string,
+  ): Promise<boolean> {
+    if (!(await this.entryExists(entry))) return false;
+    return !(await this.directoryResolvesInside(entry, root));
   }
 
   /**
@@ -783,16 +880,28 @@ export class ElectronIDECapabilities implements IIDECapabilities {
   }
 
   private async canonicalPath(filePath: string): Promise<string | null> {
+    const result = await this.resolveRealPath(filePath);
+    return 'realPath' in result ? result.realPath : null;
+  }
+
+  /**
+   * The canonical path of `filePath`, or the error code of the failed
+   * realpath. Callers that must tell a missing or looping link apart from an
+   * I/O failure read the code; the others use `canonicalPath`.
+   */
+  private async resolveRealPath(
+    filePath: string,
+  ): Promise<{ realPath: string } | { errorCode: string | undefined }> {
     try {
-      return toForwardSlashes(await this.realpath(filePath));
-    } catch {
+      return { realPath: toForwardSlashes(await this.realpath(filePath)) };
+    } catch (error: unknown) {
       // degradation-audit: optional-capability - a path that cannot be
-      // canonicalised cannot be shown to lie inside the workspace; null
-      // leaves the import unresolved (fail closed) instead of reading it.
+      // canonicalised cannot be shown to lie inside the workspace; every
+      // caller fails closed on it (the path is never read).
       this.logger.debug(
-        '[ElectronIDECapabilities] Import target could not be canonicalised',
+        '[ElectronIDECapabilities] Path could not be canonicalised',
       );
-      return null;
+      return { errorCode: errorCodeOf(error) };
     }
   }
 
@@ -848,14 +957,12 @@ export class ElectronIDECapabilities implements IIDECapabilities {
   ): Promise<LookupResult> {
     const cursor = await this.cursorIdentifier(file, line, col);
     if ('unavailable' in cursor) return cursor;
-    const { cursorPath, content, identifier } = cursor;
-
-    const workspaceFolder = this.normalize(
-      this.workspaceProvider.getWorkspaceRoot(),
-    );
-    if (!workspaceFolder) {
-      return { unavailable: 'no workspace root is open' };
-    }
+    const {
+      cursorPath,
+      content,
+      identifier,
+      lookupRoot: workspaceFolder,
+    } = cursor;
 
     const scope = await this.narrowedReferenceScope(
       cursorPath,
@@ -864,7 +971,11 @@ export class ElectronIDECapabilities implements IIDECapabilities {
       workspaceFolder,
     );
     if (scope) {
-      const scoped = await this.scanFiles(scope.files, identifier);
+      const scoped = await this.scanFiles(
+        scope.files,
+        identifier,
+        workspaceFolder,
+      );
       // The reads awaited: the graph may have been invalidated or rebuilt
       // meanwhile. Publish the narrowed answer only if the exact coverage it
       // was certified against is still the root's (Batch 26b r1 B3).
@@ -917,6 +1028,7 @@ export class ElectronIDECapabilities implements IIDECapabilities {
       cursorPath,
       cursorContent,
       identifier,
+      workspaceFolder,
     );
     if (declarations.saturated || declarations.locations.length === 0) {
       return null;
@@ -1030,7 +1142,7 @@ export class ElectronIDECapabilities implements IIDECapabilities {
       .slice(0, MAX_FILES_SCANNED)
       .map((file) => this.toAbsolute(workspaceFolder, file))
       .filter((file) => !ignore.isIgnored(file));
-    const scan = await this.scanFiles(files, identifier);
+    const scan = await this.scanFiles(files, identifier, workspaceFolder);
     return {
       locations: scan.locations,
       truncated:
@@ -1087,11 +1199,25 @@ export class ElectronIDECapabilities implements IIDECapabilities {
    * with matches or files left, or any file was skipped (unreadable, too
    * large, or an unexpected failure) — r1 B5: a skipped file is an omission
    * the report must disclose.
+   *
+   * A file whose real path is not inside `root` is never read: discovery
+   * follows file and directory links, so a link inside the workspace can
+   * name a file outside it. Such a file is out of scope, not an omission, so
+   * it does not mark the scan `truncated`; nor does a missing, dangling or
+   * cyclic entry, which must answer the same. Any other realpath failure is
+   * an omission and marks the scan `truncated`.
    */
   private async scanFiles(
     files: readonly string[],
     identifier: string,
+    root: string,
   ): Promise<{ locations: Location[]; truncated: boolean }> {
+    const realRoot = await this.canonicalPath(root);
+    if (!realRoot) {
+      // No file can be shown to lie inside the root, so none is read; the
+      // report discloses that nothing was scanned.
+      return { locations: [], truncated: true };
+    }
     const locations: Location[] = [];
     // One matcher per identifier character set (Rust excludes `$`).
     const matchers = new Map<string, RegExp>();
@@ -1110,9 +1236,26 @@ export class ElectronIDECapabilities implements IIDECapabilities {
         truncated = true;
         break;
       }
+      const resolved = await this.resolveRealPath(files[i]);
+      if ('errorCode' in resolved) {
+        // A missing or looping entry (a dangling or cyclic link) is skipped
+        // silently, like a link to an outside file, so the report never
+        // tells whether that outside file exists. Any other failure (EACCES,
+        // EMFILE, EIO) is an omission of a file that may be inside.
+        if (!SILENT_REALPATH_FAILURES.has(resolved.errorCode ?? '')) {
+          truncated = true;
+          this.logger.warn(
+            '[ElectronIDECapabilities] Could not resolve file for the reference scan',
+            { file: files[i], code: resolved.errorCode },
+          );
+        }
+        continue;
+      }
+      if (!isInsideDirectory(resolved.realPath, realRoot)) continue;
       try {
         const scan = await this.collectMatchesInFile(
           files[i],
+          resolved.realPath,
           matcherFor(files[i]),
           identifier,
           locations,
@@ -1140,17 +1283,20 @@ export class ElectronIDECapabilities implements IIDECapabilities {
    * Read a file (at most MAX_SCAN_FILE_BYTES), then append matches of the
    * identifier outside string/comment nodes to `out`, stopping at the match
    * cap. Matches are streamed, never collected in full first (r1 M3); the
-   * file is only parsed when it has at least one raw match.
+   * file is only parsed when it has at least one raw match. The bytes come
+   * from `readPath` (the canonical path the caller checked against the
+   * root); `filePath` names the location and the language.
    */
   private async collectMatchesInFile(
     filePath: string,
+    readPath: string,
     matcher: RegExp,
     identifier: string,
     out: Location[],
   ): Promise<{ status: FileScanStatus; capped: boolean }> {
     let size: number;
     try {
-      size = (await this.fs.stat(filePath)).size;
+      size = (await this.fs.stat(readPath)).size;
     } catch (error: unknown) {
       this.logger.warn('[ElectronIDECapabilities] Could not stat file', {
         file: filePath,
@@ -1161,7 +1307,7 @@ export class ElectronIDECapabilities implements IIDECapabilities {
     if (size > MAX_SCAN_FILE_BYTES) {
       return { status: 'too-large', capped: false };
     }
-    const content = await this.safeReadFile(filePath);
+    const content = await this.safeReadFile(readPath);
     if (content === null) return { status: 'unreadable', capped: false };
 
     matcher.lastIndex = 0;
@@ -1257,22 +1403,6 @@ export class ElectronIDECapabilities implements IIDECapabilities {
     }
   }
 
-  /**
-   * Read the file and extract the identifier spanning the given 0-based
-   * line/column position. Returns null on read failure or non-identifier.
-   */
-  private async identifierAt(
-    file: string,
-    line: number,
-    col: number,
-  ): Promise<string | null> {
-    const filePath = this.resolveAbsolutePath(file);
-    if (!filePath) return null;
-    const content = await this.safeReadFile(filePath);
-    if (content === null) return null;
-    return extractIdentifier(content, line, col, identifierCharsFor(filePath));
-  }
-
   private async safeReadFile(filePath: string): Promise<string | null> {
     try {
       return await this.fs.readFile(filePath);
@@ -1289,8 +1419,200 @@ export class ElectronIDECapabilities implements IIDECapabilities {
   }
 
   /**
+   * The cursor file to read: resolved, then held to the workspace.
+   *
+   * Reads stay inside the workspace folders. The file argument of
+   * `ptah_lsp_definitions` and `ptah_lsp_references` is caller input, so it is
+   * checked before the read. Containment is judged on the canonical form of
+   * both ends, as `findModuleFile` judges an import target, so a `..` segment
+   * or a junction or symlink is judged by where it leads.
+   *
+   * Every open folder is a root, not the active one alone: with several
+   * folders open, a lookup in a folder that is not the active one still reads
+   * its own file. The workspace the host recorded for the calling session is
+   * a root too, as for the AST tools. `lookupRoot` is the root whose tree the
+   * rest of the lookup uses, so a file of one tree is never answered from
+   * another one.
+   *
+   * The canonical form decides, so a folder opened through a symlink accepts
+   * the real-path spelling of its files. A UNC path is resolved only when it
+   * lies lexically inside a root, so only a share the host already has open
+   * is touched.
+   *
+   * `openFolderRoot` is the open folder that holds the file when it lies
+   * inside a different `lookupRoot` (a caller root that is its parent). It is
+   * never set for a nested caller checkout: the open folder then holds
+   * another copy of the files.
+   */
+  private async cursorFilePath(file: string): Promise<
+    | {
+        readonly path: string;
+        readonly lookupRoot: string;
+        readonly openFolderRoot?: string;
+      }
+    | LookupUnavailable
+  > {
+    const resolved = this.resolveAbsolutePath(file);
+    if (!resolved) {
+      return { unavailable: `no workspace root to resolve ${file}` };
+    }
+    const hostRoots = this.hostRoots();
+    const callerRoots = this.callerRoots();
+    if (hostRoots.length + callerRoots.length === 0) {
+      return { unavailable: 'no workspace root is open' };
+    }
+    const host = await this.firstRootHolding(resolved, hostRoots);
+    const caller = await this.firstRootHolding(resolved, callerRoots);
+    const lookupRoot =
+      host !== undefined && caller !== undefined
+        ? await this.lookupRootOf(caller, host)
+        : (caller ?? host);
+    if (lookupRoot !== undefined) {
+      const openFolderRoot =
+        host !== undefined &&
+        host !== lookupRoot &&
+        (await this.directoryResolvesInside(host, lookupRoot))
+          ? host
+          : undefined;
+      return { path: resolved, lookupRoot, openFolderRoot };
+    }
+    if (await this.isMissingInside(resolved, [...hostRoots, ...callerRoots])) {
+      return { unavailable: `${file} does not exist or cannot be resolved` };
+    }
+    return {
+      unavailable: `${file} is outside the workspace; only files inside an open workspace folder can be read`,
+    };
+  }
+
+  /**
+   * Whether `filePath` has no real path while its nearest existing directory
+   * lies in one of `roots`. False for every path that leads outside them, and
+   * for an entry that exists without a real path (a link whose target is
+   * missing), so the answer never tells whether a file outside exists.
+   */
+  private async isMissingInside(
+    filePath: string,
+    roots: readonly string[],
+  ): Promise<boolean> {
+    const target = toForwardSlashes(path.normalize(filePath));
+    const candidates = isUncPath(filePath)
+      ? roots.filter((root) => isInsideDirectory(target, root))
+      : roots;
+    if (candidates.length === 0 || (await this.canonicalPath(target))) {
+      return false;
+    }
+    let dir = target;
+    do {
+      if (await this.entryExists(dir)) return false;
+      dir = parentDirectory(dir);
+    } while (dir !== '' && !(await this.canonicalPath(dir)));
+    if (dir === '') return false;
+    for (const root of candidates) {
+      if (await this.directoryResolvesInside(dir, root)) return true;
+    }
+    return false;
+  }
+
+  /** Whether an entry may exist at `target` itself, without following a link. */
+  private async entryExists(target: string): Promise<boolean> {
+    try {
+      await nodeFs.lstat(target);
+      return true;
+    } catch (error: unknown) {
+      // degradation-audit: reported — only a missing entry counts as missing;
+      // any other failure makes the caller answer "outside the workspace".
+      const code = errorCodeOf(error);
+      return code !== 'ENOENT' && code !== 'ENOTDIR';
+    }
+  }
+
+  /** Whether the real path of `dir` is the real path of `root` or inside it. */
+  private async directoryResolvesInside(
+    dir: string,
+    root: string,
+  ): Promise<boolean> {
+    const [realDir, realRoot] = await Promise.all([
+      this.canonicalPath(dir),
+      this.canonicalPath(root),
+    ]);
+    if (!realDir || !realRoot) return false;
+    return (
+      comparablePath(realDir) === comparablePath(realRoot) ||
+      isInsideDirectory(realDir, realRoot)
+    );
+  }
+
+  /** The first of `roots` that holds `filePath`, or undefined. */
+  private async firstRootHolding(
+    filePath: string,
+    roots: readonly string[],
+  ): Promise<string | undefined> {
+    const unc = isUncPath(filePath);
+    for (const root of roots) {
+      if (unc && !isInsideDirectory(filePath, root)) continue;
+      if ((await this.canonicalPathInside(filePath, root)) !== null) {
+        return root;
+      }
+    }
+    return undefined;
+  }
+
+  /**
+   * The tree that imports, the symbol index and the reference scan use when
+   * both a caller root and a host folder hold the cursor file. A caller in a
+   * checkout of its own inside the host folder (a nested git worktree) gets
+   * that checkout: the host folder holds another copy of the same files. A
+   * caller root that is a plain subfolder keeps the whole host folder.
+   */
+  private async lookupRootOf(caller: string, host: string): Promise<string> {
+    const [realCaller, realHost] = await Promise.all([
+      this.canonicalPath(caller),
+      this.canonicalPath(host),
+    ]);
+    if (!realCaller || !realHost) return host;
+    if (!isInsideDirectory(realCaller, realHost)) {
+      return isInsideDirectory(realHost, realCaller) ? caller : host;
+    }
+    let dir = realCaller;
+    while (isInsideDirectory(dir, realHost)) {
+      if (await this.fs.exists(`${dir}/.git`)) return dir;
+      dir = parentDirectory(dir);
+    }
+    return host;
+  }
+
+  /** The active root, then the open folders of the host, normalized. */
+  private hostRoots(): string[] {
+    let folders: readonly string[];
+    try {
+      folders = this.workspaceProvider.getWorkspaceFolders();
+    } catch {
+      // degradation-audit: reported — a provider that cannot list folders
+      // leaves the active root as the only root.
+      folders = [];
+    }
+    return this.normalizedRoots([
+      this.workspaceProvider.getWorkspaceRoot(),
+      ...(Array.isArray(folders) ? folders : []),
+    ]);
+  }
+
+  /** The roots the host recorded for the caller, normalized. */
+  private callerRoots(): string[] {
+    return this.normalizedRoots(this.getCallerRoots());
+  }
+
+  private normalizedRoots(roots: readonly (string | undefined)[]): string[] {
+    return roots
+      .map((root) => this.normalize(root))
+      .filter((root): root is string => !!root && root.trim() !== '');
+  }
+
+  /**
    * Resolve a possibly-relative path to a normalized absolute path using the
-   * workspace root. Returns null when a relative path cannot be resolved.
+   * caller's own root, else the active workspace root. Returns null when a
+   * relative path cannot be resolved.
+   * Containment is not decided here; `cursorFilePath` decides it.
    */
   private resolveAbsolutePath(file: string): string | null {
     const normalized = this.normalize(file);
@@ -1298,7 +1620,9 @@ export class ElectronIDECapabilities implements IIDECapabilities {
     const isAbsolute =
       /^[a-zA-Z]:/.test(normalized) || normalized.startsWith('/');
     if (isAbsolute) return normalized;
-    const wsRoot = this.normalize(this.workspaceProvider.getWorkspaceRoot());
+    const wsRoot =
+      this.callerRoots()[0] ??
+      this.normalize(this.workspaceProvider.getWorkspaceRoot());
     if (!wsRoot) return null;
     return `${wsRoot}/${normalized}`;
   }
@@ -1405,6 +1729,22 @@ function extToLanguage(filePath: string): SupportedLanguage | null {
 /** Lower-case extension (leading dot) of a forward-slash path. */
 function extensionOfPath(filePath: string): string {
   return path.posix.extname(filePath).toLowerCase();
+}
+
+/**
+ * The roots the symbol index is asked for a cursor, in order. The index is
+ * keyed by the exact root. A caller root that holds the open folder may not
+ * be indexed itself, so the open folder is asked next; its rows describe the
+ * same files. cursorFilePath() sets `openFolderRoot` only for an open folder
+ * that resolves inside `lookupRoot`, so no other tree is read.
+ */
+function indexRootsOf(cursor: {
+  readonly lookupRoot: string;
+  readonly openFolderRoot?: string;
+}): readonly string[] {
+  return cursor.openFolderRoot
+    ? [cursor.lookupRoot, cursor.openFolderRoot]
+    : [cursor.lookupRoot];
 }
 
 /**
@@ -1547,6 +1887,25 @@ function comparablePath(p: string): string {
   return windows || process.platform === 'win32'
     ? normalized.toLowerCase()
     : normalized;
+}
+
+/** The string `code` of a Node.js system error, else undefined. */
+function errorCodeOf(error: unknown): string | undefined {
+  const code =
+    typeof error === 'object' && error !== null && 'code' in error
+      ? error.code
+      : undefined;
+  return typeof code === 'string' ? code : undefined;
+}
+
+/** The parent of a `/`-separated path; `''` above its first segment. */
+function parentDirectory(p: string): string {
+  return p.slice(0, Math.max(0, p.lastIndexOf('/')));
+}
+
+/** A UNC (`//server/share`) or device (`//?/`) path, in either separator. */
+function isUncPath(p: string): boolean {
+  return /^[\\/]{2}/.test(p);
 }
 
 /** Whether an absolute path lies strictly inside `dir`. */

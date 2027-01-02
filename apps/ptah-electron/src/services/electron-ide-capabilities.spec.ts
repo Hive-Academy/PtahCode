@@ -16,6 +16,10 @@ import {
   IgnorePatternResolverService,
   TreeSitterParserService,
 } from '@ptah-extension/workspace-intelligence';
+import {
+  getCallerReadRoots,
+  runWithMcpRequestContext,
+} from '@ptah-extension/vscode-lm-tools';
 import { ElectronIDECapabilities } from './electron-ide-capabilities';
 
 /*
@@ -144,8 +148,14 @@ function makeLogger() {
   };
 }
 
-function makeWorkspace(root: string | undefined = 'C:/repo') {
-  return { getWorkspaceRoot: jest.fn(() => root) };
+function makeWorkspace(
+  root: string | undefined = 'C:/repo',
+  folders: string[] = root === undefined ? [] : [root],
+) {
+  return {
+    getWorkspaceRoot: jest.fn(() => root),
+    getWorkspaceFolders: jest.fn(() => folders),
+  };
 }
 
 function makeEditor(active: string | undefined = undefined) {
@@ -228,6 +238,8 @@ function build(overrides: {
   treeSitter?: TreeSitter;
   realpath?: (p: string) => Promise<string>;
   ignoreResolver?: unknown;
+  sessionRoots?: readonly string[];
+  getCallerRoots?: () => readonly string[];
 }) {
   const reader = overrides.reader;
   // Default: no workspace ignore files.
@@ -275,6 +287,7 @@ function build(overrides: {
     treeSitter as never,
     logger as never,
     realpath,
+    overrides.getCallerRoots ?? (() => overrides.sessionRoots ?? []),
   );
   return {
     cap,
@@ -587,6 +600,8 @@ describe('ElectronIDECapabilities', () => {
           '',
         ].join('\n'),
         'outside/secret.ts': 'export class Secret {}\n',
+        'outside/notes.ts': 'export class Notes {}\n',
+        'ws/src/notes.ts': 'export class Notes {}\n',
         // Revision 1 fixtures (batch-8-code-logic-review-r1.md).
         'ws/src/junction-consumer.ts': [
           "import { Secret } from '../linked/secret';",
@@ -684,12 +699,16 @@ describe('ElectronIDECapabilities', () => {
     function buildOnDisk(
       reader: Reader | undefined,
       realpath: (p: string) => Promise<string> = (p) => nodeFs.realpath(p),
+      folders?: string[],
+      workspaceRoot: string = root,
+      sessionRoots?: readonly string[],
     ) {
       const fs = diskFs();
       const { cap } = build({
         reader,
         fs,
-        workspace: makeWorkspace(root),
+        sessionRoots,
+        workspace: makeWorkspace(workspaceRoot, folders),
         ast: ast as unknown as Ast,
         treeSitter: parser as unknown as TreeSitter,
         realpath,
@@ -766,6 +785,576 @@ describe('ElectronIDECapabilities', () => {
       );
     });
 
+    describe('cursor-file containment', () => {
+      it('never reads a cursor file outside the workspace', async () => {
+        const { cap, fs } = buildOnDisk(emptyReader());
+
+        const result = await cap.lsp.getDefinition(
+          `${tmp}/outside/notes.ts`,
+          0,
+          14,
+        );
+
+        expect(result).toEqual([]);
+        expect(fs.readFile).not.toHaveBeenCalled();
+      });
+
+      it('never reads a cursor file reached through an in-workspace junction', async () => {
+        const { cap, fs } = buildOnDisk(emptyReader());
+
+        // Lexically inside the workspace, physically outside it.
+        const result = await cap.lsp.getReferences(
+          `${root}/linked/notes.ts`,
+          0,
+          14,
+        );
+
+        expect(result).toEqual([]);
+        expect(fs.readFile).not.toHaveBeenCalled();
+      });
+
+      it('reads a cursor file in a second open workspace folder', async () => {
+        const outside = nodePath.join(tmp, 'outside').replace(/\\/g, '/');
+        const { cap, fs } = buildOnDisk(emptyReader(), undefined, [
+          root,
+          outside,
+        ]);
+
+        // cursor on "Notes" in `export class Notes {}` (line 0, col 14)
+        const result = await cap.lsp.getDefinition(
+          `${outside}/notes.ts`,
+          0,
+          14,
+        );
+
+        expect(result).toEqual([
+          { file: `${outside}/notes.ts`, line: 0, column: 13 },
+        ]);
+        expect(fs.readFile).toHaveBeenCalledTimes(1);
+      });
+
+      it('reads a cursor file in the workspace recorded for the session', async () => {
+        const outside = nodePath.join(tmp, 'outside').replace(/\\/g, '/');
+        const { cap, fs } = buildOnDisk(
+          emptyReader(),
+          undefined,
+          [root],
+          root,
+          [outside],
+        );
+
+        const result = await cap.lsp.getDefinition(
+          `${outside}/notes.ts`,
+          0,
+          14,
+        );
+
+        expect(result).toEqual([
+          { file: `${outside}/notes.ts`, line: 0, column: 13 },
+        ]);
+        expect(fs.readFile).toHaveBeenCalledTimes(1);
+      });
+
+      describe('lookups from a caller root', () => {
+        /** A checkout with its own copy of the consumer and its import. */
+        async function checkout(dir: string, git = true): Promise<string> {
+          const src = `${dir}/src`;
+          await nodeFs.mkdir(src, { recursive: true });
+          if (git) await nodeFs.writeFile(`${dir}/.git`, 'gitdir: elsewhere');
+          await nodeFs.writeFile(
+            `${src}/widget.ts`,
+            'export class Widget {}\n',
+          );
+          await nodeFs.copyFile(
+            `${root}/src/consumer.ts`,
+            `${src}/consumer.ts`,
+          );
+          return dir;
+        }
+
+        function buildWithRoot(callerRoot: string, folders?: string[]) {
+          const reader = emptyReader();
+          const indexer = { findFiles: jest.fn(() => streamOf([])) };
+          const { cap } = build({
+            reader,
+            indexer,
+            fs: diskFs(),
+            sessionRoots: [callerRoot],
+            workspace: makeWorkspace(root, folders ?? [root]),
+            ast: ast as unknown as Ast,
+            treeSitter: parser as unknown as TreeSitter,
+            realpath: (p) => nodeFs.realpath(p),
+          });
+          return { cap, reader, indexer };
+        }
+
+        it.each([
+          ['outside the active workspace', 'wt-external'],
+          ['nested in the active workspace', 'ws/wt-nested'],
+        ])(
+          'follows an import, queries the index and scans in a checkout %s',
+          async (_label, rel) => {
+            const caller = await checkout(`${tmp}/${rel}`);
+            const { cap, reader, indexer } = buildWithRoot(caller);
+            const cursor = `${caller}/src/consumer.ts`;
+
+            expect(await cap.lsp.getDefinition(cursor, 2, 21)).toEqual([
+              { file: `${caller}/src/widget.ts`, line: 0, column: 13 },
+            ]);
+            expect(reader.searchSymbols).toHaveBeenLastCalledWith(
+              'Widget',
+              expect.any(Number),
+              caller,
+            );
+            await cap.lsp.getReferences(cursor, 2, 21);
+            expect(indexer.findFiles).toHaveBeenCalledWith(
+              expect.any(String),
+              expect.any(Array),
+              expect.any(Number),
+              caller,
+            );
+          },
+        );
+
+        it('resolves a relative cursor path in the session root first', async () => {
+          const caller = await checkout(`${tmp}/wt-relative`);
+          const { cap } = buildWithRoot(caller);
+
+          expect(await cap.lsp.getDefinition('src/consumer.ts', 2, 21)).toEqual(
+            [{ file: `${caller}/src/widget.ts`, line: 0, column: 13 }],
+          );
+        });
+
+        it('keeps the whole checkout for a caller root that is a plain subfolder', async () => {
+          const { cap, indexer } = buildWithRoot(`${root}/src`);
+
+          await cap.lsp.getReferences(`${root}/src/consumer.ts`, 2, 21);
+
+          expect(indexer.findFiles).toHaveBeenCalledWith(
+            expect.any(String),
+            expect.any(Array),
+            expect.any(Number),
+            root,
+          );
+        });
+
+        it('scans the checkout that holds a caller subfolder in a nested worktree', async () => {
+          const nested = await checkout(`${root}/wt-deep`);
+          const { cap, indexer } = buildWithRoot(`${nested}/src`);
+
+          await cap.lsp.getReferences(`${nested}/src/consumer.ts`, 2, 21);
+
+          expect(indexer.findFiles).toHaveBeenCalledWith(
+            expect.any(String),
+            expect.any(Array),
+            expect.any(Number),
+            nested,
+          );
+        });
+
+        it('uses the open folder that holds the cursor when it is not the active one', async () => {
+          const other = await checkout(`${tmp}/other-folder`);
+          const { cap } = buildWithRoot(root, [root, other]);
+
+          expect(
+            await cap.lsp.getDefinition(`${other}/src/consumer.ts`, 2, 21),
+          ).toEqual([{ file: `${other}/src/widget.ts`, line: 0, column: 13 }]);
+        });
+
+        it.each(['alias', 'real path'])(
+          'follows an import when the folder was opened through a symlink and the cursor is named by its %s',
+          async (spelling) => {
+            const alias = `${tmp}/ws-alias`;
+            await nodeFs.symlink(nodePath.join(tmp, 'ws'), alias, 'junction');
+            try {
+              const nested = await checkout(`${root}/wt-alias`);
+              const { cap } = buildOnDisk(
+                emptyReader(),
+                undefined,
+                [alias],
+                alias,
+                [nested],
+              );
+              const named = spelling === 'alias' ? alias : root;
+
+              for (const dir of [named, `${named}/wt-alias`]) {
+                expect(
+                  await cap.lsp.getDefinition(`${dir}/src/consumer.ts`, 2, 21),
+                ).toEqual([
+                  expect.objectContaining({ file: `${dir}/src/widget.ts` }),
+                ]);
+              }
+              // The tolerant spelling check still stops at the folder.
+              expect(
+                await cap.lsp.getDefinition(`${named}/src/leak.ts`, 1, 21),
+              ).toEqual([]);
+            } finally {
+              await nodeFs.unlink(alias);
+            }
+          },
+        );
+
+        it('never follows an import out of the caller root', async () => {
+          const caller = await checkout(`${tmp}/wt-leak`);
+          await nodeFs.copyFile(`${root}/src/leak.ts`, `${caller}/src/leak.ts`);
+          const { cap } = buildWithRoot(caller);
+
+          expect(
+            await cap.lsp.getDefinition(`${caller}/src/leak.ts`, 1, 21),
+          ).toEqual([]);
+        });
+
+        /**
+         * A reader that holds a `Widget` row under each of `indexedRoots`
+         * only, naming `widget.ts` directly under the queried root.
+         */
+        function readerIndexedUnder(...indexedRoots: string[]): Reader {
+          return {
+            searchSymbols: jest.fn(
+              async (_query: string, _topK: number, lookupRoot: string) => ({
+                bm25Only: false,
+                hits: indexedRoots.includes(lookupRoot)
+                  ? [
+                      {
+                        id: '1',
+                        workspaceRoot: lookupRoot,
+                        filePath: `${lookupRoot}/widget.ts`,
+                        kind: 'class',
+                        symbolName: 'Widget',
+                        subject: `code:class:${lookupRoot}/widget.ts:Widget`,
+                        text: 'class Widget in widget.ts:1-6',
+                        tokenCount: 10,
+                        score: 0.9,
+                      },
+                    ]
+                  : [],
+              }),
+            ),
+          };
+        }
+
+        function buildWithSessionRoot(
+          reader: Reader,
+          callerRoot: string,
+          folders: string[],
+        ) {
+          return build({
+            reader,
+            indexer: { findFiles: jest.fn(() => streamOf([])) },
+            fs: diskFs(),
+            sessionRoots: [callerRoot],
+            workspace: makeWorkspace(root, folders),
+            ast: ast as unknown as Ast,
+            treeSitter: parser as unknown as TreeSitter,
+            realpath: (p) => nodeFs.realpath(p),
+          }).cap;
+        }
+
+        it('retries hover in the open folder that a parent caller root holds', async () => {
+          const caller = await checkout(`${tmp}/wt-parent`);
+          const openFolder = `${caller}/src`;
+          const reader = readerIndexedUnder(openFolder);
+          const cap = buildWithSessionRoot(reader, caller, [root, openFolder]);
+
+          expect(
+            await cap.lsp.getHover(`${openFolder}/consumer.ts`, 2, 21),
+          ).toEqual({ contents: ['class Widget in widget.ts:1-6'] });
+          expect(reader.searchSymbols).toHaveBeenNthCalledWith(
+            1,
+            'Widget',
+            expect.any(Number),
+            caller,
+          );
+        });
+
+        it('retries the definition index query in the open folder that a parent caller root holds', async () => {
+          const caller = await checkout(`${tmp}/wt-parent-def`);
+          const openFolder = `${caller}/src`;
+          const reader = readerIndexedUnder(openFolder);
+          const cap = buildWithSessionRoot(reader, caller, [root, openFolder]);
+          const lookup = cap.lsp.getDefinitionReport;
+          if (!lookup) throw new Error('getDefinitionReport is missing');
+
+          // The index row (line 1, column 0) answers, not the declaration
+          // scan (line 0, column 13), so only the open-folder retry can
+          // produce it.
+          expect(await lookup(`${openFolder}/consumer.ts`, 2, 21)).toEqual(
+            expect.objectContaining({
+              mechanism: 'symbol-index',
+              locations: [
+                { file: `${openFolder}/widget.ts`, line: 1, column: 0 },
+              ],
+            }),
+          );
+          expect(reader.searchSymbols).toHaveBeenNthCalledWith(
+            1,
+            'Widget',
+            expect.any(Number),
+            caller,
+          );
+          expect(reader.searchSymbols).toHaveBeenNthCalledWith(
+            2,
+            'Widget',
+            expect.any(Number),
+            openFolder,
+          );
+        });
+
+        it('stops at the caller root index when it answers the definition', async () => {
+          const caller = await checkout(`${tmp}/wt-parent-first`);
+          const openFolder = `${caller}/src`;
+          const reader = readerIndexedUnder(caller, openFolder);
+          const cap = buildWithSessionRoot(reader, caller, [root, openFolder]);
+          const lookup = cap.lsp.getDefinitionReport;
+          if (!lookup) throw new Error('getDefinitionReport is missing');
+
+          // The caller-root row names `${caller}/widget.ts`; the open-folder
+          // row would name `${openFolder}/widget.ts`.
+          expect(await lookup(`${openFolder}/consumer.ts`, 2, 21)).toEqual(
+            expect.objectContaining({
+              mechanism: 'symbol-index',
+              locations: [{ file: `${caller}/widget.ts`, line: 1, column: 0 }],
+            }),
+          );
+          expect(reader.searchSymbols).toHaveBeenCalledTimes(1);
+          expect(reader.searchSymbols).toHaveBeenCalledWith(
+            'Widget',
+            expect.any(Number),
+            caller,
+          );
+        });
+
+        it('does not query the host folder index for a definition in a nested caller checkout', async () => {
+          const nested = await checkout(`${root}/wt-def`);
+          const reader = readerIndexedUnder(root);
+          const cap = buildWithSessionRoot(reader, nested, [root]);
+
+          await cap.lsp.getDefinition(`${nested}/src/consumer.ts`, 2, 21);
+
+          expect(reader.searchSymbols).toHaveBeenCalledTimes(1);
+          expect(reader.searchSymbols).toHaveBeenCalledWith(
+            'Widget',
+            expect.any(Number),
+            nested,
+          );
+        });
+
+        it('does not answer hover from the host folder for a nested caller checkout', async () => {
+          const nested = await checkout(`${root}/wt-hover`);
+          const reader = readerIndexedUnder(root);
+          const cap = buildWithSessionRoot(reader, nested, [root]);
+
+          expect(
+            await cap.lsp.getHover(`${nested}/src/consumer.ts`, 2, 21),
+          ).toBeNull();
+          expect(reader.searchSymbols).toHaveBeenCalledTimes(1);
+        });
+      });
+
+      describe('root bound to a lane credential at spawn time', () => {
+        const laneBinding = (workspaceRoot: string) => ({
+          validatedSpawnRoot: workspaceRoot,
+          callerAgentId: 'lane-1',
+          callerBinding: {
+            kind: 'agent' as const,
+            agentId: 'lane-1',
+            workspaceRoot,
+            capability: 'read-only' as const,
+          },
+        });
+
+        // The production wiring of the roots reader (`phase-3-storage.ts`).
+        const buildForCaller = () => {
+          const fs = diskFs();
+          const { cap } = build({
+            reader: emptyReader(),
+            fs,
+            getCallerRoots: getCallerReadRoots,
+            workspace: makeWorkspace(root, [root]),
+            ast: ast as unknown as Ast,
+            treeSitter: parser as unknown as TreeSitter,
+            realpath: (p) => nodeFs.realpath(p),
+          });
+          return { cap, fs };
+        };
+
+        it.each(['absolute', 'relative'])(
+          'reads a %s cursor file inside the spawn root of the calling lane',
+          async (kind) => {
+            const outside = `${tmp}/outside`;
+            const { cap, fs } = buildForCaller();
+
+            const result = await runWithMcpRequestContext(
+              laneBinding(outside),
+              () =>
+                cap.lsp.getDefinition(
+                  kind === 'relative' ? 'notes.ts' : `${outside}/notes.ts`,
+                  0,
+                  14,
+                ),
+            );
+
+            expect(result).toEqual([
+              { file: `${outside}/notes.ts`, line: 0, column: 13 },
+            ]);
+            expect(fs.readFile).toHaveBeenCalledTimes(1);
+          },
+        );
+
+        it('refuses the same root when only the caller URL declares it', async () => {
+          const outside = `${tmp}/outside`;
+          const { cap, fs } = buildForCaller();
+
+          const result = await runWithMcpRequestContext(
+            {
+              callerWorkspaceRoot: outside,
+              callerBinding: {
+                kind: 'session',
+                sessionId: 'sess-1',
+                workspaceRoot: outside,
+                capability: 'privileged',
+              },
+            },
+            () => cap.lsp.getDefinition(`${outside}/notes.ts`, 0, 14),
+          );
+
+          expect(result).toEqual([]);
+          expect(fs.readFile).not.toHaveBeenCalled();
+        });
+
+        it('refuses a file inside the spawn root of another lane', async () => {
+          const laneA = `${tmp}/lane-a`;
+          await nodeFs.mkdir(laneA, { recursive: true });
+          const { cap, fs } = buildForCaller();
+
+          const result = await runWithMcpRequestContext(
+            laneBinding(laneA),
+            () => cap.lsp.getDefinition(`${tmp}/outside/notes.ts`, 0, 14),
+          );
+
+          expect(result).toEqual([]);
+          expect(fs.readFile).not.toHaveBeenCalled();
+        });
+
+        it('refuses a file reached through a link inside the spawn root that leads outside it', async () => {
+          const lane = `${tmp}/lane-link`;
+          await nodeFs.mkdir(lane, { recursive: true });
+          await nodeFs.symlink(
+            nodePath.join(tmp, 'outside'),
+            nodePath.join(lane, 'escape'),
+            'junction',
+          );
+          const { cap, fs } = buildForCaller();
+
+          const result = await runWithMcpRequestContext(laneBinding(lane), () =>
+            cap.lsp.getReferences(`${lane}/escape/notes.ts`, 0, 14),
+          );
+
+          expect(result).toEqual([]);
+          expect(fs.readFile).not.toHaveBeenCalled();
+        });
+      });
+
+      it('reads a file named by its real path when the folder was opened through a symlink', async () => {
+        const alias = `${tmp}/alias`;
+        await nodeFs.symlink(nodePath.join(tmp, 'ws'), alias, 'junction');
+        try {
+          const { cap, fs } = buildOnDisk(
+            emptyReader(),
+            undefined,
+            [alias],
+            alias,
+          );
+
+          const result = await cap.lsp.getDefinition(
+            `${root}/src/notes.ts`,
+            0,
+            14,
+          );
+
+          expect(result).toEqual([
+            { file: `${root}/src/notes.ts`, line: 0, column: 13 },
+          ]);
+          expect(fs.readFile).toHaveBeenCalledTimes(1);
+        } finally {
+          await nodeFs.unlink(alias);
+        }
+      });
+
+      it('does not resolve a UNC cursor path outside every root', async () => {
+        const realpath = jest.fn((p: string) => nodeFs.realpath(p));
+        const { cap, fs } = buildOnDisk(emptyReader(), realpath);
+
+        const result = await cap.lsp.getDefinition(
+          '//other/share/notes.ts',
+          0,
+          14,
+        );
+
+        expect(result).toEqual([]);
+        expect(realpath).not.toHaveBeenCalledWith('//other/share/notes.ts');
+        expect(fs.readFile).not.toHaveBeenCalled();
+      });
+
+      it('tells a missing workspace file from one outside the workspace', async () => {
+        const { cap } = buildOnDisk(emptyReader());
+        const lookup = cap.lsp.getDefinitionReport;
+        if (!lookup) throw new Error('getDefinitionReport is not implemented');
+
+        for (const inside of ['src/gone.ts', `${root}/gone/deep/a.ts`]) {
+          await expect(lookup(inside, 0, 0)).rejects.toThrow(/does not exist/);
+        }
+        // Outside, the answer never says whether the file exists.
+        for (const outside of [
+          `${tmp}/outside/gone.ts`,
+          `${tmp}/outside/notes.ts`,
+          '../outside/gone.ts',
+          'gone/../../outside/gone.ts',
+          `${root}/linked/gone.ts`,
+        ]) {
+          await expect(lookup(outside, 0, 0)).rejects.toThrow(
+            /is outside the workspace/,
+          );
+        }
+      });
+
+      it.each(['missing', 'existing'])(
+        'gives one answer for a link that leads to a %s outside target',
+        async (kind) => {
+          const links = `${root}/links-${kind}`;
+          const target = `${tmp}/link-target-${kind}`;
+          await nodeFs.mkdir(links);
+          if (kind === 'existing') {
+            await nodeFs.mkdir(`${target}/dir`, { recursive: true });
+            await nodeFs.writeFile(`${target}/a.ts`, '');
+            await nodeFs.writeFile(`${target}/dir/x.ts`, '');
+          }
+          await nodeFs.symlink(`${target}/a.ts`, `${links}/file.ts`, 'file');
+          await nodeFs.symlink(`${target}/dir`, `${links}/out`, 'junction');
+          const { cap } = buildOnDisk(emptyReader());
+          const lookup = cap.lsp.getDefinitionReport;
+          if (!lookup) throw new Error('getDefinitionReport is missing');
+
+          for (const named of ['file.ts', 'out/x.ts', 'out/deep/x.ts']) {
+            await expect(lookup(`${links}/${named}`, 0, 0)).rejects.toThrow(
+              /is outside the workspace/,
+            );
+          }
+        },
+      );
+
+      it('names the refusal in the definition report', async () => {
+        const { cap } = buildOnDisk(emptyReader());
+
+        const lookup = cap.lsp.getDefinitionReport;
+        if (!lookup) throw new Error('getDefinitionReport is not implemented');
+
+        await expect(lookup(`${tmp}/outside/notes.ts`, 0, 14)).rejects.toThrow(
+          /outside the workspace/,
+        );
+      });
+    });
+
     it('reports a package import as unresolved', async () => {
       const { cap, fs } = buildOnDisk(emptyReader());
       const result = await cap.lsp.getDefinition(`${root}/src/pkg.ts`, 1, 17);
@@ -780,17 +1369,73 @@ describe('ElectronIDECapabilities', () => {
         );
 
       it('B1: never reads an import reached through an in-workspace junction that points outside', async () => {
-        const { cap, fs } = buildOnDisk(emptyReader());
+        const realpath = jest.fn((p: string) => nodeFs.realpath(p));
+        const { cap, fs } = buildOnDisk(emptyReader(), realpath);
         const result = await cap.lsp.getDefinition(
           `${root}/src/junction-consumer.ts`,
           1,
           21,
         );
         expect(result).toEqual([]);
-        // The lexical path exists (through the junction) but is never read.
-        expect(fs.exists).toHaveBeenCalledWith(`${root}/linked/secret.ts`);
+        // The guard ran: the module's directory was canonicalised.
+        expect(realpath).toHaveBeenCalledWith(`${root}/linked`);
+        // The junction's real path is outside: no suffix is probed through it.
+        expect(fs.exists).not.toHaveBeenCalledWith(
+          expect.stringContaining(`${root}/linked/`),
+        );
         expect(fs.readFile).toHaveBeenCalledTimes(1);
         noSecretRead(fs);
+      });
+
+      describe('an import of the workspace root itself', () => {
+        let rootWs: string;
+
+        beforeAll(async () => {
+          rootWs = `${tmp}/rootws`;
+          await nodeFs.mkdir(`${rootWs}/src`, { recursive: true });
+          await nodeFs.writeFile(
+            `${rootWs}/index.ts`,
+            'export class RootThing {}\n',
+          );
+          await nodeFs.writeFile(
+            `${rootWs}/src/a.ts`,
+            "import { RootThing } from '..';\nexport const r = new RootThing();\n",
+          );
+          await nodeFs.writeFile(
+            `${rootWs}/a.ts`,
+            "import { RootThing } from '.';\nexport const r = new RootThing();\n",
+          );
+          // A sibling of the root: a root import must never probe it.
+          await nodeFs.writeFile(
+            `${tmp}/rootws.ts`,
+            'export class RootThing {}\n',
+          );
+        });
+
+        it.each([
+          ['..', 'src/a.ts'],
+          ['.', 'a.ts'],
+        ])(
+          "resolves `from '%s'` in <root>/%s to <root>/index.ts",
+          async (_specifier, cursor) => {
+            const { cap, fs } = buildOnDisk(
+              emptyReader(),
+              undefined,
+              undefined,
+              rootWs,
+            );
+            const result = await cap.lsp.getDefinition(
+              `${rootWs}/${cursor}`,
+              1,
+              21,
+            );
+            expect(result).toEqual([
+              expect.objectContaining({ file: `${rootWs}/index.ts`, line: 0 }),
+            ]);
+            expect(fs.exists).not.toHaveBeenCalledWith(`${tmp}/rootws.ts`);
+            expect(fs.readFile).not.toHaveBeenCalledWith(`${tmp}/rootws.ts`);
+          },
+        );
       });
 
       it('B1: never reads an import whose file is a symlink to a file outside the workspace', async () => {
@@ -825,6 +1470,66 @@ describe('ElectronIDECapabilities', () => {
         expect(result).toEqual([]);
         expect(fs.readFile).toHaveBeenCalledTimes(1);
       });
+
+      it('stops at a dangling module link instead of probing on to the next suffix', async () => {
+        // A dangling `dmod.ts` and a link to an existing outside file must
+        // give the same answer, so the probe may not fall through to the
+        // real `dmod.js` beside it.
+        await nodeFs.writeFile(
+          `${root}/src/dangle-consumer.ts`,
+          "import { Mod } from './dmod';\nexport const m = new Mod();\n",
+        );
+        await nodeFs.writeFile(`${root}/src/dmod.js`, 'export class Mod {}\n');
+        await nodeFs.symlink(
+          `${tmp}/outside/missing-mod.ts`,
+          `${root}/src/dmod.ts`,
+          'file',
+        );
+        const { cap, fs } = buildOnDisk(emptyReader());
+
+        const result = await cap.lsp.getDefinition(
+          `${root}/src/dangle-consumer.ts`,
+          1,
+          21,
+        );
+
+        expect(result).toEqual([]);
+        expect(fs.exists).not.toHaveBeenCalledWith(`${root}/src/dmod.js`);
+        expect(fs.readFile).toHaveBeenCalledTimes(1);
+      });
+
+      it.each(['dangling', 'outside'])(
+        'probes nothing under a %s directory link for an index file',
+        async (kind) => {
+          const target =
+            kind === 'dangling'
+              ? `${tmp}/missing-dir-${kind}`
+              : `${tmp}/outside-dir-${kind}`;
+          if (kind === 'outside') {
+            await nodeFs.mkdir(target, { recursive: true });
+            await nodeFs.writeFile(`${target}/index.js`, 'export class D {}\n');
+          }
+          const consumer = `${root}/src/dir-consumer-${kind}.ts`;
+          await nodeFs.writeFile(
+            consumer,
+            `import { D } from './dirmod-${kind}';\nexport const d = new D();\n`,
+          );
+          await nodeFs.symlink(
+            target,
+            `${root}/src/dirmod-${kind}`,
+            'junction',
+          );
+          const { cap, fs } = buildOnDisk(emptyReader());
+
+          const result = await cap.lsp.getDefinition(consumer, 1, 21);
+
+          expect(result).toEqual([]);
+          expect(fs.exists).not.toHaveBeenCalledWith(
+            expect.stringContaining(`/dirmod-${kind}/index`),
+          );
+          expect(fs.readFile).toHaveBeenCalledTimes(1);
+        },
+      );
 
       it('B3: a declaration inside a block comment is not a definition', async () => {
         const { cap, fs } = buildOnDisk(emptyReader());
@@ -1401,6 +2106,28 @@ describe('ElectronIDECapabilities', () => {
         expect(indexer.findFiles).not.toHaveBeenCalled();
       });
 
+      it('never reads a scoped dependent whose real path is outside the root, and does not call the scan truncated', async () => {
+        // CONSUMER is a link inside the workspace to a file outside it.
+        const fs = memoryFs(TS_FILES);
+        const { cap } = build({
+          reader: readerWith(indexHit(DECL, 'doThing', 0)),
+          fs,
+          indexer: streamingIndexer([DECL, CONSUMER, PY_USER]),
+          depGraph: builtGraph(graphCoverage(), { [DECL]: [CONSUMER] }),
+          realpath: async (p) =>
+            p === CONSUMER ? 'C:/elsewhere/secret.ts' : p,
+        });
+
+        const report = await refsReport(cap, DECL, 0, 16);
+
+        expect(report).toMatchObject({
+          mechanism: 'graph-scoped-scan',
+          locations: [{ file: DECL, line: 0, column: 16 }],
+        });
+        expect(report.truncated).toBeUndefined();
+        expect(fs.readFile).not.toHaveBeenCalledWith(CONSUMER);
+      });
+
       it('FB: complete-census graph with edgeCapHit is not used to narrow', async () => {
         const coverage = graphCoverage({
           resolution: { ...CLEAN_RESOLUTION, edgeCapHit: true },
@@ -1530,6 +2257,101 @@ describe('ElectronIDECapabilities', () => {
 
         expect(report.locations).toHaveLength(500);
         expect(report.truncated).toBe(true);
+      });
+
+      it('never reads a discovered file whose real path is outside the root, and does not call the scan truncated', async () => {
+        // Discovery follows links: `link.ts` is a link inside the workspace
+        // to a file outside it.
+        const here = 'C:/repo/src/here.ts';
+        const link = 'C:/repo/src/link.ts';
+        const fs = memoryFs({ [here]: 'doThing();', [link]: 'doThing();' });
+        const { cap } = build({
+          fs,
+          indexer: streamingIndexer([here, link]),
+          realpath: async (p) => (p === link ? 'C:/elsewhere/secret.ts' : p),
+        });
+
+        const report = await refsReport(cap, here, 0, 0);
+
+        expect(report.locations).toEqual([{ file: here, line: 0, column: 0 }]);
+        expect(report.truncated).toBeUndefined();
+        expect(fs.readFile).not.toHaveBeenCalledWith(link);
+      });
+
+      it.each(['EACCES', 'EMFILE', 'EIO'])(
+        'a discovered file whose realpath fails with %s is an omission: truncated, never read',
+        async (code) => {
+          const here = 'C:/repo/src/here.ts';
+          const locked = 'C:/repo/src/locked.ts';
+          const fs = memoryFs({
+            [here]: 'doThing();',
+            [locked]: 'doThing();',
+          });
+          const { cap } = build({
+            fs,
+            indexer: streamingIndexer([here, locked]),
+            realpath: async (p) => {
+              if (p !== locked) return p;
+              throw Object.assign(new Error(code), { code });
+            },
+          });
+
+          const report = await refsReport(cap, here, 0, 0);
+
+          expect(report.locations).toEqual([
+            { file: here, line: 0, column: 0 },
+          ]);
+          expect(report.truncated).toBe(true);
+          expect(fs.readFile).not.toHaveBeenCalledWith(locked);
+        },
+      );
+
+      it.each(['ENOENT', 'ENOTDIR', 'ELOOP'])(
+        'a dangling or cyclic entry (realpath %s) is skipped like an outside link, not truncated',
+        async (code) => {
+          const here = 'C:/repo/src/here.ts';
+          const dangling = 'C:/repo/src/dangling.ts';
+          const fs = memoryFs({ [here]: 'doThing();' });
+          const { cap } = build({
+            fs,
+            indexer: streamingIndexer([here, dangling]),
+            realpath: async (p) => {
+              if (p !== dangling) return p;
+              throw Object.assign(new Error(code), { code });
+            },
+          });
+
+          const report = await refsReport(cap, here, 0, 0);
+
+          expect(report.locations).toEqual([
+            { file: here, line: 0, column: 0 },
+          ]);
+          expect(report.truncated).toBeUndefined();
+          expect(fs.readFile).not.toHaveBeenCalledWith(dangling);
+        },
+      );
+
+      it('reads the canonical path it checked, and reports the discovered path', async () => {
+        // `alias.ts` is a link to `real.ts`, both inside the root.
+        const here = 'C:/repo/src/here.ts';
+        const alias = 'C:/repo/src/alias.ts';
+        const target = 'C:/repo/lib/real.ts';
+        const fs = memoryFs({ [here]: 'doThing();', [target]: 'doThing();' });
+        const { cap } = build({
+          fs,
+          indexer: streamingIndexer([here, alias]),
+          realpath: async (p) => (p === alias ? target : p),
+        });
+
+        const report = await refsReport(cap, here, 0, 0);
+
+        expect(report.locations).toContainEqual({
+          file: alias,
+          line: 0,
+          column: 0,
+        });
+        expect(fs.readFile).toHaveBeenCalledWith(target);
+        expect(fs.readFile).not.toHaveBeenCalledWith(alias);
       });
 
       it('reports a scan that stopped on an error as truncated', async () => {

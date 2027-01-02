@@ -150,6 +150,7 @@ import { withAppsNamespaceProfile } from './mcp-core/mcp-tool-profile';
 import {
   getCallerToolProfile,
   getCallerSessionId,
+  getCallerSpawnRoot,
   getCallerWorkspaceRoot,
 } from './mcp-core/mcp-request-context';
 import { resolveSessionWorkspaceRoot as resolveWorkspaceRootWithPrecedence } from './workspace-root-resolver';
@@ -755,6 +756,10 @@ export class PtahAPIBuilder {
       contextEnrichment: this.contextEnrichment,
       dependencyGraph: this.dependencyGraph,
       workspaceProvider: sessionAwareWorkspaceProvider,
+      // Containment boundary of `enrichFile`: the host's own roots plus the
+      // root the host bound to the caller's lane credential, so a root the
+      // caller declared in its MCP URL never widens it.
+      getHostWorkspaceRoots: () => this.getCallerReadRoots(),
       fileSystemProvider: this.fileSystemProvider,
       logger: this.logger,
     };
@@ -764,6 +769,8 @@ export class PtahAPIBuilder {
       astAnalysis: this.astAnalysis,
       fileSystemProvider: this.fileSystemProvider,
       workspaceProvider: sessionAwareWorkspaceProvider,
+      // As in `analysisDeps`: the containment boundary of every AST read.
+      getHostWorkspaceRoots: () => this.getCallerReadRoots(),
     };
     const getWorkspaceRootLazy = () => this.getWorkspaceRoot();
     const orchestrationDeps = {
@@ -782,6 +789,9 @@ export class PtahAPIBuilder {
         getSymbolIndexer: () => this.symbolIndexer,
         getWorkspaceRoot: () => this.getWorkspaceRoot(),
         getHostWorkspaceRoots: () => this.getHostWorkspaceRoots(),
+        // `grep` and `readSymbol` read the caller's own tree, as the direct
+        // tools do; a reindex keeps to the host roots above.
+        getNavReadRoots: () => this.getCallerReadRoots(),
         getNavWorkspaceRoot: () => this.resolveSessionWorkspaceRoot(),
         analyze: (absolutePath) => ast.analyze(absolutePath),
         logger: this.logger,
@@ -1420,6 +1430,18 @@ export class PtahAPIBuilder {
       ...(sessionRoot ? [sessionRoot] : []),
       ...this.workspaceProvider.getWorkspaceFolders(),
     ].filter((root) => typeof root === 'string' && root.trim() !== '');
+  }
+
+  /**
+   * Roots the path-taking AST and context reads may read for the current
+   * caller: {@link getHostWorkspaceRoots} plus the working directory the host
+   * bound to the caller's lane credential at spawn time. That root is read
+   * from the call's own context, so another lane's root is never included.
+   */
+  private getCallerReadRoots(): string[] {
+    const spawnRoot = getCallerSpawnRoot();
+    const hostRoots = this.getHostWorkspaceRoots();
+    return spawnRoot ? [...hostRoots, spawnRoot] : hostRoots;
   }
 
   /**
