@@ -219,6 +219,25 @@ function abortableDelay(ms: number, signal: AbortSignal): Promise<void> {
     signal.addEventListener('abort', onAbort, { once: true });
   });
 }
+/**
+ * Settle with `work`, or reject with `cancel()` as soon as `signal` aborts.
+ * `work` keeps a rejection handler after an abort, so a late failure of
+ * abandoned work is never an unhandled rejection.
+ */
+function untilAborted<T>(
+  work: Promise<T>,
+  signal: AbortSignal,
+  cancel: () => Error,
+): Promise<T> {
+  return new Promise<T>((resolve, reject) => {
+    const onAbort = () => reject(cancel());
+    if (signal.aborted) onAbort();
+    else signal.addEventListener('abort', onAbort, { once: true });
+    void work
+      .then(resolve, reject)
+      .finally(() => signal.removeEventListener('abort', onAbort));
+  });
+}
 export interface PiComposition extends PiChatRuntimePort {
   settingsConnection(): ReturnType<typeof createPiConnection> | undefined;
   readHistory(
@@ -642,18 +661,22 @@ export function createPiComposition(options: {
     source: NativeToolBridge,
     refreshGeneration: number,
     signal: AbortSignal,
+    mcpSnapshot?: PiMcpToolSet,
   ) {
     const catalog = buildPiCatalog(await source.list(), live.catalog.profile);
     catalog.entries.push(piAgentTool);
-    const mcp = await loadPiMcpTools({
-      gateway: services.mcpGateway,
-      workspaceRoot: live.root,
-      redact: redactText,
-      toolProfile: live.toolProfile,
-      existingNames: new Set(catalog.entries.map((entry) => entry.name)),
-      logger: services.logger,
-      signal,
-    });
+    const existingNames = new Set(catalog.entries.map((entry) => entry.name));
+    const mcp = mcpSnapshot
+      ? reconcilePiMcpToolSet(mcpSnapshot, existingNames)
+      : await loadPiMcpTools({
+          gateway: services.mcpGateway,
+          workspaceRoot: live.root,
+          redact: redactText,
+          toolProfile: live.toolProfile,
+          existingNames,
+          logger: services.logger,
+          signal,
+        });
     if (
       !current(chat, live) ||
       signal.aborted ||
@@ -719,6 +742,7 @@ export function createPiComposition(options: {
     live: Live,
     signal: AbortSignal,
     publish: boolean,
+    mcpSnapshot?: PiMcpToolSet,
   ) {
     const source = live.bridge;
     if (!source) {
@@ -745,6 +769,7 @@ export function createPiComposition(options: {
         source,
         myGeneration,
         refreshSignal,
+        mcpSnapshot,
       );
       if (!loaded) return;
       const { catalog, mcp } = loaded;
@@ -1413,24 +1438,39 @@ export function createPiComposition(options: {
               const cancelled = () =>
                 new ProviderSessionChatAdapterError('cancelled', 'Pi command');
               // A mode-change rebuild still running keeps its revoke
-              // fail-safe: the command's rebuild would abort it.
-              await catalogReady(live);
+              // fail-safe: the command's rebuild would abort it. The native
+              // listing does not observe the chat signal, so every wait races
+              // it: closing the chat cancels the command at once.
+              await untilAborted(catalogReady(live), signal, cancelled);
               if (signal.aborted || !current(chat, live)) throw cancelled();
               // The catalog omits the lane tools when the agent namespace is
               // disabled. The bridge reads that setting on every call, so the
               // catalog is rebuilt here instead of trusting the last snapshot.
+              // The required tools are native, so a settled MCP listing is
+              // reused rather than paying an MCP discovery timeout again. A
+              // retained or failed listing (retries pending) is loaded anew.
+              const mcpSnapshot =
+                live.mcp &&
+                (live.mcp === live.lastGoodMcp ||
+                  live.mcp.status === 'disabled')
+                  ? live.mcp
+                  : undefined;
               const refresh = refreshCatalog(
                 chat,
                 live,
                 live.controller.signal,
                 true,
+                mcpSnapshot,
               );
               live.refresh = refresh.catch(() => {
                 services.logger.warn('PI_COMMAND_CATALOG_REFRESH_FAILED');
               });
               try {
-                await refresh;
-                await catalogReady(live);
+                await untilAborted(
+                  refresh.then(() => catalogReady(live)),
+                  signal,
+                  cancelled,
+                );
               } catch {
                 // live.refresh logs the failure; the user gets a coded error.
                 if (signal.aborted || !current(chat, live)) throw cancelled();

@@ -1416,6 +1416,74 @@ describe('Pi Electron host', () => {
       list.mockRestore();
     }
   });
+  it('cancels the command at once when the chat closes during a stalled rebuild', async () => {
+    const a = await f.open();
+    await a.finish();
+    let fail!: (error: Error) => void;
+    const held = new Promise<never>((_, reject) => (fail = reject));
+    const list = jest
+      .spyOn(NativeToolBridge.prototype, 'list')
+      .mockReturnValue(held);
+    try {
+      const prompt = a.session.prompt({
+        text: '/codex:review',
+        userTypedSlash: true,
+      });
+      await until(() => list.mock.calls.length > 0);
+      await a.session.close({ idle: true });
+      // The native listing never settles; the close alone cancels.
+      await expect(prompt).rejects.toThrow('cancelled');
+    } finally {
+      // The abandoned listing fails late without an unhandled rejection.
+      fail(new Error('bridge closed'));
+      list.mockRestore();
+    }
+  });
+  it('cancels the command at once when the chat closes during a stalled mode rebuild', async () => {
+    const a = await f.open();
+    await a.finish();
+    let fail!: (error: Error) => void;
+    const held = new Promise<never>((_, reject) => (fail = reject));
+    const list = jest
+      .spyOn(NativeToolBridge.prototype, 'list')
+      .mockReturnValue(held);
+    try {
+      const changed = a.session.setPermission('auto-edit');
+      void changed.catch(() => undefined);
+      await until(() => list.mock.calls.length > 0);
+      const prompt = a.session.prompt({
+        text: '/codex:review',
+        userTypedSlash: true,
+      });
+      await a.session.close({ idle: true });
+      await expect(prompt).rejects.toThrow('cancelled');
+      // Only the mode rebuild listed: the command never started its own.
+      expect(list).toHaveBeenCalledTimes(1);
+    } finally {
+      fail(new Error('bridge closed'));
+      list.mockRestore();
+    }
+  });
+  it('reuses a settled MCP listing for a command that needs a native tool', async () => {
+    const gateway = f.services().mcpGateway;
+    if (!gateway) throw new Error('Expected mock MCP gateway');
+    const listTools = jest.spyOn(gateway, 'listTools');
+    try {
+      const a = await f.open();
+      await a.finish();
+      const before = listTools.mock.calls.length;
+      expect(before).toBeGreaterThan(0);
+      const turn = await a.session.prompt({
+        text: '/codex:review',
+        userTypedSlash: true,
+      });
+      expect(listTools).toHaveBeenCalledTimes(before);
+      a.child.send({ ...turn, type: 'settled', status: 'completed' });
+      await until(() => !a.session.isTurnRunning());
+    } finally {
+      listTools.mockRestore();
+    }
+  });
   it('keeps the revoke of a failed mode rebuild that a command waits for', async () => {
     const a = await f.open();
     await a.finish();
