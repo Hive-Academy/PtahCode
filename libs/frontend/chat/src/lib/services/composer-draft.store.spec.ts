@@ -137,6 +137,91 @@ describe('ComposerDraftStore', () => {
     expect(events).not.toContain('pagehide');
   });
 
+  describe('attachments that went out', () => {
+    const file = (path: string) =>
+      ({ path }) as unknown as ComposerDraft['files'][number];
+    const image = (id: string) =>
+      ({ id, data: id }) as unknown as ComposerDraft['images'][number];
+    const submitted: ComposerDraft = {
+      text: 'sent',
+      files: [file('/ws/a.ts')],
+      images: [image('img-1')],
+    };
+
+    it('drops the sent attachments of a draft and keeps its text and new ones', () => {
+      const store = create(false);
+      store.save('a', {
+        text: 'sent, and more',
+        files: [file('/ws/b.ts'), file('/ws/a.ts')],
+        images: [image('img-1'), image('img-2')],
+      });
+      store.dropSentAttachments('a', submitted);
+      expect(store.get('a')).toEqual({
+        text: 'sent, and more',
+        files: [file('/ws/b.ts')],
+        images: [image('img-2')],
+      });
+    });
+
+    it('changes nothing without a draft or without a sent attachment in it', () => {
+      const store = create(false);
+      store.dropSentAttachments('a', submitted);
+      expect(store.get('a')).toBeUndefined();
+      const kept = { text: 'other', files: [file('/ws/b.ts')], images: [] };
+      store.save('a', kept);
+      const revision = store.revisionOf('a');
+      store.dropSentAttachments('a', submitted);
+      expect(store.get('a')).toBe(kept);
+      expect(store.revisionOf('a')).toBe(revision);
+    });
+
+    describe('a send whose draft a rollover moved', () => {
+      function register(store: ComposerDraftStore) {
+        const composer = {
+          read: () => null,
+          dropSent: jest.fn(),
+          dropAttachments: jest.fn(),
+          saveEdit: () => undefined,
+        };
+        store.registerLiveComposer(composer);
+        return composer;
+      }
+
+      it('keeps the edit without what went out, also in each composer', () => {
+        const store = create(false);
+        const composer = register(store);
+        store.save('new', {
+          text: 'sent, and more',
+          files: [file('/ws/a.ts'), file('/ws/b.ts')],
+          images: [image('img-1')],
+        });
+        store.settleMovedSend('new', submitted);
+        expect(store.get('new')).toEqual({
+          text: 'sent, and more',
+          files: [file('/ws/b.ts')],
+          images: [],
+        });
+        expect(composer.dropSent).toHaveBeenCalledWith('new', submitted);
+        expect(composer.dropAttachments).toHaveBeenCalledWith('new', submitted);
+      });
+
+      it('clears a moved draft that holds only what went out', () => {
+        const store = create(false);
+        store.save('new', { ...submitted, text: 'sent ' });
+        store.settleMovedSend('new', submitted);
+        expect(store.get('new')).toBeUndefined();
+      });
+
+      it('changes nothing for a tab without a draft', () => {
+        const store = create(false);
+        const composer = register(store);
+        store.settleMovedSend('new', submitted);
+        expect(store.get('new')).toBeUndefined();
+        expect(composer.dropAttachments).toHaveBeenCalledWith('new', submitted);
+      });
+    });
+  });
+
   describe('remote client', () => {
     it('stores the last text once, after the typing pause', () => {
       const store = create(true);

@@ -36,13 +36,23 @@ export function draftLeftAfterSend(
   submitted: ComposerDraft,
 ): ComposerDraft | null {
   if (current.text.trim() !== submitted.text.trim()) return current;
-  const sentFiles = new Set(submitted.files.map((file) => file.path));
-  const sentImages = new Set(submitted.images.map((image) => image.id));
-  const files = current.files.filter((file) => !sentFiles.has(file.path));
-  const images = current.images.filter((image) => !sentImages.has(image.id));
+  const { files, images } = attachmentsNotSent(current, submitted);
   return files.length > 0 || images.length > 0
     ? { text: '', files, images }
     : null;
+}
+
+/** The attachments of `current` that `sent` did not carry, compared by key. */
+function attachmentsNotSent(
+  current: ComposerDraft,
+  sent: ComposerDraft,
+): Pick<ComposerDraft, 'files' | 'images'> {
+  const sentFiles = new Set(sent.files.map((file) => file.path));
+  const sentImages = new Set(sent.images.map((image) => image.id));
+  return {
+    files: current.files.filter((file) => !sentFiles.has(file.path)),
+    images: current.images.filter((image) => !sentImages.has(image.id)),
+  };
 }
 
 /** A mounted composer. A call for a tab is ignored when it shows another one. */
@@ -249,19 +259,14 @@ export class ComposerDraftStore {
     this.settleSend(tabId, submitted, null);
     for (const composer of this.liveComposers)
       composer.dropAttachments(tabId, submitted);
-    this.dropStoredAttachments(tabId, submitted);
+    this.dropSentAttachments(tabId, submitted);
   }
 
   /** Takes the attachments of `sent` out of the draft in memory; its text stays. */
-  dropStoredAttachments(tabId: string, sent: ComposerDraft): void {
+  dropSentAttachments(tabId: string, sent: ComposerDraft): void {
     const current = this.get(tabId);
     if (!current) return;
-    const files = current.files.filter(
-      (file) => !sent.files.some((other) => other.path === file.path),
-    );
-    const images = current.images.filter(
-      (image) => !sent.images.some((other) => other.id === image.id),
-    );
+    const { files, images } = attachmentsNotSent(current, sent);
     if (
       files.length === current.files.length &&
       images.length === current.images.length

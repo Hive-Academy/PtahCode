@@ -851,7 +851,7 @@ export class ChatVoiceRegistry {
       // After a rollover an edit is in the new tab, with the same attachments.
       const shownTabId = this.replacementOf(tab)?.id ?? tabId;
       if (stored && (!builds || shownTabId !== tabId))
-        this.drafts.dropStoredAttachments(shownTabId, stored);
+        this.drafts.dropSentAttachments(shownTabId, stored);
       // The user can have come back to the tab while the send ran.
       if (stored)
         for (const composer of this.composers.get(shownTabId) ?? [])
