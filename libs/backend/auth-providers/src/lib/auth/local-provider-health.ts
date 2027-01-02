@@ -35,6 +35,18 @@ export function localHealthOrigin(baseUrl: string): string | undefined {
 }
 
 /**
+ * The IPv6 loopback origin (`[::1]`, same scheme and port) to probe when
+ * `baseUrl` names `localhost` and nothing answers at 127.0.0.1, because a
+ * server can listen on only one of the two. `undefined` for a literal address.
+ */
+export function localHealthFallbackOrigin(baseUrl: string): string | undefined {
+  const base = baseOf(baseUrl);
+  if (!localHealthOrigin(base) || loopbackOrigin(base)) return undefined;
+  // `base` is exactly `scheme://localhost[:port]`; the swap is checked again as a literal.
+  return loopbackOrigin(base.replace('://localhost', '://[::1]'));
+}
+
+/**
  * `scheme://host:port` of an address that is not probed; never user info, path
  * or query. An `@` that the parser did not read as user info (such as
  * `http://user:12/34@host`) means the host can be part of a key, so nothing is shown.
@@ -67,7 +79,9 @@ function modelsOf(
 /**
  * Health check of a built-in local model server (TASK_2027_049_93ca): is it
  * reachable, is the saved key accepted, and is a model loaded. One request to
- * `/v1/models` with the saved key; no retry (the user checks again).
+ * `/v1/models` with the saved key; no retry (the user checks again). For
+ * `localhost`, a second request goes to [::1] only when nothing answered at
+ * 127.0.0.1, within the same time limit.
  *
  * Never rejects. The key goes only to the validated loopback origin and never
  * appears in the result.
@@ -80,6 +94,8 @@ export function createLocalProviderHealthProbe(
     input: LocalProviderHealthInput,
   ): Promise<ProviderLocalHealthResult> {
     const origin = localHealthOrigin(input.baseUrl);
+    // The origin that answered, once a fallback answers instead.
+    let address = origin ?? shownAddress(input.baseUrl);
     const result = (
       state: ProviderLocalHealthResult['state'],
       extra: Partial<
@@ -88,7 +104,7 @@ export function createLocalProviderHealthProbe(
     ): ProviderLocalHealthResult => ({
       providerId: input.providerId,
       state,
-      address: origin ?? shownAddress(input.baseUrl),
+      address,
       ...extra,
       checkedAt: now().toISOString(),
     });
@@ -116,7 +132,24 @@ export function createLocalProviderHealthProbe(
     if (key && INVALID_HEADER_CHAR.test(key)) return result('check-failed');
 
     try {
-      const answer = await requestLoopbackModels(origin, key, signal);
+      let answer = await requestLoopbackModels(origin, key, signal);
+      const fallback = localHealthFallbackOrigin(input.baseUrl);
+      // Only when nothing answered at 127.0.0.1 and time is left; the same signal bounds both.
+      if (
+        fallback &&
+        'failure' in answer &&
+        answer.failure === 'unreachable' &&
+        !signal.aborted
+      ) {
+        // Set first: a broken answer that throws still came from [::1].
+        address = fallback;
+        const second = await requestLoopbackModels(fallback, key, signal);
+        if ('failure' in second && second.failure === 'unreachable') {
+          address = origin;
+        } else {
+          answer = second;
+        }
+      }
       if ('failure' in answer) {
         // Our timeout also ends the request without an answer; a busy server is not "not running".
         if (answer.failure === 'unreachable') {

@@ -1,19 +1,29 @@
 import { randomUUID } from 'node:crypto';
 import { createServer, type RequestListener } from 'node:http';
+import { networkInterfaces } from 'node:os';
 import {
   createLocalProviderHealthProbe,
+  localHealthFallbackOrigin,
   localHealthOrigin,
 } from './local-provider-health';
 
-async function serve(handler: RequestListener) {
+async function serve(
+  handler: RequestListener,
+  {
+    host = '127.0.0.1',
+    port = 0,
+  }: { host?: '127.0.0.1' | '::1'; port?: number } = {},
+) {
   const server = createServer(handler);
   await new Promise<void>((resolve, reject) => {
-    server.once('error', reject).listen(0, '127.0.0.1', resolve);
+    server
+      .once('error', reject)
+      .listen({ port, host, ipv6Only: host === '::1' }, resolve);
   });
   const addr = server.address();
   if (!addr || typeof addr === 'string') throw Error('Missing test port');
   return {
-    origin: 'http://127.0.0.1:' + addr.port,
+    origin: `http://${host === '::1' ? '[::1]' : host}:${addr.port}`,
     port: addr.port,
     close: () =>
       new Promise<void>((resolve) => {
@@ -64,6 +74,16 @@ describe('localHealthOrigin', () => {
     '',
   ])('refuses %s', (input) => {
     expect(localHealthOrigin(input)).toBeUndefined();
+    expect(localHealthFallbackOrigin(input)).toBeUndefined();
+  });
+
+  it.each([
+    ['http://localhost:8888/v1', 'http://[::1]:8888'],
+    ['https://localhost', 'https://[::1]'],
+    ['http://127.0.0.1:8888', undefined],
+    ['https://[::1]:9000', undefined],
+  ])('falls back from %s to %s', (input, origin) => {
+    expect(localHealthFallbackOrigin(input)).toBe(origin);
   });
 });
 
@@ -291,4 +311,66 @@ describe('local provider health probe', () => {
       address,
     });
   });
+});
+
+/** A runner without an IPv6 loopback cannot host the `[::1]` server. */
+const hasIpv6Loopback = Object.values(networkInterfaces()).some((list) =>
+  (list ?? []).some((entry) => entry.internal && entry.address === '::1'),
+);
+const itWithIpv6 = hasIpv6Loopback ? it : it.skip;
+
+describe('local provider health probe for localhost', () => {
+  const loaded = JSON.stringify({ data: [{ id: 'm', loaded: true }] });
+
+  itWithIpv6('checks [::1] when nothing answers at 127.0.0.1', async () => {
+    const ipv6 = await serve((_, res) => res.end(loaded), { host: '::1' });
+    try {
+      await expect(
+        probeWith(undefined, false).check(`http://localhost:${ipv6.port}/v1`),
+      ).resolves.toEqual({
+        providerId: 'unsloth-studio',
+        state: 'ready',
+        address: ipv6.origin,
+        models: [{ id: 'm', loaded: true }],
+        checkedAt: NOW.toISOString(),
+      });
+    } finally {
+      await ipv6.close();
+    }
+  });
+
+  it('is unreachable at 127.0.0.1 when neither loopback address answers', async () => {
+    const gone = await serve((_, res) => res.end());
+    await gone.close();
+    await expect(
+      probeWith(undefined, false).check(`http://localhost:${gone.port}`),
+    ).resolves.toMatchObject({ state: 'unreachable', address: gone.origin });
+  });
+
+  itWithIpv6.each([
+    [200, 'ready'],
+    [500, 'unavailable'],
+  ])(
+    'does not check [::1] when 127.0.0.1 answers %s',
+    async (status, state) => {
+      const ipv4 = await serve((_, res) => res.writeHead(status).end(loaded));
+      const ipv6Hit = jest.fn();
+      const ipv6 = await serve(
+        (_, res) => {
+          ipv6Hit();
+          res.end(loaded);
+        },
+        { host: '::1', port: ipv4.port },
+      );
+      try {
+        await expect(
+          probeWith(undefined, false).check(`http://localhost:${ipv4.port}`),
+        ).resolves.toMatchObject({ state, address: ipv4.origin });
+        expect(ipv6Hit).not.toHaveBeenCalled();
+      } finally {
+        await ipv6.close();
+        await ipv4.close();
+      }
+    },
+  );
 });
