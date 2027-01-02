@@ -144,8 +144,8 @@ main agent, every subagent and every CLI lane. Repeat them in any task prompt yo
   session that merged the PR does it (the parent, if a child session delivered the PR), with the
   main checkout as its working directory.
   1. In the main checkout run `git fetch --prune origin` and `git merge --ff-only origin/main`
-     first: the learning step waits until the task folder is in the main checkout. Then wait
-     reading `ptah_task_close_out_status { runId }` until the `learning` outcome is `succeeded`
+     first: the learning step waits until the task folder is in the main checkout. Then read
+     `ptah_task_close_out_status { runId }` until the `learning` outcome is `succeeded`
      or `skipped`. While it is `running`, wait. If it is `failed`, `blocked` or `pending` after
      the fast-forward, call `ptah_task_close_out` once (with `branch` and `prNumber` if the task
      has no session link), then read the status again once neither `memory` nor `learning` is
