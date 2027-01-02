@@ -189,6 +189,7 @@ describe('PreviousSessionsModalComponent', () => {
   const startupCancellations = signal<ReadonlySet<string>>(new Set());
   const cancelQueuedStart = jest.fn();
   const dismissFailedStart = jest.fn();
+  const hideReconciliationCard = jest.fn();
   const requestCanvasSession = jest.fn();
   const workflowForSession = jest.fn();
   const forgetWorkflowSession = jest.fn();
@@ -204,6 +205,7 @@ describe('PreviousSessionsModalComponent', () => {
     startupCancellations.set(new Set());
     cancelQueuedStart.mockReset();
     dismissFailedStart.mockReset();
+    hideReconciliationCard.mockReset();
     isBooting.set(false);
     requestCanvasSession.mockReset().mockResolvedValue(true);
     workflowForSession.mockReset().mockReturnValue(null);
@@ -219,7 +221,14 @@ describe('PreviousSessionsModalComponent', () => {
         { provide: ChatStore, useValue: store },
         {
           provide: AgentSessionAdoptionService,
-          useValue: { startupRows, startupCancellations, startupCancelNotice: signal(''), cancelQueuedStart, dismissFailedStart },
+          useValue: {
+            startupRows,
+            startupCancellations,
+            startupCancelNotice: signal(''),
+            cancelQueuedStart,
+            dismissFailedStart,
+            hideReconciliationCard,
+          },
         },
         { provide: ClaudeRpcService, useValue: rpc },
         {
@@ -278,7 +287,8 @@ describe('PreviousSessionsModalComponent', () => {
 
   const maybe = <T extends HTMLElement = HTMLElement>(
     selector: string,
-  ): T | null => page.querySelector<T>(selector) ?? overlay().querySelector<T>(selector);
+  ): T | null =>
+    page.querySelector<T>(selector) ?? overlay().querySelector<T>(selector);
   const el = <T extends HTMLElement = HTMLElement>(selector: string): T => {
     const found = maybe<T>(selector);
     if (!found) throw new Error(`Missing ${selector}`);
@@ -338,50 +348,105 @@ describe('PreviousSessionsModalComponent', () => {
       label: 'Fix parser',
       branch: 'ptah/fix-parser',
       startedAt: '2026-11-29T00:00:00Z',
-      state: { kind: 'queued', reason: 'slot', detail: 'Waiting for the repository checkout lease.' },
+      state: {
+        kind: 'queued',
+        reason: 'slot',
+        detail: 'Waiting for the repository checkout lease.',
+      },
     };
     startupRows.set([queued]);
     await open();
     const startup = () => el('[data-testid="session-startup-row"]');
-    expect(startup().textContent).toContain('Waiting for the repository checkout lease.');
+    expect(startup().textContent).toContain(
+      'Waiting for the repository checkout lease.',
+    );
     el<HTMLButtonElement>('[data-testid="cancel-session-start"]').click();
     expect(cancelQueuedStart).toHaveBeenCalledWith(queued);
 
     startupCancellations.set(new Set([queued.childSessionId]));
     render();
-    expect(el<HTMLButtonElement>('[data-testid="cancel-session-start"]').disabled).toBe(true);
+    expect(
+      el<HTMLButtonElement>('[data-testid="cancel-session-start"]').disabled,
+    ).toBe(true);
 
-    startupRows.set([{ ...queued, state: { kind: 'provisioning', stage: 'checkout' } }]);
+    startupRows.set([
+      { ...queued, state: { kind: 'provisioning', stage: 'checkout' } },
+    ]);
     render();
     expect(startup().textContent).toContain('Preparing the worktree');
     expect(maybe('[data-testid="cancel-session-start"]')).toBeNull();
 
-    startupRows.set([{ ...queued, state: {
-      kind: 'failed', refusal: 'WORKTREE_FAILED', detail: 'Checkout failed.',
-      rollback: [{ step: 'remove-worktree', ok: false, detail: 'Git lock is still present.' }],
-    } }]);
+    startupRows.set([
+      {
+        ...queued,
+        state: {
+          kind: 'failed',
+          refusal: 'WORKTREE_FAILED',
+          detail: 'Checkout failed.',
+          rollback: [
+            {
+              step: 'remove-worktree',
+              ok: false,
+              detail: 'Git lock is still present.',
+            },
+          ],
+        },
+      },
+    ]);
     render();
     expect(startup().textContent).toContain('Checkout failed.');
     expect(startup().textContent).toContain('Git lock is still present.');
     // A failed rollback step keeps the row: no Dismiss.
     expect(maybe('[data-testid="dismiss-session-start"]')).toBeNull();
 
-    startupRows.set([{ ...queued, state: {
-      kind: 'failed', refusal: 'WORKTREE_FAILED', detail: 'Attach refused.',
-    } }]);
+    startupRows.set([
+      {
+        ...queued,
+        state: {
+          kind: 'failed',
+          refusal: 'WORKTREE_FAILED',
+          detail: 'Attach refused.',
+        },
+      },
+    ]);
     startupCancellations.set(new Set());
     render();
     el<HTMLButtonElement>('[data-testid="dismiss-session-start"]').click();
     expect(dismissFailedStart).toHaveBeenCalledWith(startupRows()[0]);
 
-    startupRows.set([{ ...queued, state: {
-      kind: 'reconciliation-required', detail: 'Checkout status is unknown.',
-      worktree: { branch: queued.branch, worktreePath: '/work/child', baseSha: 'abc' },
-    } }]);
+    startupRows.set([
+      {
+        ...queued,
+        state: {
+          kind: 'reconciliation-required',
+          detail: 'Checkout status is unknown.',
+          worktree: {
+            branch: queued.branch,
+            worktreePath: '/work/child',
+            baseSha: 'abc',
+          },
+        },
+      },
+    ]);
     render();
+    // Readable text, warning colour only on the decorative icon (contrast).
+    const reconciliation = el('[data-testid="session-startup-reconciliation"]');
+    expect(reconciliation.textContent?.trim()).toBe(
+      'Reconciliation required · Checkout status is unknown.',
+    );
+    expect(reconciliation.classList).toContain('text-base-content');
+    expect(reconciliation.classList).not.toContain('text-warning');
+    const warnIcon = reconciliation.querySelector('lucide-angular');
+    expect(warnIcon?.getAttribute('aria-hidden')).toBe('true');
+    expect(warnIcon?.classList).toContain('text-warning');
     expect(startup().textContent).toContain('Verify that Git has finished');
     expect(startup().textContent).toContain('/work/child');
-    expect(maybe('[data-testid="dismiss-session-start"]')).toBeNull();
+    const hide = el<HTMLButtonElement>('[data-testid="hide-session-start"]');
+    expect(hide.textContent?.trim()).toBe('Dismiss');
+    hide.click();
+    expect(hideReconciliationCard).toHaveBeenCalledWith(startupRows()[0]);
+    // Only the card goes: the backend's record is never asked to change.
+    expect(dismissFailedStart).toHaveBeenCalledTimes(1);
   });
 
   async function reopen(): Promise<void> {

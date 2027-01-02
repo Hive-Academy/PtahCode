@@ -66,8 +66,8 @@ type CandidateEvidence = {
 
 /**
  * How a bot-owned id is tied to its conversation. `direct`: an active link of
- * a direct bot conversation. `delegation`: a link of a delegated run (G26;
- * no store writes it yet). `unknown`: bot evidence without an active link (a
+ * a direct bot conversation. `delegation`: an active link of a delegated
+ * task. `unknown`: bot evidence without an active link (a
  * bot child session, a marker whose link is gone, or a superseded, failed or
  * candidate link). The id stays bot owned; only `direct` may be driven.
  */
@@ -322,6 +322,7 @@ export class BotSessionOwnershipGuard {
     let conflictingRoots = inspected.provenanceRoots.size > 1;
 
     const [conversationId] = [...conversationIds];
+    let activeKind: Exclude<BotLinkKind, 'unknown'> = 'direct';
     if (conversationIds.size === 1) {
       const reader = this.runRepository?.findConversationById;
       if (typeof reader !== 'function') {
@@ -337,6 +338,9 @@ export class BotSessionOwnershipGuard {
         if (snapshot) {
           const snapshotBotId = normalizeId(snapshot.conversation.botId);
           if (snapshotBotId) botIds.add(snapshotBotId);
+          if (snapshot.conversation.kind === 'delegation') {
+            activeKind = 'delegation';
+          }
           // The conversation row is the authority for its workspace.
           workspaceRoot = normalizeId(snapshot.conversation.workspaceRoot);
           conflictingRoots = false;
@@ -362,7 +366,7 @@ export class BotSessionOwnershipGuard {
       linkKind:
         inspected.links.length > 0 &&
         inspected.links.every((link) => link.state === 'active')
-          ? 'direct'
+          ? activeKind
           : 'unknown',
       lookupFailed,
       conflicting:

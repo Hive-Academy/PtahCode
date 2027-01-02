@@ -110,8 +110,9 @@ export interface MemoryNamespace {
  *
  * The second argument accepts `unknown` because the MCP boundary receives
  * untrusted JSON. Object inputs are validated via `MemorySearchOptionsSchema`
- * using `safeParse`; invalid objects are silently treated as no opts (global
- * search) per the error-envelope contract — no TypeError escapes.
+ * using `safeParse`. Any other value, and an object that fails the schema,
+ * yields `{ error }`: the search does not run, so an invalid options bag never
+ * changes the scope. No TypeError escapes.
  *
  * Returns `{ workspaceRoot, scope, noWorkspaceFallback, validatedOpts }`.
  * `validatedOpts` carries the parsed `MemorySearchOptions` when an object
@@ -120,12 +121,14 @@ export interface MemoryNamespace {
 function resolveSearchScope(
   optionsOrMaxResults: unknown,
   getWorkspaceRoot: () => string,
-): {
-  workspaceRoot: string | undefined;
-  scope: 'workspace' | 'global';
-  noWorkspaceFallback: boolean;
-  validatedOpts: MemorySearchOptions | undefined;
-} {
+):
+  | {
+      workspaceRoot: string | undefined;
+      scope: 'workspace' | 'global';
+      noWorkspaceFallback: boolean;
+      validatedOpts: MemorySearchOptions | undefined;
+    }
+  | { error: string } {
   if (
     optionsOrMaxResults === undefined ||
     typeof optionsOrMaxResults === 'number'
@@ -143,20 +146,20 @@ function resolveSearchScope(
     Array.isArray(optionsOrMaxResults)
   ) {
     return {
-      workspaceRoot: undefined,
-      scope: 'global',
-      noWorkspaceFallback: false,
-      validatedOpts: undefined,
+      error:
+        'Invalid search options: pass an options object or a result count.',
     };
   }
   const parsed = MemorySearchOptionsSchema.safeParse(optionsOrMaxResults);
   if (!parsed.success) {
-    return {
-      workspaceRoot: undefined,
-      scope: 'global',
-      noWorkspaceFallback: false,
-      validatedOpts: undefined,
-    };
+    const issues = parsed.error.issues
+      .map((issue) =>
+        issue.path.length > 0
+          ? `${issue.path.join('.')}: ${issue.message}`
+          : issue.message,
+      )
+      .join('; ');
+    return { error: `Invalid search options: ${issues}` };
   }
 
   const opts = parsed.data;
@@ -221,8 +224,20 @@ export function buildMemoryNamespace(
         };
       }
 
+      const resolved = resolveSearchScope(
+        optionsOrMaxResults,
+        getWorkspaceRoot,
+      );
+      if ('error' in resolved) {
+        return {
+          hits: [] as [],
+          bm25Only: true as const,
+          scope: 'workspace',
+          error: resolved.error,
+        };
+      }
       const { workspaceRoot, scope, noWorkspaceFallback, validatedOpts } =
-        resolveSearchScope(optionsOrMaxResults, getWorkspaceRoot);
+        resolved;
       const maxResults =
         typeof optionsOrMaxResults === 'number'
           ? optionsOrMaxResults

@@ -33,8 +33,8 @@ export const BOT_HOST_DENIED_BUILTIN_TOOLS = [
  * `execute_code`, memory/corpus tools, delegation/lane/child-session control
  * and cross-session inspection tools (`ptah_agent_spawn`, `ptah_agent_message*`,
  * `ptah_agent_stop`, `ptah_agent_status`, `ptah_agent_read`,
- * `ptah_session_start/send/stop/close/clear_finished/handoff*`, stdio
- * equivalents), and cron writes.
+ * `ptah_session_start/send/stop/close/clear_finished/status/read/handoff*`,
+ * stdio equivalents), and cron writes.
  */
 export const BOT_HOST_DENIED_MCP_BASE_NAMES = [
   'execute_code',
@@ -60,6 +60,8 @@ export const BOT_HOST_DENIED_MCP_BASE_NAMES = [
   'ptah_session_clear_finished',
   'ptah_session_handoff',
   'ptah_session_handoff_ack',
+  'ptah_session_status',
+  'ptah_session_read',
   ...CRON_MUTATING_TOOL_BASE_NAMES,
   // Stdio MCP wire equivalents (mcp-stdio/tool-builders.ts)
   'agent_spawn',

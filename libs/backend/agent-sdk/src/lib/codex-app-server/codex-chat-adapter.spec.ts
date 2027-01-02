@@ -2537,6 +2537,7 @@ describe('CodexChatAdapter', () => {
         threadId: identity.threadId,
         turnId: 'turn',
       }),
+      'subscription',
     );
     // A terminal without usage publishes unpriced, partial lifetime stats.
     expect(stats).toHaveBeenCalledTimes(1);

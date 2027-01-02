@@ -20,6 +20,8 @@ export interface RunBotReconcileDeps {
   readonly hostIdentity: BotHostIdentity;
   readonly isDispatching: (runId: string) => boolean;
   readonly hasInFlightRollover: (conversationId: string) => boolean;
+  /** True until this process has reconciled once; it then owns no queue yet. */
+  readonly firstOfProcess?: boolean;
   readonly logger?: BotDiagnosticLogger;
 }
 
@@ -63,6 +65,7 @@ export async function runBotReconcile(
   let interruptedRuns = 0;
   let activeOtherHostRuns = 0;
   let failedRollovers = 0;
+  const queuesToCheck = new Set<string>();
 
   const unsettled = deps.runRepository.listUnsettledRuns();
   for (const run of unsettled) {
@@ -83,7 +86,9 @@ export async function runBotReconcile(
       error: 'HOST_RESTARTED',
       releasePendingSteers: true,
     });
-    if (res.settled) interruptedRuns++;
+    if (!res.settled) continue;
+    interruptedRuns++;
+    queuesToCheck.add(run.conversationId);
   }
 
   const pendingSteers = deps.runRepository.listPendingSteerRuns();
@@ -121,6 +126,38 @@ export async function runBotReconcile(
     }
   }
 
+  // A peer can die after startup while preparing a delegation. Check its
+  // queue after releasing pending steers, even if no active run remains.
+  const candidates = new Set([
+    ...queuesToCheck,
+    ...deps.runRepository.listOrphanedDelegationQueues(),
+  ]);
+  for (const id of candidates) {
+    const snapshot = deps.runRepository.findConversationById(id);
+    if (snapshot?.conversation.kind !== 'delegation' || snapshot.activeRun) {
+      continue;
+    }
+    for (const run of snapshot.queued) {
+      // A legacy row has no owner to probe and may be in local dispatch.
+      if (
+        run.hostPid === null &&
+        !deps.firstOfProcess &&
+        !queuesToCheck.has(id)
+      ) {
+        continue;
+      }
+      const alive = await isBotHostOwnerAlive(
+        deps.sessionHost,
+        deps.hostIdentity,
+        run.hostPid,
+        run.hostStartedAt,
+      );
+      // A claim or a new enqueue can race the probe. Withdraw only this row
+      // and only if it is still queued.
+      if (!alive) deps.runRepository.withdrawQueuedRun(id, run.id);
+    }
+  }
+
   const rollovers = deps.runRepository.listActiveRollovers();
   for (const conv of rollovers) {
     if (conv.rolloverToken === null) continue;
@@ -136,10 +173,7 @@ export async function runBotReconcile(
       : false;
     if (ownerProcessAlive || ownerHostAlive) continue;
 
-    const snapshot = deps.runRepository.findConversation(
-      conv.botId,
-      conv.workspaceRoot,
-    );
+    const snapshot = deps.runRepository.findConversationById(conv.id);
     const candidateSessionId = snapshot?.candidateLink?.sessionId ?? null;
     try {
       deps.runRepository.failRollover(

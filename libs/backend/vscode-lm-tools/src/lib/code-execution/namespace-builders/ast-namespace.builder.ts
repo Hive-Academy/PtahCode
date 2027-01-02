@@ -49,6 +49,10 @@ import {
   AstExportInfo,
 } from '../types';
 import { mergeImportRows } from './merge-import-rows';
+import {
+  resolveContainedReadPath,
+  type HostWorkspaceRootsFn,
+} from './workspace-read-guard';
 
 /**
  * Dependencies required for AST namespace
@@ -58,6 +62,11 @@ export interface AstNamespaceDependencies {
   astAnalysis: AstAnalysisService;
   fileSystemProvider: IFileSystemProvider;
   workspaceProvider: IWorkspaceProvider;
+  /**
+   * Roots the host itself recorded, for the containment check of every read.
+   * Optional: without it the check uses the provider's open folders.
+   */
+  getHostWorkspaceRoots?: HostWorkspaceRootsFn;
 }
 
 /**
@@ -66,29 +75,26 @@ export interface AstNamespaceDependencies {
 export function buildAstNamespace(
   deps: AstNamespaceDependencies,
 ): AstNamespace {
-  const {
-    treeSitterParser,
-    astAnalysis,
-    fileSystemProvider,
-    workspaceProvider,
-  } = deps;
+  const { treeSitterParser, astAnalysis } = deps;
 
   return {
     analyze: async (
       filePath: string,
       workspaceRoot?: string,
     ): Promise<AstCodeInsights> => {
-      const { content, language, absolutePath } = await readFileForAst(
+      const { content, language, requestedName } = await readFileForAst(
         filePath,
-        fileSystemProvider,
-        workspaceProvider,
+        deps,
         workspaceRoot,
       );
 
+      // The file name drives name-based extraction (a Python `__init__.py`
+      // re-exports), so it is the requested name, not the canonical path
+      // the content was read from.
       const result = await astAnalysis.analyzeSource(
         content,
         language,
-        absolutePath,
+        requestedName,
       );
 
       if (result.isErr()) {
@@ -106,7 +112,7 @@ export function buildAstNamespace(
         // A definition whose declarator names nothing readable also makes
         // the result partial (Batch 31 r1 R31-02).
         ...parseHonesty(
-          absolutePath,
+          requestedName,
           insights,
           unextractedExports.length > 0 ||
             (result.value?.unextractedDeclarations ?? []).length > 0,
@@ -122,10 +128,9 @@ export function buildAstNamespace(
     },
 
     parse: async (filePath: string, maxDepth = 10): Promise<AstParseResult> => {
-      const { content, language, absolutePath } = await readFileForAst(
+      const { content, language, requestedName } = await readFileForAst(
         filePath,
-        fileSystemProvider,
-        workspaceProvider,
+        deps,
       );
 
       const result = await treeSitterParser.parse(content, language);
@@ -150,7 +155,7 @@ export function buildAstNamespace(
       const { node: simplifiedAst, count } = simplifyAstNode(ast, 0, maxDepth);
 
       return {
-        ...parseHonesty(absolutePath, quality),
+        ...parseHonesty(requestedName, quality),
         file: filePath,
         language,
         ast: simplifiedAst,
@@ -159,10 +164,9 @@ export function buildAstNamespace(
     },
 
     queryFunctions: async (filePath: string): Promise<AstFunctionsResult> => {
-      const { content, language, absolutePath } = await readFileForAst(
+      const { content, language, requestedName } = await readFileForAst(
         filePath,
-        fileSystemProvider,
-        workspaceProvider,
+        deps,
       );
 
       const { quality, matches } = await queryWithQuality(
@@ -174,7 +178,7 @@ export function buildAstNamespace(
       );
 
       return {
-        ...parseHonesty(absolutePath, quality),
+        ...parseHonesty(requestedName, quality),
         file: filePath,
         language,
         functions: extractFunctionsFromMatches(matches, language),
@@ -182,10 +186,9 @@ export function buildAstNamespace(
     },
 
     queryClasses: async (filePath: string): Promise<AstClassesResult> => {
-      const { content, language, absolutePath } = await readFileForAst(
+      const { content, language, requestedName } = await readFileForAst(
         filePath,
-        fileSystemProvider,
-        workspaceProvider,
+        deps,
       );
 
       const { quality, matches } = await queryWithQuality(
@@ -197,7 +200,7 @@ export function buildAstNamespace(
       );
 
       return {
-        ...parseHonesty(absolutePath, quality),
+        ...parseHonesty(requestedName, quality),
         file: filePath,
         language,
         classes: extractClassesFromMatches(matches),
@@ -205,10 +208,9 @@ export function buildAstNamespace(
     },
 
     queryImports: async (filePath: string): Promise<AstImportsResult> => {
-      const { content, language, absolutePath } = await readFileForAst(
+      const { content, language, requestedName } = await readFileForAst(
         filePath,
-        fileSystemProvider,
-        workspaceProvider,
+        deps,
       );
 
       const { quality, matches } = await queryWithQuality(
@@ -220,7 +222,7 @@ export function buildAstNamespace(
       );
 
       return {
-        ...parseHonesty(absolutePath, quality),
+        ...parseHonesty(requestedName, quality),
         file: filePath,
         language,
         imports: mergeImportRows(extractImportsFromMatches(matches)),
@@ -228,15 +230,14 @@ export function buildAstNamespace(
     },
 
     queryExports: async (filePath: string): Promise<AstExportInfo[]> => {
-      const { content, language } = await readFileForAst(
+      const { content, language, requestedName } = await readFileForAst(
         filePath,
-        fileSystemProvider,
-        workspaceProvider,
+        deps,
       );
 
       if (!hasCapability(language, 'publicSymbols')) {
         throw new Error(
-          `${JSON.stringify({ coverage: compactCoverage(fileCoverage(filePath, 'publicSymbols', 'unknown')) })} ` +
+          `${JSON.stringify({ coverage: compactCoverage(fileCoverage(requestedName, 'publicSymbols', 'unknown')) })} ` +
             `Export query unsupported for ${language}. Supported: ${supportedLanguagesFor('publicSymbols').join(', ')}`,
         );
       }
@@ -249,13 +250,13 @@ export function buildAstNamespace(
 
       const { exports, unextracted } = extractExportsFromMatches(
         result.value ?? [],
-        { fileName: filePath },
+        { fileName: requestedName },
       );
       if (unextracted.length > 0) {
         // A bare array has no room for the disclosure, so a partial
         // extraction is refused rather than returned as if complete.
         throw new Error(
-          `${JSON.stringify({ coverage: compactCoverage(fileCoverage(filePath, 'publicSymbols', 'ok', true)) })} ` +
+          `${JSON.stringify({ coverage: compactCoverage(fileCoverage(requestedName, 'publicSymbols', 'ok', true)) })} ` +
             `Export extraction is partial for ${filePath}: ${exports.length} export(s) read, ` +
             `these forms could not be read: ${unextracted.join('; ')}. ` +
             'Use ptah.ast.analyze(file) for the known exports with this disclosure.',
@@ -307,7 +308,7 @@ async function queryWithQuality(
  * metadata is `unknown`, never `ok`, so it cannot read as a clean parse.
  */
 function parseHonesty(
-  absolutePath: string,
+  requestedName: string,
   quality: Partial<ParseQuality>,
   hasUnextractedExports = false,
 ): AstParseHonesty {
@@ -317,7 +318,7 @@ function parseHonesty(
     errorNodeCount: quality.errorNodeCount ?? null,
     errorNodeCountCapped: quality.errorNodeCountCapped ?? false,
     coverage: fileCoverage(
-      absolutePath,
+      requestedName,
       'parse',
       parseStatus,
       hasUnextractedExports,
@@ -374,19 +375,16 @@ function fileCoverage(
  */
 async function readFileForAst(
   filePath: string,
-  fileSystemProvider: IFileSystemProvider,
-  workspaceProvider: IWorkspaceProvider,
+  deps: AstNamespaceDependencies,
   workspaceRoot?: string,
 ): Promise<{
   content: string;
   language: SupportedLanguage;
-  absolutePath: string;
+  /** The name the caller asked for, which classifies the file's coverage. */
+  requestedName: string;
 }> {
-  const absolutePath = resolveFilePath(
-    filePath,
-    workspaceProvider,
-    workspaceRoot,
-  );
+  const { fileSystemProvider } = deps;
+  const absolutePath = await resolveFilePath(filePath, deps, workspaceRoot);
 
   const stat = await fileSystemProvider.stat(absolutePath);
   if (stat.type === FileType.Directory) {
@@ -398,50 +396,51 @@ async function readFileForAst(
 
   const content = await fileSystemProvider.readFile(absolutePath);
 
-  const ext = absolutePath.substring(absolutePath.lastIndexOf('.'));
+  // The language and the coverage come from the name the caller asked for.
+  // The read path can be the canonical one (an absolute path with `..`),
+  // whose link target may carry another name, such as `config.h` ->
+  // `config.h.linux`.
+  const requestedName = filePath.trim();
+  const ext = path.extname(requestedName);
   const language = EXTENSION_LANGUAGE_MAP[ext.toLowerCase()];
 
   if (!language) {
     throw new Error(
-      `${JSON.stringify({ coverage: compactCoverage(fileCoverage(absolutePath, 'parse', 'unknown')) })} ` +
+      `${JSON.stringify({ coverage: compactCoverage(fileCoverage(requestedName, 'parse', 'unknown')) })} ` +
         `Unsupported file type: ${ext}. Supported: ${Object.keys(
           EXTENSION_LANGUAGE_MAP,
         ).join(', ')}`,
     );
   }
 
-  return { content, language, absolutePath };
+  return { content, language, requestedName };
 }
 
 /**
- * Resolve file path to absolute path.
+ * Resolve a file path to the absolute path to read.
  *
- * Absolute filePaths (POSIX root, Windows drive, or UNC) are returned verbatim.
  * A relative filePath is joined against `explicitRoot` when the caller supplied
  * one, otherwise against the active workspace root. The explicit root lets a
  * caller disambiguate when multiple workspaces are open, where the process-
  * global active folder can point at a different workspace than intended.
+ * Reads stay inside the workspace folders: the resolved path must lie inside
+ * a root the host recorded (`resolveContainedReadPath`), whatever the
+ * explicit root says.
+ *
+ * @throws when no workspace is open or the path resolves outside every
+ * allowed root; the file is not read in either case.
  */
-function resolveFilePath(
+async function resolveFilePath(
   filePath: string,
-  workspaceProvider: IWorkspaceProvider,
+  deps: AstNamespaceDependencies,
   explicitRoot?: string,
-): string {
-  if (
-    filePath.startsWith('/') ||
-    /^[A-Za-z]:/.test(filePath) ||
-    filePath.startsWith('\\\\')
-  ) {
-    return filePath;
-  }
-
-  const workspaceRoot =
-    explicitRoot?.trim() || workspaceProvider.getWorkspaceRoot();
-  if (!workspaceRoot) {
-    throw new Error('No workspace folder open');
-  }
-
-  return path.join(workspaceRoot, filePath);
+): Promise<string> {
+  return resolveContainedReadPath(filePath, deps.workspaceProvider, {
+    ...(explicitRoot === undefined ? {} : { explicitRoot }),
+    ...(deps.getHostWorkspaceRoots === undefined
+      ? {}
+      : { getHostWorkspaceRoots: deps.getHostWorkspaceRoots }),
+  });
 }
 
 /**

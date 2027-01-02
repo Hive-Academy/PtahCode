@@ -19,6 +19,10 @@ const BOT_MESSAGES = {
   BOT_RETENTION_UNAVAILABLE:
     'Retention services are unavailable. Retry later or archive the bot.',
   BOT_ACTIVE_WORK: 'This bot has active work. Wait for it to finish.',
+  BOT_DELEGATION_CALLER_UNSUPPORTED:
+    'This session cannot delegate work to the bot. Try a chat in the same workspace.',
+  BOT_DELEGATION_LIMIT:
+    'Too many delegated tasks are active. Wait for one to finish and try again.',
   BOT_DISABLED: 'This bot is disabled. Enable it before talking to it.',
   BOT_RUNTIME_UNSUPPORTED:
     'Bots on a second main provider or on a lane runtime are not supported in this release. Use Default or the workspace active provider.',

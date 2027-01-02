@@ -1,0 +1,745 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Bots as lanes: design for approval (G26, G27)</title>
+<style>
+/* Tokens approximate the app: --surface-0..3, --bc / --bcm, --surface-border, radii 12 / 8 / 6.
+   One accent. Green, amber and red appear only on state chips and always next to a word. */
+:root {
+  color-scheme: dark;
+  --s0: #14161a; --s1: #1a1d23; --s2: #20242b; --s3: #2a2f38;
+  --bc: #e7e9ee; --bcm: #a3abb8;
+  --line: rgba(255,255,255,.14); --line-strong: rgba(255,255,255,.26);
+  --accent: #6aa8ff; --accent-ink: #0a1020; --accent-soft: rgba(106,168,255,.16); --accent-text: #9cc4ff;
+  --ok: #6ee7a0;   --ok-bg: rgba(52,211,120,.15);
+  --warn: #fbbf24; --warn-bg: rgba(251,191,36,.14);
+  --err: #ff9188;  --err-bg: rgba(248,81,73,.16);
+  --shadow: 0 1px 2px rgba(0,0,0,.4);
+}
+@media (prefers-color-scheme: light) {
+  :root:not([data-theme]) { color-scheme: light;
+    --s0: #ffffff; --s1: #f6f7f9; --s2: #eff1f4; --s3: #e3e7ec;
+    --bc: #1c2330; --bcm: #4b5565;
+    --line: rgba(28,35,48,.16); --line-strong: rgba(28,35,48,.32);
+    --accent: #1f5fd1; --accent-ink: #ffffff; --accent-soft: rgba(31,95,209,.10); --accent-text: #1a4fb0;
+    --ok: #14702f; --ok-bg: #e1f5e8; --warn: #7a4d00; --warn-bg: #fcefcf; --err: #b3261e; --err-bg: #fde6e4;
+    --shadow: 0 1px 2px rgba(28,35,48,.12); }
+}
+:root[data-theme="light"] { color-scheme: light;
+  --s0: #ffffff; --s1: #f6f7f9; --s2: #eff1f4; --s3: #e3e7ec;
+  --bc: #1c2330; --bcm: #4b5565;
+  --line: rgba(28,35,48,.16); --line-strong: rgba(28,35,48,.32);
+  --accent: #1f5fd1; --accent-ink: #ffffff; --accent-soft: rgba(31,95,209,.10); --accent-text: #1a4fb0;
+  --ok: #14702f; --ok-bg: #e1f5e8; --warn: #7a4d00; --warn-bg: #fcefcf; --err: #b3261e; --err-bg: #fde6e4;
+  --shadow: 0 1px 2px rgba(28,35,48,.12); }
+:root[data-theme="dark"] { color-scheme: dark; }
+
+*, *::before, *::after { box-sizing: border-box; }
+html { -webkit-text-size-adjust: 100%; }
+body { margin: 0; background: var(--s0); color: var(--bc); font: 14px/1.45 system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; overflow-wrap: anywhere; }
+code, .mono { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size: 12px; }
+code { background: var(--s3); padding: 1px 5px; border-radius: 4px; }
+h1, h2, h3, h4, p, ul, ol, dl, dd, figure { margin: 0; }
+a { color: var(--accent-text); }
+:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; border-radius: 4px; }
+.skip { position: absolute; left: -999px; top: 8px; background: var(--accent); color: var(--accent-ink); padding: 8px 12px; border-radius: 8px; z-index: 10; }
+.skip:focus { left: 8px; }
+.muted { color: var(--bcm); }
+.small { font-size: 12px; }
+
+.wrap { max-width: 1240px; margin: 0 auto; padding: 16px; }
+.topbar { display: flex; gap: 12px; align-items: flex-start; justify-content: space-between; flex-wrap: wrap; }
+h1 { font-size: 1.35rem; line-height: 1.75rem; font-weight: 600; }
+.lead { margin-top: 6px; max-width: 70ch; color: var(--bcm); }
+nav.jump { display: flex; flex-wrap: wrap; gap: 8px; margin: 14px 0 0; padding: 0; list-style: none; }
+nav.jump a { display: inline-block; padding: 6px 10px; border: 1px solid var(--line); border-radius: 8px; text-decoration: none; color: var(--bc); background: var(--s1); }
+nav.jump a:hover { border-color: var(--accent); }
+
+.panel { background: var(--s1); border: 1px solid var(--line); border-radius: 12px; padding: 16px; box-shadow: var(--shadow); }
+.decisions { margin-top: 16px; border-color: var(--line-strong); }
+.decisions h2 { font-size: 1rem; font-weight: 600; margin-bottom: 8px; }
+.decisions ol { padding-left: 22px; display: grid; gap: 10px; }
+.decisions li::marker { font-weight: 600; }
+
+section.surface { margin-top: 36px; }
+section.surface > h2 { font-size: 1.15rem; line-height: 1.6rem; font-weight: 600; padding-bottom: 8px; border-bottom: 1px solid var(--line); }
+section.surface > .intro { margin: 8px 0 14px; max-width: 78ch; color: var(--bcm); }
+.states { display: grid; gap: 14px; grid-template-columns: repeat(auto-fit, minmax(min(100%, 330px), 1fr)); align-items: start; }
+.states.wide-2 { grid-template-columns: repeat(auto-fit, minmax(min(100%, 420px), 1fr)); }
+.span-all { grid-column: 1 / -1; }
+.state { container-type: inline-size; background: var(--s1); border: 1px solid var(--line); border-radius: 12px; overflow: hidden; min-width: 0; }
+.state > header { padding: 8px 12px; border-bottom: 1px solid var(--line); background: var(--s2); }
+.state > header h3 { font-size: 12px; font-weight: 600; letter-spacing: .02em; text-transform: uppercase; color: var(--bcm); }
+.state > header p { font-size: 13px; margin-top: 2px; }
+.state .body { padding: 12px; display: grid; gap: 12px; }
+
+.decision { margin-top: 14px; border-left: 3px solid var(--accent); }
+.decision h3 { font-size: .95rem; font-weight: 600; }
+.decision ul { padding-left: 18px; margin: 8px 0; display: grid; gap: 4px; }
+.options { display: grid; gap: 8px; margin-top: 10px; grid-template-columns: repeat(auto-fit, minmax(min(100%, 260px), 1fr)); }
+.option { border: 1px solid var(--line); border-radius: 8px; padding: 8px 10px; background: var(--s0); }
+.option.rec { border-color: var(--accent); background: var(--accent-soft); }
+.option b { display: block; }
+
+/* chips and badges */
+.badge, .chip { display: inline-flex; align-items: center; gap: 5px; font-size: 11px; line-height: 1rem; font-weight: 500; padding: 1px 8px; border-radius: 9999px; border: 1px solid var(--line-strong); color: var(--bc); background: transparent; white-space: nowrap; }
+.badge.neutral { background: var(--s3); border-color: transparent; color: var(--bcm); }
+.badge.accent { border-color: var(--accent); color: var(--accent-text); background: var(--accent-soft); }
+.chip::before { content: ""; width: 6px; height: 6px; border-radius: 50%; background: currentColor; }
+.chip.run { color: var(--accent-text); background: var(--accent-soft); border-color: transparent; }
+.chip.ok { color: var(--ok); background: var(--ok-bg); border-color: transparent; }
+.chip.warn { color: var(--warn); background: var(--warn-bg); border-color: transparent; }
+.chip.err { color: var(--err); background: var(--err-bg); border-color: transparent; }
+.chip.idle { color: var(--bcm); background: var(--s3); border-color: transparent; }
+.rec-tag { font-size: 11px; font-weight: 600; color: var(--accent-ink); background: var(--accent); padding: 1px 8px; border-radius: 9999px; margin-left: 6px; white-space: nowrap; }
+
+/* buttons and fields */
+.btn { font: inherit; font-size: 13px; min-height: 32px; padding: 0 12px; border-radius: 8px; border: 1px solid var(--line-strong); background: var(--s2); color: var(--bc); cursor: pointer; }
+.btn:hover:not(:disabled) { border-color: var(--accent); }
+.btn:disabled { opacity: .55; cursor: not-allowed; }
+.btn.primary { background: var(--accent); border-color: var(--accent); color: var(--accent-ink); font-weight: 600; }
+.btn.ghost { background: transparent; border-color: transparent; color: var(--accent-text); }
+.btn.ghost:hover:not(:disabled) { border-color: var(--line); }
+.row { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; }
+.row.end { justify-content: flex-end; }
+label.field { display: grid; gap: 3px; font-size: 12px; color: var(--bcm); }
+input[type=text], select, textarea { font: inherit; font-size: 13px; color: var(--bc); background: var(--s0); border: 1px solid var(--line-strong); border-radius: 8px; padding: 6px 8px; min-height: 32px; width: 100%; min-width: 0; }
+textarea { resize: vertical; min-height: 56px; }
+input[type=checkbox], input[type=radio] { accent-color: var(--accent); width: 16px; height: 16px; margin: 0; flex: none; }
+.check { display: flex; gap: 8px; align-items: flex-start; }
+.check label { cursor: pointer; }
+[readonly] { color: var(--bcm); background: var(--s2); }
+
+/* alerts */
+.alert { border: 1px solid var(--line); border-left-width: 3px; border-radius: 8px; padding: 8px 10px; background: var(--s2); }
+.alert > b { display: block; }
+.alert.warn { border-left-color: var(--warn); } .alert.warn > b { color: var(--warn); }
+.alert.err { border-left-color: var(--err); }  .alert.err > b { color: var(--err); }
+.alert.ok { border-left-color: var(--ok); }   .alert.ok > b { color: var(--ok); }
+.alert.info { border-left-color: var(--accent); } .alert.info > b { color: var(--accent-text); }
+
+/* avatar: initials, no icons */
+.avatar { width: 32px; height: 32px; flex: none; border-radius: 8px; display: grid; place-items: center; font-weight: 600; background: var(--accent-soft); color: var(--accent-text); border: 1px solid var(--line); }
+.avatar.sm { width: 24px; height: 24px; font-size: 12px; border-radius: 6px; }
+
+/* lane tile (agent card family) */
+.lane { border: 1px solid var(--line); border-radius: 12px; background: var(--s2); overflow: hidden; }
+.lane.waiting { border-color: var(--warn); }
+.lane.refused { border-color: var(--err); }
+.lane-head { display: flex; gap: 8px; align-items: center; padding: 10px 12px; flex-wrap: wrap; }
+.lane-head .name { font-weight: 600; min-width: 0; }
+.lane-head .spacer { margin-left: auto; }
+.lane-body { padding: 0 12px 10px; display: grid; gap: 8px; }
+.meta { display: grid; grid-template-columns: repeat(auto-fit, minmax(110px, 1fr)); gap: 6px 12px; font-size: 12px; }
+.meta dt { color: var(--bcm); font-size: 11px; }
+.meta dd { margin: 0; font-weight: 500; }
+.task { font-size: 13px; }
+.activity { font-size: 12px; color: var(--bcm); }
+.lane-foot { border-top: 1px solid var(--line); padding: 8px 12px; display: flex; gap: 8px; flex-wrap: wrap; align-items: center; background: var(--s1); }
+.perm { border-top: 1px solid var(--warn); background: var(--warn-bg); padding: 10px 12px; display: grid; gap: 8px; }
+.perm .cmd { display: block; padding: 6px 8px; background: var(--s0); border-radius: 6px; border: 1px solid var(--line); }
+.cost small { font-weight: 400; color: var(--bcm); }
+.result { border-left: 3px solid var(--line-strong); padding-left: 10px; font-size: 13px; }
+
+/* tables: stack when the card is narrow (container query) */
+.tbl { width: 100%; border-collapse: collapse; font-size: 13px; }
+.tbl th { text-align: left; font-size: 11px; font-weight: 600; color: var(--bcm); padding: 6px 8px; border-bottom: 1px solid var(--line); text-transform: uppercase; letter-spacing: .02em; }
+.tbl td { padding: 8px; border-bottom: 1px solid var(--line); vertical-align: top; }
+.tbl tr:last-child td { border-bottom: 0; }
+@container (max-width: 640px) {
+  .tbl thead { position: absolute; left: -9999px; }
+  .tbl, .tbl tbody, .tbl tr, .tbl td { display: block; width: 100%; }
+  .tbl tr { padding: 8px 0; border-bottom: 1px solid var(--line); }
+  .tbl tr:last-child { border-bottom: 0; }
+  .tbl td { display: block; position: relative; padding: 2px 0 2px 6.5rem; border: 0; min-height: 1.6rem; }
+  .tbl td::before { content: attr(data-label); position: absolute; left: 0; top: 2px; width: 6rem; color: var(--bcm); font-size: 12px; }
+}
+
+/* import list */
+.imp { list-style: none; margin: 0; padding: 0; display: grid; gap: 0; border: 1px solid var(--line); border-radius: 8px; overflow: hidden; }
+.imp li { display: flex; gap: 10px; padding: 8px 10px; border-bottom: 1px solid var(--line); background: var(--s0); }
+.imp li:last-child { border-bottom: 0; }
+.imp .main { min-width: 0; flex: 1; display: grid; gap: 3px; }
+.imp .path { color: var(--bcm); }
+.kv { display: grid; gap: 8px; }
+.maprow { display: grid; grid-template-columns: minmax(0,1fr) minmax(0,1fr); gap: 4px 10px; padding: 6px 0; border-bottom: 1px solid var(--line); align-items: center; }
+.maprow:last-child { border-bottom: 0; }
+.maprow .full { grid-column: 1 / -1; }
+
+/* runtime picker */
+fieldset { border: 1px solid var(--line); border-radius: 8px; margin: 0; padding: 10px; display: grid; gap: 10px; min-width: 0; }
+legend { padding: 0 6px; font-weight: 600; font-size: 13px; }
+.opt { display: grid; gap: 6px; padding: 8px; border: 1px solid var(--line); border-radius: 8px; background: var(--s0); }
+.opt.sel { border-color: var(--accent); background: var(--accent-soft); }
+.opt .sub { margin-left: 24px; display: grid; gap: 8px; }
+.opt .hint { margin-left: 24px; }
+
+/* bot tab */
+.tabhead { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; padding-bottom: 8px; border-bottom: 1px solid var(--line); }
+.tabhead h4 { font-size: 1rem; font-weight: 600; }
+.strip { display: flex; flex-wrap: wrap; gap: 4px 14px; font-size: 12px; color: var(--bcm); }
+.strip b { color: var(--bc); font-weight: 500; }
+.msg { padding: 8px 10px; border-radius: 8px; background: var(--s2); font-size: 13px; }
+.msg.user { background: var(--accent-soft); }
+.queued { border: 1px dashed var(--line-strong); border-radius: 8px; padding: 8px 10px; display: flex; gap: 8px; align-items: center; justify-content: space-between; flex-wrap: wrap; }
+
+footer.foot { margin-top: 40px; padding-top: 14px; border-top: 1px solid var(--line); color: var(--bcm); }
+footer.foot ul { padding-left: 18px; margin-top: 6px; display: grid; gap: 3px; }
+@media (max-width: 420px) { .wrap { padding: 12px; } .maprow { grid-template-columns: 1fr; } }
+@media (prefers-reduced-motion: reduce) { * { scroll-behavior: auto !important; } }
+</style>
+</head>
+<body>
+<a class="skip" href="#main">Skip to content</a>
+<div class="wrap">
+  <header class="topbar">
+    <div style="min-width:0;flex:1 1 320px">
+      <h1>Bots as lanes: four screens to approve before they are built</h1>
+      <p class="lead">This page shows, with mock data, how a bot run started by the main agent, the import of old sub-agents, the provider choice and the CLI lane runtime would look, so that you can decide the four open points below.</p>
+    </div>
+    <button type="button" class="btn" id="themeBtn" aria-pressed="false">Theme: dark</button>
+  </header>
+
+  <nav class="jump" aria-label="Jump to a screen"><a href="#s1">1. Lane card and prompts (G26-3)</a><a href="#s2">2. Import preview (G26-4)</a><a href="#s3">3. Provider choice (G27-2)</a><a href="#s4">4. Lane in the bot tab (G27-6)</a></nav>
+
+  <aside class="panel decisions" aria-labelledby="dec-h">
+    <h2 id="dec-h">Decisions for you</h2>
+    <ol>
+      <li><b>Permission prompt of a delegated bot.</b> Show it inside the bot's lane tile in the caller's chat, naming the bot, the tool and the rule applied. <span class="rec-tag">Recommended</span> Other choice: a separate prompt card in the chat stream.</li>
+      <li><b>Import of old sub-agents.</b> Every import becomes a bot with approval mode "ask", tools become "available" tools, the allow list stays empty until you tick a tool, and user-written files are off by default. <span class="rec-tag">Recommended</span> Other choice: keep the permission mode written in the source file.</li>
+      <li><b>A runtime that can only run the bot more strictly.</b> Block the run until you confirm the result once in the editor, per bot and per runtime version. <span class="rec-tag">Recommended</span> Other choices: confirm at every run, or refuse every stricter result.</li>
+      <li><b>A function that a CLI lane lacks (steer, stop, cost).</b> Say it where you use the function, in words, and keep a one-line summary in the tab header. <span class="rec-tag">Recommended</span> Other choice: only a "Runtime details" panel.</li>
+    </ol>
+  </aside>
+
+  <main id="main">
+
+  <!-- ============================================================ 1 -->
+  <section class="surface" id="s1" aria-labelledby="s1h">
+    <h2 id="s1h">1. Lane card and prompts of a delegated bot (G26-3)</h2>
+    <p class="intro">The main agent calls a bot like a CLI lane. In the caller's chat the run is a tile, in the same family as the CLI lane tiles. The Bots tab keeps the history. Cost is never shown as zero: it says reported, estimated or unknown.</p>
+
+    <div class="states">
+      <article class="state" aria-labelledby="s1a">
+        <header><h3 id="s1a">State 1 of 5: running</h3><p>Reviewer works for the caller's chat.</p></header>
+        <div class="body">
+          <div class="lane">
+            <div class="lane-head">
+              <span class="avatar" aria-hidden="true">R</span>
+              <span class="name">Reviewer</span>
+              <span class="badge neutral">Bot lane</span>
+              <span class="chip run spacer">Working</span>
+            </div>
+            <div class="lane-body">
+              <p class="task">Review the diff of PR 482 and write <code>review.md</code>.</p>
+              <p class="activity">Now: reading <code>bot-run-pump.ts</code></p>
+              <dl class="meta">
+                <div><dt>Model</dt><dd>claude-sonnet-5.5</dd></div>
+                <div><dt>Approval</dt><dd>Ask (caller: ask)</dd></div>
+                <div><dt>Elapsed</dt><dd><span data-tick="192">3m 12s</span></dd></div>
+                <div><dt>Cost</dt><dd class="cost">$0.07 <small>reported so far</small></dd></div>
+              </dl>
+            </div>
+            <div class="lane-foot">
+              <button type="button" class="btn" aria-label="Stop the Reviewer run">Stop</button>
+              <button type="button" class="btn ghost">Show activity</button>
+            </div>
+          </div>
+        </div>
+      </article>
+
+      <article class="state" aria-labelledby="s1b">
+        <header><h3 id="s1b">State 2 of 5: waiting for approval</h3><p>The prompt shows in the caller's tab and names the bot.</p></header>
+        <div class="body">
+          <div class="lane waiting" id="permLane">
+            <div class="lane-head">
+              <span class="avatar" aria-hidden="true">R</span>
+              <span class="name">Reviewer</span>
+              <span class="badge neutral">Bot lane</span>
+              <span class="chip warn spacer" id="permChip">Waiting for approval</span>
+            </div>
+            <div class="lane-body">
+              <dl class="meta">
+                <div><dt>Model</dt><dd>claude-sonnet-5.5</dd></div>
+                <div><dt>Approval</dt><dd>Allow automatically, caller: ask</dd></div>
+                <div><dt>Elapsed</dt><dd>3m 40s</dd></div>
+                <div><dt>Cost</dt><dd class="cost">$0.09 <small>reported so far</small></dd></div>
+              </dl>
+            </div>
+            <div class="perm" role="group" aria-labelledby="permT">
+              <div class="row"><b id="permT">Permission needed for the bot Reviewer</b></div>
+              <p class="small">Tool <code>Bash</code> wants to run:</p>
+              <code class="cmd">git fetch origin main</code>
+              <p class="small"><b>Rule applied: the stricter rule of the caller: ask.</b> Reviewer is set to allow automatically, but this chat is set to ask, so you are asked.</p>
+              <div class="row" id="permBtns">
+                <button type="button" class="btn primary" data-perm="Allowed once">Allow once</button>
+                <button type="button" class="btn" data-perm="Denied">Deny</button>
+              </div>
+              <p class="small muted" id="permNote">No answer means deny. If nobody watches this chat, the call is denied without a prompt.</p>
+            </div>
+          </div>
+        </div>
+      </article>
+
+      <article class="state" aria-labelledby="s1c">
+        <header><h3 id="s1c">State 3 of 5: done with result</h3><p>The result and the deliverable check come back to the caller.</p></header>
+        <div class="body">
+          <div class="lane">
+            <div class="lane-head">
+              <span class="avatar" aria-hidden="true">R</span>
+              <span class="name">Reviewer</span>
+              <span class="badge neutral">Bot lane</span>
+              <span class="chip ok spacer">Done</span>
+            </div>
+            <div class="lane-body">
+              <div class="result">2 comments on error handling in <code>bot-run-pump.ts</code>. No blocking issue. Tests cover the new path.</div>
+              <dl class="meta">
+                <div><dt>Verdict</dt><dd><span class="chip ok" style="padding-left:0;background:none">Approved</span></dd></div>
+                <div><dt>Deliverable</dt><dd><code>review.md</code> found</dd></div>
+                <div><dt>Elapsed</dt><dd>4m 41s</dd></div>
+                <div><dt>Cost</dt><dd class="cost">$0.18 <small>reported</small></dd></div>
+                <div><dt>Tokens</dt><dd>12.4k in, 1.9k out</dd></div>
+                <div><dt>Model</dt><dd>claude-sonnet-5.5</dd></div>
+              </dl>
+            </div>
+            <div class="lane-foot">
+              <button type="button" class="btn">Show result</button>
+              <button type="button" class="btn ghost">Open in Bots tab</button>
+            </div>
+          </div>
+        </div>
+      </article>
+
+      <article class="state" aria-labelledby="s1d">
+        <header><h3 id="s1d">State 4 of 5: refused or limit reached</h3><p>No hidden queue. The reason is in words and in the answer to the main agent.</p></header>
+        <div class="body">
+          <div class="lane refused">
+            <div class="lane-head">
+              <span class="avatar" aria-hidden="true">R</span>
+              <span class="name">Reviewer</span>
+              <span class="badge neutral">Bot lane</span>
+              <span class="chip err spacer">Not started: limit reached</span>
+            </div>
+            <div class="lane-body">
+              <p><b>Reviewer already runs 2 of 2 allowed tasks.</b> Nothing was queued. Ask again when one task ends, or raise the limit "Parallel tasks per bot" in Bots settings.</p>
+              <p class="small muted">Code <code>BOT_DELEGATION_LIMIT</code></p>
+            </div>
+          </div>
+          <div class="lane refused">
+            <div class="lane-head">
+              <span class="avatar" aria-hidden="true">R</span>
+              <span class="name">Reviewer</span>
+              <span class="badge neutral">Bot lane</span>
+              <span class="chip err spacer">Not started: refused</span>
+            </div>
+            <div class="lane-body">
+              <p><b>This scheduled chat cannot call bots.</b> Its approval rules are not lists, so Ptah cannot make sure the bot has no more rights than the caller.</p>
+              <p class="small muted">Code <code>BOT_DELEGATION_CALLER_UNSUPPORTED</code></p>
+            </div>
+          </div>
+        </div>
+      </article>
+
+      <article class="state span-all" aria-labelledby="s1e">
+        <header><h3 id="s1e">State 5 of 5: Bots tab, run history of Reviewer</h3><p>Lane runs sit in the same list as chat runs and are marked by channel.</p></header>
+        <div class="body">
+          <table class="tbl">
+            <thead><tr><th>Started</th><th>Channel</th><th>Task and caller</th><th>State</th><th>Duration</th><th>Cost</th></tr></thead>
+            <tbody>
+              <tr><td data-label="Started">14:32</td><td data-label="Channel"><span class="badge accent">Lane</span></td><td data-label="Task">Review PR 482 diff<br><span class="muted small">Caller: chat "Release 2.3"</span></td><td data-label="State"><span class="chip warn">Waiting for approval</span></td><td data-label="Duration">3m 40s</td><td data-label="Cost">$0.09 <span class="muted small">reported so far</span></td></tr>
+              <tr><td data-label="Started">14:05</td><td data-label="Channel"><span class="badge accent">Lane</span></td><td data-label="Task">Review PR 479 diff<br><span class="muted small">Caller: chat "Release 2.3"</span></td><td data-label="State"><span class="chip ok">Done</span></td><td data-label="Duration">4m 41s</td><td data-label="Cost">$0.18 <span class="muted small">reported</span></td></tr>
+              <tr><td data-label="Started">13:40</td><td data-label="Channel"><span class="badge neutral">Chat</span></td><td data-label="Task">Check the changelog wording<br><span class="muted small">Direct chat with the bot</span></td><td data-label="State"><span class="chip ok">Done</span></td><td data-label="Duration">1m 02s</td><td data-label="Cost">$0.04 <span class="muted small">reported</span></td></tr>
+              <tr><td data-label="Started">13:12</td><td data-label="Channel"><span class="badge accent">Lane</span></td><td data-label="Task">Review PR 471 diff<br><span class="muted small">Caller: chat "Hotfix". Runtime: Codex lane</span></td><td data-label="State"><span class="chip ok">Done</span></td><td data-label="Duration">6m 10s</td><td data-label="Cost">about $0.31 <span class="muted small">estimated</span></td></tr>
+              <tr><td data-label="Started">12:50</td><td data-label="Channel"><span class="badge accent">Lane</span></td><td data-label="Task">Review PR 466 diff<br><span class="muted small">Caller: chat "Hotfix". Runtime: Cursor lane</span></td><td data-label="State"><span class="chip idle">Stopped by you</span></td><td data-label="Duration">0m 48s</td><td data-label="Cost">unknown <span class="muted small">8,120 tokens, no price</span></td></tr>
+              <tr><td data-label="Started">12:31</td><td data-label="Channel"><span class="badge accent">Lane</span></td><td data-label="Task">Review PR 463 diff<br><span class="muted small">Caller: chat "Hotfix"</span></td><td data-label="State"><span class="chip err">Not started: limit reached</span></td><td data-label="Duration">none</td><td data-label="Cost">none <span class="muted small">no run</span></td></tr>
+            </tbody>
+          </table>
+        </div>
+      </article>
+    </div>
+
+    <div class="panel decision">
+      <h3>Decision 1: where does the permission prompt of a delegated bot show?</h3>
+      <ul>
+        <li>The prompt always names the bot, the tool and the rule applied. You already answered that it shows in the caller's chat and that no answer means deny.</li>
+        <li>Inside the tile keeps the question next to the work and reuses the lane tile prompt strip that exists today.</li>
+        <li>A refused delegation is shown as a tile with the reason, not only as text in the tool result.</li>
+      </ul>
+      <div class="options">
+        <div class="option rec"><b>A. Inside the lane tile <span class="rec-tag">Recommended</span></b>As in State 2, with the bot name in the title.</div>
+        <div class="option"><b>B. Separate prompt card in the chat stream</b>The tile only shows "Waiting for approval".</div>
+      </div>
+    </div>
+  </section>
+
+  <!-- ============================================================ 2 -->
+  <section class="surface" id="s2" aria-labelledby="s2h">
+    <h2 id="s2h">2. Import preview of existing sub-agents into bots (G26-4)</h2>
+    <p class="intro">Bots tab, "Import" view. Ptah only reads the agent files. Each import creates a new bot; the file is never changed, hidden or deleted.</p>
+
+    <div class="states wide-2">
+      <article class="state" aria-labelledby="s2a">
+        <header><h3 id="s2a">State 1 of 4: inventory of agent files</h3><p>All locations in one list, with a classification.</p></header>
+        <div class="body">
+          <div class="alert info"><b>Nothing is moved or deleted</b>Your files stay untouched. Import only creates new bots, and you can delete an imported bot at any time.</div>
+          <ul class="imp" id="impList">
+            <li>
+              <input type="checkbox" id="i1" checked data-imp>
+              <div class="main"><label for="i1"><b>security-reviewer</b></label><span class="path mono">.claude/agents/security-reviewer.md</span>
+                <span class="row"><span class="badge neutral">Generated, unchanged</span><span class="muted small">1 copy</span></span></div>
+            </li>
+            <li>
+              <input type="checkbox" id="i2" checked data-imp>
+              <div class="main"><label for="i2"><b>code-style-reviewer</b></label><span class="path mono">.claude/agents/, .codex/agents/, .github/agents/</span>
+                <span class="row"><span class="badge neutral">Generated, unchanged</span><span class="muted small">3 copies, all match</span></span></div>
+            </li>
+            <li>
+              <input type="checkbox" id="i3" checked data-imp>
+              <div class="main"><label for="i3"><b>team-leader</b></label><span class="path mono">.cursor/agents/team-leader.md</span>
+                <span class="row"><span class="chip warn">Generated, edited</span><span class="muted small">differs from what Ptah wrote; your edits are imported</span></span></div>
+            </li>
+            <li>
+              <input type="checkbox" id="i4" data-imp>
+              <div class="main"><label for="i4"><b>release-notes</b></label><span class="path mono">~/.ptah/user/agents/release-notes/</span>
+                <span class="row"><span class="badge accent">User-written</span><span class="muted small">off by default; copied only if you tick it</span></span></div>
+            </li>
+            <li>
+              <input type="checkbox" id="i5" data-imp>
+              <div class="main"><label for="i5"><b>db-migrator</b></label><span class="path mono">.opencode/agent/db-migrator.md</span>
+                <span class="row"><span class="badge accent">User-written</span><span class="muted small">off by default</span></span></div>
+            </li>
+          </ul>
+          <div class="row">
+            <button type="button" class="btn primary" id="impPreview">Preview 3 drafts</button>
+            <span class="muted small" id="impCount" aria-live="polite">3 of 5 ticked</span>
+          </div>
+        </div>
+      </article>
+
+      <article class="state" aria-labelledby="s2b">
+        <header><h3 id="s2b">State 2 of 4: draft preview of one source</h3><p>Every mapping is visible before anything is created.</p></header>
+        <div class="body">
+          <div class="kv">
+            <label class="field">Name<input type="text" value="security-reviewer"></label>
+            <label class="field">Description<input type="text" value="Finds security defects in a diff"></label>
+            <label class="field">Instructions (from the file body, 1,240 characters)<textarea readonly rows="3">You review code changes for security defects. Check input handling, secrets, and unsafe shell use. Report each finding with file, line and fix...</textarea></label>
+            <div class="row"><span class="muted small">Model</span><span><code>sonnet</code> becomes the default Sonnet model of your provider</span></div>
+            <div class="row"><span class="muted small">Approval mode</span><span class="badge accent">Ask: fixed for imports</span></div>
+          </div>
+          <div>
+            <b>Tools mapping</b>
+            <p class="small muted">The <code>tools:</code> list becomes the tools that exist for the bot. Each keeps the normal approval path. The allow list is empty.</p>
+            <div class="maprow small muted"><span>Source tool</span><span>Allow without asking</span></div>
+            <div class="maprow"><span><code>Read</code> becomes available</span><span class="check"><input type="checkbox" id="t1" aria-label="Allow Read without asking"><label for="t1">Allow</label></span></div>
+            <div class="maprow"><span><code>Grep</code> becomes available</span><span class="check"><input type="checkbox" id="t2" aria-label="Allow Grep without asking"><label for="t2">Allow</label></span></div>
+            <div class="maprow"><span><code>Bash</code> becomes available</span><span class="check"><input type="checkbox" id="t3" aria-label="Allow Bash without asking"><label for="t3">Allow</label></span></div>
+            <div class="maprow"><span><code>disallowedTools: WebFetch</code></span><span>becomes a deny rule</span></div>
+          </div>
+          <p class="small muted">Source: <span class="mono">.claude/agents/security-reviewer.md</span>, hash <span class="mono">9f2c41e1</span>, read only. If the file changes later, Ptah offers a new revision; it never edits the bot by itself.</p>
+          <div class="row"><button type="button" class="btn primary">Import as new bot</button><button type="button" class="btn ghost">Back to list</button></div>
+        </div>
+      </article>
+
+      <article class="state" aria-labelledby="s2c">
+        <header><h3 id="s2c">State 3 of 4: unknown fields that may restrict the agent</h3><p>This source needs your explicit confirmation.</p></header>
+        <div class="body">
+          <p><b>team-leader</b> <span class="chip warn">Generated, edited</span></p>
+          <div class="alert warn"><b>Unknown fields in this file</b>
+            Ptah does not know these fields. They may restrict the original agent. They are kept as notes on the bot but are not applied:
+            <ul style="margin:6px 0 0;padding-left:18px"><li><code>permissionMode: plan</code> (the agent could only plan)</li><li><code>maxTurns: 12</code> (the agent stopped after 12 turns)</li></ul>
+          </div>
+          <div class="check"><input type="checkbox" id="confirmUnknown"><label for="confirmUnknown">I understand that the bot will not apply these fields. It asks before each tool call instead.</label></div>
+          <div class="row"><button type="button" class="btn primary" id="confirmImportBtn" disabled>Import as new bot</button><button type="button" class="btn ghost">Skip this file</button></div>
+          <p class="small muted" id="confirmImportNote">The import button is off until you confirm.</p>
+        </div>
+      </article>
+
+      <article class="state" aria-labelledby="s2d">
+        <header><h3 id="s2d">State 4 of 4: after the import</h3><p>The files are shown as unchanged, with proof.</p></header>
+        <div class="body">
+          <div class="alert ok"><b>2 bots created, 1 skipped</b>
+            <code>security-reviewer</code> and <code>code-style-reviewer</code>, both with approval mode ask. <code>team-leader</code> was skipped: the unknown fields were not confirmed.</div>
+          <p><b>Your 5 agent files are unchanged.</b> <span class="muted">Ptah compared their hashes before and after the import.</span></p>
+          <p class="small muted">The old agents and the new bots both stay available. A role that has a bot shows "bot available: security-reviewer". To undo, delete the imported bot.</p>
+          <div class="row"><button type="button" class="btn">Open the new bots</button><button type="button" class="btn ghost">Back to list</button></div>
+        </div>
+      </article>
+    </div>
+
+    <div class="panel decision">
+      <h3>Decision 2: how strict is an imported bot?</h3>
+      <ul>
+        <li>An agent file written for another tool says "these tools exist", not "run these without asking". Treating the list as an allow list would grant more rights than the file ever meant.</li>
+        <li>Fields Ptah does not understand may be limits. You confirm them one source at a time.</li>
+        <li>User-written files are never ticked for you and are copied one at a time, with this preview.</li>
+      </ul>
+      <div class="options">
+        <div class="option rec"><b>A. Always ask, empty allow list <span class="rec-tag">Recommended</span></b>As in State 2. You tick the tools to allow without asking.</div>
+        <div class="option"><b>B. Keep the permission mode of the source file</b>Fewer prompts, but a file with an unusual mode can give the bot more rights than you expect.</div>
+      </div>
+    </div>
+  </section>
+
+  <!-- ============================================================ 3 -->
+  <section class="surface" id="s3" aria-labelledby="s3h">
+    <h2 id="s3h">3. Provider choice in the bot editor (G27-2)</h2>
+    <p class="intro">Section "Runtime" of the bot editor. Right after you pick a runtime, Ptah shows what happens to each rule of the bot. Ptah never ignores a rule silently: it keeps it, runs more strictly, says a function is not available, or refuses.</p>
+
+    <div class="states">
+      <article class="state" aria-labelledby="s3a">
+        <header><h3 id="s3a">State 1 of 4: the runtime picker</h3><p>Three choices. Sign-in state is written next to each provider.</p></header>
+        <div class="body">
+          <fieldset>
+            <legend>Where does this bot run?</legend>
+            <div class="opt">
+              <div class="check"><input type="radio" name="rt" id="rt1"><label for="rt1"><b>Default</b></label></div>
+              <p class="hint small muted">Claude SDK on the workspace provider. As today.</p>
+            </div>
+            <div class="opt sel">
+              <div class="check"><input type="radio" name="rt" id="rt2" checked><label for="rt2"><b>Main provider</b></label></div>
+              <div class="sub">
+                <label class="field">Provider<select><option>Anthropic: signed in</option><option>OpenRouter: signed in</option><option>Moonshot: signed out</option></select></label>
+                <label class="field">Model<select><option>claude-sonnet-5.5</option><option>claude-opus-4.8</option></select></label>
+              </div>
+            </div>
+            <div class="opt">
+              <div class="check"><input type="radio" name="rt" id="rt3"><label for="rt3"><b>CLI lane</b></label></div>
+              <div class="sub">
+                <label class="field">CLI<select><option>Claude lane: installed, signed in</option><option>Codex: installed, signed in</option><option>Antigravity: installed, signed in</option><option>Cursor: installed, signed in</option><option disabled>Kimi: not installed</option></select></label>
+              </div>
+            </div>
+          </fieldset>
+          <p class="small muted">The provider is chosen for this bot, not for the workspace. If it is signed out at run time, the run does not start and says so.</p>
+        </div>
+      </article>
+
+      <article class="state" aria-labelledby="s3b">
+        <header><h3 id="s3b">State 2 of 4: all rules kept</h3><p>Main provider Anthropic. Nothing to confirm.</p></header>
+        <div class="body">
+          <p><span class="chip ok">All rules kept</span> <span class="muted small">Profile <code>main:claude-sdk</code> v1</span></p>
+          <table class="tbl" aria-label="Enforcement for the main provider">
+            <thead><tr><th>Rule of the bot</th><th>Result</th><th>What happens</th></tr></thead>
+            <tbody>
+              <tr><td data-label="Rule">Approval mode: ask</td><td data-label="Result"><span class="chip ok">Kept</span></td><td data-label="What">You are asked before each tool call.</td></tr>
+              <tr><td data-label="Rule">Deny list: <code>Bash(git push*)</code>, <code>WebFetch</code></td><td data-label="Result"><span class="chip ok">Kept</span></td><td data-label="What">Each call is checked by tool name.</td></tr>
+              <tr><td data-label="Rule">Allow list: <code>Read</code>, <code>Grep</code></td><td data-label="Result"><span class="chip ok">Kept</span></td><td data-label="What">Allowed without a prompt.</td></tr>
+              <tr><td data-label="Rule">Private memory</td><td data-label="Result"><span class="chip ok">Kept</span></td><td data-label="What">Bot memory only, never the caller's.</td></tr>
+              <tr><td data-label="Rule">Steer, stop, cost</td><td data-label="Result"><span class="chip ok">Kept</span></td><td data-label="What">Steer works, stop interrupts, cost is reported.</td></tr>
+            </tbody>
+          </table>
+        </div>
+      </article>
+
+      <article class="state" aria-labelledby="s3c">
+        <header><h3 id="s3c">State 3 of 4: stricter result, confirm once</h3><p>CLI lane Antigravity. The bot would run, but more strictly.</p></header>
+        <div class="body">
+          <p><span class="chip warn">Stricter</span> <span class="muted small">Profile <code>lane:system:antigravity</code> v3</span></p>
+          <table class="tbl" aria-label="Enforcement for the Antigravity lane">
+            <thead><tr><th>Rule of the bot</th><th>Result</th><th>What happens</th></tr></thead>
+            <tbody>
+              <tr><td data-label="Rule">Approval mode: ask</td><td data-label="Result"><span class="chip warn">Stricter</span></td><td data-label="What">Runs at level <b>plan</b> (read only). Antigravity cannot show a prompt per call, so nothing runs that needs one.</td></tr>
+              <tr><td data-label="Rule">Deny list: <code>Bash(git push*)</code>, <code>WebFetch</code></td><td data-label="Result"><span class="chip warn">Stricter</span></td><td data-label="What">Level plan blocks all commands and fetches, not only these two.</td></tr>
+              <tr><td data-label="Rule">Allow list: <code>Read</code>, <code>Grep</code></td><td data-label="Result"><span class="chip warn">Stricter</span></td><td data-label="What">Not applied. These tools follow the level; reading is allowed at plan.</td></tr>
+              <tr><td data-label="Rule">Private memory</td><td data-label="Result"><span class="chip ok">Kept</span></td><td data-label="What">Bot memory through the Ptah tools.</td></tr>
+              <tr><td data-label="Rule">Steer</td><td data-label="Result"><span class="badge neutral">Unavailable</span></td><td data-label="What">Not on this CLI. A message sent during a run is queued.</td></tr>
+              <tr><td data-label="Rule">Cost</td><td data-label="Result"><span class="badge neutral">Unavailable</span></td><td data-label="What">Not reported. Shown as estimated from tokens, never as zero.</td></tr>
+            </tbody>
+          </table>
+          <div class="alert warn" id="ackBox"><b>This bot would run read only on Antigravity</b>
+            <div class="check" style="margin-top:6px"><input type="checkbox" id="ack"><label for="ack">I confirm this stricter result for this bot on this runtime.</label></div>
+            <div class="row" style="margin-top:8px"><button type="button" class="btn primary" id="ackBtn" disabled>Confirm and use this runtime</button></div>
+            <p class="small muted" id="ackNote" style="margin-top:6px">Asked once. It asks again only if the rules of the bot or the runtime profile change. A lower level that comes from the caller of a delegation needs no confirmation.</p>
+          </div>
+        </div>
+      </article>
+
+      <article class="state" aria-labelledby="s3d">
+        <header><h3 id="s3d">State 4 of 4: refused, a rule cannot be enforced</h3><p>CLI lane Cursor. The runtime cannot be saved for this bot.</p></header>
+        <div class="body">
+          <p><span class="chip err">Refused</span> <span class="muted small">Code <code>BOT_RUNTIME_RULE_UNENFORCEABLE</code></span></p>
+          <div class="alert err" role="alert"><b>Cursor cannot run this bot</b>
+            Cursor cannot enforce 2 rules of this bot: the deny list (<code>Bash(git push*)</code>, <code>WebFetch</code>) and approval mode ask. Cursor has no per-tool deny and offers only the level full, which runs commands without asking. The bot is not run there. Choose another runtime, or remove those rules.
+          </div>
+          <table class="tbl" aria-label="Enforcement for the Cursor lane">
+            <thead><tr><th>Rule of the bot</th><th>Result</th><th>What happens</th></tr></thead>
+            <tbody>
+              <tr><td data-label="Rule">Approval mode: ask</td><td data-label="Result"><span class="chip err">Refused</span></td><td data-label="What">No prompt per call, and level full does not block anything.</td></tr>
+              <tr><td data-label="Rule">Deny list</td><td data-label="Result"><span class="chip err">Refused</span></td><td data-label="What">No per-tool deny, no level that blocks commands and fetches.</td></tr>
+              <tr><td data-label="Rule">Private memory</td><td data-label="Result"><span class="chip ok">Kept</span></td><td data-label="What">Bot memory through the Ptah tools.</td></tr>
+              <tr><td data-label="Rule">Steer, cost</td><td data-label="Result"><span class="badge neutral">Unavailable</span></td><td data-label="What">Queued message; cost from tokens at turn end.</td></tr>
+            </tbody>
+          </table>
+          <div class="row"><button type="button" class="btn" disabled>Save is off: runtime refused</button><button type="button" class="btn ghost">Choose another runtime</button></div>
+          <details>
+            <summary style="cursor:pointer">Other refusal reasons, exact text</summary>
+            <ul class="small" style="padding-left:18px;margin:6px 0 0;display:grid;gap:6px">
+              <li><b>Not signed in:</b> "Moonshot is signed out. Sign in to this provider in Settings, or pick another provider. The run did not start." <span class="muted">(<code>BOT_PROVIDER_UNAVAILABLE</code>)</span></li>
+              <li><b>Unknown runtime:</b> "Ptah has no enforcement profile for this CLI, so it cannot check the rules of the bot. Bots are refused on runtimes that Ptah cannot check." <span class="muted">(<code>BOT_RUNTIME_UNSUPPORTED</code>)</span></li>
+              <li><b>Helper agents:</b> "This CLI runs its own helper agents and Ptah cannot turn them off. They would not follow the rules of the bot." <span class="muted">(<code>BOT_RUNTIME_RULE_UNENFORCEABLE</code>)</span></li>
+              <li><b>Rules changed since you confirmed:</b> "The rules or the runtime profile changed. Check the new result in the editor and confirm it." <span class="muted">(<code>BOT_RUNTIME_NEEDS_CONFIRMATION</code>)</span></li>
+            </ul>
+          </details>
+        </div>
+      </article>
+    </div>
+
+    <div class="panel decision">
+      <h3>Decision 3: how is a stricter result confirmed?</h3>
+      <ul>
+        <li>A stricter result changes what the bot may do, so it never starts silently.</li>
+        <li>The confirmation belongs to the pair bot and runtime profile. A new profile version or a changed rule asks again.</li>
+        <li>Only stricter results from the bot's own rules need it; a lower level from the caller does not.</li>
+      </ul>
+      <div class="options">
+        <div class="option rec"><b>A. Confirm once in the editor <span class="rec-tag">Recommended</span></b>As in State 3. Runs are blocked until then.</div>
+        <div class="option"><b>B. Confirm at every run</b>Safest, but interrupts every delegation.</div>
+        <div class="option"><b>C. Refuse every stricter result</b>Simplest, but most CLIs could not run bots.</div>
+      </div>
+    </div>
+  </section>
+
+  <!-- ============================================================ 4 -->
+  <section class="surface" id="s4" aria-labelledby="s4h">
+    <h2 id="s4h">4. Lane runtime in the bot tab (G27-6)</h2>
+    <p class="intro">The bot's own chat tab when the bot runs on a CLI lane. The header names the runtime. A missing function is explained where you would use it, in words.</p>
+
+    <div class="states">
+      <article class="state" aria-labelledby="s4a">
+        <header><h3 id="s4a">State 1 of 4: Codex lane, working</h3><p>Cost is estimated. Steer and stop work.</p></header>
+        <div class="body">
+          <div class="tabhead">
+            <span class="avatar" aria-hidden="true">B</span>
+            <h4>Builder</h4>
+            <span class="badge neutral">Revision 4</span>
+            <span class="badge accent">Codex lane</span>
+            <span class="chip run">Working</span>
+            <span class="row" style="margin-left:auto"><button type="button" class="btn">Rollover</button><button type="button" class="btn ghost">Edit bot</button></span>
+          </div>
+          <p class="strip"><span>Model <b>gpt-5.5-codex</b></span><span>Level <b>workspace-write</b></span><span>Cost <b>about $0.31 estimated</b></span><span>Steer <b>yes</b></span><span>Stop <b>interrupts</b></span></p>
+          <div class="msg user">Fix the failing lint step in the bots library.</div>
+          <div class="msg">Ran <code>npm run lint</code>: 2 errors in <code>bot-run-pump.ts</code>. Editing the file now.</div>
+          <label class="field">Message<textarea rows="2">Also keep the public names unchanged.</textarea></label>
+          <div class="row"><button type="button" class="btn primary">Steer</button><button type="button" class="btn">Stop</button><span class="muted small">Cost is estimated from tokens: Codex does not report a price.</span></div>
+        </div>
+      </article>
+
+      <article class="state" aria-labelledby="s4b">
+        <header><h3 id="s4b">State 2 of 4: OpenCode lane, steer not available</h3><p>The reason is next to the control that is affected.</p></header>
+        <div class="body">
+          <div class="tabhead">
+            <span class="avatar" aria-hidden="true">B</span>
+            <h4>Builder</h4>
+            <span class="badge accent">OpenCode lane</span>
+            <span class="chip run">Working</span>
+          </div>
+          <p class="strip"><span>Steer <b>not available</b></span><span>Stop <b>ends the process</b></span><span>Resume <b>verified</b></span><span>Cost <b>from tokens, estimated</b></span></p>
+          <div class="msg">Running the build. 40 of 112 files done.</div>
+          <div class="queued"><span><b>Queued:</b> "Also run the linter." Sends when this run ends.</span><button type="button" class="btn ghost">Remove</button></div>
+          <label class="field">Message<textarea rows="2" placeholder="Write the next message"></textarea></label>
+          <p class="small"><b>Steer is not available on OpenCode.</b> A message you send now is queued and sent after this run.</p>
+          <div class="row"><button type="button" class="btn primary">Queue message</button><button type="button" class="btn">Stop run</button></div>
+          <p class="small muted"><b>Stop ends the OpenCode process.</b> Your next message starts it again and resumes the same session.</p>
+        </div>
+      </article>
+
+      <article class="state" aria-labelledby="s4c">
+        <header><h3 id="s4c">State 3 of 4: provider signed out</h3><p>The run did not start. Your message is kept.</p></header>
+        <div class="body">
+          <div class="tabhead">
+            <span class="avatar" aria-hidden="true">B</span>
+            <h4>Builder</h4>
+            <span class="badge accent">Codex lane</span>
+            <span class="chip err">Signed out</span>
+          </div>
+          <div class="alert err" role="alert"><b>Codex is signed out</b>
+            The run did not start. Sign in to Codex in Settings, then send again. Nothing ran and nothing was charged.</div>
+          <div class="msg user">Fix the failing lint step in the bots library.</div>
+          <p class="small muted">Your message stays in the box below. Cost: none, the run did not start.</p>
+          <div class="row"><button type="button" class="btn primary">Open Codex sign-in</button><button type="button" class="btn ghost">Send again</button></div>
+        </div>
+      </article>
+
+      <article class="state" aria-labelledby="s4d">
+        <header><h3 id="s4d">State 4 of 4: runtime changed, no summary possible</h3><p>The old runtime cannot make the handoff summary.</p></header>
+        <div class="body">
+          <div class="tabhead">
+            <span class="avatar" aria-hidden="true">B</span>
+            <h4>Builder</h4>
+            <span class="badge accent">Codex lane</span>
+            <span class="chip warn">Needs your choice</span>
+          </div>
+          <div class="alert warn"><b>The runtime of Builder changed from Anthropic to Codex lane</b>
+            A session never moves to another runtime. Ptah would start a new one with a summary of this chat, but Anthropic is signed out and cannot write the summary.</div>
+          <div class="row"><button type="button" class="btn primary">Start without a summary</button><button type="button" class="btn">Keep the old runtime</button></div>
+          <p class="small muted">The old transcript and run history stay readable either way.</p>
+        </div>
+      </article>
+    </div>
+
+    <div class="panel decision">
+      <h3>Decision 4: where do missing functions show?</h3>
+      <ul>
+        <li>"Steer is not available" matters at the moment you type, not in a settings page.</li>
+        <li>The header strip gives a one-line overview; the same words are used in the editor table of screen 3.</li>
+        <li>Stop that ends the process is explained before you press it, because the next message restarts the process.</li>
+      </ul>
+      <div class="options">
+        <div class="option rec"><b>A. Inline reason plus header summary <span class="rec-tag">Recommended</span></b>As in State 2.</div>
+        <div class="option"><b>B. Only a "Runtime details" panel</b>Cleaner tab, but the reason is not seen when it matters.</div>
+      </div>
+    </div>
+  </section>
+  </main>
+
+  <footer class="foot">
+    <b>What is mock data</b>
+    <ul>
+      <li>All bot names (Reviewer, Builder), chats, PR numbers, files, commands, times, costs and token counts are invented.</li>
+      <li>Which CLI lacks which function (Antigravity, OpenCode, Cursor, Codex) is an example. The real list comes from the enforcement profiles of the plan in task 2682 and may differ.</li>
+      <li>Colors are an approximation of the app tokens (surfaces, border, one accent, state colors). The real build uses the app theme.</li>
+      <li>Error codes and reason texts follow the plans; the exact wording is part of what you approve.</li>
+    </ul>
+  </footer>
+</div>
+
+<script>
+(function () {
+  var root = document.documentElement, btn = document.getElementById('themeBtn');
+  var mq = window.matchMedia('(prefers-color-scheme: light)');
+  function effective() { return root.getAttribute('data-theme') || (mq.matches ? 'light' : 'dark'); }
+  function label() { var t = effective(); btn.textContent = 'Theme: ' + t + ' (switch to ' + (t === 'dark' ? 'light' : 'dark') + ')'; btn.setAttribute('aria-pressed', String(t === 'light')); }
+  btn.addEventListener('click', function () { root.setAttribute('data-theme', effective() === 'dark' ? 'light' : 'dark'); label(); });
+  if (mq.addEventListener) mq.addEventListener('change', label);
+  label();
+
+  document.querySelectorAll('[data-tick]').forEach(function (el) {
+    var s = parseInt(el.getAttribute('data-tick'), 10);
+    setInterval(function () { s++; el.textContent = Math.floor(s / 60) + 'm ' + String(s % 60).padStart(2, '0') + 's'; }, 1000);
+  });
+
+  document.querySelectorAll('[data-perm]').forEach(function (b) {
+    b.addEventListener('click', function () {
+      document.getElementById('permNote').textContent = b.getAttribute('data-perm') + ' (mock). The tile goes back to Working.';
+      document.getElementById('permChip').textContent = 'Working';
+      document.getElementById('permChip').className = 'chip run spacer';
+      document.getElementById('permLane').classList.remove('waiting');
+      document.getElementById('permBtns').style.display = 'none';
+    });
+  });
+
+  var boxes = document.querySelectorAll('[data-imp]'), cnt = document.getElementById('impCount'), prev = document.getElementById('impPreview');
+  function recount() { var n = 0; boxes.forEach(function (c) { if (c.checked) n++; }); cnt.textContent = n + ' of ' + boxes.length + ' ticked'; prev.textContent = 'Preview ' + n + (n === 1 ? ' draft' : ' drafts'); prev.disabled = n === 0; }
+  boxes.forEach(function (c) { c.addEventListener('change', recount); });
+
+  var cu = document.getElementById('confirmUnknown'), ci = document.getElementById('confirmImportBtn'), cn = document.getElementById('confirmImportNote');
+  cu.addEventListener('change', function () { ci.disabled = !cu.checked; cn.textContent = cu.checked ? 'Ready. The unknown fields are kept as notes only.' : 'The import button is off until you confirm.'; });
+
+  var ack = document.getElementById('ack'), ab = document.getElementById('ackBtn'), an = document.getElementById('ackNote');
+  ack.addEventListener('change', function () { ab.disabled = !ack.checked; });
+  ab.addEventListener('click', function () { ab.disabled = true; ack.disabled = true; an.textContent = 'Confirmed for Antigravity lane, profile version 3. Saved with the bot.'; });
+})();
+</script>
+</body>
+</html>

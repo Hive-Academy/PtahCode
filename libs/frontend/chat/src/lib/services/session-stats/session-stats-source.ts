@@ -28,7 +28,10 @@ import type {
   SessionBudgetState,
   SessionStatsEntry,
 } from '@ptah-extension/shared';
-import { parseSessionStatsCache } from '@ptah-extension/shared';
+import {
+  parseSessionStatsCache,
+  planOwnerProviderId,
+} from '@ptah-extension/shared';
 import { usageTotalsFromSegments } from '../../components/molecules/agent-card/stats-bar.utils';
 import { ChatStore } from '../chat.store';
 import {
@@ -92,7 +95,9 @@ export function toStatsLimitLaneRun(agent: MonitoredAgent): StatsLimitLaneRun {
   return {
     runId: agent.agentId,
     cli: agent.cli,
-    ...(agent.cli === 'ptah-cli' && agent.ptahCliId ? { ptahCliId: agent.ptahCliId } : {}),
+    ...(agent.cli === 'ptah-cli' && agent.ptahCliId
+      ? { ptahCliId: agent.ptahCliId }
+      : {}),
     cliLabel: agent.displayName || CLI_LABELS[agent.cli],
     ...(agent.displayName ? {} : { cliLabelSource: 'product' as const }),
     role: agent.role ?? null,
@@ -103,7 +108,8 @@ export function toStatsLimitLaneRun(agent: MonitoredAgent): StatsLimitLaneRun {
     startedAt: agent.startedAt,
     failureKind: agent.failureKind,
     quotaOwner: agent.quotaOwner,
-    usageTotals: agent.usageTotals ?? usageTotalsFromSegments(agent.segments ?? []),
+    usageTotals:
+      agent.usageTotals ?? usageTotalsFromSegments(agent.segments ?? []),
   };
 }
 
@@ -124,7 +130,10 @@ function sameStrings(a: readonly string[], b: readonly string[]): boolean {
 type SessionStatsCache = NonNullable<SessionStatsEntry['cache']>;
 
 /** Structural equality, so an equal parse keeps the previous object (and its consumers idle). */
-function sameSessionStatsCache(a: SessionStatsCache | null, b: SessionStatsCache | null): boolean {
+function sameSessionStatsCache(
+  a: SessionStatsCache | null,
+  b: SessionStatsCache | null,
+): boolean {
   if (a === b) return true;
   return (
     a !== null &&
@@ -202,9 +211,7 @@ export function injectSessionStatsSource(
   /** The backend session snapshot every stats figure comes from. */
   const snapshot = computed(() => {
     const tab = host.tab();
-    return tab !== null
-      ? (tab.sessionStats ?? null)
-      : chatStore.sessionStats();
+    return tab !== null ? (tab.sessionStats ?? null) : chatStore.sessionStats();
   });
 
   const liveModelStats = computed(() => {
@@ -243,14 +250,26 @@ export function injectSessionStatsSource(
 
   /** The provider that serves the main agent (`undefined`/`null` = unknown). */
   const mainProviderId = injectMainProviderId();
+  const tabManager = inject(TabManagerService);
+
+  /**
+   * The provider whose account an unresolved session may show: the session's
+   * own stored provider when the tab knows it, else the main provider. A
+   * Codex session never borrows the Antigravity account because Antigravity
+   * serves the main agent.
+   */
+  const ownerProviderId = computed<MainProviderId>(() => {
+    const providerId = (host.tab() ?? tabManager.activeTab())?.providerId;
+    return providerId ? planOwnerProviderId(providerId) : mainProviderId();
+  });
 
   /**
    * The plan-limit owner this view shows. Plan limits are account-wide, and
    * the host resolves a session's owner only after that session's first turn
    * in this run. A session the host resolves always shows its own owner. A
-   * session it has not resolved yet shows an owner of the main provider only
-   * (see {@link unresolvedSessionOwnerKey}), never the account of another
-   * provider that this view showed before.
+   * session it has not resolved yet shows an owner of its own provider (the
+   * main provider when unknown) only (see {@link unresolvedSessionOwnerKey}),
+   * never the account of another provider that this view showed before.
    */
   const sessionOwnerKey = linkedSignal<
     {
@@ -267,7 +286,7 @@ export function injectSessionStatsSource(
           ? (planLimits.sessionOwner(sessionId)?.ownerKey ?? null)
           : null,
         snapshot: planLimits.snapshot(),
-        mainProviderId: mainProviderId(),
+        mainProviderId: ownerProviderId(),
       };
     },
     computation: (source, previous) =>
@@ -287,8 +306,9 @@ export function injectSessionStatsSource(
    * unstable. Without an own model the inspector falls back to the latest
    * turn's model, which is what such a session last ran.
    */
-  const tabManager = inject(TabManagerService);
-  const currentModel = computed(() => resolveTabModel(host.tab() ?? tabManager.activeTab(), null).model);
+  const currentModel = computed(
+    () => resolveTabModel(host.tab() ?? tabManager.activeTab(), null).model,
+  );
 
   /**
    * Plan-limit tiles and lane tiles; `null` before the first snapshot. Plan

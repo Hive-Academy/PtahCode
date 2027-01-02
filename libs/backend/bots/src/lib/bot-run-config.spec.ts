@@ -11,6 +11,7 @@ import type {
 import {
   BotRunConfigResolver,
   buildBotSystemPrompt,
+  callerCapOf,
   toBotRun,
   toToolFreeConfig,
 } from './bot-run-config';
@@ -116,6 +117,59 @@ describe('BotRunConfigResolver', () => {
     expect(Object.isFrozen(resolved.config.policy.deny)).toBe(true);
   });
 
+  it.each(['plan', 'ask', 'auto-edit'] as const)(
+    'carries the caller cap and never starts in bypass under a caller at %s',
+    async (level) => {
+      const bot = makeBot({ approvalRules: { mode: 'auto' } });
+      const { resolver } = makeDeps(bot);
+      const cap = {
+        callerSessionId: 'caller-1',
+        level,
+        deny: ['Write'],
+        attended: true,
+      };
+
+      const { config } = await resolver.resolveForClaim(bot.id, ROOT, cap);
+
+      expect(config.policy).toMatchObject({
+        mode: 'auto',
+        initialLevel: 'ask',
+        delegated: true,
+        callerCap: cap,
+      });
+      expect(toToolFreeConfig(config).policy).toMatchObject({
+        delegated: true,
+        callerCap: cap,
+      });
+    },
+  );
+
+  it('starts a delegated run in bypass when the bot and its caller both do', async () => {
+    const cap = {
+      callerSessionId: 'caller-1',
+      level: 'yolo' as const,
+      deny: [],
+      attended: true,
+    };
+    for (const [mode, initialLevel] of [
+      ['auto', 'yolo'],
+      ['ask', 'ask'],
+      ['deny', 'ask'],
+    ] as const) {
+      const bot = makeBot({ approvalRules: { mode } });
+      const { resolver } = makeDeps(bot);
+      const { config } = await resolver.resolveForClaim(bot.id, ROOT, cap);
+      expect(config.policy.initialLevel).toBe(initialLevel);
+    }
+  });
+
+  it('refuses a delegation that has no stored caller cap', () => {
+    expect(callerCapOf({ kind: 'direct', callerCap: null })).toBeNull();
+    expect(() => callerCapOf({ kind: 'delegation', callerCap: null })).toThrow(
+      expect.objectContaining({ code: 'BOT_POLICY_UNAVAILABLE' }),
+    );
+  });
+
   it('sets initialLevel to ask for ask and deny approval modes', async () => {
     for (const mode of ['ask', 'deny'] as const) {
       const bot = makeBot({ approvalRules: { mode } });
@@ -141,6 +195,29 @@ describe('BotRunConfigResolver', () => {
     expect(resolved.config.model).toBe('claude-opus-4-6');
     expect(resolved.config.effort).toBe('max');
   });
+
+  // TASK_2027_049_93ca: Unsloth Studio resolves like the other local servers.
+  it.each(['ollama', 'lm-studio', 'unsloth-studio'])(
+    'resolves a main runtime bot on the local provider %s',
+    async (providerId) => {
+      const bot = makeBot({
+        runtime: { kind: 'main', providerId, model: 'qwen3-8b' },
+      });
+      const { resolver } = makeDeps(bot, async () => ({
+        ok: true,
+        runtime: 'claude-sdk',
+        providerId,
+        model: 'other-model',
+        hostDeny: [],
+      }));
+      const resolved = await resolver.resolveForClaim(bot.id, ROOT);
+      expect(resolved.config).toMatchObject({
+        runtime: 'claude-sdk',
+        providerId,
+        model: 'qwen3-8b',
+      });
+    },
+  );
 
   it('refuses lane runtime bots with BOT_RUNTIME_UNSUPPORTED without calling host', async () => {
     const resolveSpy = jest.fn();
@@ -271,8 +348,16 @@ describe('BotRunConfigResolver', () => {
       trigger: 'manual',
       hostPid: 1,
       hostStartedAt: 1,
+      inputTokens: null,
+      outputTokens: null,
+      costUsd: null,
+      costSource: null,
+      runtimeHandle: null,
+      resultText: null,
+      transcriptRef: null,
     });
     expect(dto.botName).toBe('HistoricalName');
+    expect(dto.usage).toBeNull();
   });
 
   it('assertSupportedSubmission rejects lane and mismatched main provider bots', async () => {

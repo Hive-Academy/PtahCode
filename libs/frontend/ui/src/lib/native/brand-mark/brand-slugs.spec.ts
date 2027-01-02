@@ -429,6 +429,8 @@ describe('brand slug tables', () => {
       xai: 'xai',
       openai: 'openai',
       'openai-codex': 'codex',
+      'codex-api': 'codex',
+      'gemini-api': 'antigravity-google',
       'github-copilot': 'github-copilot',
       'copilot-cli': 'github-copilot',
     });

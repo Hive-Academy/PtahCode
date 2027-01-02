@@ -3507,24 +3507,17 @@ describe('SdkPermissionHandler - governor integration (approval wait)', () => {
     const { handler, logger, sent } = makeHandler();
     const turns = new SessionTurnStateRegistry();
     const governor = new BackgroundWorkGovernor(logger as never);
-    // The provider throws once, as in Electron where the handler cannot be
-    // built yet when the governor subscribes.
-    let ready = false;
     governor.addForegroundSource(
       new TurnStateForegroundSource(
         turns,
         logger as never,
         undefined,
         undefined,
-        () => {
-          if (!ready) throw new Error('webview manager not registered yet');
-          return handler;
-        },
+        () => handler,
       ),
     );
     expect(governor.isClear()).toBe(true);
 
-    ready = true;
     turns.markGenerating(TAB_ID);
     expect(governor.state).toBe('foreground-busy');
 

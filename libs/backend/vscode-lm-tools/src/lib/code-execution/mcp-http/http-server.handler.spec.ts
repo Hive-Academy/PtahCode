@@ -15,7 +15,10 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { ptahMcpServerUrl } from '@ptah-extension/cli-agent-runtime';
 import { normalizeWorkspaceRoot } from '@ptah-extension/shared';
-import { handleMCPRequest, type ProtocolHandlerDependencies } from '../mcp-core/protocol-dispatcher';
+import {
+  handleMCPRequest,
+  type ProtocolHandlerDependencies,
+} from '../mcp-core/protocol-dispatcher';
 import { PassThrough } from 'node:stream';
 
 import type { Logger } from '@ptah-extension/vscode-core';
@@ -506,9 +509,17 @@ describe('HTTP request handling', () => {
       '/',
       JSON.stringify([
         { jsonrpc: '2.0', method: 'notifications/initialized' },
-        { jsonrpc: '2.0', method: 'notifications/cancelled', params: { requestId: 3 } },
+        {
+          jsonrpc: '2.0',
+          method: 'notifications/cancelled',
+          params: { requestId: 3 },
+        },
         { jsonrpc: '2.0', id: 'srv-1', result: {} },
-        { jsonrpc: '2.0', id: 'srv-2', error: { code: -32601, message: 'nope' } },
+        {
+          jsonrpc: '2.0',
+          id: 'srv-2',
+          error: { code: -32601, message: 'nope' },
+        },
       ]),
     );
     expect(status).toBe(202);
@@ -1150,10 +1161,16 @@ describe('HTTP caller authentication', () => {
       60_000,
     );
     await listen((input) => registry.authorize(input));
-    const { status } = await fetchPath(port, 'POST', '/session/tab-1', jsonBody, {
-      'content-type': 'application/json; charset=utf-8',
-      authorization: `Bearer ${token}`,
-    });
+    const { status } = await fetchPath(
+      port,
+      'POST',
+      '/session/tab-1',
+      jsonBody,
+      {
+        'content-type': 'application/json; charset=utf-8',
+        authorization: `Bearer ${token}`,
+      },
+    );
     expect(status).toBe(200);
     expect(seenRequest()._callerCapability).toBe('privileged');
   });
@@ -1307,6 +1324,140 @@ describe('HTTP caller authentication', () => {
     expect(onMCPRequest).not.toHaveBeenCalled();
   });
 
+  describe('a declared root must equal the root of the credential', () => {
+    const boundRoot = '/ws-a';
+    const otherRoot = '/ws-b';
+    const cases = [
+      {
+        kind: 'workspace' as const,
+        binding: {},
+        path: (root: string) => `/workspace/${encodeURIComponent(root)}`,
+      },
+      {
+        kind: 'internal-query' as const,
+        binding: {},
+        path: (root: string) => `/workspace/${encodeURIComponent(root)}`,
+      },
+      {
+        kind: 'session' as const,
+        binding: { sessionId: 'tab-a' },
+        path: (root: string) =>
+          `/session/tab-a/workspace/${encodeURIComponent(root)}`,
+      },
+      {
+        kind: 'agent' as const,
+        binding: { agentId: 'lane-a' },
+        path: (root: string) =>
+          `/agent/lane-a/workspace/${encodeURIComponent(root)}`,
+      },
+    ];
+
+    it.each(cases)(
+      'refuses a $kind credential on a URL that declares another root',
+      async ({ kind, binding, path }) => {
+        const registry = new McpCallerTokenRegistry({
+          logger: credentialLogger,
+        });
+        const token = registry.issue(
+          {
+            kind,
+            ...binding,
+            workspaceRoot: boundRoot,
+            capability: 'read-only',
+          },
+          `bound-${kind}`,
+          60_000,
+        );
+        await listen((input) => registry.authorize(input));
+        const headers = { authorization: `Bearer ${token}` };
+
+        const refused = await fetchPath(
+          port,
+          'POST',
+          path(otherRoot),
+          jsonBody,
+          headers,
+        );
+        expect(refused.status).toBe(403);
+        expect(JSON.parse(refused.body).error.code).toBe(-32003);
+        expect(onMCPRequest).not.toHaveBeenCalled();
+
+        const accepted = await fetchPath(
+          port,
+          'POST',
+          path(boundRoot),
+          jsonBody,
+          headers,
+        );
+        expect(accepted.status).toBe(200);
+        expect(seenRequest()._callerWorkspaceRoot).toBe(boundRoot);
+      },
+    );
+
+    it.each(cases)(
+      'refuses a $kind credential on a URL that declares no root',
+      async ({ kind, binding }) => {
+        const registry = new McpCallerTokenRegistry({
+          logger: credentialLogger,
+        });
+        const token = registry.issue(
+          {
+            kind,
+            ...binding,
+            workspaceRoot: boundRoot,
+            capability: 'read-only',
+          },
+          `rootless-${kind}`,
+          60_000,
+        );
+        await listen((input) => registry.authorize(input));
+        const rootless =
+          kind === 'session'
+            ? '/session/tab-a'
+            : kind === 'agent'
+              ? '/agent/lane-a'
+              : '/';
+        const { status } = await fetchPath(port, 'POST', rootless, jsonBody, {
+          authorization: `Bearer ${token}`,
+        });
+        expect(status).toBe(403);
+        expect(onMCPRequest).not.toHaveBeenCalled();
+      },
+    );
+
+    it('refuses a credential without a root on a URL that declares one', async () => {
+      const registry = new McpCallerTokenRegistry({ logger: credentialLogger });
+      const token = registry.issue(
+        { kind: 'agent', agentId: 'lane-a', capability: 'lane-report' },
+        'rootless-lane',
+        60_000,
+      );
+      await listen((input) => registry.authorize(input));
+      const { status } = await fetchPath(
+        port,
+        'POST',
+        `/agent/lane-a/workspace/${encodeURIComponent(otherRoot)}`,
+        jsonBody,
+        { authorization: `Bearer ${token}` },
+      );
+      expect(status).toBe(403);
+      expect(onMCPRequest).not.toHaveBeenCalled();
+    });
+
+    it('refuses a URL that declares a root without a credential', async () => {
+      const registry = new McpCallerTokenRegistry({ logger: credentialLogger });
+      await listen((input) => registry.authorize(input));
+      const { status } = await fetchPath(
+        port,
+        'POST',
+        `/workspace/${encodeURIComponent(otherRoot)}`,
+        jsonBody,
+      );
+      expect(status).toBe(401);
+      expect(onMCPRequest).not.toHaveBeenCalled();
+    });
+  });
+
   it('attributes a nested spawn from the generated authenticated lane URL only to that lane', async () => {
     const laneId = 'nested-lane';
     const ancestor = join(tmpdir(), 'workspace-a');
@@ -1315,44 +1466,74 @@ describe('HTTP caller authentication', () => {
     const worktree = join(workspace, '.claude-worktrees', 'lane');
     const registry = new McpCallerTokenRegistry({ logger: credentialLogger });
     const token = registry.issue(
-      { kind: 'agent', agentId: laneId, workspaceRoot: worktree, capability: 'privileged' },
+      {
+        kind: 'agent',
+        agentId: laneId,
+        workspaceRoot: worktree,
+        capability: 'privileged',
+      },
       laneId,
       60_000,
     );
     const recordBypass = jest.fn();
     const spawn = jest.fn(async () => ({
-      agentId: 'new-lane', cli: 'codex', status: 'running', startedAt: new Date().toISOString(),
+      agentId: 'new-lane',
+      cli: 'codex',
+      status: 'running',
+      startedAt: new Date().toISOString(),
     }));
     const deps: ProtocolHandlerDependencies = {
       ptahAPI: {
         agent: { spawn, list: async () => [] },
         route: { readSpawnRoutingPolicy: () => 'advise', recordBypass },
       } as unknown as ProtocolHandlerDependencies['ptahAPI'],
-      permissionPromptService: {} as ProtocolHandlerDependencies['permissionPromptService'],
+      permissionPromptService:
+        {} as ProtocolHandlerDependencies['permissionPromptService'],
       logger,
-      workspaceProvider: { getWorkspaceFolders: () => [ancestor, parentFolder, workspace] },
+      workspaceProvider: {
+        getWorkspaceFolders: () => [ancestor, parentFolder, workspace],
+      },
       getSessionWorkspace: () => ancestor,
     };
     onMCPRequest.mockImplementation(async (request) => {
       expect(request._callerSessionId).toBeUndefined();
-      return (await handleMCPRequest(request, deps)) ?? fail('Expected a response');
+      return (
+        (await handleMCPRequest(request, deps)) ?? fail('Expected a response')
+      );
     });
     await listen((input) => registry.authorize(input));
     const url = new URL(ptahMcpServerUrl(port, worktree, laneId));
-    const reply = await fetchPath(port, 'POST', url.pathname, JSON.stringify({
-      jsonrpc: '2.0',
-      id: 1,
-      method: 'tools/call',
-      params: { name: 'ptah_agent_spawn', arguments: { task: 'nested spawn', cli: 'codex' } },
-    }), { authorization: `Bearer ${token}` });
+    const reply = await fetchPath(
+      port,
+      'POST',
+      url.pathname,
+      JSON.stringify({
+        jsonrpc: '2.0',
+        id: 1,
+        method: 'tools/call',
+        params: {
+          name: 'ptah_agent_spawn',
+          arguments: { task: 'nested spawn', cli: 'codex' },
+        },
+      }),
+      { authorization: `Bearer ${token}` },
+    );
 
     expect(reply.status).toBe(200);
     expect(JSON.parse(reply.body).result?.isError).not.toBe(true);
-    expect(spawn).toHaveBeenCalledWith(expect.objectContaining({ parentSessionId: laneId }), undefined);
+    expect(spawn).toHaveBeenCalledWith(
+      expect.objectContaining({ parentSessionId: laneId }),
+      undefined,
+    );
     expect(recordBypass).toHaveBeenCalledTimes(1);
-    expect(recordBypass).toHaveBeenCalledWith(expect.objectContaining({
-      eventId: 'new-lane', sessionId: laneId, workspaceRoot: normalizeWorkspaceRoot(workspace), kind: 'pinned',
-    }));
+    expect(recordBypass).toHaveBeenCalledWith(
+      expect.objectContaining({
+        eventId: 'new-lane',
+        sessionId: laneId,
+        workspaceRoot: normalizeWorkspaceRoot(workspace),
+        kind: 'pinned',
+      }),
+    );
   });
 
   it('strips /auth/{token} and stamps the session from the remaining path', async () => {
@@ -1404,7 +1585,12 @@ describe('HTTP caller authentication', () => {
   it('refuses an untokened caller on every URL shape', async () => {
     const registry = new McpCallerTokenRegistry({ logger: credentialLogger });
     await listen((input) => registry.authorize(input));
-    for (const path of ['/', '/agent/lane-a', '/profile/admin', '/session/s1']) {
+    for (const path of [
+      '/',
+      '/agent/lane-a',
+      '/profile/admin',
+      '/session/s1',
+    ]) {
       const { status, body } = await fetchPath(port, 'POST', path, jsonBody);
       expect(status).toBe(401);
       expect(JSON.parse(body).error.message).toBe(MCP_AUTH_REQUIRED_MESSAGE);
@@ -1414,7 +1600,12 @@ describe('HTTP caller authentication', () => {
 
   it('refuses every request when the server was started with no registry', async () => {
     await listen();
-    const { status, body } = await fetchPath(port, 'POST', '/agent/lane-a', jsonBody);
+    const { status, body } = await fetchPath(
+      port,
+      'POST',
+      '/agent/lane-a',
+      jsonBody,
+    );
     expect(status).toBe(401);
     expect(JSON.parse(body).error.message).toBe(MCP_AUTH_REQUIRED_MESSAGE);
     expect(onMCPRequest).not.toHaveBeenCalled();
@@ -1433,9 +1624,15 @@ describe('HTTP caller authentication', () => {
       id: 7,
       error: { code: -32003, message: MCP_TOOL_DENIED_MESSAGE },
     });
-    const { status, body } = await fetchPath(port, 'POST', '/session/tab-1', jsonBody, {
-      authorization: `Bearer ${token}`,
-    });
+    const { status, body } = await fetchPath(
+      port,
+      'POST',
+      '/session/tab-1',
+      jsonBody,
+      {
+        authorization: `Bearer ${token}`,
+      },
+    );
     expect(status).toBe(403);
     expect(JSON.parse(body)).toEqual({
       jsonrpc: '2.0',
@@ -1447,96 +1644,219 @@ describe('HTTP caller authentication', () => {
   it('records authenticated session events only for the bound identity and served sentinel catalog', async () => {
     const workspaceRoot = '/Projects/Ptah/';
     const registry = new McpCallerTokenRegistry({ logger: credentialLogger });
-    const token = registry.issue({
-      kind: 'session', sessionId: 'tab-a', workspaceRoot,
-      toolProfile: 'coding', capability: 'privileged',
-    }, 'tab-a', 60_000);
+    const token = registry.issue(
+      {
+        kind: 'session',
+        sessionId: 'tab-a',
+        workspaceRoot,
+        toolProfile: 'coding',
+        capability: 'privileged',
+      },
+      'tab-a',
+      60_000,
+    );
     await listen((input) => registry.authorize(input));
     const path = `/session/tab-a/workspace/${encodeURIComponent(workspaceRoot)}/profile/coding`;
     const headers = { authorization: `Bearer ${token}` };
-    const key = { port, sessionId: 'tab-a', workspaceRoot, toolProfile: 'coding' as const };
-    const post = (method: string, extra: Record<string, unknown> = {}, url = path) =>
-      fetchPath(port, 'POST', url, JSON.stringify({
-        jsonrpc: '2.0', id: 9, method, ...extra,
-      }), headers);
+    const key = {
+      port,
+      sessionId: 'tab-a',
+      workspaceRoot,
+      toolProfile: 'coding' as const,
+    };
+    const post = (
+      method: string,
+      extra: Record<string, unknown> = {},
+      url = path,
+    ) =>
+      fetchPath(
+        port,
+        'POST',
+        url,
+        JSON.stringify({
+          jsonrpc: '2.0',
+          id: 9,
+          method,
+          ...extra,
+        }),
+        headers,
+      );
 
     const wrong = await post('initialize', {}, path.replace('tab-a', 'tab-b'));
     expect(wrong.status).toBe(403);
     expect(mcpAttachmentObserver.getSessionEvidence(key)).toBeUndefined();
 
     const initialized = await post('initialize', {
-      _callerSessionId: 'tab-b', _callerWorkspaceRoot: '/forged',
+      _callerSessionId: 'tab-b',
+      _callerWorkspaceRoot: '/forged',
       _callerToolProfile: 'apps',
     });
     expect(initialized.status).toBe(200);
-    expect(mcpAttachmentObserver.getSessionEvidence(key)?.initializedAt).toBeDefined();
-    expect(mcpAttachmentObserver.getSessionEvidence({ ...key, sessionId: 'tab-b' })).toBeUndefined();
-    expect(mcpAttachmentObserver.getSessionEvidence({ ...key, workspaceRoot: '/forged' })).toBeUndefined();
-    expect(mcpAttachmentObserver.getSessionEvidence({ ...key, toolProfile: 'apps' })).toBeUndefined();
+    expect(
+      mcpAttachmentObserver.getSessionEvidence(key)?.initializedAt,
+    ).toBeDefined();
+    expect(
+      mcpAttachmentObserver.getSessionEvidence({ ...key, sessionId: 'tab-b' }),
+    ).toBeUndefined();
+    expect(
+      mcpAttachmentObserver.getSessionEvidence({
+        ...key,
+        workspaceRoot: '/forged',
+      }),
+    ).toBeUndefined();
+    expect(
+      mcpAttachmentObserver.getSessionEvidence({ ...key, toolProfile: 'apps' }),
+    ).toBeUndefined();
 
-    onMCPRequest.mockResolvedValueOnce({ jsonrpc: '2.0', id: 9, result: {
-      tools: [{ name: 'ptah_task_list' }],
-    } });
+    onMCPRequest.mockResolvedValueOnce({
+      jsonrpc: '2.0',
+      id: 9,
+      result: {
+        tools: [{ name: 'ptah_task_list' }],
+      },
+    });
     expect((await post('tools/list')).status).toBe(200);
-    expect(mcpAttachmentObserver.getSessionEvidence(key)?.catalogServedAt).toBeUndefined();
+    expect(
+      mcpAttachmentObserver.getSessionEvidence(key)?.catalogServedAt,
+    ).toBeUndefined();
 
     onMCPRequest.mockImplementationOnce(async () => {
       await new Promise((resolve) => setTimeout(resolve, 10));
-      return { jsonrpc: '2.0', id: 9, result: {
-        tools: [{ name: 'ptah_grep' }],
-      } };
+      return {
+        jsonrpc: '2.0',
+        id: 9,
+        result: {
+          tools: [{ name: 'ptah_grep' }],
+        },
+      };
     });
     expect((await post('tools/list')).status).toBe(200);
     const catalogEvidence = mcpAttachmentObserver.getSessionEvidence(key);
     expect(catalogEvidence?.catalogRequestedAt).toBeDefined();
-    expect(catalogEvidence?.catalogServedAt).toBeGreaterThan(catalogEvidence?.catalogRequestedAt ?? 0);
-    expect(mcpAttachmentObserver.getSessionEvidence({
-      ...key, credentialSubject: 'tab-a',
-    })?.catalogRequestedAt).toBe(catalogEvidence?.catalogRequestedAt);
-
-    onMCPRequest.mockResolvedValueOnce({ jsonrpc: '2.0', id: 9, result: {
-      content: [{ type: 'text', text: 'private output' }],
-    } });
-    expect((await post('tools/call', { params: { name: 'ptah_grep' } })).status).toBe(200);
-    expect(mcpAttachmentObserver.getSessionEvidence(key)?.lastToolCall?.outcome).toBe('success');
-    expect(mcpAttachmentObserver.getSessionEvidence(key)?.lastToolCall?.category).toBe('ptah');
-    expect(JSON.stringify(mcpAttachmentObserver.getSessionEvidence(key))).not.toContain('private output');
-
-    onMCPRequest.mockResolvedValueOnce({ jsonrpc: '2.0', id: 9, result: {
-      isError: true, content: [],
-    } });
-    expect((await post('tools/call', { params: { name: 'ptah_grep' } })).status).toBe(200);
-    expect(mcpAttachmentObserver.getSessionEvidence(key)?.lastToolCall?.outcome).toBe('error');
-
-    onMCPRequest.mockResolvedValueOnce({ jsonrpc: '2.0', id: 9, result: { content: [] } });
-    expect((await post('tools/call', { params: { name: 'ptah_parity_fixture__parity_echo' } })).status).toBe(200);
-    expect(mcpAttachmentObserver.getSessionEvidence(key)?.lastToolCall?.category).toBe('gateway');
-
-    onMCPRequest.mockResolvedValueOnce({ jsonrpc: '2.0', id: 9, result: { content: [] } });
-    expect((await post('tools/call', { params: { name: 'ptah_parity_fixture_parity_echo' } })).status).toBe(200);
-    expect(mcpAttachmentObserver.getSessionEvidence(key)?.lastToolCall?.category).toBe('other');
-
-    onMCPRequest.mockResolvedValueOnce({ jsonrpc: '2.0', id: 9, result: { content: [] } });
-    expect((await post('tools/call', { params: { name: 'unrelated_tool' } })).status).toBe(200);
-    expect(mcpAttachmentObserver.getSessionEvidence(key)?.lastToolCall?.category).toBe('other');
+    expect(catalogEvidence?.catalogServedAt).toBeGreaterThan(
+      catalogEvidence?.catalogRequestedAt ?? 0,
+    );
+    expect(
+      mcpAttachmentObserver.getSessionEvidence({
+        ...key,
+        credentialSubject: 'tab-a',
+      })?.catalogRequestedAt,
+    ).toBe(catalogEvidence?.catalogRequestedAt);
 
     onMCPRequest.mockResolvedValueOnce({
-      jsonrpc: '2.0', id: 9,
+      jsonrpc: '2.0',
+      id: 9,
+      result: {
+        content: [{ type: 'text', text: 'private output' }],
+      },
+    });
+    expect(
+      (await post('tools/call', { params: { name: 'ptah_grep' } })).status,
+    ).toBe(200);
+    expect(
+      mcpAttachmentObserver.getSessionEvidence(key)?.lastToolCall?.outcome,
+    ).toBe('success');
+    expect(
+      mcpAttachmentObserver.getSessionEvidence(key)?.lastToolCall?.category,
+    ).toBe('ptah');
+    expect(
+      JSON.stringify(mcpAttachmentObserver.getSessionEvidence(key)),
+    ).not.toContain('private output');
+
+    onMCPRequest.mockResolvedValueOnce({
+      jsonrpc: '2.0',
+      id: 9,
+      result: {
+        isError: true,
+        content: [],
+      },
+    });
+    expect(
+      (await post('tools/call', { params: { name: 'ptah_grep' } })).status,
+    ).toBe(200);
+    expect(
+      mcpAttachmentObserver.getSessionEvidence(key)?.lastToolCall?.outcome,
+    ).toBe('error');
+
+    onMCPRequest.mockResolvedValueOnce({
+      jsonrpc: '2.0',
+      id: 9,
+      result: { content: [] },
+    });
+    expect(
+      (
+        await post('tools/call', {
+          params: { name: 'ptah_parity_fixture__parity_echo' },
+        })
+      ).status,
+    ).toBe(200);
+    expect(
+      mcpAttachmentObserver.getSessionEvidence(key)?.lastToolCall?.category,
+    ).toBe('gateway');
+
+    onMCPRequest.mockResolvedValueOnce({
+      jsonrpc: '2.0',
+      id: 9,
+      result: { content: [] },
+    });
+    expect(
+      (
+        await post('tools/call', {
+          params: { name: 'ptah_parity_fixture_parity_echo' },
+        })
+      ).status,
+    ).toBe(200);
+    expect(
+      mcpAttachmentObserver.getSessionEvidence(key)?.lastToolCall?.category,
+    ).toBe('other');
+
+    onMCPRequest.mockResolvedValueOnce({
+      jsonrpc: '2.0',
+      id: 9,
+      result: { content: [] },
+    });
+    expect(
+      (await post('tools/call', { params: { name: 'unrelated_tool' } })).status,
+    ).toBe(200);
+    expect(
+      mcpAttachmentObserver.getSessionEvidence(key)?.lastToolCall?.category,
+    ).toBe('other');
+
+    onMCPRequest.mockResolvedValueOnce({
+      jsonrpc: '2.0',
+      id: 9,
       error: { code: -32003, message: MCP_TOOL_DENIED_MESSAGE },
     });
-    expect((await post('tools/call', { params: { name: 'ptah_agent_spawn' } })).status).toBe(403);
-    expect(mcpAttachmentObserver.getSessionEvidence(key)?.lastToolCall?.outcome).toBe('denied');
-    expect(mcpAttachmentObserver.getSessionEvidence({ ...key, port: port + 1 })).toBeUndefined();
+    expect(
+      (await post('tools/call', { params: { name: 'ptah_agent_spawn' } }))
+        .status,
+    ).toBe(403);
+    expect(
+      mcpAttachmentObserver.getSessionEvidence(key)?.lastToolCall?.outcome,
+    ).toBe('denied');
+    expect(
+      mcpAttachmentObserver.getSessionEvidence({ ...key, port: port + 1 }),
+    ).toBeUndefined();
   });
 
   describe('catalog readiness is published only after the reply finishes', () => {
     const sentinelCatalog = { tools: [{ name: 'ptah_grep' }] };
 
     /** POST tools/list with a credential and drop the socket mid-listing. */
-    function postToolsListThenDrop(path: string, token: string, listing: Promise<void>): void {
+    function postToolsListThenDrop(
+      path: string,
+      token: string,
+      listing: Promise<void>,
+    ): void {
       const req = http.request({
-        host: 'localhost', port, method: 'POST', path,
-        headers: { 'Content-Type': 'application/json', authorization: `Bearer ${token}` },
+        host: 'localhost',
+        port,
+        method: 'POST',
+        path,
+        headers: {
+          'Content-Type': 'application/json',
+          authorization: `Bearer ${token}`,
+        },
       });
       req.on('error', () => undefined);
       req.end(JSON.stringify({ jsonrpc: '2.0', id: 9, method: 'tools/list' }));
@@ -1544,15 +1864,22 @@ describe('HTTP caller authentication', () => {
     }
 
     /** Hold tools/list open until the server sees the caller close, then reply. */
-    function replyAfterCallerCloses(): { listing: Promise<void>; served: Promise<void> } {
+    function replyAfterCallerCloses(): {
+      listing: Promise<void>;
+      served: Promise<void>;
+    } {
       let listingStarted!: () => void;
       let replied!: () => void;
-      const listing = new Promise<void>((resolve) => (listingStarted = resolve));
+      const listing = new Promise<void>(
+        (resolve) => (listingStarted = resolve),
+      );
       const served = new Promise<void>((resolve) => (replied = resolve));
       onMCPRequest.mockImplementationOnce(async (request) => {
         const signal = request._abortSignal;
         if (signal === undefined) throw new Error('expected an abort signal');
-        const closed = new Promise((resolve) => signal.addEventListener('abort', resolve));
+        const closed = new Promise((resolve) =>
+          signal.addEventListener('abort', resolve),
+        );
         listingStarted();
         await closed;
         setImmediate(replied);
@@ -1567,55 +1894,109 @@ describe('HTTP caller authentication', () => {
     it('releases the lane waiter for the bound agent after a normal reply', async () => {
       const registry = new McpCallerTokenRegistry({ logger: credentialLogger });
       const token = registry.issue(
-        { kind: 'agent', agentId: 'lane-a', capability: 'privileged' }, 'lane-a', 60_000,
+        { kind: 'agent', agentId: 'lane-a', capability: 'privileged' },
+        'lane-a',
+        60_000,
       );
       await listen((input) => registry.authorize(input));
-      const waiting = mcpAttachmentObserver.waitForCatalog('lane-a', port, 1000);
-      onMCPRequest.mockResolvedValueOnce({ jsonrpc: '2.0', id: 9, result: sentinelCatalog });
-      const listed = await fetchPath(port, 'POST', '/agent/lane-a', JSON.stringify({
-        jsonrpc: '2.0', id: 9, method: 'tools/list',
-      }), { authorization: `Bearer ${token}` });
+      const waiting = mcpAttachmentObserver.waitForCatalog(
+        'lane-a',
+        port,
+        1000,
+      );
+      onMCPRequest.mockResolvedValueOnce({
+        jsonrpc: '2.0',
+        id: 9,
+        result: sentinelCatalog,
+      });
+      const listed = await fetchPath(
+        port,
+        'POST',
+        '/agent/lane-a',
+        JSON.stringify({
+          jsonrpc: '2.0',
+          id: 9,
+          method: 'tools/list',
+        }),
+        { authorization: `Bearer ${token}` },
+      );
       expect(listed.status).toBe(200);
-      expect(await waiting).toMatchObject({ agentId: 'lane-a', port, method: 'tools/list' });
+      expect(await waiting).toMatchObject({
+        agentId: 'lane-a',
+        port,
+        method: 'tools/list',
+      });
     });
 
     it('does not release the lane waiter when the caller closes before the reply', async () => {
       const registry = new McpCallerTokenRegistry({ logger: credentialLogger });
       const token = registry.issue(
-        { kind: 'agent', agentId: 'lane-a', capability: 'privileged' }, 'lane-a', 60_000,
+        { kind: 'agent', agentId: 'lane-a', capability: 'privileged' },
+        'lane-a',
+        60_000,
       );
       await listen((input) => registry.authorize(input));
       const { listing, served } = replyAfterCallerCloses();
       postToolsListThenDrop('/agent/lane-a', token, listing);
       await served;
       await new Promise((resolve) => setTimeout(resolve, 20));
-      expect(await mcpAttachmentObserver.waitForCatalog('lane-a', port, 50)).toBeUndefined();
+      expect(
+        await mcpAttachmentObserver.waitForCatalog('lane-a', port, 50),
+      ).toBeUndefined();
     });
 
     it('does not record main-chat catalog evidence when the caller closes before the reply', async () => {
       const workspaceRoot = '/Projects/Ptah/';
       const registry = new McpCallerTokenRegistry({ logger: credentialLogger });
-      const token = registry.issue({
-        kind: 'session', sessionId: 'tab-a', workspaceRoot,
-        toolProfile: 'coding', capability: 'privileged',
-      }, 'tab-a', 60_000);
+      const token = registry.issue(
+        {
+          kind: 'session',
+          sessionId: 'tab-a',
+          workspaceRoot,
+          toolProfile: 'coding',
+          capability: 'privileged',
+        },
+        'tab-a',
+        60_000,
+      );
       await listen((input) => registry.authorize(input));
       const path = `/session/tab-a/workspace/${encodeURIComponent(workspaceRoot)}/profile/coding`;
-      const key = { port, sessionId: 'tab-a', workspaceRoot, toolProfile: 'coding' as const };
+      const key = {
+        port,
+        sessionId: 'tab-a',
+        workspaceRoot,
+        toolProfile: 'coding' as const,
+      };
       const { listing, served } = replyAfterCallerCloses();
       postToolsListThenDrop(path, token, listing);
       await served;
       await new Promise((resolve) => setTimeout(resolve, 20));
-      expect(mcpAttachmentObserver.getSessionEvidence(key)?.catalogServedAt).toBeUndefined();
+      expect(
+        mcpAttachmentObserver.getSessionEvidence(key)?.catalogServedAt,
+      ).toBeUndefined();
 
-      onMCPRequest.mockResolvedValueOnce({ jsonrpc: '2.0', id: 9, result: sentinelCatalog });
-      const listed = await fetchPath(port, 'POST', path, JSON.stringify({
-        jsonrpc: '2.0', id: 9, method: 'tools/list',
-      }), { authorization: `Bearer ${token}` });
+      onMCPRequest.mockResolvedValueOnce({
+        jsonrpc: '2.0',
+        id: 9,
+        result: sentinelCatalog,
+      });
+      const listed = await fetchPath(
+        port,
+        'POST',
+        path,
+        JSON.stringify({
+          jsonrpc: '2.0',
+          id: 9,
+          method: 'tools/list',
+        }),
+        { authorization: `Bearer ${token}` },
+      );
       expect(listed.status).toBe(200);
       const evidence = mcpAttachmentObserver.getSessionEvidence(key);
       expect(evidence?.catalogServedAt).toBeDefined();
-      expect(evidence?.catalogServedAt).toBeGreaterThanOrEqual(evidence?.catalogRequestedAt ?? Infinity);
+      expect(evidence?.catalogServedAt).toBeGreaterThanOrEqual(
+        evidence?.catalogRequestedAt ?? Infinity,
+      );
     });
   });
 });
@@ -1748,9 +2129,15 @@ describe('GET SSE notification stream', () => {
   it('after initialize, 202s initialized and delivers list_changed on the GET stream', async () => {
     const token = await listen(true);
     const authorization = `Bearer ${token}`;
-    const initialize = await fetchPath(port, 'POST', '/agent/lane-a', initializeBody, {
-      authorization,
-    });
+    const initialize = await fetchPath(
+      port,
+      'POST',
+      '/agent/lane-a',
+      initializeBody,
+      {
+        authorization,
+      },
+    );
     expect(initialize.status).toBe(200);
     expect(JSON.parse(initialize.body).result.capabilities.tools).toEqual({
       listChanged: true,
@@ -1829,9 +2216,15 @@ describe('GET SSE notification stream', () => {
 
   it('advertises tools.listChanged on initialize only when a hub is bound', async () => {
     const token = await listen(true);
-    const withHub = await fetchPath(port, 'POST', '/agent/lane-a', initializeBody, {
-      authorization: `Bearer ${token}`,
-    });
+    const withHub = await fetchPath(
+      port,
+      'POST',
+      '/agent/lane-a',
+      initializeBody,
+      {
+        authorization: `Bearer ${token}`,
+      },
+    );
     expect(JSON.parse(withHub.body).result.capabilities.tools).toEqual({
       listChanged: true,
     });
@@ -1841,9 +2234,15 @@ describe('GET SSE notification stream', () => {
     server = null;
 
     const bareToken = await listen(false);
-    const bare = await fetchPath(port, 'POST', '/agent/lane-a', initializeBody, {
-      authorization: `Bearer ${bareToken}`,
-    });
+    const bare = await fetchPath(
+      port,
+      'POST',
+      '/agent/lane-a',
+      initializeBody,
+      {
+        authorization: `Bearer ${bareToken}`,
+      },
+    );
     expect(JSON.parse(bare.body).result.capabilities.tools).toEqual({});
   });
 });

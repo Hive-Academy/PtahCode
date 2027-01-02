@@ -5,6 +5,7 @@ import {
   type BotTurnDispatchListener,
   type SessionEndCause,
   type SessionIdResolvedPayload,
+  type StopCallback,
 } from '@ptah-extension/agent-sdk';
 import type { BotHostEvent } from '@ptah-extension/bots';
 import type { SessionId, SessionTurnState } from '@ptah-extension/shared';
@@ -893,6 +894,22 @@ describe('BotSessionHostAdapter', () => {
     );
   });
 
+  it('accepts an inactive tab during idle cleanup but retries an unreadable tab', async () => {
+    const h = createHarness();
+    (h.deps.sdkAdapter.isSessionActive as jest.Mock)
+      .mockReturnValueOnce(false)
+      .mockImplementationOnce(() => {
+        throw new Error('Session state unavailable');
+      });
+    await expect(
+      h.adapter.retireUnboundSession('tab-missing', 'idle'),
+    ).resolves.toBe(true);
+    await expect(
+      h.adapter.retireUnboundSession('tab-unknown', 'idle'),
+    ).resolves.toBe(false);
+    expect(h.deps.sdkAdapter.interruptSession).not.toHaveBeenCalled();
+  });
+
   it('sanitizes raw exception messages containing local paths and logs timeout cleanup failures', async () => {
     const secretPath = '/Users/alice/private/secret-workspace/auth.json';
     const h = createHarness({
@@ -1083,6 +1100,10 @@ describe('BotSessionHostAdapter', () => {
             id: 'conv-live',
             botId: 'bot-1',
             workspaceRoot: '/ws',
+            kind: 'direct',
+            spawnId: null,
+            callerCap: null,
+            runtimeKey: null,
             rolloverToken: 'tok-live',
             rolloverStartedAt: 100,
             rolloverOwnerPid: process.pid,
@@ -1095,6 +1116,10 @@ describe('BotSessionHostAdapter', () => {
             id: 'conv-stale',
             botId: 'bot-1',
             workspaceRoot: '/ws',
+            kind: 'direct',
+            spawnId: null,
+            callerCap: null,
+            runtimeKey: null,
             rolloverToken: 'tok-stale',
             rolloverStartedAt: 100,
             rolloverOwnerPid: 999_999_999,
@@ -2256,6 +2281,143 @@ describe('BotSessionHostAdapter', () => {
 
       expect(res).toMatchObject({ ok: false, code: 'BOT_POLICY_UNAVAILABLE' });
       expect(h.deps.chatSession.continueBotSession).not.toHaveBeenCalled();
+    });
+  });
+
+  describe('usage and result text of a turn', () => {
+    const settled = (revision: number): SessionTurnState => ({
+      phase: 'idle',
+      revision,
+      backgroundTasks: [],
+      sessionCrons: [],
+      terminalReason: 'completed',
+      timestamp: revision,
+    });
+
+    function stats(input: number, output: number, totalCost: number | null) {
+      return {
+        tokens: { input, output, cacheRead: 9, cacheCreation: 9 },
+        totalCost,
+      };
+    }
+
+    function usageHarness(costSource: 'reported' | 'unreported' = 'reported') {
+      let current: ReturnType<typeof stats> | null = null;
+      let stop: StopCallback | undefined;
+      const h = createHarness({
+        sessionStats: { snapshot: () => current },
+        stopEvents: {
+          register: (callback) => {
+            stop = callback;
+            return () => undefined;
+          },
+        },
+      });
+      (h.deps.sessionLifecycle?.find as jest.Mock).mockReturnValue({
+        usageCostSource: costSource,
+      });
+      const events: BotHostEvent[] = [];
+      h.adapter.subscribe((event) => events.push(event));
+      return {
+        ...h,
+        /** The totals after the stream accepted an SDK result message. */
+        acceptResult: (next: ReturnType<typeof stats>) => {
+          current = next;
+        },
+        stopHook: (lastAssistantMessage: string | null) =>
+          stop?.({
+            sessionId: 'sdk-1',
+            workspaceRoot: '/ws',
+            lastAssistantMessage,
+            effortLevel: null,
+            hasBackgroundWork: false,
+            timestamp: 1,
+          }),
+        lastSettled: () =>
+          events.filter((event) => event.type === 'turn-settled').at(-1),
+      };
+    }
+
+    it('forwards the usage of a first turn and the difference of a later one', () => {
+      const h = usageHarness();
+      h.emitDispatch('tab-1', 'run-a', null);
+      h.emitIdResolved('tab-1', 'sdk-1');
+      h.acceptResult(stats(100, 20, 0.5));
+      h.stopHook('First answer');
+      h.emitTurnState('tab-1', 'sdk-1', settled(1));
+      expect(h.lastSettled()).toMatchObject({
+        runId: 'run-a',
+        usage: { inputTokens: 100, outputTokens: 20, costUsd: 0.5 },
+        resultText: 'First answer',
+      });
+
+      h.emitDispatch('sdk-1', 'run-b');
+      h.acceptResult(stats(130, 25, 0.6));
+      h.emitTurnState('tab-1', 'sdk-1', settled(2));
+      expect(h.lastSettled()).toMatchObject({
+        runId: 'run-b',
+        usage: { inputTokens: 30, outputTokens: 5, costUsd: 0.1 },
+      });
+      expect(h.lastSettled()).not.toHaveProperty('resultText');
+    });
+
+    it('leaves absent usage and result text absent', () => {
+      const h = usageHarness();
+      h.acceptResult(stats(100, 20, 0.5));
+      h.emitDispatch('sdk-1', 'run-a');
+      h.stopHook(null);
+      h.emitTurnState('tab-1', 'sdk-1', settled(1));
+      expect(h.lastSettled()).toMatchObject({ runId: 'run-a' });
+      expect(h.lastSettled()).not.toHaveProperty('usage');
+      expect(h.lastSettled()).not.toHaveProperty('resultText');
+    });
+
+    it('sends no usage when the earlier totals of a resumed session are unknown', () => {
+      const h = usageHarness();
+      h.emitDispatch('sdk-1', 'run-a');
+      h.acceptResult(stats(100, 20, 0.5));
+      h.emitTurnState('tab-1', 'sdk-1', settled(1));
+      expect(h.lastSettled()).not.toHaveProperty('usage');
+    });
+
+    it('leaves the cost out when the provider did not report it', () => {
+      const h = usageHarness('unreported');
+      h.emitDispatch('tab-1', 'run-a', null);
+      h.emitIdResolved('tab-1', 'sdk-1');
+      h.acceptResult(stats(100, 20, 0.5));
+      h.emitTurnState('tab-1', 'sdk-1', settled(1));
+      expect(h.lastSettled()).toMatchObject({
+        usage: { inputTokens: 100, outputTokens: 20 },
+      });
+      expect(h.lastSettled()).not.toHaveProperty('usage.costUsd');
+    });
+
+    it('does not give a run the usage and text of the interrupted previous turn', () => {
+      const h = usageHarness();
+      h.acceptResult(stats(10, 1, 0.1));
+      h.emitDispatch('sdk-1', 'run-b', 'sdk-1', 'tab-1', 'prompt-a');
+      h.stopHook('Old answer');
+      h.acceptResult(stats(50, 5, 0.4));
+      h.emitTurnState('tab-1', 'sdk-1', settled(1), {
+        origin: { clientMessageId: 'prompt-a' },
+      });
+      h.acceptResult(stats(60, 7, 0.5));
+      h.emitTurnState('tab-1', 'sdk-1', settled(2));
+      expect(h.lastSettled()).toMatchObject({
+        runId: 'run-b',
+        usage: { inputTokens: 10, outputTokens: 2, costUsd: 0.1 },
+      });
+      expect(h.lastSettled()).not.toHaveProperty('resultText');
+    });
+
+    it('bounds the result text', () => {
+      const h = usageHarness();
+      h.emitDispatch('sdk-1', 'run-a');
+      h.stopHook('x'.repeat(100_005));
+      h.emitTurnState('tab-1', 'sdk-1', settled(1));
+      expect(h.lastSettled()).toMatchObject({
+        resultText: 'x'.repeat(100_000),
+      });
     });
   });
 });

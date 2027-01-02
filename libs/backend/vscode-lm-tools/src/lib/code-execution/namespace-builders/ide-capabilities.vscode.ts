@@ -10,6 +10,7 @@
  */
 
 import * as vscode from 'vscode';
+import { isPathWithinRoots } from '@ptah-extension/platform-core';
 import type {
   Location,
   HoverInfo,
@@ -19,27 +20,65 @@ import type {
   VisibleRange,
 } from '../types';
 import type { IIDECapabilities } from './ide-namespace.builder';
+import { getCallerReadRoots } from '../mcp-core/mcp-request-context';
+import {
+  outsideWorkspaceMessage,
+  resolveContainedReadPath,
+} from './workspace-read-guard';
 
 /**
- * Resolve a file path relative to workspace root if it's not absolute.
- * Handles relative paths like 'src/contexts/AuthContext.tsx' by prepending workspace root.
+ * Resolve local paths against canonical workspace folders. Only the read lookups
+ * supply the roots the host recorded for the caller (its lane directory or
+ * session workspace) as extra read roots; code actions and edits do not. Relative paths use the
+ * first of them and require an open workspace.
+ * Virtual workspace paths have no local canonical form and are checked lexically,
+ * so a recorded root inside a virtual folder is not an extra root.
  */
-function resolveFilePath(filePath: string): vscode.Uri {
+async function resolveFilePath(
+  filePath: string,
+  recordedRoots: readonly string[] = [],
+): Promise<vscode.Uri> {
   const normalizedPath = filePath.replace(/\\/g, '/');
   const isAbsolute =
     /^[a-zA-Z]:/.test(normalizedPath) || normalizedPath.startsWith('/');
-
-  if (isAbsolute) {
-    return vscode.Uri.file(normalizedPath);
-  }
-  const workspaceFolders = vscode.workspace.workspaceFolders;
-  if (!workspaceFolders || workspaceFolders.length === 0) {
+  const workspaceFolders = vscode.workspace.workspaceFolders ?? [];
+  const virtualRoots = workspaceFolders
+    .filter((folder) => folder.uri.scheme !== 'file')
+    .map((folder) => folder.uri.fsPath);
+  const callerRoots = recordedRoots.filter(
+    (root) => !isPathWithinRoots(root, virtualRoots),
+  );
+  if (
+    workspaceFolders.length === 0 &&
+    (callerRoots.length === 0 || !isAbsolute)
+  ) {
     throw new Error(
-      'No workspace folder open. Cannot resolve relative path: ' + filePath,
+      'No workspace folder open. Cannot resolve path: ' + filePath,
     );
   }
-
-  return vscode.Uri.joinPath(workspaceFolders[0].uri, normalizedPath);
+  if (
+    !isAbsolute &&
+    callerRoots.length === 0 &&
+    workspaceFolders[0].uri.scheme !== 'file'
+  ) {
+    const uri = vscode.Uri.joinPath(workspaceFolders[0].uri, normalizedPath);
+    const roots = workspaceFolders.map((folder) => folder.uri.fsPath);
+    if (!isPathWithinRoots(uri.fsPath, roots)) {
+      throw new Error(outsideWorkspaceMessage(filePath));
+    }
+    return uri;
+  }
+  const fileRoots = [
+    ...callerRoots,
+    ...workspaceFolders
+      .filter((folder) => folder.uri.scheme === 'file')
+      .map((folder) => folder.uri.fsPath),
+  ];
+  const contained = await resolveContainedReadPath(normalizedPath, {
+    getWorkspaceRoot: () => fileRoots[0],
+    getWorkspaceFolders: () => fileRoots,
+  });
+  return vscode.Uri.file(contained);
 }
 
 /**
@@ -63,7 +102,7 @@ export class VscodeIDECapabilities implements IIDECapabilities {
       col: number,
     ): Promise<Location[]> => {
       try {
-        const uri = resolveFilePath(file);
+        const uri = await resolveFilePath(file, getCallerReadRoots());
         const position = new vscode.Position(line, col);
 
         const definitions = await vscode.commands.executeCommand<
@@ -100,7 +139,7 @@ export class VscodeIDECapabilities implements IIDECapabilities {
       col: number,
     ): Promise<Location[]> => {
       try {
-        const uri = resolveFilePath(file);
+        const uri = await resolveFilePath(file, getCallerReadRoots());
         const position = new vscode.Position(line, col);
 
         const references = await vscode.commands.executeCommand<
@@ -137,7 +176,7 @@ export class VscodeIDECapabilities implements IIDECapabilities {
       col: number,
     ): Promise<HoverInfo | null> => {
       try {
-        const uri = resolveFilePath(file);
+        const uri = await resolveFilePath(file, getCallerReadRoots());
         const position = new vscode.Position(line, col);
 
         const hovers = await vscode.commands.executeCommand<vscode.Hover[]>(
@@ -196,7 +235,7 @@ export class VscodeIDECapabilities implements IIDECapabilities {
       col: number,
     ): Promise<Location[]> => {
       try {
-        const uri = resolveFilePath(file);
+        const uri = await resolveFilePath(file, getCallerReadRoots());
         const position = new vscode.Position(line, col);
 
         const typeDefinitions = await vscode.commands.executeCommand<
@@ -233,7 +272,7 @@ export class VscodeIDECapabilities implements IIDECapabilities {
       col: number,
     ): Promise<SignatureHelp | null> => {
       try {
-        const uri = resolveFilePath(file);
+        const uri = await resolveFilePath(file, getCallerReadRoots());
         const position = new vscode.Position(line, col);
 
         const signatureHelp =
@@ -387,7 +426,7 @@ export class VscodeIDECapabilities implements IIDECapabilities {
      */
     getAvailable: async (file: string, line: number): Promise<CodeAction[]> => {
       try {
-        const uri = resolveFilePath(file);
+        const uri = await resolveFilePath(file);
         const position = new vscode.Position(line, 0);
         const range = new vscode.Range(position, position);
 
@@ -423,7 +462,7 @@ export class VscodeIDECapabilities implements IIDECapabilities {
       actionTitle: string,
     ): Promise<boolean> => {
       try {
-        const uri = resolveFilePath(file);
+        const uri = await resolveFilePath(file);
         const position = new vscode.Position(line, 0);
         const range = new vscode.Range(position, position);
         const actions = await vscode.commands.executeCommand<
@@ -469,7 +508,7 @@ export class VscodeIDECapabilities implements IIDECapabilities {
       newName: string,
     ): Promise<boolean> => {
       try {
-        const uri = resolveFilePath(file);
+        const uri = await resolveFilePath(file);
         const position = new vscode.Position(line, col);
 
         await vscode.commands.executeCommand(
@@ -495,7 +534,7 @@ export class VscodeIDECapabilities implements IIDECapabilities {
      */
     organizeImports: async (file: string): Promise<boolean> => {
       try {
-        const uri = resolveFilePath(file);
+        const uri = await resolveFilePath(file);
 
         await vscode.commands.executeCommand(
           'editor.action.organizeImports',
@@ -516,7 +555,7 @@ export class VscodeIDECapabilities implements IIDECapabilities {
      */
     fixAll: async (file: string, kind?: string): Promise<boolean> => {
       try {
-        const uri = resolveFilePath(file);
+        const uri = await resolveFilePath(file);
 
         if (kind) {
           await vscode.commands.executeCommand('editor.action.fixAll', {

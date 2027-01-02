@@ -32,6 +32,7 @@ import {
 } from '@ptah-extension/chat-state';
 import type { TabState } from '@ptah-extension/chat-types';
 import { SessionLoaderService } from './chat-store/session-loader.service';
+import { readHiddenStarts, saveHiddenStarts } from './hidden-session-starts';
 
 /**
  * A late-adopted agent tab whose history has not been loaded and that may be
@@ -225,14 +226,24 @@ export class AgentSessionAdoptionService {
   private started = false;
   private readonly hostWindow = inject(DOCUMENT).defaultView;
   private readonly destroyRef = inject(DestroyRef);
-  private readonly startupScope = signal<{ readonly root: string | null }>({ root: null });
+  private readonly startupScope = signal<{ readonly root: string | null }>({
+    root: null,
+  });
   // A snapshot covers every row through its revision. Keep newer removals
   // alongside changed rows so a late snapshot cannot resurrect them.
   private snapshotRevision = -1;
-  private readonly startupEntries = signal(new Map<string, {
-    readonly revision: number;
-    readonly row?: AgentSessionStartupRow;
-  }>());
+  private readonly startupEntries = signal(
+    new Map<
+      string,
+      {
+        readonly revision: number;
+        readonly row?: AgentSessionStartupRow;
+      }
+    >(),
+  );
+  /** Reconciliation cards the user dismissed. The backend record stays. */
+  private readonly hiddenStarts =
+    signal<ReadonlySet<string>>(readHiddenStarts());
   private readonly cancelling = signal<ReadonlySet<string>>(new Set());
   private readonly cancelNotice = signal('');
   private readonly startupScopeIsActive = computed(() => {
@@ -241,7 +252,15 @@ export class AgentSessionAdoptionService {
   });
   readonly startupRows = computed(() =>
     this.startupScopeIsActive()
-      ? [...this.startupEntries().values()].flatMap(({ row }) => row ? [row] : [])
+      ? [...this.startupEntries().values()].flatMap(({ row }) =>
+          row &&
+          !(
+            row.state.kind === 'reconciliation-required' &&
+            this.hiddenStarts().has(row.childSessionId)
+          )
+            ? [row]
+            : [],
+        )
       : [],
   );
   readonly startupCancellations = computed(() =>
@@ -253,19 +272,44 @@ export class AgentSessionAdoptionService {
 
   private readonly onStartupMessage = (event: MessageEvent<unknown>): void => {
     const message = event.data;
-    if (typeof message !== 'object' || message === null ||
-        !('type' in message) || message.type !== MESSAGE_TYPES.AGENT_SESSION_STARTUP_CHANGED ||
-        !('payload' in message)) return;
+    if (
+      typeof message !== 'object' ||
+      message === null ||
+      !('type' in message) ||
+      message.type !== MESSAGE_TYPES.AGENT_SESSION_STARTUP_CHANGED ||
+      !('payload' in message)
+    )
+      return;
     const parsed = agentSessionStartupUpdateSchema.safeParse(message.payload);
     if (!parsed.success) return;
     const update = parsed.data;
     const identity = update.kind === 'changed' ? update.row : update;
     const activeRoot = this.tabManager.activeWorkspacePath$();
-    if (!activeRoot || normalizeWorkspaceRoot(activeRoot) !== normalizeWorkspaceRoot(identity.workspaceRoot)) return;
+    if (
+      !activeRoot ||
+      normalizeWorkspaceRoot(activeRoot) !==
+        normalizeWorkspaceRoot(identity.workspaceRoot)
+    )
+      return;
     this.useStartupScope(activeRoot);
     const { childSessionId, revision } = identity;
-    if (revision <= this.snapshotRevision ||
-        revision <= (this.startupEntries().get(childSessionId)?.revision ?? -1)) return;
+    if (
+      revision <= this.snapshotRevision ||
+      revision <= (this.startupEntries().get(childSessionId)?.revision ?? -1)
+    )
+      return;
+    // A start that moved on (a retry, a removal) has a new state to show.
+    if (
+      this.hiddenStarts().has(childSessionId) &&
+      !(
+        update.kind === 'changed' &&
+        update.row.state.kind === 'reconciliation-required'
+      )
+    ) {
+      this.setHiddenStarts(
+        [...this.hiddenStarts()].filter((id) => id !== childSessionId),
+      );
+    }
     const entries = new Map(this.startupEntries());
     if (update.kind === 'changed' && !this.settled.has(childSessionId)) {
       entries.set(childSessionId, { revision, row: update.row });
@@ -335,7 +379,9 @@ export class AgentSessionAdoptionService {
     if (!targetTabId || !session) return;
     this.historyRequested.add(tabId);
     try {
-      await this.injector.get(SessionLoaderService).switchSession(session, { targetTabId });
+      await this.injector
+        .get(SessionLoaderService)
+        .switchSession(session, { targetTabId });
     } catch (error: unknown) {
       // degradation-audit: optional-capability - the tab keeps working and
       // the sidebar can still load the session; the marker is cleared so the
@@ -394,7 +440,9 @@ export class AgentSessionAdoptionService {
     }
   }
 
-  private useStartupScope(root: string | null): { readonly root: string | null } {
+  private useStartupScope(root: string | null): {
+    readonly root: string | null;
+  } {
     const scope = this.startupScope();
     if (scope.root === root) return scope;
     const next = { root };
@@ -407,16 +455,28 @@ export class AgentSessionAdoptionService {
   }
 
   private isCurrentScope(scope: { readonly root: string | null }): boolean {
-    return !this.destroyRef.destroyed && scope === this.startupScope() &&
-      (!this.started || scope.root === this.tabManager.activeWorkspacePath$());
+    return (
+      !this.destroyRef.destroyed &&
+      scope === this.startupScope() &&
+      (!this.started || scope.root === this.tabManager.activeWorkspacePath$())
+    );
   }
 
-  private applyStartupSnapshot(workspaceRoot: string, snapshot: AgentSessionStartupSnapshot): void {
+  private applyStartupSnapshot(
+    workspaceRoot: string,
+    snapshot: AgentSessionStartupSnapshot,
+  ): void {
     if (snapshot.revision < this.snapshotRevision) return;
-    const entries = new Map<string, { revision: number; row?: AgentSessionStartupRow }>();
+    const entries = new Map<
+      string,
+      { revision: number; row?: AgentSessionStartupRow }
+    >();
     for (const row of snapshot.rows) {
-      if (normalizeWorkspaceRoot(row.workspaceRoot) === normalizeWorkspaceRoot(workspaceRoot) &&
-          !this.settled.has(row.childSessionId)) {
+      if (
+        normalizeWorkspaceRoot(row.workspaceRoot) ===
+          normalizeWorkspaceRoot(workspaceRoot) &&
+        !this.settled.has(row.childSessionId)
+      ) {
         entries.set(row.childSessionId, { revision: row.revision, row });
       }
     }
@@ -425,14 +485,26 @@ export class AgentSessionAdoptionService {
     }
     this.snapshotRevision = snapshot.revision;
     this.startupEntries.set(entries);
+    // The start can move on while no push reaches this page. An id missing here
+    // can belong to another workspace, so only a listed row clears it.
+    const hidden = [...this.hiddenStarts()];
+    const kept = hidden.filter((id) => {
+      const row = entries.get(id)?.row;
+      return !row || row.state.kind === 'reconciliation-required';
+    });
+    if (kept.length < hidden.length) this.setHiddenStarts(kept);
   }
 
   async cancelQueuedStart(row: AgentSessionStartupRow): Promise<void> {
     const scope = this.startupScope();
     const id = row.childSessionId;
-    if (!scope.root || !this.isCurrentScope(scope) ||
-        this.startupEntries().get(id)?.row?.state.kind !== 'queued' ||
-        this.cancelling().has(id)) return;
+    if (
+      !scope.root ||
+      !this.isCurrentScope(scope) ||
+      this.startupEntries().get(id)?.row?.state.kind !== 'queued' ||
+      this.cancelling().has(id)
+    )
+      return;
 
     this.cancelling.update((pending) => new Set(pending).add(id));
     this.cancelNotice.set('');
@@ -447,18 +519,29 @@ export class AgentSessionAdoptionService {
           this.cancelNotice.set(`Cancelled queued start for ${row.label}.`);
           break;
         case 'already-advanced':
-          this.cancelNotice.set(`${row.label} has already advanced past the queue.`);
+          this.cancelNotice.set(
+            `${row.label} has already advanced past the queue.`,
+          );
           break;
         case 'unavailable':
-          this.cancelNotice.set(`The queued start for ${row.label} is unavailable.`);
+          this.cancelNotice.set(
+            `The queued start for ${row.label} is unavailable.`,
+          );
           break;
         default:
-          this.cancelNotice.set(`Could not cancel the queued start for ${row.label}.`);
+          this.cancelNotice.set(
+            `Could not cancel the queued start for ${row.label}.`,
+          );
       }
     } catch (error: unknown) {
-      console.warn('[AgentSessionAdoption] queued start cancellation failed:', error);
+      console.warn(
+        '[AgentSessionAdoption] queued start cancellation failed:',
+        error,
+      );
       if (this.isCurrentScope(scope)) {
-        this.cancelNotice.set(`Could not cancel the queued start for ${row.label}.`);
+        this.cancelNotice.set(
+          `Could not cancel the queued start for ${row.label}.`,
+        );
       }
     } finally {
       if (this.isCurrentScope(scope)) {
@@ -478,9 +561,13 @@ export class AgentSessionAdoptionService {
   async dismissFailedStart(row: AgentSessionStartupRow): Promise<void> {
     const scope = this.startupScope();
     const id = row.childSessionId;
-    if (!scope.root || !this.isCurrentScope(scope) ||
-        this.startupEntries().get(id)?.row?.state.kind !== 'failed' ||
-        this.cancelling().has(id)) return;
+    if (
+      !scope.root ||
+      !this.isCurrentScope(scope) ||
+      this.startupEntries().get(id)?.row?.state.kind !== 'failed' ||
+      this.cancelling().has(id)
+    )
+      return;
 
     this.cancelling.update((pending) => new Set(pending).add(id));
     this.cancelNotice.set('');
@@ -495,15 +582,24 @@ export class AgentSessionAdoptionService {
           this.cancelNotice.set(`Dismissed failed start for ${row.label}.`);
           break;
         case 'not-dismissable':
-          this.cancelNotice.set(`${row.label} is still in use and cannot be dismissed yet.`);
+          this.cancelNotice.set(
+            `${row.label} is still in use and cannot be dismissed yet.`,
+          );
           break;
         default:
-          this.cancelNotice.set(`Could not dismiss the failed start for ${row.label}.`);
+          this.cancelNotice.set(
+            `Could not dismiss the failed start for ${row.label}.`,
+          );
       }
     } catch (error: unknown) {
-      console.warn('[AgentSessionAdoption] failed start dismissal failed:', error);
+      console.warn(
+        '[AgentSessionAdoption] failed start dismissal failed:',
+        error,
+      );
       if (this.isCurrentScope(scope)) {
-        this.cancelNotice.set(`Could not dismiss the failed start for ${row.label}.`);
+        this.cancelNotice.set(
+          `Could not dismiss the failed start for ${row.label}.`,
+        );
       }
     } finally {
       if (this.isCurrentScope(scope)) {
@@ -514,6 +610,28 @@ export class AgentSessionAdoptionService {
         });
       }
     }
+  }
+
+  /**
+   * Hide a reconciliation card in this app only. The backend needs its record
+   * to retry the start, and the worktree and branch stay, so nothing is sent.
+   */
+  hideReconciliationCard(row: AgentSessionStartupRow): void {
+    const id = row.childSessionId;
+    if (
+      this.startupEntries().get(id)?.row?.state.kind !==
+      'reconciliation-required'
+    )
+      return;
+    this.setHiddenStarts([...this.hiddenStarts(), id]);
+    this.cancelNotice.set(
+      `Dismissed ${row.label}. Its worktree and branch were not changed.`,
+    );
+  }
+
+  private setHiddenStarts(ids: readonly string[]): void {
+    this.hiddenStarts.set(new Set(ids));
+    saveHiddenStarts(ids);
   }
 
   /**

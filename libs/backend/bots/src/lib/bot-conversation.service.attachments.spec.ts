@@ -21,6 +21,7 @@ import type {
   BotSessionHostPort,
   BotWorkspaceAuthorizationPort,
 } from './bot-ports';
+import { applyDelegationMigration } from './bot-run-schema.test-support';
 
 const ROOT = '/workspace/project';
 const scope: BotScope = { kind: 'workspace', workspaceRoot: ROOT };
@@ -77,6 +78,7 @@ function openSqlite(dbPath = ':memory:', initialize = true) {
     },
     transaction: (fn) => fn,
   };
+  if (initialize) applyDelegationMigration(db);
   let now = 10_000;
   let seq = 0;
   const botRepo = new SqliteBotRepository({ db }, { debug: jest.fn() });

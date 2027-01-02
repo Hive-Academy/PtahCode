@@ -223,7 +223,10 @@ export interface ExecutionNode {
 export interface ChatSessionSummary {
   /** Session identifier */
   readonly id: SessionId;
-  /** Stored canonical provider of the latest root turn, when known. */
+  /**
+   * Stored canonical provider of the latest root turn, else the provider of
+   * the native runtime binding; absent when neither is known.
+   */
   readonly providerId?: string;
   /** Session display name */
   readonly name: string;

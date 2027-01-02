@@ -135,6 +135,7 @@ import { sql as sql0105BotRuns } from './0105_bot_runs';
 import { sql as sql0106CronRunToolTrace } from './0106_cron_run_tool_trace';
 import { sql as sql0107BotDrafts } from './0107_bot_drafts';
 import { sql as sql0108BotRunAttachments } from './0108_bot_run_attachments';
+import { run as run0110BotDelegationConversations } from './0110_bot_delegation_conversations';
 import type { SqliteDatabase } from '../sqlite-connection.service';
 
 export interface Migration {
@@ -694,5 +695,10 @@ export const MIGRATIONS: readonly Migration[] = [
     version: 108,
     name: '0108_bot_run_attachments',
     sql: sql0108BotRunAttachments,
+  },
+  {
+    version: 110,
+    name: '0110_bot_delegation_conversations',
+    run: run0110BotDelegationConversations,
   },
 ];

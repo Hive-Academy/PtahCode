@@ -1,4 +1,5 @@
 import type {
+  BotCallerCap,
   BotMessageMode,
   BotResolvedConfig,
   BotRetention,
@@ -38,10 +39,22 @@ export interface BotRolloverOwner {
   startedAt: number;
 }
 
+/** `direct`: the one chat of a bot in a workspace. `delegation`: one per spawn. */
+export type BotConversationKind = 'direct' | 'delegation';
+
+export type BotRunCostSource = 'reported' | 'estimated';
+
 export interface StoredBotConversation {
   id: string;
   botId: string;
   workspaceRoot: string;
+  kind: BotConversationKind;
+  /** The spawn that created a delegation conversation; null for `direct`. */
+  spawnId: string | null;
+  /** Limits of the delegating session; set exactly when `kind` is `delegation`. */
+  callerCap: BotCallerCap | null;
+  /** Null = Claude SDK on the workspace provider. */
+  runtimeKey: string | null;
   rolloverToken: string | null;
   rolloverStartedAt: number | null;
   rolloverOwnerPid: number | null;
@@ -54,6 +67,10 @@ export interface StoredBotConversation {
 export interface StoredBotSessionLink extends BotSessionLink {
   conversationId: string;
   handoffSummary: string | null;
+  /** Null = resolved from the stored runtime identity of the session. */
+  runtimeKey: string | null;
+  /** Session id of a lane runtime; `sessionId` stays the Claude SDK session. */
+  runtimeSessionId: string | null;
 }
 
 export interface StoredBotRun extends BotRun {
@@ -65,6 +82,15 @@ export interface StoredBotRun extends BotRun {
   hostPid: number | null;
   hostStartedAt: number | null;
   steerPending?: boolean;
+  inputTokens: number | null;
+  outputTokens: number | null;
+  costUsd: number | null;
+  /** Null when the cost is unknown. */
+  costSource: BotRunCostSource | null;
+  /** Lane agent id, for stop and reconcile. */
+  runtimeHandle: string | null;
+  resultText: string | null;
+  transcriptRef: string | null;
 }
 
 export interface BotConversationSnapshot {
@@ -88,6 +114,38 @@ export interface OpenBotConversationWithLinkInput {
   tabId: string;
   id?: string;
   linkId?: string;
+}
+
+export interface OpenBotDelegationConversationInput {
+  botId: string;
+  workspaceRoot: string;
+  /** Idempotency key: one conversation per spawn. */
+  spawnId: string;
+  /** Tab id of the new active link; ignored when the spawn already exists. */
+  tabId: string;
+  callerCap: BotCallerCap;
+  id?: string;
+  linkId?: string;
+}
+
+/** An absent (`undefined`) field keeps its stored value; null clears it. */
+export interface RecordBotRunUsageInput {
+  inputTokens?: number | null;
+  outputTokens?: number | null;
+  costUsd?: number | null;
+  costSource?: BotRunCostSource | null;
+}
+
+/** An absent (`undefined`) field keeps its stored value; null clears it. */
+export interface RecordBotRunResultInput {
+  resultText?: string | null;
+  transcriptRef?: string | null;
+}
+
+/** Filters are combined with AND; none counts the delegation runs of the host. */
+export interface CountDelegationRunsInput {
+  botId?: string;
+  callerSessionId?: string;
 }
 
 export interface WithdrawQueuedBotRunResult {
@@ -126,6 +184,8 @@ export interface BotRunAttachments {
 export interface EnqueueBotRunInput {
   conversationId: string;
   clientMessageId: string;
+  /** Owns a queued delegation until the claiming host takes over. */
+  queueOwner?: { readonly pid: number; readonly startedAt: number };
   mode?: BotMessageMode;
   kind?: BotRunKind;
   source: BotRunSource;
@@ -293,15 +353,35 @@ export interface BotRunPurgeResult {
  * `BEGIN IMMEDIATE` transaction on the shared SQLite connection.
  */
 export interface BotRunRepository {
+  /** Gets or creates the `direct` conversation of the bot and workspace. */
   openConversation(input: OpenBotConversationInput): BotConversationSnapshot;
   /**
-   * Gets or creates the conversation and its active link in one transaction.
+   * Gets or creates the `direct` conversation and its active link in one transaction.
    * An existing active link (with or without a session) is kept as is.
    */
   openConversationWithLink(
     input: OpenBotConversationWithLinkInput,
   ): BotConversationSnapshot;
+  /**
+   * Creates a `delegation` conversation and its active link in one
+   * transaction. A repeated `spawnId` returns the existing snapshot; a repeat
+   * for another bot, workspace or caller session throws `conflict`.
+   */
+  openDelegationConversation(
+    input: OpenBotDelegationConversationInput,
+  ): BotConversationSnapshot;
   findConversationById(conversationId: string): BotConversationSnapshot | null;
+  findConversationBySpawnId(spawnId: string): BotConversationSnapshot | null;
+  /**
+   * Stores the stricter union of the stored and the given caller cap: lower
+   * level, union of `deny`, `attended` only when both are. Throws `invalid` for
+   * a direct conversation or another caller session.
+   */
+  tightenCallerCap(
+    conversationId: string,
+    cap: BotCallerCap,
+  ): StoredBotConversation;
+  /** Finds only the `direct` conversation; delegations are found by id or spawn. */
   findConversation(
     botId: string,
     workspaceRoot: string,
@@ -312,6 +392,8 @@ export interface BotRunRepository {
   markRunning(runId: string): StoredBotRun;
   settleRun(input: SettleBotRunInput): SettleBotRunResult;
   confirmSteer(input: ConfirmBotSteerInput): ConfirmBotSteerResult;
+  recordRunUsage(runId: string, usage: RecordBotRunUsageInput): StoredBotRun;
+  recordRunResult(runId: string, result: RecordBotRunResultInput): StoredBotRun;
   releaseSteerPending(runId: string): StoredBotRun;
   listPendingSteerRuns(): PendingSteerRunEntry[];
   failQueuedRun(runId: string, errorCode: string): StoredBotRun;
@@ -329,6 +411,7 @@ export interface BotRunRepository {
   /** Turns a pending steer reservation back into a plain queued run. */
   revertSteerReservation(runId: string): StoredBotRun;
   bindSession(tabId: string, sdkSessionId: string): StoredBotSessionLink;
+  /** Throws `invalid` for a delegation conversation: it never rolls over. */
   beginRollover(
     conversationId: string,
     token: string,
@@ -354,8 +437,12 @@ export interface BotRunRepository {
   findLinkBySession(idOrTabId: string): StoredBotSessionLink | null;
   activeOrLatestRun(linkId: string): StoredBotRun | null;
   listUnsettledRuns(): StoredBotRun[];
+  /** Ids of delegation conversations with queued runs but no active run. */
+  listOrphanedDelegationQueues(): string[];
   listActiveRollovers(): StoredBotConversation[];
   countRuns(botId: string): BotRunCounts;
+  /** Queued, starting and running runs of delegation conversations. */
+  countDelegationRuns(filter: CountDelegationRunsInput): number;
   purgeInTransaction(
     botId: string,
     retention?: BotRetention,
