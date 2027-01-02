@@ -2320,7 +2320,9 @@ export class SdkQueryOptionsBuilder {
         )
       : {};
     hooks.PreToolUse = [
-      ...(botRunPolicyGate ? [botRunPolicyGate.hookMatcher] : []),
+      ...(botRunPolicyGate
+        ? [{ ...botRunPolicyGate.hookMatcher, ...gateFailure }]
+        : []),
       ...(commandCenter ? [{ hooks: [commandCenter.gate] }] : []),
       { matcher: 'SendMessage', hooks: [budgetMessageGate] },
       { hooks: [pausedToolGate] },

@@ -864,7 +864,8 @@ async function gateOptions(
     isGatewayTool: (name: string) => name === GATEWAY,
     subject: () => undefined,
   };
-  args[SdkQueryOptionsBuilder.length - 2] = {
+  // runtimeState sits before delegateFirst, callerCapProvider and botRunAttendance.
+  args[SdkQueryOptionsBuilder.length - 4] = {
     getCliJsPath: () => '/opt/claude',
     getCliVersion: () => version,
   };

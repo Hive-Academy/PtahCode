@@ -1506,8 +1506,8 @@ function builderFor(handler: SdkPermissionHandler, version?: string) {
   ];
   args[23] = 'electron';
   args[24] = { issue: () => 'test-token', revokeSubject: jest.fn() };
-  // The parameter before the last one.
-  args[SdkQueryOptionsBuilder.length - 2] = {
+  // runtimeState sits before delegateFirst, callerCapProvider and botRunAttendance.
+  args[SdkQueryOptionsBuilder.length - 4] = {
     getCliJsPath: () => '/opt/claude',
     getCliVersion: () => version,
   };
