@@ -199,8 +199,22 @@ export class ProviderSessionChatAdapter implements NativeChatAdapter {
         if (!session.closing && this.sessions.get(session.id) === session)
           this.ports.setTabId?.(session.id, session.tabId);
       },
-      onIdle: (session) => this.drain(session),
+      onIdle: (session, activity) => {
+        if (activity) this.recordActivity(session.id);
+        this.drain(session);
+      },
     };
+  }
+
+  /** Never delays or fails a turn. */
+  private recordActivity(id: SessionId): void {
+    void this.ports.identity.recordActivity?.(id).catch((error: unknown) => {
+      // degradation-audit: reported - logged; only the time in the chat list is older.
+      this.ports.logger.warn(
+        '[ProviderSessionChatAdapter] Chat activity was not recorded.',
+        { error: error instanceof Error ? error.message : String(error) },
+      );
+    });
   }
 
   get providerId() {

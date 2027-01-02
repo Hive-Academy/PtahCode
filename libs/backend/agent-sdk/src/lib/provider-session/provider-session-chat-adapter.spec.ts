@@ -282,7 +282,10 @@ function setup(
       pool.clear();
     }),
     holds: (id, live) => pool.get(id) === live,
-    identity: { save: jest.fn(async () => undefined) },
+    identity: {
+      save: jest.fn(async () => undefined),
+      recordActivity: jest.fn(async () => undefined),
+    },
     presentation: { present: jest.fn(), cancelPrompt: jest.fn() },
     setTabId: jest.fn(),
     publish: jest.fn(async (_id, stream) => {
@@ -411,6 +414,107 @@ describe('ProviderSessionChatAdapter', () => {
     });
     await resumed;
     expect(checkBeforeDispatch).toHaveBeenCalledTimes(3);
+    await h.adapter.dispose();
+  });
+
+  it('records activity at the end of every turn, also a failed one', async () => {
+    const h = setup();
+    const record = h.ports.identity.recordActivity as jest.Mock;
+    const { id, live } = await startCompleted(h);
+    expect(record.mock.calls).toEqual([[id]]);
+
+    // A write that fails is logged and does not change the turn.
+    record.mockRejectedValueOnce(new Error('db'));
+    await h.adapter.sendMessageToSession(id, 'second');
+    live.emit({
+      type: 'terminal',
+      status: 'failed',
+      disposition: 'reusable',
+    });
+    await flush();
+    expect(record.mock.calls).toEqual([[id], [id]]);
+    expect(h.logger.warn).toHaveBeenCalledWith(
+      '[ProviderSessionChatAdapter] Chat activity was not recorded.',
+      { error: 'db' },
+    );
+    expect(h.adapter.canSendFollowUp(id)).toBe(true);
+    await h.adapter.dispose();
+  });
+
+  it('does not record activity for a refused request and still drains the queue', async () => {
+    const h = setup();
+    const record = h.ports.identity.recordActivity as jest.Mock;
+    const { id, live } = await startCompleted(h);
+    await h.adapter.sendMessageToSession(id, 'running');
+    live.caps = { ...live.caps, images: true };
+    await h.adapter.sendMessageToSession(id, 'unsupported image', {
+      images: [{ data: 'aGVsbG8=', mediaType: 'image/png' }],
+      clientMessageId: 'refused-image',
+      queueIntent: 'next-turn',
+    });
+    await h.adapter.sendMessageToSession(id, 'next valid request', {
+      clientMessageId: 'valid-next',
+      queueIntent: 'next-turn',
+    });
+    // Capabilities can change before a held request reaches dispatch.
+    live.caps = { ...live.caps, images: false };
+    live.emit({
+      type: 'terminal',
+      status: 'completed',
+      disposition: 'reusable',
+    });
+    await promptedTurn(live, 3);
+    expect(live.prompt).toHaveBeenLastCalledWith({
+      text: 'next valid request',
+      clientMessageId: 'valid-next',
+    });
+    expect(h.adapter.listQueuedFollowUps(id)).toEqual([]);
+    expect(record.mock.calls).toEqual([[id], [id]]);
+    live.emit({
+      type: 'terminal',
+      status: 'completed',
+      disposition: 'reusable',
+    });
+    await flush();
+    expect(record.mock.calls).toEqual([[id], [id], [id]]);
+    await h.adapter.dispose();
+  });
+
+  it('does not record activity for a manual compaction and still drains the queue', async () => {
+    const h = setup();
+    const record = h.ports.identity.recordActivity as jest.Mock;
+    const { id, live } = await startCompleted(h);
+    const config = { prompt: '/compact', userTypedSlash: true as const };
+    const compact = collect(await h.adapter.resumeSession(id, config));
+    await promptedTurn(live, 2);
+    expect(live.prompt).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        preparedSlash: expect.objectContaining({ kind: 'native-compact' }),
+      }),
+    );
+    await h.adapter.sendMessageToSession(id, 'after compact', {
+      clientMessageId: 'after',
+      queueIntent: 'next-turn',
+    });
+    live.emit({
+      type: 'terminal',
+      status: 'completed',
+      disposition: 'reusable',
+    });
+    await compact;
+    await promptedTurn(live, 3);
+    expect(live.prompt).toHaveBeenLastCalledWith({
+      text: 'after compact',
+      clientMessageId: 'after',
+    });
+    expect(record.mock.calls).toEqual([[id]]);
+    live.emit({
+      type: 'terminal',
+      status: 'completed',
+      disposition: 'reusable',
+    });
+    await flush();
+    expect(record.mock.calls).toEqual([[id], [id]]);
     await h.adapter.dispose();
   });
 

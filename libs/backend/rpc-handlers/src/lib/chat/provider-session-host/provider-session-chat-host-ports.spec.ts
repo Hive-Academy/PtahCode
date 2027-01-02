@@ -129,6 +129,7 @@ describe('provider-session chat host ports', () => {
     };
     const metadata = {
       get: jest.fn(async () => stored),
+      touch: jest.fn(async () => undefined),
       updateProviderSessionExecution: jest.fn(async () => undefined),
     };
     const drained: FlatStreamEventUnion[] = [];
@@ -583,6 +584,12 @@ describe('provider-session chat host ports', () => {
     expect(updater()).toBe(binding.execution);
     expect(thread()).toEqual(binding.thread);
     expect(title).toBe('Title');
+  });
+
+  it('records the end of a turn as activity of the stored chat', async () => {
+    const h = harness();
+    await h.ports.identity.recordActivity?.(id);
+    expect(h.metadata.touch).toHaveBeenCalledWith(id);
   });
 
   it('publishes turn streams and notices to the session tab', async () => {

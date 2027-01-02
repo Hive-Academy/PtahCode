@@ -85,6 +85,25 @@ describe('SessionMetadataStore.updateProviderSessionExecution', () => {
     expect(nativeExecutionOf(row)).toEqual(row?.providerSessionExecution);
   });
 
+  it('records activity without changing the binding', async () => {
+    const unit = store();
+    await unit.updateProviderSessionExecution(
+      SESSION,
+      () => execution(),
+      () => ({ nativeSessionId: 'agy-session-1', processGeneration: 1 }),
+      'My agy chat',
+    );
+    const before = await unit.get(SESSION);
+    const later = (before?.lastActiveAt ?? 0) + 60_000;
+    const now = jest.spyOn(Date, 'now').mockReturnValue(later);
+    try {
+      await unit.touch(SESSION);
+    } finally {
+      now.mockRestore();
+    }
+    expect(await unit.get(SESSION)).toEqual({ ...before, lastActiveAt: later });
+  });
+
   it.each(['pi', 'copilot'] as const)(
     'keeps the %s thread binding across generation changes',
     async (profile) => {
