@@ -1408,30 +1408,41 @@ export function createPiComposition(options: {
                 'PROVIDER_SESSION_UNSUPPORTED_OPTION',
               );
             if (planRefuses()) throw leavePlan();
-            // The catalog omits the lane tools when the agent namespace is
-            // disabled. The bridge reads that setting on every call, so the
-            // catalog is rebuilt here instead of trusting the last snapshot.
-            const refresh = refreshCatalog(
-              chat,
-              live,
-              live.controller.signal,
-              true,
-            );
-            live.refresh = refresh.catch(() => {
-              services.logger.warn('PI_COMMAND_CATALOG_REFRESH_FAILED');
-            });
-            // The command reports its own refresh failure to the user.
-            await refresh;
-            await catalogReady(live);
-            signal.throwIfAborted();
-            if (!current(chat, live))
-              throw new ProviderSessionChatAdapterError(
-                'cancelled',
-                'Pi command',
+            const requiredTool = piCodexRequiredTool(command);
+            if (requiredTool) {
+              const cancelled = () =>
+                new ProviderSessionChatAdapterError('cancelled', 'Pi command');
+              // A mode-change rebuild still running keeps its revoke
+              // fail-safe: the command's rebuild would abort it.
+              await catalogReady(live);
+              if (signal.aborted || !current(chat, live)) throw cancelled();
+              // The catalog omits the lane tools when the agent namespace is
+              // disabled. The bridge reads that setting on every call, so the
+              // catalog is rebuilt here instead of trusting the last snapshot.
+              const refresh = refreshCatalog(
+                chat,
+                live,
+                live.controller.signal,
+                true,
               );
+              live.refresh = refresh.catch(() => {
+                services.logger.warn('PI_COMMAND_CATALOG_REFRESH_FAILED');
+              });
+              try {
+                await refresh;
+                await catalogReady(live);
+              } catch {
+                // live.refresh logs the failure; the user gets a coded error.
+                if (signal.aborted || !current(chat, live)) throw cancelled();
+                throw new RpcUserError(
+                  'Pi could not load its tools. Try the Codex command again.',
+                  'PROVIDER_SESSION_UNAVAILABLE',
+                );
+              }
+              if (signal.aborted || !current(chat, live)) throw cancelled();
+            }
             // The mode can change to Plan while the catalog loads.
             if (planRefuses()) throw leavePlan();
-            const requiredTool = piCodexRequiredTool(command);
             if (
               requiredTool &&
               !live.catalog.entries.some((entry) => entry.name === requiredTool)

@@ -1374,6 +1374,74 @@ describe('Pi Electron host', () => {
       list.mockRestore();
     }
   });
+  it('reports a failed command rebuild with a coded error', async () => {
+    const a = await f.open();
+    await a.finish();
+    const list = jest
+      .spyOn(NativeToolBridge.prototype, 'list')
+      .mockRejectedValue(new Error('bridge down'));
+    try {
+      const prompt = a.session.prompt({
+        text: '/codex:review',
+        userTypedSlash: true,
+      });
+      await expect(prompt).rejects.toMatchObject({
+        name: 'RpcUserError',
+        errorCode: 'PROVIDER_SESSION_UNAVAILABLE',
+        message: expect.stringContaining('could not load its tools'),
+      });
+    } finally {
+      list.mockRestore();
+    }
+  });
+  it('cancels the command when the chat closes during the rebuild', async () => {
+    const a = await f.open();
+    await a.finish();
+    let fail!: (error: Error) => void;
+    const held = new Promise<never>((_, reject) => (fail = reject));
+    const list = jest
+      .spyOn(NativeToolBridge.prototype, 'list')
+      .mockReturnValue(held);
+    try {
+      const prompt = a.session.prompt({
+        text: '/codex:review',
+        userTypedSlash: true,
+      });
+      await until(() => list.mock.calls.length > 0);
+      await a.session.close({ idle: true });
+      fail(new Error('bridge closed'));
+      await expect(prompt).rejects.toThrow('cancelled');
+    } finally {
+      fail(new Error('done'));
+      list.mockRestore();
+    }
+  });
+  it('keeps the revoke of a failed mode rebuild that a command waits for', async () => {
+    const a = await f.open();
+    await a.finish();
+    let fail!: (error: Error) => void;
+    const held = new Promise<never>((_, reject) => (fail = reject));
+    const list = jest
+      .spyOn(NativeToolBridge.prototype, 'list')
+      .mockReturnValue(held);
+    try {
+      // The mode change settles only after its rebuild does.
+      const changed = a.session.setPermission('auto-edit');
+      await until(() => list.mock.calls.length > 0);
+      const prompt = a.session.prompt({
+        text: '/codex:review',
+        userTypedSlash: true,
+      });
+      fail(new Error('bridge down'));
+      await changed.catch(() => undefined);
+      // The mode rebuild fails and revokes the chat, so the command is
+      // cancelled instead of reporting its own rebuild failure.
+      await expect(prompt).rejects.toThrow('cancelled');
+    } finally {
+      fail(new Error('done'));
+      list.mockRestore();
+    }
+  });
   it('refuses tool commands when tools are disabled but permits gate control', async () => {
     const key = 'provider.ptah-pi.selection';
     await f.settings.writeGlobal(key, {
