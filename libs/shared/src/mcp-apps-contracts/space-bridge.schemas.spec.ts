@@ -2,6 +2,7 @@ import {
   SPACE_BRIDGE_ERROR,
   SPACE_BRIDGE_PRE_INIT_METHODS,
   SPACE_HOST_EXTENSION,
+  SPACE_PROMPT_LIMITS,
   SPACE_SELECTION_LIMITS,
   SpaceNavigateParamsSchema,
   SpaceNavigateResultSchema,
@@ -33,6 +34,34 @@ describe('parseSpaceInbound requests', () => {
     ['tools/call', { name: 'list_clients' }],
     ['resources/read', { uri: 'ui://example/dashboard' }],
     ['ui/open-link', { url: 'https://example.com' }],
+    [
+      'ui/message',
+      { role: 'user', content: { type: 'text', text: 'Explain this' } },
+    ],
+    [
+      'ui/message',
+      {
+        role: 'user',
+        content: [
+          { type: 'text', text: 'Line 1' },
+          { type: 'image', data: 'abc' },
+          { type: 'text', text: 'Line 2' },
+        ],
+      },
+    ],
+    ['ptah/space/submit-prompt', { prompt: 'Summarize' }],
+    [
+      'ptah/space/submit-prompt',
+      {
+        prompt: 'a'.repeat(SPACE_PROMPT_LIMITS.promptMax),
+        path: '/clients/42',
+        items: Array.from({ length: SPACE_PROMPT_LIMITS.itemsMax }, (_, i) => ({
+          type: 'client',
+          id: String(i),
+          label: `Client ${i}`,
+        })),
+      },
+    ],
   ])('accepts %p', (method, params) => {
     const result = parseSpaceInbound(request(method, params, 'a-1'));
     expect(result).toMatchObject({
@@ -43,12 +72,88 @@ describe('parseSpaceInbound requests', () => {
     });
   });
 
+  it('normalises ui/message content blocks into { prompt }', () => {
+    const parsed = parseSpaceInbound(
+      request('ui/message', {
+        role: 'user',
+        content: [
+          { type: 'image', data: 'ignored' },
+          { type: 'text', text: 'First line' },
+          { type: 'resource', uri: 'ui://ignored' },
+          { type: 'text', text: 'Second line' },
+        ],
+        extra: 'ignored',
+      }),
+    );
+    expect(parsed).toEqual({
+      ok: true,
+      kind: 'request',
+      id: 1,
+      method: 'ui/message',
+      params: { prompt: 'First line\nSecond line' },
+    });
+  });
+
   it.each([
     ['tools/call', { arguments: {} }],
     ['tools/call', { name: '', arguments: {} }],
     ['tools/call', { name: 'x', arguments: [] }],
     ['resources/read', { uri: 42 }],
     ['ui/open-link', {}],
+    ['ptah/space/submit-prompt', { prompt: '' }],
+    ['ptah/space/submit-prompt', { prompt: '   \n\t  ' }],
+    [
+      'ptah/space/submit-prompt',
+      { prompt: 'x'.repeat(SPACE_PROMPT_LIMITS.promptMax + 1) },
+    ],
+    [
+      'ptah/space/submit-prompt',
+      { prompt: 'ok', path: 'https://evil.example/' },
+    ],
+    ['ptah/space/submit-prompt', { prompt: 'ok', path: '//evil' }],
+    [
+      'ptah/space/submit-prompt',
+      {
+        prompt: 'ok',
+        items: Array.from(
+          { length: SPACE_PROMPT_LIMITS.itemsMax + 1 },
+          (_, i) => ({
+            type: 'client',
+            id: String(i),
+            label: 'x',
+          }),
+        ),
+      },
+    ],
+    [
+      'ui/message',
+      { role: 'assistant', content: { type: 'text', text: 'hi' } },
+    ],
+    ['ui/message', { role: 'user', content: { type: 'text', text: '   ' } }],
+    [
+      'ui/message',
+      {
+        role: 'user',
+        content: {
+          type: 'text',
+          text: 'x'.repeat(SPACE_PROMPT_LIMITS.promptMax + 1),
+        },
+      },
+    ],
+    ['ui/message', { role: 'user', content: { type: 'image', data: 'abc' } }],
+    ['ui/message', { role: 'user', content: [] }],
+    ['ui/message', { role: 'user', content: [{ type: 'image', data: 'abc' }] }],
+    ['ui/message', { role: 'user', content: [{ type: 'text', text: 123 }] }],
+    [
+      'ui/message',
+      {
+        role: 'user',
+        content: Array.from({ length: 21 }, () => ({
+          type: 'text',
+          text: 'x',
+        })),
+      },
+    ],
   ])('answers %p with bad params with -32602', (method, params) => {
     expect(parseSpaceInbound(request(method, params, 7))).toEqual({
       ok: false,
@@ -63,7 +168,6 @@ describe('parseSpaceInbound requests', () => {
   it.each([
     'unknown/method',
     'ui/update-model-context',
-    'ui/message',
     'ui/request-display-mode',
     'ptah/space/save-file',
     'ptah/space/location-changed',
@@ -197,7 +301,15 @@ describe('parseSpaceInbound envelope', () => {
 
 describe('outbound and constants', () => {
   it('announces the Ptah extension in the issue format', () => {
-    expect(SPACE_HOST_EXTENSION).toEqual({ 'ptah.live/space': { version: 1 } });
+    expect(SPACE_HOST_EXTENSION).toEqual({
+      'ptah.live/space': { version: 1, prompt: true },
+    });
+    expect(SPACE_BRIDGE_ERROR.chatUnavailable).toBe(-32002);
+    expect(SPACE_PROMPT_LIMITS).toEqual({
+      promptMax: 4000,
+      itemsMax: 50,
+      draftMax: 8000,
+    });
   });
 
   it('allows only the handshake before initialized', () => {

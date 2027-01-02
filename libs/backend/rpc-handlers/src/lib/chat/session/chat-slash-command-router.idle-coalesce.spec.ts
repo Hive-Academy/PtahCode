@@ -1,7 +1,10 @@
 import 'reflect-metadata';
 // The CLI runtime barrel reaches the ESM TreeSitter bundle during this CJS Jest run.
 jest.mock('@ptah-extension/workspace-intelligence', () => ({
-  ProjectType: {}, Framework: {}, MonorepoType: {}, FileType: {},
+  ProjectType: {},
+  Framework: {},
+  MonorepoType: {},
+  FileType: {},
   TreeSitterParserService: class TreeSitterParserServiceStub {},
   AstAnalysisService: class AstAnalysisServiceStub {},
   DependencyGraphService: class DependencyGraphServiceStub {},
@@ -44,10 +47,7 @@ import { createMockModelSettings } from '../../../test-utils/mock-settings';
 import { ChatSlashCommandRouterService } from './chat-slash-command-router.service';
 
 type CoordinatorPort = ManualCompactAdmission & {
-  register(
-    sessionId: string,
-    sessionClass: { e2Passed: boolean },
-  ): unknown;
+  register(sessionId: string, sessionClass: { e2Passed: boolean }): unknown;
   claimIdle(sessionId: string, claimId: string): string;
   onPreCompact(sessionId: string, trigger: 'auto' | 'manual'): boolean;
   onPostCompact(sessionId: string, postCompactSessionId: string): boolean;
@@ -84,10 +84,11 @@ function makeHarness(
 ) {
   const executeSlashCommand = jest.fn().mockResolvedValue(emptyStream());
   const streamEventsToWebview = jest.fn();
+  const modelSettings = createMockModelSettings();
   const router = new ChatSlashCommandRouterService(
     createMockLogger() as unknown as Logger,
     { broadcastMessage: jest.fn() } as never,
-    createMockModelSettings() as unknown as ModelSettings,
+    modelSettings as unknown as ModelSettings,
     { executeSlashCommand } as unknown as IAgentAdapter,
     {
       intercept: jest.fn().mockReturnValue({
@@ -116,7 +117,13 @@ function makeHarness(
       undefined,
       routeParams,
     );
-  return { route, executeSlashCommand, streamEventsToWebview, resolveProvider };
+  return {
+    route,
+    executeSlashCommand,
+    streamEventsToWebview,
+    resolveProvider,
+    modelSettings,
+  };
 }
 
 describe('manual /compact router admission', () => {
@@ -150,7 +157,11 @@ describe('manual /compact router admission', () => {
       return Promise.resolve(emptyStream());
     });
 
-    await expect(h.route()).resolves.toEqual({ success: true, sessionId, startedQuery: true });
+    await expect(h.route()).resolves.toEqual({
+      success: true,
+      sessionId,
+      startedQuery: true,
+    });
     expect(h.executeSlashCommand).toHaveBeenCalledTimes(1);
     expect(coordinator.claimIdle(sessionId, 'idle-2')).toBe('claimed');
   });
@@ -201,8 +212,23 @@ describe('manual /compact router admission', () => {
 
   it('sends without an optional coordinator', async () => {
     const h = makeHarness();
-    await expect(h.route()).resolves.toEqual({ success: true, sessionId, startedQuery: true });
+    await expect(h.route()).resolves.toEqual({
+      success: true,
+      sessionId,
+      startedQuery: true,
+    });
     expect(h.executeSlashCommand).toHaveBeenCalledTimes(1);
+  });
+
+  it('uses the model of the active workspace when no path is known', async () => {
+    const h = makeHarness();
+    h.modelSettings.selectedModel.get.mockReturnValue('active-model');
+
+    await expect(h.route()).resolves.toMatchObject({ success: true });
+    expect(h.modelSettings.selectedModelForPath).not.toHaveBeenCalled();
+    expect(h.executeSlashCommand.mock.calls[0]?.[2]).toMatchObject({
+      sessionConfig: { model: 'active-model' },
+    });
   });
 
   it('fails open when the coordinator throws', async () => {
@@ -217,7 +243,11 @@ describe('manual /compact router admission', () => {
     };
     const h = makeHarness(admission);
 
-    await expect(h.route()).resolves.toEqual({ success: true, sessionId, startedQuery: true });
+    await expect(h.route()).resolves.toEqual({
+      success: true,
+      sessionId,
+      startedQuery: true,
+    });
     expect(h.executeSlashCommand).toHaveBeenCalledTimes(1);
   });
 
@@ -274,7 +304,11 @@ describe('manual /compact router admission', () => {
     expect(coordinator.onStatusCompacting(sessionId)).toBe(true);
     const h = makeHarness(coordinator);
 
-    await expect(h.route()).resolves.toEqual({ success: true, sessionId, startedQuery: true });
+    await expect(h.route()).resolves.toEqual({
+      success: true,
+      sessionId,
+      startedQuery: true,
+    });
     expect(h.executeSlashCommand).toHaveBeenCalledTimes(1);
   });
 });

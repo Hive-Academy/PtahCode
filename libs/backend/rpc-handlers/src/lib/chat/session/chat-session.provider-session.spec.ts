@@ -87,7 +87,7 @@ function harness() {
         error: jest.fn(),
       },
       sentryService: { captureException: jest.fn() },
-      modelSettings: { selectedModel: { get: () => 'default' } },
+      modelSettings: { selectedModelForPath: () => 'default' },
       sdkContext: {
         resolveEnhancedPromptsContent: async () => 'instructions',
         isMcpServerRunning: () => false,

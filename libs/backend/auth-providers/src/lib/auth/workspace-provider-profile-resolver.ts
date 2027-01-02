@@ -85,7 +85,7 @@ import type { AuthManager } from './auth-manager';
 import type { ModelResolver } from './model-resolver';
 import { NativeApiKeyAccess } from './native-api-key-access';
 import type { ProviderProxyPool } from './provider-proxy-pool';
-import { isStoredModelOffered } from './stored-model-offer';
+import { isClaudeModel, isStoredModelOffered } from './stored-model-offer';
 import {
   providerSessionTargetOf,
   resolveProviderSessionExecution,
@@ -898,6 +898,50 @@ export class WorkspaceProviderProfileResolver {
       { storedModel: model, providerId, workspacePath },
     );
     return 'default';
+  }
+
+  /**
+   * Whether `model` can run on `providerId`, a provider with a native runtime
+   * (Codex or a provider session), which has no Claude SDK profile to list.
+   * Reads the cached catalogue only; with one, only a listed id is admitted
+   * (a Claude id too: Antigravity offers some).
+   *
+   * With no catalogue on hand the native runtime checks a non-Claude id. A
+   * Claude id or alias is refused: Codex never offers one, and a provider
+   * session would silently start on its own default instead of the unchecked
+   * id, so that refusal says the catalogue is unavailable.
+   */
+  admitNativeRuntimeModel(
+    providerId: string,
+    model: string,
+  ): {
+    readonly model: string;
+    readonly catalog: readonly string[] | null;
+  } & (
+    | { readonly admitted: true }
+    | {
+        readonly admitted: false;
+        readonly reason: 'not-offered' | 'catalog-unavailable';
+      }
+  ) {
+    const isCodex = isCodexConnectionId(providerId);
+    const resolved = isCodex ? resolveCodexModel(model) : model.trim();
+    const catalog = this.providerModels.getCachedModelIds(providerId);
+    const result = { model: resolved, catalog };
+    if (
+      resolved &&
+      (catalog ? catalog.includes(resolved) : !isClaudeModel(resolved))
+    ) {
+      return { ...result, admitted: true };
+    }
+    return {
+      ...result,
+      admitted: false,
+      reason:
+        resolved && !catalog && !isCodex
+          ? 'catalog-unavailable'
+          : 'not-offered',
+    };
   }
 
   /** User-facing name of a resolved non-API-key provider for error messages. */

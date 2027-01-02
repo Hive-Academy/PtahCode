@@ -15,6 +15,8 @@ export interface SpaceTokenBucketOptions {
 export const SPACE_BRIDGE_RATE = { ratePerSecond: 50, burst: 100 } as const;
 /** `ui/open-link`: 1 a second, burst 2. */
 export const SPACE_OPEN_LINK_RATE = { ratePerSecond: 1, burst: 2 } as const;
+/** `ui/message` and `ptah/space/submit-prompt` share it: 1 a second, burst 3. */
+export const SPACE_PROMPT_RATE = { ratePerSecond: 1, burst: 3 } as const;
 /** More than 1000 dropped messages in 10 seconds tears the frame down. */
 export const SPACE_BRIDGE_FLOOD_LIMIT = {
   maxDrops: 1000,

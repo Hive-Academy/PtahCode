@@ -112,7 +112,7 @@ function harness(commandName: string) {
     Object.create(ChatSlashCommandRouterService.prototype),
     {
       logger: { info: jest.fn(), warn: jest.fn() },
-      modelSettings: { selectedModel: { get: () => 'default' } },
+      modelSettings: { selectedModelForPath: () => 'default' },
       sdkAdapter: {
         executeSlashCommand,
         resumeSession,
@@ -690,7 +690,7 @@ describe('Pi busy slash command through real adapter, queue and broadcaster', ()
       Object.create(ChatSlashCommandRouterService.prototype),
       {
         logger,
-        modelSettings: { selectedModel: { get: () => 'default' } },
+        modelSettings: { selectedModelForPath: () => 'default' },
         sdkAdapter: adapter,
         nativeAdapter: null,
         webviewManager,

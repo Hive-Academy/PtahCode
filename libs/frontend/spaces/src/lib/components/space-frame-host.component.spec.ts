@@ -106,6 +106,7 @@ describe('SpaceFrameHostComponent', () => {
       hostContext: {
         theme: 'dark',
         locale: 'en-US',
+        chatOpen: false,
         styles: {
           variables: { '--color-background-primary': 'oklch(10% 0 0)' },
         },
@@ -268,5 +269,58 @@ describe('SpaceFrameHostComponent', () => {
     await expect(
       fixture.componentInstance.navigate({ path: '/a' }),
     ).rejects.toMatchObject({ reason: 'closed' });
+  });
+
+  it('feeds chatOpen in host context and announces flips', () => {
+    expect(fixture.componentInstance['readContext']()).toMatchObject({
+      chatOpen: false,
+    });
+    const app = appOf(frame());
+    app.open();
+
+    fixture.componentRef.setInput('chatOpen', true);
+    fixture.detectChanges();
+    expect(fixture.componentInstance['readContext']()).toMatchObject({
+      chatOpen: true,
+    });
+    expect(app.lastOf(CONTEXT_CHANGED)?.params).toEqual({ chatOpen: true });
+
+    fixture.componentRef.setInput('chatOpen', false);
+    fixture.detectChanges();
+    expect(app.lastOf(CONTEXT_CHANGED)?.params).toEqual({ chatOpen: false });
+  });
+
+  it('routes ui/message and ptah/space/submit-prompt to promptSink', () => {
+    const sink = jest.fn().mockReturnValue(true);
+    fixture.componentRef.setInput('promptSink', sink);
+    fixture.detectChanges();
+    const app = appOf(frame());
+    app.open();
+
+    app.request('msg-1', 'ui/message', {
+      role: 'user',
+      content: { type: 'text', text: 'Ask about this' },
+    });
+    expect(sink).toHaveBeenCalledWith({ prompt: 'Ask about this' });
+    expect(app.reply('msg-1')).toMatchObject({ result: { delivered: true } });
+
+    app.request('msg-2', 'ptah/space/submit-prompt', {
+      prompt: 'Explain row',
+      path: '/records',
+      items: [{ type: 'record', id: '1', label: 'First' }],
+    });
+    expect(sink).toHaveBeenCalledWith({
+      prompt: 'Explain row',
+      path: '/records',
+      items: [{ type: 'record', id: '1', label: 'First' }],
+    });
+    expect(app.reply('msg-2')).toMatchObject({ result: { delivered: true } });
+
+    sink.mockReturnValueOnce(false);
+    app.request('msg-3', 'ui/message', {
+      role: 'user',
+      content: { type: 'text', text: 'Closed' },
+    });
+    expect(app.reply('msg-3')).toMatchObject({ error: { code: -32002 } });
   });
 });

@@ -25,8 +25,11 @@ export class ModelSettings extends BaseSettingsRepository {
   /** Model identifier for the currently-active provider. Empty = use provider default. */
   readonly selectedModel: ComputedSettingHandle<string>;
 
+  private readonly resolver?: WorkspaceScopeResolver;
+
   constructor(store: ISettingsStore, resolver?: WorkspaceScopeResolver) {
     super(store);
+    this.resolver = resolver;
 
     const resolveKey = () =>
       `provider.${activeProviderAuthKey(store, resolver)}.selectedModel`;
@@ -39,5 +42,28 @@ export class ModelSettings extends BaseSettingsRepository {
       ANTHROPIC_PROVIDER_ID_DEF.key,
       resolver,
     );
+  }
+
+  /**
+   * The stored model of the workspace at `workspacePath`, for the provider of
+   * that workspace. `selectedModel.get()` answers for the ACTIVE workspace,
+   * which is not the workspace of a session that runs in the background.
+   */
+  selectedModelForPath(workspacePath: string): string {
+    const authKey = activeProviderAuthKey(
+      this.store,
+      this.resolver,
+      workspacePath,
+    );
+    const def = providerSelectedModelDef(authKey);
+    const raw = this.resolver
+      ? this.resolver.readForPath<unknown>(
+          def.key,
+          workspacePath,
+          def.appScopable === true,
+        )
+      : this.store.readGlobal<unknown>(def.key);
+    const parsed = def.schema.safeParse(raw);
+    return parsed.success ? parsed.data : def.default;
   }
 }

@@ -2683,9 +2683,10 @@ describe('SessionSpawnerService.start — success', () => {
         permission: 'yolo',
       };
       const launch = jest.fn();
+      const prepareChild = jest.fn(async () => route);
       Object.assign(h.host, {
         piChildRoute: () => route,
-        prepareChild: async () => route,
+        prepareChild,
         startApprovedChild: async (
           _input: unknown,
           check: (actual: typeof route) => void,
@@ -2721,6 +2722,13 @@ describe('SessionSpawnerService.start — success', () => {
         h.registry.markEnded(occupying.childSessionId, 'ended', 'done');
         for (let microtask = 0; microtask < 100; microtask++)
           await Promise.resolve();
+        // Preview and start both resolve the route for the calling session.
+        expect(prepareChild).toHaveBeenCalledTimes(2);
+        for (const call of [1, 2])
+          expect(prepareChild).toHaveBeenNthCalledWith(
+            call,
+            expect.objectContaining({ parentSessionId: PARENT }),
+          );
         expect(launch).toHaveBeenCalledTimes(drift ? 0 : 1);
         expect(h.host.startChildSession).toHaveBeenCalledTimes(1);
       } finally {

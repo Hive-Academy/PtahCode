@@ -638,7 +638,7 @@ describe('ChatSessionService — SDK launch identity (TASK_2026_584)', () => {
       ).resolves.toMatchObject({
         accepted: false,
         code: 'model-catalog-unavailable',
-        message: 'catalog offline',
+        message: expect.stringContaining('catalog offline'),
       });
     });
     it('refuses an explicit model on a named account without reading the ambient catalog', async () => {
