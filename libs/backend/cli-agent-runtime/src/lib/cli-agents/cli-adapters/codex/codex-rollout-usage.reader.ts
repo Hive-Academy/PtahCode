@@ -26,9 +26,18 @@ import { isAbsolute } from 'node:path';
 import { createHash } from 'node:crypto';
 import { z } from 'zod';
 import { codexHomeDir } from '@ptah-extension/harness-sync';
-import type { AgentUsageDatum } from '@ptah-extension/shared';
-import type { IFileSystemProvider, SessionUsageContribution } from '@ptah-extension/platform-core';
-import type { UsageCollector, UsageSourceCursor } from '@ptah-extension/agent-sdk';
+import {
+  isUsageSentinelModelId,
+  type AgentUsageDatum,
+} from '@ptah-extension/shared';
+import type {
+  IFileSystemProvider,
+  SessionUsageContribution,
+} from '@ptah-extension/platform-core';
+import type {
+  UsageCollector,
+  UsageSourceCursor,
+} from '@ptah-extension/agent-sdk';
 
 /** What the gate reads from one rollout. */
 export interface CodexRolloutUsage {
@@ -59,26 +68,100 @@ const THREAD_ID_RE = /^[A-Za-z0-9-]+$/;
 
 /** A `YYYY`, `MM` or `DD` directory name. */
 const DATE_DIR_RE = /^\d+$/;
-const ROLLOUT_RE = /^rollout-.*-([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})\.jsonl$/i;
+const ROLLOUT_RE =
+  /^rollout-.*-([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})\.jsonl$/i;
 const MAX_RANGE = 256 * 1024;
 const MAX_PARTIAL_LINE = 1024 * 1024;
+/** Current Codex versions write a `session_meta` line of about 20-30 KB. */
+const FIRST_LINE_CHUNK = 64 * 1024;
+/** Prefix of the first line that the stored cursor fingerprints cover. */
+const FINGERPRINT_BYTES = 4096;
+/** Bytes just before a remembered offset that must be unchanged for its model to apply. */
+const TAIL_CHECK_BYTES = 4096;
 const number = z.number().finite().nonnegative();
 const totalsSchema = z.object({
   input_tokens: number,
   cached_input_tokens: number.optional(),
+  // Optional evidence: an unusable value means "not reported" and keeps the other counters.
+  cache_write_input_tokens: z
+    .unknown()
+    .transform((value) =>
+      typeof value === 'number' && Number.isSafeInteger(value) && value >= 0
+        ? value
+        : undefined,
+    )
+    .optional(),
   output_tokens: number,
 });
 const replayRecordSchema = z.object({
   type: z.string(),
   timestamp: z.string().optional(),
-  payload: z.object({
-    type: z.string().optional(),
-    id: z.string().optional(),
-    cwd: z.string().optional(),
-    info: z.object({ total_token_usage: totalsSchema.optional() }).nullable().optional(),
-  }).optional(),
+  payload: z
+    .object({
+      type: z.string().optional(),
+      id: z.string().optional(),
+      cwd: z.string().optional(),
+      // Any type: an unusable model must not invalidate the counters beside it.
+      model: z.unknown().optional(),
+      info: z
+        .object({ total_token_usage: totalsSchema.optional() })
+        .nullable()
+        .optional(),
+    })
+    .optional(),
 });
 type Totals = z.infer<typeof totalsSchema>;
+/** Enough of an unreadable record to reach its `type`, which Codex writes before the payload. */
+const RECORD_HEAD_BYTES = 1024;
+/** The first top-level `type`, after scalar fields only. */
+const RECORD_TYPE_RE =
+  /^\s*\{(?:\s*"[^"\\]+"\s*:\s*(?:"(?:[^"\\]|\\.)*"|[-+\d.eE]+|true|false|null)\s*,)*?\s*"type"\s*:\s*"([^"\\]*)"/;
+/** An unescaped model record, for example one appended to a torn line. */
+const MODEL_RECORD_RE = /"type"\s*:\s*"(?:turn_context|session_meta)"/;
+/** Resume models kept in memory. Only files that grow while the process runs need one. */
+const MAX_RESUME_MODELS = 256;
+/**
+ * Search four ranges for the model in force. Cumulative counters, including cache writes,
+ * have no such bound because a missing baseline would count the history again.
+ */
+const EVIDENCE_SEARCH_BYTES = 4 * MAX_RANGE;
+
+/** What the records before an offset say about the next one. */
+interface PriorState {
+  readonly totals: Totals | null;
+  /** Null when the model is withdrawn or not decided within the search bound. */
+  readonly model: string | null;
+  readonly readBytes: number;
+}
+
+/** The model in force where a read ended, and what identifies the file content before it. */
+interface ResumeModel {
+  readonly offset: number;
+  readonly fingerprint: string;
+  readonly ino: number | undefined;
+  readonly tailHash: string;
+  readonly model: string | null;
+}
+
+interface FileIdentity {
+  readonly ino?: number;
+  readonly size: number;
+  readonly mtime: number;
+}
+
+/** Whether both observations prove two different files. A missing or zero inode proves nothing. */
+function isOtherFile(a: FileIdentity, b: FileIdentity): boolean {
+  return Boolean(a.ino) && Boolean(b.ino) && a.ino !== b.ino;
+}
+
+/** Whether a new cumulative epoch starts. A decrease of cache writes alone is a correction. */
+function resetBetween(older: Totals, newer: Totals): boolean {
+  return (
+    newer.input_tokens < older.input_tokens ||
+    newer.output_tokens < older.output_tokens ||
+    (newer.cached_input_tokens ?? 0) < (older.cached_input_tokens ?? 0)
+  );
+}
 
 /** The one Codex sessions tree selected by the current host environment. */
 export function selectedCodexUsageRoots(): readonly string[] {
@@ -86,7 +169,10 @@ export function selectedCodexUsageRoots(): readonly string[] {
 }
 
 /** Iterate rollout files by date, newest first, using the same directory rules as the gate. */
-export async function* listCodexRolloutFiles(sessionsDir = selectedCodexUsageRoots()[0], startAfter?: string): AsyncGenerator<string> {
+export async function* listCodexRolloutFiles(
+  sessionsDir = selectedCodexUsageRoots()[0],
+  startAfter?: string,
+): AsyncGenerator<string> {
   for (const year of await dateDirsNewestFirst(sessionsDir)) {
     if (startAfter && year > startAfter) continue;
     for (const month of await dateDirsNewestFirst(year)) {
@@ -106,8 +192,15 @@ export async function* listCodexRolloutFiles(sessionsDir = selectedCodexUsageRoo
 /** Bounded, append-safe replay of Codex's cumulative token_count records. */
 export class CodexRolloutUsageCollector implements UsageCollector {
   readonly sourceId = 'codex-rollout' as const;
+  /** The model each recent read ended with, so the next one does not search backwards for it. */
+  private readonly resumeModels = new Map<string, ResumeModel>();
 
-  constructor(private readonly files: Pick<IFileSystemProvider, 'lstat' | 'readFileRangeNoFollow'>) {}
+  constructor(
+    private readonly files: Pick<
+      IFileSystemProvider,
+      'lstat' | 'readFileRangeNoFollow'
+    >,
+  ) {}
 
   async collect(
     file: string,
@@ -115,40 +208,111 @@ export class CodexRolloutUsageCollector implements UsageCollector {
     budgetBytes: number,
     { accountRef = 'ambient' }: { accountRef?: string } = {},
   ): Promise<{
-    events: readonly SessionUsageContribution[]; next: UsageSourceCursor; more: boolean;
+    events: readonly SessionUsageContribution[];
+    next: UsageSourceCursor;
+    more: boolean;
+    consumedBytes: number;
   }> {
     const match = ROLLOUT_RE.exec(basename(file));
     if (!match) throw new Error('Invalid Codex rollout filename');
-    if (!this.files.readFileRangeNoFollow) throw new Error('Bounded range read is unavailable');
+    if (!this.files.readFileRangeNoFollow)
+      throw new Error('Bounded range read is unavailable');
     const threadId = match[1].toLowerCase();
     // Only the ledger's original ambient home keeps the unscoped replay keys.
     const prefix = accountRef === 'ambient' ? 'codex' : `codex:${accountRef}`;
     const stat = await this.files.lstat(file);
-    const head = await this.files.readFileRangeNoFollow(file, 0, Math.min(4096, Math.max(1, stat.size)));
-    const headEnd = head.bytes.indexOf(10);
-    const fingerprint = createHash('sha256').update(headEnd < 0 ? head.bytes : head.bytes.subarray(0, headEnd)).digest('hex').slice(0, 32);
-    const meta = headEnd < 0 ? null : parseReplayLine(new TextDecoder().decode(head.bytes.subarray(0, headEnd)));
-    const nativeMatch = meta?.type !== 'session_meta' || !meta.payload?.id || meta.payload.id.toLowerCase() === threadId;
-    const worktreePath = meta?.type === 'session_meta' && meta.payload?.cwd && isAbsolute(meta.payload.cwd)
-      ? meta.payload.cwd : null;
-    let offset = cursor?.sourcePath === file && cursor.fingerprint === fingerprint && cursor.byteOffset <= stat.size
-      ? cursor.byteOffset : 0;
+    const firstLine = await this.firstLine(file, stat.size);
+    // Hash only the prefix. A wider hash would invalidate every stored cursor and replay its file.
+    const fingerprint = createHash('sha256')
+      .update(firstLine.bytes.subarray(0, FINGERPRINT_BYTES))
+      .digest('hex')
+      .slice(0, 32);
+    const meta = firstLine.complete
+      ? parseReplayLine(new TextDecoder().decode(firstLine.bytes))
+      : null;
+    // Like the previous reader, a first line that is unfinished or unreadable stays billable.
+    // Only a parsed session_meta that names another thread withholds the bill.
+    const nativeMatch =
+      meta === null ||
+      meta.type !== 'session_meta' ||
+      !meta.payload?.id ||
+      meta.payload.id.toLowerCase() === threadId;
+    const worktreePath =
+      meta?.type === 'session_meta' &&
+      meta.payload?.cwd &&
+      isAbsolute(meta.payload.cwd)
+        ? meta.payload.cwd
+        : null;
+    const limit = Math.min(Math.max(1, budgetBytes), 1024 * 1024);
+    const cursorAt = (byteOffset: number, lastEventKey?: string) => ({
+      sourceId: this.sourceId,
+      sourcePath: file,
+      fingerprint,
+      mtimeMs: Math.floor(stat.mtime),
+      byteOffset,
+      lastEventKey: lastEventKey ?? cursor?.lastEventKey ?? null,
+    });
+    let offset =
+      cursor?.sourcePath === file &&
+      cursor.fingerprint === fingerprint &&
+      cursor.byteOffset <= stat.size
+        ? cursor.byteOffset
+        : 0;
+    // An unchanged file has nothing to attribute, so it needs no state.
+    const hasUnread = offset < stat.size;
+    const known = this.resumeModels.get(file);
+    let tail: Uint8Array =
+      offset > 0 && (known || hasUnread)
+        ? await this.tailBefore(file, offset)
+        : new Uint8Array(0);
+    // A missing or zero inode proves nothing, so it never confirms a remembered model.
+    const resume =
+      known &&
+      known.offset === offset &&
+      known.fingerprint === fingerprint &&
+      Boolean(known.ino) &&
+      known.ino === stat.ino &&
+      known.tailHash === hash(tail)
+        ? known
+        : undefined;
+    if (known && !resume) this.resumeModels.delete(file);
     const originalOffset = offset;
-    const previous = offset > 0 ? await this.previousTotals(file, offset) : null;
-    let totals = previous;
+    let recoveryOffset = offset;
+    const cursorTail = tail;
+    /** The cursor is inside a record, so the bytes up to the next newline are only its tail. */
+    const cutsRecord = offset > 0 && hasUnread && tail.at(-1) !== 10;
+    // Include the identity reads before the forward scan replaces the cursor tail.
+    let recoveredBytes = firstLine.readBytes + tail.length;
+    let totals: Totals | null = null;
+    // Undefined needs recovery. Null is a decision, including a model withdrawn on this pass.
+    let model = offset === 0 ? null : resume?.model;
     const events: SessionUsageContribution[] = [];
     const decoder = new TextDecoder();
     const started = Date.now();
     let readOffset = offset;
     let pending = new Uint8Array(0);
-    let discardLine = false;
+    let discardLine = cutsRecord;
+    // The cursor tail also covers a marker split across a discarded chunk or pass boundary.
+    // Stop at the last newline so a previous record cannot invalidate this one.
+    const hidesModel = (part: Uint8Array) =>
+      MODEL_RECORD_RE.test(
+        decoder.decode(tail.subarray(tail.lastIndexOf(10) + 1)) +
+          decoder.decode(part),
+      );
     let readBytes = 0;
-    const limit = Math.min(Math.max(1, budgetBytes), 1024 * 1024);
     // The budget and the time slice end a call only after the cursor advanced, so a record
     // longer than the budget is still read; MAX_PARTIAL_LINE bounds that overrun.
-    while (readOffset < stat.size && (offset === originalOffset || (readBytes < limit && Date.now() - started < 20))) {
+    while (
+      readOffset < stat.size &&
+      (offset === originalOffset ||
+        (readBytes < limit && Date.now() - started < 20))
+    ) {
       const room = readBytes < limit ? limit - readBytes : MAX_RANGE;
-      const chunk = await this.files.readFileRangeNoFollow(file, readOffset, Math.min(MAX_RANGE, stat.size - readOffset, room));
+      const chunk = await this.files.readFileRangeNoFollow(
+        file,
+        readOffset,
+        Math.min(MAX_RANGE, stat.size - readOffset, room),
+      );
       if (chunk.bytes.length === 0) break;
       readOffset += chunk.bytes.length;
       readBytes += chunk.bytes.length;
@@ -160,37 +324,128 @@ export class CodexRolloutUsageCollector implements UsageCollector {
       for (let i = 0; i < joined.length; i++) {
         if (joined[i] !== 10) continue;
         const lineOffset = baseOffset + i + 1;
-        if (!discardLine) {
-          const record = parseReplayLine(decoder.decode(joined.subarray(start, i)));
-          if (record?.type === 'event_msg' && record.payload?.type === 'token_count') {
+        if (discardLine) {
+          // Never emit the record containing the cursor. Its complete counters
+          // still form the baseline for a later count in this same pass.
+          if (cutsRecord && offset === originalOffset)
+            recoveryOffset = lineOffset;
+          if (hidesModel(joined.subarray(start, i))) model = null;
+        } else {
+          const line = decoder.decode(joined.subarray(start, i));
+          const record = parseReplayLine(line);
+          const change = record ? modelChange(record) : unreadableChange(line);
+          if (change !== undefined) model = change;
+          if (
+            record?.type === 'event_msg' &&
+            record.payload?.type === 'token_count'
+          ) {
             const current = record.payload.info?.total_token_usage;
             if (current) {
-              const reset = totals !== null && (current.input_tokens < totals.input_tokens ||
-                current.output_tokens < totals.output_tokens ||
-                (current.cached_input_tokens ?? 0) < (totals.cached_input_tokens ?? 0));
-              if (reset) totals = null;
+              // Recover the baseline from the current file only when a delta needs it.
+              // Otherwise each token-free pass could read all the way back to byte zero.
+              if (!totals && recoveryOffset > 0) {
+                const previous = await this.scanBack(
+                  file,
+                  recoveryOffset,
+                  cutsRecord,
+                  model === undefined ? 'totals-and-model' : 'totals',
+                  recoveryOffset === originalOffset ? cursorTail : undefined,
+                );
+                recoveredBytes += previous.readBytes;
+                totals = previous.totals;
+                if (model === undefined) model = previous.model;
+              }
+              // Most rollouts never report writes. Only search older records
+              // when a reported count actually needs an omitted baseline.
+              if (
+                totals &&
+                totals.cache_write_input_tokens === undefined &&
+                current.cache_write_input_tokens !== undefined
+              ) {
+                const prior = await this.scanBack(
+                  file,
+                  recoveryOffset,
+                  cutsRecord,
+                  'writes',
+                );
+                recoveredBytes += prior.readBytes;
+                totals = {
+                  ...totals,
+                  cache_write_input_tokens:
+                    prior.totals?.cache_write_input_tokens ?? 0,
+                };
+              }
+              if (totals && resetBetween(totals, current)) totals = null;
+              current.cache_write_input_tokens ??= totals
+                ? totals.cache_write_input_tokens
+                : 0;
               const input = current.input_tokens - (totals?.input_tokens ?? 0);
-              const output = current.output_tokens - (totals?.output_tokens ?? 0);
-              const cache = (current.cached_input_tokens ?? 0) - (totals?.cached_input_tokens ?? 0);
+              const output =
+                current.output_tokens - (totals?.output_tokens ?? 0);
+              // Reads are saved as reported. Writes are clamped to the gross input left after
+              // the reads, keeping the raw totals for the next delta.
+              const cache =
+                (current.cached_input_tokens ?? 0) -
+                (totals?.cached_input_tokens ?? 0);
+              const cacheWrite = Math.max(
+                0,
+                Math.min(
+                  Math.max(0, input - cache),
+                  (current.cache_write_input_tokens ?? 0) -
+                    (totals?.cache_write_input_tokens ?? 0),
+                ),
+              );
               totals = current;
-              if (input !== 0 || output !== 0 || cache !== 0) {
-                const occurredAt = record.timestamp ? Date.parse(record.timestamp) : NaN;
+              if (
+                input !== 0 ||
+                output !== 0 ||
+                cache !== 0 ||
+                cacheWrite !== 0
+              ) {
+                const occurredAt = record.timestamp
+                  ? Date.parse(record.timestamp)
+                  : NaN;
                 const eventKey = `${prefix}:${threadId}:0:${lineOffset}`;
                 events.push({
                   accountRef,
-                  sessionId: threadId, producer: 'transcript-replay', runId: threadId,
-                  nativeThreadId: threadId, turnId: null, eventKey,
-                  parentSessionId: null, subagentId: null, providerId: 'codex',
+                  sessionId: threadId,
+                  producer: 'transcript-replay',
+                  runId: threadId,
+                  nativeThreadId: threadId,
+                  turnId: null,
+                  eventKey,
+                  parentSessionId: null,
+                  subagentId: null,
+                  providerId: 'codex',
                   workspaceKey: worktreePath ?? null,
                   worktreePath,
-                  occurredAtMs: Number.isFinite(occurredAt) ? occurredAt : Math.floor(stat.mtime),
-                   revision: lineOffset, models: [{ modelId: null, inputTokens: Math.max(0, input - cache),
-                    outputTokens: output, cacheReadTokens: cache, cacheCreationTokens: null,
-                    knownCostMicroUsd: null, costAuthority: 'unpriced' }],
-                  totalCostMicroUsd: null, totalCostAuthority: 'unpriced', pricingVersion: null,
-                  source: 'replay', missingReason: nativeMatch ? null : 'unmatched-provider-event',
+                  occurredAtMs: Number.isFinite(occurredAt)
+                    ? occurredAt
+                    : Math.floor(stat.mtime),
+                  revision: lineOffset,
+                  models: [
+                    {
+                      modelId: model ?? null,
+                      inputTokens: Math.max(0, input - cache - cacheWrite),
+                      // A rollout that reports no cache writes means zero, not unknown: the
+                      // valuation filter skips a row whose cache-write count is NULL.
+                      outputTokens: output,
+                      cacheReadTokens: cache,
+                      cacheCreationTokens: cacheWrite,
+                      knownCostMicroUsd: null,
+                      costAuthority: 'unpriced',
+                    },
+                  ],
+                  totalCostMicroUsd: null,
+                  totalCostAuthority: 'unpriced',
+                  pricingVersion: null,
+                  source: 'replay',
+                  missingReason: nativeMatch
+                    ? null
+                    : 'unmatched-provider-event',
                   billable: nativeMatch,
-                  coverageStartMs: null, coverageEndMs: null,
+                  coverageStartMs: null,
+                  coverageEndMs: null,
                 });
               }
             }
@@ -201,47 +456,250 @@ export class CodexRolloutUsageCollector implements UsageCollector {
         offset = lineOffset;
       }
       pending = joined.slice(start);
+      tail = lastBytes(tail, joined.subarray(0, start));
       if (pending.length >= MAX_PARTIAL_LINE) {
         // An oversized JSONL line has no trustworthy usage.
+        if (
+          discardLine
+            ? hidesModel(pending)
+            : unreadableChange(decoder.decode(pending)) === null
+        )
+          model = null;
+        tail = lastBytes(tail, pending);
         pending = new Uint8Array(0);
         discardLine = true;
         offset = readOffset;
       }
-      if (Date.now() - started >= 20) await new Promise<void>((resolve) => setImmediate(resolve));
+      if (Date.now() - started >= 20)
+        await new Promise<void>((resolve) => setImmediate(resolve));
     }
-    return { events, next: { sourceId: this.sourceId, sourcePath: file, fingerprint,
-      mtimeMs: Math.floor(stat.mtime), byteOffset: offset, lastEventKey: events.at(-1)?.eventKey ?? cursor?.lastEventKey ?? null },
-      more: offset < stat.size };
+    // Preserve the model before it falls outside the search window on a later pass.
+    if (hasUnread && !cutsRecord && model === undefined) {
+      const previous = await this.scanBack(
+        file,
+        originalOffset,
+        cutsRecord,
+        'model',
+      );
+      recoveredBytes += previous.readBytes;
+      model = previous.model;
+    }
+    await this.assertUnchanged(file, stat);
+    // A cold start inside a record cannot establish a model from that record.
+    // Leave the model uncached so the next read can reconsider the whole record.
+    if (hasUnread && (resume || !cutsRecord))
+      this.rememberModel(file, {
+        offset,
+        fingerprint,
+        ino: stat.ino,
+        tailHash: hash(tail),
+        model: model ?? null,
+      });
+    return {
+      events,
+      next: cursorAt(offset, events.at(-1)?.eventKey),
+      more: offset < stat.size,
+      consumedBytes: recoveredBytes + readBytes,
+    };
   }
 
-  private async previousTotals(file: string, offset: number): Promise<Totals | null> {
-    if (!this.files.readFileRangeNoFollow) throw new Error('Bounded range read is unavailable');
-    let end = offset;
-    let suffix = new Uint8Array(0);
-    while (end > 0) {
-      const start = Math.max(0, end - MAX_RANGE);
-      const part = await this.files.readFileRangeNoFollow(file, start, end - start);
-      const bytes = new Uint8Array(part.bytes.length + suffix.length);
-      bytes.set(part.bytes);
-      bytes.set(suffix, part.bytes.length);
-      let lineEnd = bytes.length - 1;
-      for (let i = lineEnd - 1; i >= 0; i--) {
-        if (bytes[i] !== 10) continue;
-        const record = parseReplayLine(new TextDecoder().decode(bytes.subarray(i + 1, lineEnd)));
-        const totals = record?.type === 'event_msg' && record.payload?.type === 'token_count'
-          ? record.payload.info?.total_token_usage : null;
-        if (totals) return totals;
-        lineEnd = i;
-      }
-      suffix = bytes.subarray(0, lineEnd).slice();
-      if (suffix.length > MAX_PARTIAL_LINE) suffix = new Uint8Array(0);
-      end = start;
+  /** Every range read opens the path again, so one call must see one file from start to end. */
+  private async assertUnchanged(
+    file: string,
+    before: FileIdentity,
+  ): Promise<void> {
+    const after = await this.files.lstat(file);
+    if (
+      isOtherFile(before, after) ||
+      after.size < before.size ||
+      (after.size === before.size && after.mtime !== before.mtime)
+    )
+      throw new Error('File changed');
+  }
+
+  private rememberModel(file: string, resume: ResumeModel): void {
+    this.resumeModels.delete(file);
+    this.resumeModels.set(file, resume);
+    if (this.resumeModels.size <= MAX_RESUME_MODELS) return;
+    const oldest = this.resumeModels.keys().next().value;
+    if (oldest !== undefined) this.resumeModels.delete(oldest);
+  }
+
+  private async tailBefore(file: string, offset: number): Promise<Uint8Array> {
+    if (!this.files.readFileRangeNoFollow)
+      throw new Error('Bounded range read is unavailable');
+    const length = Math.min(offset, TAIL_CHECK_BYTES);
+    if (length === 0) return new Uint8Array(0);
+    const { bytes } = await this.files.readFileRangeNoFollow(
+      file,
+      offset - length,
+      length,
+    );
+    return bytes;
+  }
+
+  /** The first line without its newline; incomplete when none ends it within the size or the cap. */
+  private async firstLine(
+    file: string,
+    size: number,
+  ): Promise<{ bytes: Uint8Array; complete: boolean; readBytes: number }> {
+    if (!this.files.readFileRangeNoFollow)
+      throw new Error('Bounded range read is unavailable');
+    const cap = Math.min(size, MAX_PARTIAL_LINE);
+    const parts: Uint8Array[] = [];
+    let length = 0;
+    let readBytes = 0;
+    let complete = false;
+    while (!complete && length < cap) {
+      const { bytes } = await this.files.readFileRangeNoFollow(
+        file,
+        length,
+        Math.min(FIRST_LINE_CHUNK, cap - length),
+      );
+      if (bytes.length === 0) break;
+      readBytes += bytes.length;
+      const end = bytes.indexOf(10);
+      complete = end >= 0;
+      const part = complete ? bytes.subarray(0, end) : bytes;
+      parts.push(part);
+      length += part.length;
     }
-    return null;
+    return { bytes: Buffer.concat(parts, length), complete, readBytes };
+  }
+
+  /**
+   * Search backwards from `offset` for the requested cumulative totals or cache writes.
+   * Only the model search is bounded by `EVIDENCE_SEARCH_BYTES`.
+   */
+  private async scanBack(
+    file: string,
+    offset: number,
+    cutsRecord: boolean,
+    wanted: 'totals' | 'totals-and-model' | 'model' | 'writes',
+    cursorTail?: Uint8Array,
+  ): Promise<PriorState> {
+    if (!this.files.readFileRangeNoFollow)
+      throw new Error('Bounded range read is unavailable');
+    let readBytes = 0;
+    let totals: Totals | null = null;
+    let newer: Totals | null = null;
+    /** Undefined until a record decides it; null once a record withdrew the model. */
+    let model: string | null | undefined =
+      wanted === 'model' || wanted === 'totals-and-model' ? undefined : null;
+    let cutLine = cutsRecord;
+    let discardLine = false;
+    let suffix: Uint8Array = new Uint8Array(0);
+    // Recovery starts immediately after a complete record, including a cut one.
+    let end = offset - 1;
+    // The identity check already read and charged this range on this pass.
+    // Exclude the last byte just like the normal backward read.
+    let recent =
+      wanted === 'totals' &&
+      cursorTail?.length === Math.min(offset, TAIL_CHECK_BYTES)
+        ? cursorTail.subarray(0, -1)
+        : undefined;
+    const evidenceStart = end - EVIDENCE_SEARCH_BYTES;
+    const isDone = () => {
+      if (wanted === 'writes')
+        return totals?.cache_write_input_tokens !== undefined;
+      const modelDone = model !== undefined || end <= evidenceStart;
+      return modelDone && (wanted === 'model' || totals !== null);
+    };
+    while (end > 0 && !isDone()) {
+      const start = Math.max(0, end - (recent?.length ?? MAX_RANGE));
+      const part =
+        recent ??
+        (await this.files.readFileRangeNoFollow(file, start, end - start))
+          .bytes;
+      if (!recent) readBytes += part.length;
+      recent = undefined;
+      const bytes = new Uint8Array(part.length + suffix.length);
+      bytes.set(part);
+      bytes.set(suffix, part.length);
+      // The suffix already excludes its newline. Treat byte zero of the
+      // file as a record boundary even without a preceding newline.
+      let lineEnd = bytes.length;
+      for (let i = lineEnd - 1; i >= (start === 0 ? -1 : 0); i--) {
+        if (i >= 0 && bytes[i] !== 10) continue;
+        const line = discardLine
+          ? ''
+          : new TextDecoder().decode(bytes.subarray(i + 1, lineEnd));
+        const record = parseReplayLine(line);
+        const found =
+          record?.type === 'event_msg' && record.payload?.type === 'token_count'
+            ? record.payload.info?.total_token_usage
+            : null;
+        if (found && totals?.cache_write_input_tokens === undefined) {
+          totals = {
+            ...(totals ?? found),
+            // An omitted counter inherits only within the same cumulative epoch.
+            cache_write_input_tokens:
+              newer && resetBetween(found, newer)
+                ? 0
+                : found.cache_write_input_tokens,
+          };
+          newer = found;
+        }
+        if (model === undefined && start >= evidenceStart) {
+          // A discarded line is longer than the bound, so it never gets here.
+          // A cut record can withdraw a model but cannot establish one.
+          model =
+            cutLine || !record ? unreadableChange(line) : modelChange(record);
+        }
+        discardLine = false;
+        cutLine = false;
+        lineEnd = i;
+        if (isDone()) break;
+      }
+      end = start;
+      discardLine ||= lineEnd > MAX_PARTIAL_LINE;
+      suffix = discardLine ? new Uint8Array(0) : bytes.slice(0, lineEnd);
+    }
+    return { totals, model: model ?? null, readBytes };
   }
 }
 
-function parseReplayLine(line: string): z.infer<typeof replayRecordSchema> | null {
+function hash(bytes: Uint8Array): string {
+  return createHash('sha256').update(bytes).digest('hex');
+}
+
+/** The last `TAIL_CHECK_BYTES` of `before` followed by `added`. */
+function lastBytes(before: Uint8Array, added: Uint8Array): Uint8Array {
+  return Buffer.concat([before, added.subarray(-TAIL_CHECK_BYTES)]).subarray(
+    -TAIL_CHECK_BYTES,
+  );
+}
+
+/**
+ * What a record does to the model in force: a string sets it, null withdraws it and undefined
+ * leaves it. A `turn_context` that names no real model starts a turn whose model is unknown, so
+ * the model of an earlier turn must not carry over.
+ */
+function modelChange(
+  record: z.infer<typeof replayRecordSchema>,
+): string | null | undefined {
+  if (record.type !== 'turn_context' && record.type !== 'session_meta')
+    return undefined;
+  const model = record.payload?.model;
+  if (typeof model !== 'string' && model !== null && model !== undefined)
+    return null;
+  if (model && model !== 'unknown' && !isUsageSentinelModelId(model))
+    return model;
+  return record.type === 'turn_context' ? null : undefined;
+}
+
+/** `modelChange` for a malformed or oversized record: withdraws unless it cannot name a model. */
+function unreadableChange(text: string): null | undefined {
+  if (!text.trim()) return undefined;
+  return RECORD_TYPE_RE.test(text.slice(0, RECORD_HEAD_BYTES)) &&
+    !MODEL_RECORD_RE.test(text)
+    ? undefined
+    : null;
+}
+
+function parseReplayLine(
+  line: string,
+): z.infer<typeof replayRecordSchema> | null {
   try {
     const raw: unknown = JSON.parse(line);
     const parsed = replayRecordSchema.safeParse(raw);
@@ -273,7 +731,16 @@ export async function readCodexRolloutUsage(
   const tokens = await readLastRequestInputTokens(file, size);
   return tokens === null
     ? null
-    : { file, lastRequestInputTokens: tokens, requestContext: { status: 'reported', value: tokens, source: 'session-file' }, modifiedAtMs: mtimeMs };
+    : {
+        file,
+        lastRequestInputTokens: tokens,
+        requestContext: {
+          status: 'reported',
+          value: tokens,
+          source: 'session-file',
+        },
+        modifiedAtMs: mtimeMs,
+      };
 }
 
 /**
@@ -317,7 +784,8 @@ async function dateDirsNewestFirst(dir: string): Promise<string[]> {
 async function listRegularFiles(dir: string): Promise<string[]> {
   try {
     return (await readdir(dir, { withFileTypes: true }))
-      .filter((entry) => entry.isFile()).map((entry) => entry.name);
+      .filter((entry) => entry.isFile())
+      .map((entry) => entry.name);
   } catch (error: unknown) {
     if (isMissing(error)) return [];
     throw error;

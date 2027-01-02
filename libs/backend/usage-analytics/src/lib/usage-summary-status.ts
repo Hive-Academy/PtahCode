@@ -1,7 +1,22 @@
 import { codexModelKey } from './sources/codex.source';
-import { costMicroUsdFromRate, isUsageSentinelModelId, UNATTRIBUTED_MODEL_ID, UsageTopSessionSchema } from '@ptah-extension/shared';
-import type { AppliedModelRate, UsageSourceStatus, UsageSummary } from '@ptah-extension/shared';
-import { ANALYTICS_VALUATION_LIMIT, type AnalyticsUsageOverride, type SessionStatsRepository, type UsageImportStatus, type WorkspaceGrokTurnMatch } from '@ptah-extension/persistence-sqlite';
+import {
+  costMicroUsdFromRate,
+  isUsageSentinelModelId,
+  UNATTRIBUTED_MODEL_ID,
+  UsageTopSessionSchema,
+} from '@ptah-extension/shared';
+import type {
+  AppliedModelRate,
+  UsageSourceStatus,
+  UsageSummary,
+} from '@ptah-extension/shared';
+import {
+  ANALYTICS_VALUATION_LIMIT,
+  type AnalyticsUsageOverride,
+  type SessionStatsRepository,
+  type UsageImportStatus,
+  type WorkspaceGrokTurnMatch,
+} from '@ptah-extension/persistence-sqlite';
 import { setImmediate as yieldImmediate } from 'node:timers/promises';
 import type { ImportProviderId } from './collectors';
 import type { RootListedSourceId } from './collectors/import-collector-ids';
@@ -9,7 +24,11 @@ import type { CodexImportCoverage } from './usage-reconciliation.types';
 import { ABORTED, untilAborted } from './usage-deadline';
 import type { UsagePricingService } from './usage-pricing.service';
 import type { UsageContribution } from './usage-source.types';
-import { importStatusesByProvider, type ImportStatusRead, type ProviderReadPlans } from './usage-source-gating';
+import {
+  importStatusesByProvider,
+  type ImportStatusRead,
+  type ProviderReadPlans,
+} from './usage-source-gating';
 
 /**
  * Status mapping and ledger valuation helpers of the usage summary. Statuses
@@ -17,17 +36,37 @@ import { importStatusesByProvider, type ImportStatusRead, type ProviderReadPlans
  */
 
 /** Every summary source id, in the long-standing order statuses are listed in. */
-export const FALLBACK_SOURCE_IDS = ['claude-ledger', 'codex', 'opencode', 'grok', 'kimi-cli', 'antigravity', 'ollama-cloud'] as const;
+export const FALLBACK_SOURCE_IDS = [
+  'claude-ledger',
+  'codex',
+  'opencode',
+  'grok',
+  'kimi-cli',
+  'antigravity',
+  'ollama-cloud',
+] as const;
 /** Imported providers, in the order their statuses have always been listed. */
-export const IMPORTED_PROVIDER_IDS: readonly ImportProviderId[] = ['opencode', 'grok', 'kimi-cli', 'antigravity'];
+export const IMPORTED_PROVIDER_IDS: readonly ImportProviderId[] = [
+  'opencode',
+  'grok',
+  'kimi-cli',
+  'antigravity',
+];
 export const USAGE_SOURCE_FAILED = 'Usage source failed';
 const MAX_REASON = 500;
 
 export type PriceSource = UsageSummary['pricing']['source'];
-export type ValuationRows = Awaited<ReturnType<SessionStatsRepository['getAnalyticsValuationRows']>>;
+export type ValuationRows = Awaited<
+  ReturnType<SessionStatsRepository['getAnalyticsValuationRows']>
+>;
 
 /** Token buckets of the replay rows a live Grok turn owns; input is uncached input. */
-export interface GrokDiskTokens { uncached: number; output: number; cacheRead: number; cacheWrite: number }
+export interface GrokDiskTokens {
+  uncached: number;
+  output: number;
+  cacheRead: number;
+  cacheWrite: number;
+}
 
 export function dayOf(ms: number): string {
   return new Date(ms).toISOString().slice(0, 10);
@@ -50,8 +89,13 @@ export function importedProviderStatuses(
   liveStatuses: ReadonlyMap<string, UsageSourceStatus>,
 ): UsageSourceStatus[] {
   if (read === 'aborted') {
-    return IMPORTED_PROVIDER_IDS.map((sourceId) =>
-      ({ sourceId, status: 'partial', reason: 'time-budget', reasonCode: 'time-budget', severity: 'actionable' }));
+    return IMPORTED_PROVIDER_IDS.map((sourceId) => ({
+      sourceId,
+      status: 'partial',
+      reason: 'time-budget',
+      reasonCode: 'time-budget',
+      severity: 'actionable',
+    }));
   }
   const rows = read === 'failed' ? null : importStatusesByProvider(read);
   return IMPORTED_PROVIDER_IDS.map((sourceId): UsageSourceStatus => {
@@ -59,17 +103,35 @@ export function importedProviderStatuses(
     const live = liveStatuses.get(sourceId);
     if (plan.mode === 'live') return liveModeStatus(sourceId, live, plan.notes);
     if (!rows) {
-      return { sourceId, status: 'partial', reason: 'Import status could not be read', reasonCode: 'source-failed', severity: 'actionable' };
+      return {
+        sourceId,
+        status: 'partial',
+        reason: 'Import status could not be read',
+        reasonCode: 'source-failed',
+        severity: 'actionable',
+      };
     }
-    const base = withNotes(importedProviderStatus(sourceId, rows.get(sourceId), ledgerProviders.has(sourceId)), plan.notes);
+    const base = withNotes(
+      importedProviderStatus(
+        sourceId,
+        rows.get(sourceId),
+        ledgerProviders.has(sourceId),
+      ),
+      plan.notes,
+    );
     return plan.tail ? withTail(base, live) : base;
   });
 }
 
 /** Reason of a provider whose last cycle did not cover every root; see `importStatusRowStatus`. */
-export const PARTIAL_COVERAGE_REASON = 'Some local histories were not scanned in the last import cycle; totals may be incomplete';
+export const PARTIAL_COVERAGE_REASON =
+  'Some local histories were not scanned in the last import cycle; totals may be incomplete';
 
-function importedProviderStatus(sourceId: ImportProviderId, row: UsageImportStatus | undefined, hasRows: boolean): UsageSourceStatus {
+function importedProviderStatus(
+  sourceId: ImportProviderId,
+  row: UsageImportStatus | undefined,
+  hasRows: boolean,
+): UsageSourceStatus {
   return importStatusRowStatus(sourceId, row, hasRows, 'complete');
 }
 
@@ -103,56 +165,138 @@ function importStatusRowStatus(
   hasRows: boolean,
   coverage: CodexImportCoverage,
 ): UsageSourceStatus {
-  const coverageStart = row?.windowStartMs != null ? { coverageStart: dayOf(row.windowStartMs) } : {};
+  const coverageStart =
+    row?.windowStartMs != null
+      ? { coverageStart: dayOf(row.windowStartMs) }
+      : {};
   // A later cycle of a provider that already caught up keeps its imported totals.
   if (!row || (row.state === 'importing' && row.caughtUpAtMs === null)) {
-    return { sourceId, status: 'partial', ...coverageStart, reason: 'Importing local history; totals may be incomplete',
-      reasonCode: 'importing', severity: 'actionable' };
+    return {
+      sourceId,
+      status: 'partial',
+      ...coverageStart,
+      reason: 'Importing local history; totals may be incomplete',
+      reasonCode: 'importing',
+      severity: 'actionable',
+    };
   }
   if (coverage === 'partial' && row.state !== 'error') {
-    const malformed = row.malformedRecords > 0 ? { malformedRecords: row.malformedRecords } : {};
-    return { sourceId, status: 'partial', ...coverageStart, ...malformed, reason: PARTIAL_COVERAGE_REASON,
-      reasonCode: 'importing', severity: 'actionable' };
+    const malformed =
+      row.malformedRecords > 0
+        ? { malformedRecords: row.malformedRecords }
+        : {};
+    return {
+      sourceId,
+      status: 'partial',
+      ...coverageStart,
+      ...malformed,
+      reason: PARTIAL_COVERAGE_REASON,
+      reasonCode: 'importing',
+      severity: 'actionable',
+    };
   }
   if (row.state === 'caught-up' || row.state === 'importing') {
-    if (row.malformedRecords === 0) return { sourceId, status: 'complete', ...coverageStart };
-    return { sourceId, status: 'partial', ...coverageStart, malformedRecords: row.malformedRecords,
+    if (row.malformedRecords === 0)
+      return { sourceId, status: 'complete', ...coverageStart };
+    return {
+      sourceId,
+      status: 'partial',
+      ...coverageStart,
+      malformedRecords: row.malformedRecords,
       reason: `${row.malformedRecords} malformed ${row.malformedRecords === 1 ? 'record was' : 'records were'} skipped`,
-      reasonCode: 'malformed-records', severity: 'actionable' };
+      reasonCode: 'malformed-records',
+      severity: 'actionable',
+    };
   }
   if (row.state === 'missing') {
-    return { sourceId, status: 'unavailable', reason: 'No local history found', reasonCode: 'no-local-history', severity: 'info' };
+    return {
+      sourceId,
+      status: 'unavailable',
+      reason: 'No local history found',
+      reasonCode: 'no-local-history',
+      severity: 'info',
+    };
   }
-  return { sourceId, status: hasRows ? 'partial' : 'unavailable', ...coverageStart,
-    reason: (row.lastError?.trim() || 'Local history could not be read').slice(0, MAX_REASON),
-    reasonCode: 'source-unreadable', severity: 'actionable' };
+  return {
+    sourceId,
+    status: hasRows ? 'partial' : 'unavailable',
+    ...coverageStart,
+    reason: (row.lastError?.trim() || 'Local history could not be read').slice(
+      0,
+      MAX_REASON,
+    ),
+    reasonCode: 'source-unreadable',
+    severity: 'actionable',
+  };
 }
 
 function joinReason(...parts: readonly (string | undefined)[]): string {
-  return parts.filter((part): part is string => Boolean(part)).join('; ').slice(0, MAX_REASON);
+  return parts
+    .filter((part): part is string => Boolean(part))
+    .join('; ')
+    .slice(0, MAX_REASON);
 }
 
 /** A live-mode provider: totals come from its live reader, so its status does too. */
-function liveModeStatus(sourceId: ImportProviderId, live: UsageSourceStatus | undefined, notes: readonly string[]): UsageSourceStatus {
-  if (!live) return { sourceId, status: 'partial', reason: 'time-budget', reasonCode: 'time-budget', severity: 'actionable' };
+function liveModeStatus(
+  sourceId: ImportProviderId,
+  live: UsageSourceStatus | undefined,
+  notes: readonly string[],
+): UsageSourceStatus {
+  if (!live)
+    return {
+      sourceId,
+      status: 'partial',
+      reason: 'time-budget',
+      reasonCode: 'time-budget',
+      severity: 'actionable',
+    };
   const classified = classifyStatus({ ...live, sourceId });
   if (classified.status === 'complete') {
-    return { ...classified, reason: joinReason(...notes), reasonCode: 'importing', severity: 'info' };
+    return {
+      ...classified,
+      reason: joinReason(...notes),
+      reasonCode: 'importing',
+      severity: 'info',
+    };
   }
   return { ...classified, reason: joinReason(classified.reason, ...notes) };
 }
 
-function withNotes(status: UsageSourceStatus, notes: readonly string[]): UsageSourceStatus {
+function withNotes(
+  status: UsageSourceStatus,
+  notes: readonly string[],
+): UsageSourceStatus {
   if (!notes.length) return status;
-  return { ...status, reason: joinReason(status.reason, ...notes), ...(status.status === 'complete' ? { severity: 'info' as const } : {}) };
+  return {
+    ...status,
+    reason: joinReason(status.reason, ...notes),
+    ...(status.status === 'complete' ? { severity: 'info' as const } : {}),
+  };
 }
 
 /** A tail cut short or failed leaves newer usage out, so the provider is partial. */
-function withTail(status: UsageSourceStatus, tail: UsageSourceStatus | undefined): UsageSourceStatus {
+function withTail(
+  status: UsageSourceStatus,
+  tail: UsageSourceStatus | undefined,
+): UsageSourceStatus {
   const cause = tail === undefined ? 'time-budget' : tail.reason;
-  if (cause !== 'time-budget' && cause !== 'fact-limit' && cause !== USAGE_SOURCE_FAILED) return status;
-  return { ...status, status: 'partial', reason: joinReason(status.reason, `Newer usage could not be read live (${cause})`),
-    reasonCode: cause === USAGE_SOURCE_FAILED ? 'source-failed' : cause, severity: 'actionable' };
+  if (
+    cause !== 'time-budget' &&
+    cause !== 'fact-limit' &&
+    cause !== USAGE_SOURCE_FAILED
+  )
+    return status;
+  return {
+    ...status,
+    status: 'partial',
+    reason: joinReason(
+      status.reason,
+      `Newer usage could not be read live (${cause})`,
+    ),
+    reasonCode: cause === USAGE_SOURCE_FAILED ? 'source-failed' : cause,
+    severity: 'actionable',
+  };
 }
 
 /**
@@ -166,15 +310,22 @@ export function classifyStatus(status: UsageSourceStatus): UsageSourceStatus {
     return { ...status, reasonCode: status.reason, severity: 'actionable' };
   }
   if (status.severity !== undefined) return status;
-  if (status.reason === USAGE_SOURCE_FAILED) return { ...status, reasonCode: 'source-failed', severity: 'actionable' };
-  if (status.status === 'unavailable' && status.reason !== undefined && /\bmissing$/i.test(status.reason)) {
+  if (status.reason === USAGE_SOURCE_FAILED)
+    return { ...status, reasonCode: 'source-failed', severity: 'actionable' };
+  if (
+    status.status === 'unavailable' &&
+    status.reason !== undefined &&
+    /\bmissing$/i.test(status.reason)
+  ) {
     return { ...status, reasonCode: 'no-local-history', severity: 'info' };
   }
   return { ...status, severity: 'actionable' };
 }
 
 /** Lists statuses in the long-standing source order whichever way they were produced. */
-export function orderStatuses(statuses: readonly UsageSourceStatus[]): UsageSourceStatus[] {
+export function orderStatuses(
+  statuses: readonly UsageSourceStatus[],
+): UsageSourceStatus[] {
   const rank = (sourceId: string): number => {
     const index = (FALLBACK_SOURCE_IDS as readonly string[]).indexOf(sourceId);
     return index === -1 ? FALLBACK_SOURCE_IDS.length : index;
@@ -183,8 +334,14 @@ export function orderStatuses(statuses: readonly UsageSourceStatus[]): UsageSour
 }
 
 /** Statuses for the sources after `lastIndex` that did not run. */
-export function skippedSources(sourceIds: readonly string[], lastIndex: number, reason: 'time-budget' | 'fact-limit'): UsageSourceStatus[] {
-  return sourceIds.slice(lastIndex + 1).map((sourceId) => ({ sourceId, status: 'unavailable', reason }));
+export function skippedSources(
+  sourceIds: readonly string[],
+  lastIndex: number,
+  reason: 'time-budget' | 'fact-limit',
+): UsageSourceStatus[] {
+  return sourceIds
+    .slice(lastIndex + 1)
+    .map((sourceId) => ({ sourceId, status: 'unavailable', reason }));
 }
 
 /**
@@ -195,12 +352,23 @@ export function skippedSources(sourceIds: readonly string[], lastIndex: number, 
  * is accepted as either the uncached input (current ACP producer) or the gross
  * input Grok reports (older rows).
  */
-export function coversGrokTurn(match: WorkspaceGrokTurnMatch, disk: GrokDiskTokens): boolean {
+export function coversGrokTurn(
+  match: WorkspaceGrokTurnMatch,
+  disk: GrokDiskTokens,
+): boolean {
   if (match.inputTokens === null || match.outputTokens === null) return false;
   const cacheRead = match.cacheReadTokens ?? 0;
   const cacheWrite = match.cacheWriteTokens ?? 0;
-  if (match.outputTokens !== disk.output || cacheRead !== disk.cacheRead || cacheWrite !== disk.cacheWrite) return false;
-  return match.inputTokens === disk.uncached || match.inputTokens === disk.uncached + disk.cacheRead + disk.cacheWrite;
+  if (
+    match.outputTokens !== disk.output ||
+    cacheRead !== disk.cacheRead ||
+    cacheWrite !== disk.cacheWrite
+  )
+    return false;
+  return (
+    match.inputTokens === disk.uncached ||
+    match.inputTokens === disk.uncached + disk.cacheRead + disk.cacheWrite
+  );
 }
 
 /**
@@ -216,12 +384,41 @@ export function mergeKnownCost(
 }
 
 export function usableModel(model: string): boolean {
-  return model !== 'unknown' && !isUsageSentinelModelId(model) && UsageTopSessionSchema.shape.modelId.safeParse(model).success;
+  return (
+    model !== 'unknown' &&
+    !isUsageSentinelModelId(model) &&
+    UsageTopSessionSchema.shape.modelId.safeParse(model).success
+  );
 }
 
-export function validContribution(row: UsageContribution, since: number, until: number): boolean {
-  return Number.isFinite(row.timestampMs) && row.timestampMs >= since && row.timestampMs < until &&
-    [row.inputUncachedTokens, row.cacheReadTokens, row.cacheWriteTokens, row.outputTokens].every((n) => Number.isSafeInteger(n) && n >= 0);
+export function validContribution(
+  row: UsageContribution,
+  since: number,
+  until: number,
+): boolean {
+  return (
+    Number.isFinite(row.timestampMs) &&
+    row.timestampMs >= since &&
+    row.timestampMs < until &&
+    [
+      row.inputUncachedTokens,
+      row.cacheReadTokens,
+      row.cacheWriteTokens,
+      row.outputTokens,
+    ].every((n) => Number.isSafeInteger(n) && n >= 0)
+  );
+}
+
+/**
+ * The rollout collector stores a cache-write count. It leaves out the model when a record withdrew
+ * it, or when no record within its search bound decides it. The stored row does not tell these
+ * apart. In both cases an unseen switch is possible, so the model at the head of the file is not
+ * evidence for such a row, and the row stays unattributed.
+ */
+export function hasWithdrawnModel(
+  row: Pick<ValuationRows[number], 'producer' | 'cacheWriteTokens'>,
+): boolean {
+  return row.producer === 'transcript-replay' && row.cacheWriteTokens !== null;
 }
 
 export async function valueLedgerRows(
@@ -240,56 +437,128 @@ export async function valueLedgerRows(
       await yieldImmediate();
       lastYield = performance.now();
     }
-    if (signal.aborted) { timedOut = true; break; }
-    const observedModel = row.providerId === 'openai-codex' && row.modelId === UNATTRIBUTED_MODEL_ID && row.nativeSessionId
-      ? models.get(codexModelKey(row.accountRef, row.nativeSessionId)) : undefined;
-    const resolvedModel = observedModel && usableModel(observedModel) ? observedModel : undefined;
+    if (signal.aborted) {
+      timedOut = true;
+      break;
+    }
+    const modelWithdrawn = hasWithdrawnModel(row);
+    const observedModel =
+      row.providerId === 'openai-codex' &&
+      row.modelId === UNATTRIBUTED_MODEL_ID &&
+      row.nativeSessionId &&
+      !modelWithdrawn
+        ? models.get(codexModelKey(row.accountRef, row.nativeSessionId))
+        : undefined;
+    const resolvedModel =
+      observedModel && usableModel(observedModel) ? observedModel : undefined;
     const modelId = resolvedModel ?? row.modelId;
-    const { rowId, revision, timestampMs, inputTokens, outputTokens, cacheReadTokens, cacheWriteTokens } = row;
+    const {
+      rowId,
+      revision,
+      timestampMs,
+      inputTokens,
+      outputTokens,
+      cacheReadTokens,
+      cacheWriteTokens,
+    } = row;
     let costMicroUsd: number | undefined;
     let costBasis: AnalyticsUsageOverride['costBasis'];
     // A row that kept its own rate is valued with it, never with the current
     // rate card: a later price change cannot rewrite what the turn cost. Rows
     // without a complete rate fall back to the catalog exactly as before.
     const storedRate = storedModelRate(row);
-    const storedCost = storedRate !== null && inputTokens !== null && outputTokens !== null &&
-        cacheReadTokens !== null && cacheWriteTokens !== null
-      ? costMicroUsdFromRate(storedRate, {
-          input: inputTokens, output: outputTokens, cacheHit: cacheReadTokens, cacheCreation: cacheWriteTokens,
-        })
-      : null;
+    const storedCost =
+      storedRate !== null &&
+      inputTokens !== null &&
+      outputTokens !== null &&
+      cacheReadTokens !== null &&
+      cacheWriteTokens !== null
+        ? costMicroUsdFromRate(storedRate, {
+            input: inputTokens,
+            output: outputTokens,
+            cacheHit: cacheReadTokens,
+            cacheCreation: cacheWriteTokens,
+          })
+        : null;
     if (storedRate !== null && storedCost !== null) {
       costMicroUsd = storedCost;
-      costBasis = row.costBasis !== null && row.costBasis !== 'unknown' ? row.costBasis : 'estimated';
-      if (storedRate.source === 'openrouter' || priceSource === 'unavailable') priceSource = storedRate.source;
-    } else if (row.needsPrice && usableModel(modelId) && inputTokens !== null && outputTokens !== null &&
-        cacheReadTokens !== null && cacheWriteTokens !== null) {
-      const priced = await untilAborted(pricing.price({
-        key: String(rowId), timestampMs, providerId: row.providerId, modelId, sourceId: 'claude-ledger',
-        // The repository normalizes gross Codex lane input to disjoint buckets.
-        inputUncachedTokens: inputTokens, outputTokens, cacheReadTokens, cacheWriteTokens,
-      }, catalogBudget), signal);
-      if (priced === ABORTED) { timedOut = true; break; }
+      costBasis =
+        row.costBasis !== null && row.costBasis !== 'unknown'
+          ? row.costBasis
+          : 'estimated';
+      if (storedRate.source === 'openrouter' || priceSource === 'unavailable')
+        priceSource = storedRate.source;
+    } else if (
+      row.needsPrice &&
+      usableModel(modelId) &&
+      inputTokens !== null &&
+      outputTokens !== null &&
+      cacheReadTokens !== null &&
+      cacheWriteTokens !== null
+    ) {
+      const priced = await untilAborted(
+        pricing.price(
+          {
+            key: String(rowId),
+            timestampMs,
+            providerId: row.providerId,
+            modelId,
+            sourceId: 'claude-ledger',
+            // The repository normalizes gross Codex lane input to disjoint buckets.
+            inputUncachedTokens: inputTokens,
+            outputTokens,
+            cacheReadTokens,
+            cacheWriteTokens,
+          },
+          catalogBudget,
+        ),
+        signal,
+      );
+      if (priced === ABORTED) {
+        timedOut = true;
+        break;
+      }
       if (priced.costSource === 'model-priced' && priced.costUsd !== null) {
         const microUsd = Math.round(priced.costUsd * 1_000_000);
         if (Number.isSafeInteger(microUsd) && microUsd >= 0) {
           costMicroUsd = microUsd;
           costBasis = priced.costBasis;
-          if (priced.priceSource === 'openrouter' || priceSource === 'unavailable') priceSource = priced.priceSource;
+          if (
+            priced.priceSource === 'openrouter' ||
+            priceSource === 'unavailable'
+          )
+            priceSource = priced.priceSource;
         }
       }
     }
     if (resolvedModel !== undefined || costMicroUsd !== undefined) {
-      overrides.push({ rowId, revision, timestampMs, modelId: resolvedModel, costMicroUsd, costBasis });
+      overrides.push({
+        rowId,
+        revision,
+        timestampMs,
+        modelId: resolvedModel,
+        costMicroUsd,
+        costBasis,
+      });
     }
   }
-  return { overrides, priceSource, timedOut, capped: rows.length > ANALYTICS_VALUATION_LIMIT };
+  return {
+    overrides,
+    priceSource,
+    timedOut,
+    capped: rows.length > ANALYTICS_VALUATION_LIMIT,
+  };
 }
 
 /** The rate stored with a ledger row, or null when the row predates rate storage. */
 function storedModelRate(row: ValuationRows[number]): AppliedModelRate | null {
   const source = row.pricingSource;
-  if (source !== 'openrouter' && source !== 'bundled' && source !== 'unavailable') return null;
+  if (
+    source !== 'openrouter' &&
+    source !== 'bundled' &&
+    source !== 'unavailable'
+  )
+    return null;
   return {
     inputMicroUsdPerMtok: row.inputRateMicroUsdPerMtok,
     outputMicroUsdPerMtok: row.outputRateMicroUsdPerMtok,

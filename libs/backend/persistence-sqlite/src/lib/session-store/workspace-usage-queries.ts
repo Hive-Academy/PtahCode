@@ -47,6 +47,7 @@ const valuationRowSchema = z.object({
   modelId: z.string(),
   accountRef: z.string(),
   nativeSessionId: z.string().nullable(),
+  producer: z.string().nullish(),
   inputTokens: safeInteger.nullable(),
   outputTokens: safeInteger.nullable(),
   cacheReadTokens: safeInteger.nullable(),
@@ -173,12 +174,16 @@ async function readAnalyticsValuationRows(
   const needsPrice = `(t.known_cost_micro_usd IS NULL AND t.cost_authority = 'unpriced'
     AND t.input_tokens IS NOT NULL AND t.output_tokens IS NOT NULL
     AND t.cache_read_tokens IS NOT NULL AND t.cache_write_tokens IS NOT NULL)`;
-  const unattributedCodex = `(${provider} = 'openai-codex' AND t.model_id = '${UNATTRIBUTED_MODEL_ID}')`;
+  // The rollout collector stores a cache-write count, so its row without a model is final: nothing
+  // can attribute or price it, and it must not use up the row limit. `hasWithdrawnModel` in
+  // usage-analytics is the same rule.
+  const unattributedCodex = `(${provider} = 'openai-codex' AND t.model_id = '${UNATTRIBUTED_MODEL_ID}'
+    AND (t.producer <> 'transcript-replay' OR t.cache_write_tokens IS NULL))`;
   const valuationPredicate = `(${unattributedCodex} OR (${needsPrice} AND t.model_id NOT IN ('${UNATTRIBUTED_MODEL_ID}', '${SESSION_RESIDUAL_MODEL_ID}')))`;
   const selectColumns = `SELECT t.rowid AS rowId, t.revision, t.occurred_at_ms AS timestampMs,
       ${provider} AS providerId, t.model_id AS modelId, ${turnAccountRefSql('t')} AS accountRef,
       COALESCE(t.native_thread_id, CASE WHEN t.producer = 'codex-checkpoint' THEN t.run_id ELSE t.session_id END) AS nativeSessionId,
-      ${analyticsInputSql} AS inputTokens, t.output_tokens AS outputTokens,
+      t.producer AS producer, ${analyticsInputSql} AS inputTokens, t.output_tokens AS outputTokens,
       t.cache_read_tokens AS cacheReadTokens, t.cache_write_tokens AS cacheWriteTokens, ${needsPrice} AS needsPrice,
       t.cost_basis AS costBasis,
       t.input_rate_micro_usd_per_mtok AS inputRateMicroUsdPerMtok,

@@ -63,6 +63,7 @@ import {
   FALLBACK_SOURCE_IDS,
   importedProviderStatuses,
   mergeKnownCost,
+  hasWithdrawnModel,
   orderStatuses,
   rootListedProviderStatus,
   skippedSources,
@@ -656,7 +657,9 @@ export class UsageAnalyticsService {
             const legacy: ValuationRows = [];
             const threadIds = new Map<string, Set<string>>();
             for (const row of candidates.slice(0, ANALYTICS_VALUATION_LIMIT)) {
+              // The valuation ignores a looked-up model for these rows, so they need no lookup.
               if (
+                !hasWithdrawnModel(row) &&
                 row.providerId === 'openai-codex' &&
                 row.modelId === UNATTRIBUTED_MODEL_ID
               ) {
