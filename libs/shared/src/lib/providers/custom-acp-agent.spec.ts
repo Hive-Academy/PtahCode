@@ -46,9 +46,17 @@ describe('CustomAcpAgentEntrySchema', () => {
     (command) => expect(accepts({ command })).toBe(true),
   );
 
-  it.each(['', '  ', './agent', '../agent', 'bin/agent', '..', 'a\0b'])(
-    'refuses the command %j',
-    (command) => expect(accepts({ command })).toBe(false),
+  it.each([
+    '',
+    '  ',
+    './agent',
+    '../agent',
+    'bin/agent',
+    '..',
+    'a\0b',
+    'C:agent.exe',
+  ])('refuses the command %j', (command) =>
+    expect(accepts({ command })).toBe(false),
   );
 
   it.each(['', 'My-Agent', 'a.b', '-a'])('refuses the id %j', (id) =>
@@ -80,6 +88,12 @@ describe('CustomAcpAgentEntrySchema', () => {
     expect(accepts({ env: { A: 'x' }, secretEnvNames: ['A'] })).toBe(false);
     expect(accepts({ secretEnvNames: ['A', 'A'] })).toBe(false);
   });
+
+  it('compares the names without case, as Windows does', () => {
+    expect(accepts({ env: { Key: 'x', KEY: 'y' } })).toBe(false);
+    expect(accepts({ secretEnvNames: ['Key', 'KEY'] })).toBe(false);
+    expect(accepts({ env: { key: 'x' }, secretEnvNames: ['KEY'] })).toBe(false);
+  });
 });
 
 describe('isDeniedCustomAcpEnvName', () => {
@@ -91,10 +105,28 @@ describe('isDeniedCustomAcpEnvName', () => {
     'DYLD_LIBRARY_PATH',
     'ELECTRON_RUN_AS_NODE',
     'electron_run_as_node',
+    'LD_AUDIT',
+    'NODE_PATH',
+    'PYTHONPATH',
+    'PYTHONSTARTUP',
+    'PYTHONHOME',
+    'BASH_ENV',
+    'ENV',
+    'PERL5OPT',
+    'PERL5LIB',
+    'RUBYOPT',
+    'RUBYLIB',
+    'JAVA_TOOL_OPTIONS',
+    '_JAVA_OPTIONS',
+    'PATHEXT',
+    'ComSpec',
+    'HOME',
+    ' PATH ',
   ])('denies %s', (name) => expect(isDeniedCustomAcpEnvName(name)).toBe(true));
 
-  it.each(['API_KEY', 'MY_PATH', 'NODE_ENV'])('allows %s', (name) =>
-    expect(isDeniedCustomAcpEnvName(name)).toBe(false),
+  it.each(['API_KEY', 'MY_PATH', 'NODE_ENV', 'MY_HOME', 'OLD_ENV'])(
+    'allows %s',
+    (name) => expect(isDeniedCustomAcpEnvName(name)).toBe(false),
   );
 });
 

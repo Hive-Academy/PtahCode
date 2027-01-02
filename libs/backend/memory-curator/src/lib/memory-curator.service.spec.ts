@@ -4434,3 +4434,74 @@ describe('MemoryCuratorService — queue scheduling (TASK_2026_2584)', () => {
     expect(finished[0][1]).toMatchObject({ outcome: 'error', windows: 1 });
   });
 });
+
+describe('MemoryCuratorService — sessions closed to background use', () => {
+  type PreCompactData = Parameters<
+    Parameters<ICompactionCallbackRegistry['register']>[0]
+  >[0];
+
+  function build(bound = true) {
+    let handler: ((data: PreCompactData) => void) | undefined;
+    const read = jest.fn().mockResolvedValue('User: hello');
+    const extract = jest
+      .fn()
+      .mockResolvedValue({ status: 'extracted', drafts: [] });
+    const svc = new MemoryCuratorService(
+      makeLogger(),
+      {
+        register: jest.fn((cb: (data: PreCompactData) => void) => {
+          handler = cb;
+          return () => undefined;
+        }),
+      } as unknown as ICompactionCallbackRegistry,
+      {} as unknown as MemoryStore,
+      { read } as unknown as ITranscriptReader,
+      { extract, resolve: jest.fn() } as unknown as ICuratorLLM,
+      null,
+      null,
+      null,
+      undefined,
+      null,
+      null,
+      null,
+      bound ? { isBackgroundUseOff: async (id) => id === 'private' } : null,
+    );
+    const compact = async (sessionId: string) => {
+      handler?.({
+        sessionId,
+        trigger: 'manual',
+        cwd: '/ws',
+      } as PreCompactData);
+      await (svc as unknown as { running: Promise<unknown> }).running;
+    };
+    return { svc, read, extract, compact };
+  }
+
+  it('PreCompact awaits the stored mark before the transcript is read', async () => {
+    const h = build();
+    h.svc.start();
+    await h.compact('private');
+    expect(h.read).not.toHaveBeenCalled();
+    await h.compact('open');
+    expect(h.read).toHaveBeenCalledTimes(1);
+    expect(h.extract).toHaveBeenCalledTimes(1);
+  });
+
+  it('curate refuses a supplied transcript of a marked session', async () => {
+    const h = build();
+    const transcript = 'User: hello';
+    await expect(
+      h.svc.curate({ sessionId: 'private', transcript }),
+    ).resolves.toMatchObject({ outcome: 'stalled' });
+    expect(h.extract).not.toHaveBeenCalled();
+    await expect(
+      h.svc.curate({ sessionId: 'open', transcript }),
+    ).resolves.toMatchObject({ outcome: 'ran' });
+  });
+
+  it('no session is marked while the port is unbound', async () => {
+    const h = build(false);
+    await h.svc.curate({ sessionId: 'private', transcript: 'User: hello' });
+    expect(h.extract).toHaveBeenCalledTimes(1);
+  });
+});

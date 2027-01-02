@@ -1,5 +1,6 @@
 /** The sticky background-use mark of a session record. */
 import 'reflect-metadata';
+import type { SessionId } from '@ptah-extension/shared';
 import type { Logger } from '@ptah-extension/vscode-core';
 import {
   createMockSessionRecordRepository,
@@ -68,5 +69,90 @@ describe('SessionMetadataStore background-use mark', () => {
     await store.markBackgroundUseOff(ID);
     await store.delete(ID);
     expect(await store.isBackgroundUseOff(ID)).toBe(true);
+  });
+
+  describe('sessions of custom agents', () => {
+    const CUSTOM = '8f14e45f-ceea-467f-a9f8-2d7c3b1a0001' as SessionId;
+    const save = (store: SessionMetadataStore, providerId = 'acp-my-agent') =>
+      store.updateProviderSessionExecution(
+        CUSTOM,
+        (current) =>
+          current ?? {
+            version: 1,
+            runtime: 'provider-session',
+            sessionId: CUSTOM,
+            providerId,
+            workspaceId: WORKSPACE,
+            providerSession: { profile: 'custom-acp' },
+          },
+      );
+
+    it('stores `on` at creation, and a later save keeps it', async () => {
+      const storage = createMockStateStorage();
+      const store = new SessionMetadataStore(storage, logger);
+      store.declareCustomSession(CUSTOM, 'on');
+      expect(await store.isBackgroundUseOff(CUSTOM)).toBe(true);
+      await save(store);
+      expect(await store.isBackgroundUseOff(CUSTOM)).toBe(false);
+
+      const restarted = new SessionMetadataStore(storage, logger);
+      await restarted.rename(CUSTOM, 'Renamed');
+      const row = (await restarted.get(CUSTOM)) as SessionMetadata;
+      await restarted.save({ ...row, backgroundUse: undefined });
+      expect((await restarted.get(CUSTOM))?.backgroundUse).toBe('on');
+      expect(await restarted.isBackgroundUseOff(CUSTOM)).toBe(false);
+    });
+
+    it('a mark wins over `on`, and `on` never clears it', async () => {
+      const storage = createMockStateStorage();
+      const store = new SessionMetadataStore(storage, logger);
+      store.declareCustomSession(CUSTOM, 'on');
+      await save(store);
+      await store.markBackgroundUseOff(CUSTOM);
+      expect((await store.get(CUSTOM))?.backgroundUse).toBe('off');
+
+      const restarted = new SessionMetadataStore(storage, logger);
+      restarted.declareCustomSession(CUSTOM, 'on');
+      const row = (await restarted.get(CUSTOM)) as SessionMetadata;
+      await restarted.save({ ...row, backgroundUse: 'on' });
+      expect((await restarted.get(CUSTOM))?.backgroundUse).toBe('off');
+    });
+
+    it('a record without the field counts as marked, and marking stores it', async () => {
+      const storage = createMockStateStorage();
+      await save(new SessionMetadataStore(storage, logger));
+      const store = new SessionMetadataStore(storage, logger);
+      expect(await store.get(CUSTOM)).not.toHaveProperty('backgroundUse');
+      expect(await store.isBackgroundUseOff(CUSTOM)).toBe(true);
+      await store.markBackgroundUseOff(CUSTOM);
+      expect((await store.get(CUSTOM))?.backgroundUse).toBe('off');
+    });
+
+    it('a missing record counts as marked only for a declared session', async () => {
+      const store = new SessionMetadataStore(createMockStateStorage(), logger);
+      store.declareCustomSession(CUSTOM);
+      expect(await store.isBackgroundUseOff(CUSTOM)).toBe(true);
+      expect(await store.isBackgroundUseOff('ordinary')).toBe(false);
+    });
+
+    it('a failed read closes a declared session and no other', async () => {
+      const records = createMockSessionRecordRepository();
+      const store = new SessionMetadataStore(
+        createMockStateStorage(),
+        logger,
+        records,
+      );
+      store.declareCustomSession(CUSTOM);
+      jest.spyOn(records, 'get').mockRejectedValue(new Error('io'));
+      expect(await store.isBackgroundUseOff(CUSTOM)).toBe(true);
+      expect(await store.isBackgroundUseOff('ordinary')).toBe(false);
+      expect(logger.warn).toHaveBeenCalledTimes(2);
+      // Nothing is remembered from a failed read.
+      expect(store.isKnownBackgroundUseOff(CUSTOM)).toBe(false);
+
+      // The mark holds in memory even when it cannot be stored.
+      await expect(store.markBackgroundUseOff(CUSTOM)).rejects.toThrow('io');
+      expect(store.isKnownBackgroundUseOff(CUSTOM)).toBe(true);
+    });
   });
 });

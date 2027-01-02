@@ -930,11 +930,12 @@ export interface SessionMetadata extends SessionEvidence {
   readonly sessionKind?: 'ordinary' | 'bot';
 
   /**
-   * `off` closes the session to every background consumer. Written at creation
-   * and sticky: no later save, setting or agent removal clears it. Read it
-   * through {@link SessionMetadataStore.isBackgroundUseOff}.
+   * `off` closes the session to every background consumer. Sticky: no later
+   * save, setting or agent removal clears it. A session of a custom ACP agent
+   * is stored with `on` or `off` at creation, and counts as `off` without the
+   * field. Read it through {@link SessionMetadataStore.isBackgroundUseOff}.
    */
-  readonly backgroundUse?: 'off';
+  readonly backgroundUse?: 'off' | 'on';
 }
 
 /**
@@ -1712,6 +1713,12 @@ export class SessionMetadataStore implements SessionBackgroundUseMarker {
    * still sees the mark. Bounded by the marked sessions of this process.
    */
   private readonly backgroundUseOff = new Set<string>();
+
+  /**
+   * Sessions of custom ACP agents opened in this process, with the `on` of a
+   * new one. Bounded as {@link backgroundUseOff}.
+   */
+  private readonly customSessions = new Map<string, 'on' | undefined>();
 
   /**
    * True when `workspaceId` is another registered workspace than the active
@@ -2786,8 +2793,10 @@ export class SessionMetadataStore implements SessionBackgroundUseMarker {
       ...(metadata.questionCards === undefined && sessionQuestionCards(existing)
         ? { questionCards: sessionQuestionCards(existing) }
         : {}),
-      ...(hasBackgroundUseOff(existing)
-        ? { backgroundUse: 'off' as const }
+      // `off` is for good, and a caller without the field does not drop `on`.
+      ...(existing?.backgroundUse === 'off' ||
+      (existing?.backgroundUse && metadata.backgroundUse === undefined)
+        ? { backgroundUse: existing.backgroundUse }
         : {}),
       ...(resolvedBotId ? { botId: resolvedBotId } : {}),
       ...(resolvedSessionKind ? { sessionKind: resolvedSessionKind } : {}),
@@ -2828,10 +2837,11 @@ export class SessionMetadataStore implements SessionBackgroundUseMarker {
 
   private async persistMetadata(record: SessionMetadata): Promise<void> {
     // Every write passes here, so the first stored record already has the mark.
-    const metadata: SessionMetadata = this.backgroundUseOff.has(
-      record.sessionId,
-    )
-      ? { ...record, backgroundUse: 'off' }
+    const backgroundUse = this.backgroundUseOff.has(record.sessionId)
+      ? 'off'
+      : (record.backgroundUse ?? this.customSessions.get(record.sessionId));
+    const metadata: SessionMetadata = backgroundUse
+      ? { ...record, backgroundUse }
       : record;
     if (this.isForeignWorkspace(metadata.workspaceId)) {
       if (metadata.accountBinding)
@@ -3005,18 +3015,30 @@ export class SessionMetadataStore implements SessionBackgroundUseMarker {
     this.backgroundUseOff.add(sessionId);
     await this.enqueueWrite(async () => {
       const existing = await this.get(sessionId);
-      if (!existing || hasBackgroundUseOff(existing)) return;
+      if (!existing || existing.backgroundUse === 'off') return;
       await this._saveInternal({ ...existing, backgroundUse: 'off' });
     });
+  }
+
+  declareCustomSession(sessionId: string, backgroundUse?: 'on'): void {
+    this.customSessions.set(
+      sessionId,
+      backgroundUse ?? this.customSessions.get(sessionId),
+    );
   }
 
   async isBackgroundUseOff(sessionId: string): Promise<boolean> {
     if (this.backgroundUseOff.has(sessionId)) return true;
     try {
-      if (!hasBackgroundUseOff(await this.get(sessionId))) return false;
+      // The raw row: the mark does not need a valid runtime identity.
+      const metadata = await this.storedDetail(sessionId);
+      // Not remembered: a new session has no record yet.
+      if (!metadata) return this.customSessions.has(sessionId);
+      if (!hasBackgroundUseOff(metadata)) return false;
     } catch (error: unknown) {
-      // degradation-audit: reported - logged; an unreadable record counts as
-      // not marked, as a session without a record does.
+      // degradation-audit: reported - logged; only a session known to run a
+      // custom agent counts as marked, so a storage error does not stop the
+      // learning of ordinary sessions. Nothing is remembered from it.
       this.logger.warn(
         '[SessionMetadataStore] Could not read the background-use mark',
         {
@@ -3024,7 +3046,7 @@ export class SessionMetadataStore implements SessionBackgroundUseMarker {
           error: error instanceof Error ? error.message : String(error),
         },
       );
-      return false;
+      return this.customSessions.has(sessionId);
     }
     this.backgroundUseOff.add(sessionId);
     return true;

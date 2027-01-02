@@ -29,12 +29,39 @@ export function requireCustomAcpEntry(
 }
 
 /**
- * The entry fields a running process was started with. A change to one of
+ * What a running process was started with: the entry fields, the agent's
+ * revision and which secrets are set (never their values). A change to one of
  * them reopens the process; a new icon or privacy switch does not.
  */
-export function customAcpProcessFields(entry: CustomAcpAgentEntry): object {
+export function customAcpProcessFields(
+  port: CustomAcpAgentsPort,
+  entry: CustomAcpAgentEntry,
+): object {
   const { id, name, command, args, env, secretEnvNames, ptahTools } = entry;
-  return { id, name, command, args, env, secretEnvNames, ptahTools };
+  return {
+    id,
+    name,
+    command,
+    args,
+    env,
+    secretEnvNames,
+    ptahTools,
+    revision: port.revision(id),
+    secrets: secretState(port, id),
+  };
+}
+
+function secretState(
+  port: CustomAcpAgentsPort,
+  id: string,
+): Record<string, 'set' | 'missing'> {
+  try {
+    return port.secretEnvState(id);
+  } catch {
+    // degradation-audit: reported - the request is refused here. The original
+    // error is dropped because it may contain a secret value.
+    throw unavailable();
+  }
 }
 
 /** Finds the program and reads the secrets, or refuses the open. */

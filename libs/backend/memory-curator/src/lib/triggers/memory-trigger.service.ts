@@ -174,6 +174,8 @@ type CuratePassExit =
       readonly observations: 'kept' | 'marked-uncurated';
       readonly transcript: CurateTranscriptRead;
     }
+  /** The session is closed to background use; nothing was read. */
+  | { readonly exit: 'gated' }
   | { readonly exit: 'threw' };
 
 interface TaskEndCurateCounts {
@@ -1021,6 +1023,8 @@ export class MemoryTriggerService {
             observations: passExit.observations,
             transcript: passExit.transcript,
           };
+        case 'gated':
+          return { kind: 'gated', gate: 'session-end-disabled' };
         case 'threw':
           return { kind: 'threw', stage: 'pass' };
         default: {
@@ -1622,7 +1626,7 @@ export class MemoryTriggerService {
       this.releaseCurate(claim);
       this.rateLimiter.refund(RATE_LIMIT_KEY);
       // The detached episode is dropped, not put back: it is never curated.
-      return this.deferPass(sessionId, source, null, 'read-failed');
+      return { exit: 'gated' };
     }
     let jsonlText: string;
     let transcriptRead: CurateTranscriptRead = 'read';

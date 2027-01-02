@@ -77,7 +77,10 @@ export interface ProviderSessionChatAdapterDependencies extends ProviderSessionC
   readonly usageSink?: SessionUsageSink | null;
   /** Runtime price catalog; the first priced turn waits (bounded) for it. */
   readonly pricing?: Pick<IPricingProvider, 'ensureHydrated'> | null;
-  /** Session marks; without it a session with `backgroundUse: 'off'` is refused. */
+  /**
+   * Session marks. Without it a new session with `backgroundUse: 'off'` and
+   * every resume of a custom ACP session are refused.
+   */
   readonly backgroundUse?: SessionBackgroundUseMarker;
 }
 
@@ -416,6 +419,8 @@ export class ProviderSessionChatAdapter implements NativeChatAdapter {
       session,
     );
     if (isEmptyTurn(input)) {
+      // A reuse with a turn is checked in `live`, as every turn is.
+      await this.refreshBackgroundUse(session);
       if (config.tabId) this.activateSessionTab(id, config.tabId);
       return emptyStream();
     }
@@ -543,19 +548,9 @@ export class ProviderSessionChatAdapter implements NativeChatAdapter {
           presentation: this.ports.presentation,
         },
       );
-      if (resumeId) {
-        // Loads the stored mark for the synchronous gates.
-        if (this.ports.backgroundUse)
-          await this.ports.backgroundUse.isBackgroundUseOff(id);
-      } else if (prepared.open?.backgroundUse === 'off') {
-        // Before the record exists and before any announcement of the session.
-        if (!this.ports.backgroundUse)
-          throw new ProviderSessionChatAdapterError(
-            'unavailable',
-            'background-use mark',
-          );
-        await this.ports.backgroundUse.markBackgroundUseOff(id);
-      }
+      await (resumeId
+        ? this.restoreBackgroundUse(id, prepared)
+        : this.setBackgroundUse(id, prepared));
       // Read alongside the attach; never rejects.
       const restoring = resumeId ? this.usage.restore(id) : undefined;
       await this.attach(
@@ -626,6 +621,86 @@ export class ProviderSessionChatAdapter implements NativeChatAdapter {
       this.opening.delete(key);
       if (resumeId) this.opening.delete(resumeId);
     }
+  }
+
+  /** Runs before the record exists and before any announcement of the session. */
+  private async setBackgroundUse(
+    id: SessionId,
+    prepared: ProviderSessionChatPrepared,
+  ): Promise<void> {
+    const marker = this.ports.backgroundUse;
+    const custom = isCustomAcpProviderId(prepared.seed.providerId);
+    if (
+      prepared.open?.backgroundUse === 'off' ||
+      (custom && prepared.open === undefined)
+    ) {
+      if (!marker) throw this.noBackgroundUseMark();
+      await marker.markBackgroundUseOff(id);
+    } else if (custom) marker?.declareCustomSession(id, 'on');
+  }
+
+  /** Loads the stored mark for the synchronous gates; the switch can add one. */
+  private async restoreBackgroundUse(
+    id: SessionId,
+    prepared: ProviderSessionChatPrepared,
+  ): Promise<void> {
+    const marker = this.ports.backgroundUse;
+    if (!isCustomAcpProviderId(prepared.seed.providerId)) {
+      await marker?.isBackgroundUseOff(id);
+      return;
+    }
+    if (!marker) throw this.noBackgroundUseMark();
+    marker.declareCustomSession(id);
+    // For a custom session an unreadable or missing mark answers `true`.
+    if (
+      prepared.open?.backgroundUse === 'off' ||
+      (await marker.isBackgroundUseOff(id))
+    )
+      await this.closeBackgroundUse(marker, id);
+  }
+
+  /** Marks an open custom session whose agent was switched off meanwhile. */
+  private async refreshBackgroundUse(session: Session): Promise<void> {
+    const marker = this.ports.backgroundUse;
+    if (
+      !marker ||
+      !isCustomAcpProviderId(session.prepared.seed.providerId) ||
+      marker.isKnownBackgroundUseOff(session.id)
+    )
+      return;
+    const { open } = await this.ports.prepare({}, session.id);
+    if (open?.backgroundUse === 'off')
+      await this.closeBackgroundUse(marker, session.id);
+  }
+
+  /**
+   * Marks a stored session. The mark must hold in this process; a failed write
+   * is not fatal, because every later write of the record carries the mark.
+   */
+  private async closeBackgroundUse(
+    marker: SessionBackgroundUseMarker,
+    id: SessionId,
+  ): Promise<void> {
+    try {
+      await marker.markBackgroundUseOff(id);
+    } catch (error: unknown) {
+      if (!marker.isKnownBackgroundUseOff(id)) throw error;
+      // Logged only: the session is already closed in memory.
+      this.ports.logger.warn(
+        '[ProviderSessionChatAdapter] The background-use mark was not stored.',
+        {
+          sessionId: id,
+          error: error instanceof Error ? error.message : String(error),
+        },
+      );
+    }
+  }
+
+  private noBackgroundUseMark(): ProviderSessionChatAdapterError {
+    return new ProviderSessionChatAdapterError(
+      'unavailable',
+      'background-use mark',
+    );
   }
 
   /**
@@ -731,6 +806,9 @@ export class ProviderSessionChatAdapter implements NativeChatAdapter {
   ): Promise<ProviderSession> {
     if (refreshInheritedPermission)
       await this.controls.refreshInheritedPermission(session);
+    // No extra async step for the other providers.
+    if (isCustomAcpProviderId(session.prepared.seed.providerId))
+      await this.refreshBackgroundUse(session);
     if (session.closing || this.disposed)
       throw new ProviderSessionChatAdapterError('unavailable', 'turn');
     return this.attach(

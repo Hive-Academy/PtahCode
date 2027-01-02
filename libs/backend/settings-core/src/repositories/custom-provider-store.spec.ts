@@ -25,6 +25,7 @@ import {
   getAllAnthropicProviders,
   getAnthropicProvider,
   getCustomProviderEntries,
+  setCustomAcpAgentEntries,
   type CustomProviderEntryInput,
 } from '@ptah-extension/shared';
 
@@ -281,6 +282,21 @@ describe('CustomProviderStore.add', () => {
     await expect(store.add(validInput({ id: 'requesty' }))).rejects.toThrow(
       /reserved by a built-in/,
     );
+  });
+
+  it('rejects the provider id of an existing custom ACP agent', async () => {
+    const { store } = makeStore();
+    setCustomAcpAgentEntries([{ id: 'mine', name: 'Mine' }]);
+    try {
+      await expect(store.add(validInput({ id: 'acp-mine' }))).rejects.toThrow(
+        /used by a custom agent/,
+      );
+    } finally {
+      setCustomAcpAgentEntries([]);
+    }
+    await expect(
+      store.add(validInput({ id: 'acp-mine' })),
+    ).resolves.toMatchObject({ id: 'acp-mine' });
   });
 
   it('accepts the retired moonshot id, which is no longer a built-in', async () => {

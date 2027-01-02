@@ -67,6 +67,7 @@ export class CustomAcpAgentStore extends BaseSettingsRepository {
   /** Changes run one after the other, because each one rewrites the list. */
   private changes: Promise<unknown> = Promise.resolve();
   private readonly secretListeners = new Set<() => void>();
+  private readonly revisions = new Map<string, number>();
 
   constructor(
     store: ISettingsStore,
@@ -87,6 +88,17 @@ export class CustomAcpAgentStore extends BaseSettingsRepository {
 
   get(id: string): CustomAcpAgentEntry | undefined {
     return this.list().find((entry) => entry.id === id);
+  }
+
+  /**
+   * Rises each time the secrets of the agent change, the agent is removed, or a
+   * save changes what its process starts with. A process that started at a lower
+   * revision is out of date. It starts at 0 in each run of the app, and a
+   * removed id keeps its count, so a new agent with that id is never mistaken
+   * for the old one. An edit of the settings file by hand does not change it.
+   */
+  revision(id: string): number {
+    return this.revisions.get(id) ?? 0;
   }
 
   /**
@@ -119,6 +131,9 @@ export class CustomAcpAgentStore extends BaseSettingsRepository {
         ...parsed.data,
         createdAt: current?.createdAt ?? new Date().toISOString(),
       };
+      // Before the secrets and the list change: listeners run during the write.
+      if (!current || processFields(current) !== processFields(entry))
+        this.bumpRevision(entry.id);
       for (const name of current?.secretEnvNames ?? []) {
         if (!entry.secretEnvNames.includes(name)) {
           await this.deleteSecrets(() =>
@@ -213,6 +228,8 @@ export class CustomAcpAgentStore extends BaseSettingsRepository {
           'secret-storage-failed',
           'Ptah could not save the secret value.',
         );
+      } finally {
+        this.bumpRevision(id);
       }
       this.notifySecretChange();
     });
@@ -317,15 +334,20 @@ export class CustomAcpAgentStore extends BaseSettingsRepository {
     names: readonly string[],
   ): Promise<void> {
     if (!CUSTOM_PROVIDER_ID_PATTERN.test(id)) return;
-    await this.deleteSecrets(async () => {
-      if (this.secrets.deleteKeysWithPrefix) {
-        await this.secrets.deleteKeysWithPrefix(customAcpSecretKeyPrefix(id));
-        return;
-      }
-      for (const name of names) {
-        await this.secrets.delete(customAcpSecretKey(id, name));
-      }
-    });
+    try {
+      await this.deleteSecrets(async () => {
+        if (this.secrets.deleteKeysWithPrefix) {
+          await this.secrets.deleteKeysWithPrefix(customAcpSecretKeyPrefix(id));
+          return;
+        }
+        for (const name of names) {
+          await this.secrets.delete(customAcpSecretKey(id, name));
+        }
+      });
+    } finally {
+      // Also after a failure, which can leave some of the values deleted.
+      this.bumpRevision(id);
+    }
   }
 
   private async deleteSecrets(deletion: () => Promise<void>): Promise<void> {
@@ -339,6 +361,10 @@ export class CustomAcpAgentStore extends BaseSettingsRepository {
     }
   }
 
+  private bumpRevision(id: string): void {
+    this.revisions.set(id, this.revision(id) + 1);
+  }
+
   private notifySecretChange(): void {
     for (const notify of [...this.secretListeners]) notify();
   }
@@ -350,6 +376,16 @@ export class CustomAcpAgentStore extends BaseSettingsRepository {
     this.changes = result.catch(() => undefined);
     return result;
   }
+}
+
+/** The entry without the fields that its process never sees. */
+function processFields(entry: CustomAcpAgentEntry): string {
+  return JSON.stringify({
+    ...entry,
+    icon: undefined,
+    backgroundUse: undefined,
+    createdAt: undefined,
+  });
 }
 
 /** The id of a hidden entry, only when it has the shape of an id. */

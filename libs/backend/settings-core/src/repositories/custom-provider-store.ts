@@ -42,6 +42,7 @@ import {
   CustomProviderEntryInputSchema,
   CustomProviderEntrySchema,
   CUSTOM_PROVIDER_ID_PATTERN,
+  getAnthropicProvider,
   isBuiltInProviderId,
   setCustomProviderEntries,
   type CustomProviderEntry,
@@ -171,7 +172,8 @@ export class CustomProviderStore extends BaseSettingsRepository {
    * Create an entry.
    *
    * @throws {CustomProviderStoreError} when the id is malformed, reserved by a
-   *   built-in provider, or already used by another custom entry.
+   *   built-in provider, or already used by another custom entry or a custom
+   *   ACP agent.
    */
   async add(input: CustomProviderEntryInput): Promise<CustomProviderEntry> {
     const parsed = CustomProviderEntryInputSchema.safeParse(input);
@@ -288,6 +290,11 @@ export class CustomProviderStore extends BaseSettingsRepository {
     if (isBuiltInProviderId(id)) {
       throw new CustomProviderStoreError(
         `Provider id '${id}' is reserved by a built-in provider. Pick a different id.`,
+      );
+    }
+    if (getAnthropicProvider(id)?.providerSession === 'custom-acp') {
+      throw new CustomProviderStoreError(
+        `Provider id '${id}' is already used by a custom agent. Pick a different id.`,
       );
     }
     if (existing.some((entry) => entry.id === id)) {

@@ -1135,10 +1135,12 @@ describe('custom ACP agents', () => {
     runtimes.mockImplementation((deps) =>
       acp.createAcpProviderSessionRuntime({ ...deps, transportFactory }),
     );
-    const find: (binary: string) => Promise<string> = which;
+    const find: (binary: string) => Promise<unknown> = which;
     jest
       .mocked(find)
-      .mockImplementation(async (command) => join('/opt/agents', command));
+      .mockImplementation(async (command) => [
+        join('/opt/agents', `${command}.exe`),
+      ]);
     const binding = bindElectronProviderSessionChat(
       h.scope,
       { lookup } as never,
@@ -1181,6 +1183,7 @@ describe('custom ACP agents', () => {
     return {
       store,
       binding,
+      ports,
       open,
       runtimes,
       transportFactory,
@@ -1226,12 +1229,47 @@ describe('custom ACP agents', () => {
     ).toEqual([[['custom-acp', 'Agent A']], [['custom-acp', 'Agent B']]]);
     const [a, b] = h.transportFactory.mock.calls.map(([spawn]) => spawn);
     expect(a).toMatchObject({
-      command: join('/opt/agents', 'agent-a'),
+      command: join('/opt/agents', 'agent-a.exe'),
       args: ['--acp'],
       env: { HOME: '/home/u', PLAIN: 'visible', A_KEY: 'secret-of-a' },
     });
-    expect(b.command).toBe(join('/opt/agents', 'agent-b'));
+    expect(b.command).toBe(join('/opt/agents', 'agent-b.exe'));
     expect(JSON.stringify(b)).not.toContain('secret-of-a');
+  });
+
+  it('closes the process of an agent whose secret or entry changed, and no other', async () => {
+    const h = setup();
+    const entry = {
+      id: 'a',
+      name: 'Agent A',
+      command: 'agent-a',
+      secretEnvNames: ['A_KEY'],
+    };
+    await h.store.save(entry);
+    await h.store.save({ id: 'b', name: 'Agent B', command: 'agent-b' });
+    await h.store.setSecretEnv('a', 'A_KEY', 'first');
+    const other = SessionId.from('22222222-2222-4222-8222-222222222222');
+    const b = await h.open(other, 'acp-b');
+    const changes = [
+      () => h.store.setSecretEnv('a', 'A_KEY', 'second'),
+      () => h.store.save({ ...entry, args: ['--acp'] }),
+      () => h.store.remove('a'),
+    ];
+    for (const change of changes) {
+      const live = await h.open(SESSION, 'acp-a');
+      expect(h.ports.holds(SESSION, live)).toBe(true);
+      await change();
+      await new Promise((resolve) => setImmediate(resolve));
+      expect(h.ports.holds(SESSION, live)).toBe(false);
+    }
+    expect(h.ports.holds(other, b)).toBe(true);
+    const envs = h.transportFactory.mock.calls.map(([spawn]) => spawn.env);
+    expect(envs.map((env) => env['A_KEY'])).toEqual([
+      undefined,
+      'first',
+      'second',
+      'second',
+    ]);
   });
 
   it('asks the user for each permission, also in full auto', async () => {

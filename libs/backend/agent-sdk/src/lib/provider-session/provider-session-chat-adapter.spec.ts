@@ -4,7 +4,12 @@ import { UnattendedSessionPolicyRegistry } from '../permission/unattended-sessio
 import { resolve } from 'node:path';
 import type { ZodError } from 'zod';
 import { Logger, RpcUserError } from '@ptah-extension/vscode-core';
+import {
+  createMockSessionRecordRepository,
+  createMockStateStorage,
+} from '@ptah-extension/platform-core/testing';
 import { createMockLogger } from '@ptah-extension/shared/testing';
+import { SessionMetadataStore } from '../session-metadata-store';
 import type {
   ProviderApprovalSink,
   ProviderModelInfo,
@@ -5098,7 +5103,33 @@ describe('ProviderSessionChatAdapter background-use mark', () => {
       }),
       isBackgroundUseOff: jest.fn(async (id: string) => marked.has(id)),
       isKnownBackgroundUseOff: jest.fn((id: string) => marked.has(id)),
+      declareCustomSession: jest.fn(),
     };
+  };
+  const customSeed: ProviderSessionSeed = {
+    ...seed,
+    profile: 'custom-acp',
+    providerId: customAcpProviderId('my-agent'),
+  };
+  /** Follows the switch; every `prepare` reads its current value. */
+  const customAgent = (
+    extra: Parameters<typeof setup>[0],
+    initial: 'off' | 'on',
+  ) => {
+    const h = setup(extra);
+    const agent = { backgroundUse: initial };
+    (h.ports.prepare as jest.Mock).mockImplementation(
+      async (_config: unknown, id?: SessionId) => ({
+        seed: customSeed,
+        ...(id ? { resume: { nativeSessionId: 'native-stored' } } : {}),
+        open: {
+          ptahMcp: false,
+          userMcp: [],
+          ...(agent.backgroundUse === 'off' ? { backgroundUse: 'off' } : {}),
+        },
+      }),
+    );
+    return { h, agent };
   };
   const prepareWith = (h: Harness, backgroundUse: 'off' | 'on') =>
     (h.ports.prepare as jest.Mock).mockResolvedValue({
@@ -5136,6 +5167,122 @@ describe('ProviderSessionChatAdapter background-use mark', () => {
       'unavailable',
     );
     expect(h.acquire).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ['off', [[expect.any(String)]], []],
+    ['on', [], [[expect.any(String), 'on']]],
+  ] as const)(
+    'records the value of a new custom session (%s)',
+    async (value, marks, declared) => {
+      const backgroundUse = marker();
+      const { h } = customAgent({ backgroundUse }, value);
+      await startCompleted(h);
+      expect(backgroundUse.markBackgroundUseOff.mock.calls).toEqual(marks);
+      expect(backgroundUse.declareCustomSession.mock.calls).toEqual(declared);
+      await h.adapter.dispose();
+    },
+  );
+
+  it('marks a new custom session that was prepared without open options', async () => {
+    const backgroundUse = marker();
+    const h = setup({ backgroundUse });
+    (h.ports.prepare as jest.Mock).mockResolvedValue({ seed: customSeed });
+    const { id } = await startCompleted(h);
+    expect(backgroundUse.isKnownBackgroundUseOff(id)).toBe(true);
+    await h.adapter.dispose();
+  });
+
+  it('a resume with the switch off marks a session created with it on, before the attach', async () => {
+    const backgroundUse = marker();
+    const { h } = customAgent({ backgroundUse }, 'off');
+    const id = SessionId.create();
+    await collect(await h.adapter.resumeSession(id, { tabId: 'tab-r' }));
+    expect(backgroundUse.markBackgroundUseOff.mock.calls).toEqual([[id]]);
+    expect(
+      backgroundUse.markBackgroundUseOff.mock.invocationCallOrder[0],
+    ).toBeLessThan(h.acquire.mock.invocationCallOrder[0]);
+    await h.adapter.dispose();
+  });
+
+  it('a resume with the switch on leaves the stored mark as it is', async () => {
+    const backgroundUse = marker();
+    const { h } = customAgent({ backgroundUse }, 'on');
+    const open = SessionId.create();
+    const marked = SessionId.create();
+    await backgroundUse.markBackgroundUseOff(marked);
+    backgroundUse.markBackgroundUseOff.mockClear();
+    await collect(await h.adapter.resumeSession(open, { tabId: 'tab-1' }));
+    expect(backgroundUse.markBackgroundUseOff).not.toHaveBeenCalled();
+    await collect(await h.adapter.resumeSession(marked, { tabId: 'tab-2' }));
+    expect(backgroundUse.isKnownBackgroundUseOff(marked)).toBe(true);
+    expect(backgroundUse.isKnownBackgroundUseOff(open)).toBe(false);
+    // Declared without `on`, so a missing record counts as marked.
+    expect(backgroundUse.declareCustomSession.mock.calls).toEqual([
+      [open],
+      [marked],
+    ]);
+    await h.adapter.dispose();
+  });
+
+  it('closes the synchronous gates when the mark can be neither read nor stored', async () => {
+    const records = createMockSessionRecordRepository();
+    const logger = createMockLogger() as unknown as Logger;
+    const backgroundUse = new SessionMetadataStore(
+      createMockStateStorage(),
+      logger,
+      records,
+    );
+    jest.spyOn(records, 'get').mockRejectedValue(new Error('io'));
+    const { h } = customAgent({ backgroundUse }, 'on');
+    const id = SessionId.create();
+    await collect(await h.adapter.resumeSession(id, { tabId: 'tab-r' }));
+    expect(backgroundUse.isKnownBackgroundUseOff(id)).toBe(true);
+    expect(h.acquire).toHaveBeenCalledTimes(1);
+    await h.adapter.dispose();
+  });
+
+  it('refuses a resume when the mark does not hold in this process', async () => {
+    const backgroundUse = marker();
+    backgroundUse.markBackgroundUseOff.mockRejectedValue(new Error('io'));
+    const { h } = customAgent({ backgroundUse }, 'off');
+    await expect(
+      h.adapter.resumeSession(SessionId.create(), { tabId: 'tab-r' }),
+    ).rejects.toThrow();
+    expect(h.acquire).not.toHaveBeenCalled();
+  });
+
+  it('refuses to resume a custom session without a marker', async () => {
+    const { h } = customAgent({}, 'on');
+    await expectCode(
+      h.adapter.resumeSession(SessionId.create(), { tabId: 'tab-r' }),
+      'unavailable',
+    );
+    expect(h.acquire).not.toHaveBeenCalled();
+  });
+
+  it('a reuse or a message after the switch is turned off marks the open session', async () => {
+    for (const reuse of [true, false]) {
+      const backgroundUse = marker();
+      const { h, agent } = customAgent({ backgroundUse }, 'on');
+      const { id, live } = await startCompleted(h);
+      expect(backgroundUse.isKnownBackgroundUseOff(id)).toBe(false);
+      agent.backgroundUse = 'off';
+      if (reuse) {
+        await collect(await h.adapter.resumeSession(id, { tabId: 'tab-1' }));
+        expect(live.prompt).toHaveBeenCalledTimes(1);
+      } else {
+        const sent = h.adapter.sendMessageToSession(id, 'next');
+        await promptedTurn(live, 2);
+        await sent;
+      }
+      expect(backgroundUse.markBackgroundUseOff.mock.calls).toEqual([[id]]);
+
+      agent.backgroundUse = 'on';
+      await collect(await h.adapter.resumeSession(id, { tabId: 'tab-1' }));
+      expect(backgroundUse.isKnownBackgroundUseOff(id)).toBe(true);
+      await h.adapter.dispose();
+    }
   });
 
   it('still announces the end of a marked session, so a child settles', async () => {

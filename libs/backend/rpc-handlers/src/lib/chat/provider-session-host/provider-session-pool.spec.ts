@@ -2290,7 +2290,12 @@ describe('custom ACP agents', () => {
     const contexts: ProviderSessionPoolOpenContext[] = [];
     const request = (
       resolveCustomAcp: () => Promise<CustomAcpOpen>,
-      overrides: { providerId?: string; openOptionsKey?: string } = {},
+      overrides: Partial<
+        Pick<
+          ProviderSessionPoolRequest,
+          'openOptionsKey' | 'nativeSessionId' | 'assertCurrent'
+        >
+      > & { providerId?: string } = {},
     ): Exclude<ProviderSessionPoolRequest, { profile: 'pi' }> => ({
       profile: 'custom-acp',
       providerId: 'acp-mine',
@@ -2388,6 +2393,72 @@ describe('custom ACP agents', () => {
     expect(h.open).toHaveBeenCalledTimes(1);
     await h.pool.dispose();
   });
+
+  it('reopens a changed agent that never reported a native session', async () => {
+    const h = fixture();
+    const noNative = { nativeSessionId: undefined };
+    const first = await h.pool.acquire(
+      'id',
+      h.request(async () => launchOf('one'), noNative),
+    );
+    const second = await h.pool.acquire(
+      'id',
+      h.request(async () => launchOf('two'), {
+        ...noNative,
+        openOptionsKey: 'key-2',
+      }),
+    );
+    expect(second).not.toBe(first);
+    expect(first.close).toHaveBeenCalledTimes(1);
+    expect(h.contexts[1].customAcp).toEqual(launchOf('two'));
+    await h.pool.dispose();
+  });
+
+  it('refuses a send to a running turn of a changed agent', async () => {
+    const h = fixture();
+    const first = await h.pool.acquire(
+      'id',
+      h.request(async () => launchOf('one')),
+    );
+    h.sessions[0].running = true;
+    await expect(
+      h.pool.acquire(
+        'id',
+        h.request(async () => launchOf('two'), { openOptionsKey: 'key-2' }),
+      ),
+    ).rejects.toMatchObject({ code: 'unavailable' });
+    expect(h.pool.holds('id', first)).toBe(true);
+    await h.pool.dispose();
+  });
+
+  it.each(['acquire', 'acquireForHistory'] as const)(
+    '%s keeps the live process when the agent changes while the launch is read',
+    async (method) => {
+      const h = fixture();
+      const first = await h.pool.acquire(
+        'id',
+        h.request(async () => launchOf('one')),
+      );
+      let changed = false;
+      const request = h.request(
+        async () => {
+          changed = true;
+          return launchOf('two');
+        },
+        {
+          openOptionsKey: 'key-2',
+          assertCurrent: () => {
+            if (changed) throw new Error('changed');
+          },
+        },
+      );
+      await expect(h.pool[method]('id', request)).rejects.toThrow('changed');
+      expect(h.pool.holds('id', first)).toBe(true);
+      expect(first.close).not.toHaveBeenCalled();
+      expect(h.open).toHaveBeenCalledTimes(1);
+      await h.pool.dispose();
+    },
+  );
 
   it('does not close a process whose turn started while the launch was read', async () => {
     const h = fixture();

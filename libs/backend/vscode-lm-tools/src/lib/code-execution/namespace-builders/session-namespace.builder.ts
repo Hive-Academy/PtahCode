@@ -159,10 +159,10 @@ export function buildSessionNamespace(
   return {
     start: async (input) => {
       const spawner = requireSpawner();
-      const result = await spawner.start({
-        ...input,
-        callerSessionId: caller(),
-      });
+      const callerSessionId = caller();
+      // The caller writes the brief, and the child would not be marked.
+      await refusePrivate(callerSessionId);
+      const result = await spawner.start({ ...input, callerSessionId });
       if (
         result.ok &&
         result.child.status === 'queued' &&

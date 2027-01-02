@@ -68,9 +68,10 @@ export interface ProviderSessionOpenOptions {
    */
   readonly userMcp: readonly ProviderMcpAttachment[];
   /**
-   * `off` marks a NEW session closed to every background consumer before its
-   * process opens. The mark is permanent. Ignored on a resume: the stored mark
-   * decides. Absent and `on` leave the session unmarked.
+   * `off` marks the session closed to every background consumer before its
+   * process opens, on a start, on a resume and before a turn of an open
+   * session, so it follows the agent's current switch. The mark is permanent:
+   * absent and `on` leave a new session unmarked and never clear a stored mark.
    */
   readonly backgroundUse?: 'off' | 'on';
 }

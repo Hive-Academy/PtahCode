@@ -117,6 +117,7 @@ import {
   type SessionControlSettings,
 } from '@ptah-extension/rpc-handlers';
 import {
+  customAcpProviderId,
   MESSAGE_TYPES,
   nativeApiKeySlotFor,
   type EffortLevel,
@@ -129,7 +130,10 @@ import type { ElectronCodexIdentityLookup } from './codex-binding.types';
 import type { ElectronNativeChatCore } from './native-chat-core-composition';
 import { recordAntigravityPromptLimit } from './chat-limit-evidence';
 import { trackElectronProviderSessionBinding } from './provider-session-binding-registry';
-import { createElectronCustomAcpAgentsPort } from './custom-acp-composition';
+import {
+  createElectronCustomAcpAgentsPort,
+  customAcpCommandPreparer,
+} from './custom-acp-composition';
 import { createElectronBackgroundMcpAttachmentFactory } from './background-mcp-attachment-factory';
 
 /** The profiles this host admits for native chat. */
@@ -775,16 +779,17 @@ export function bindElectronProviderSessionChat(
       )
     : undefined;
   const customAcpAgents =
-    customAcpStore && createElectronCustomAcpAgentsPort(customAcpStore);
+    customAcpStore &&
+    createElectronCustomAcpAgentsPort(customAcpStore, {
+      logger,
+      prepareCommand: acpDeps.prepareCommand,
+    });
   // Kept from the change event: each routing decision reads the profiles, and
   // a store read parses the whole list again.
-  let hasCustomAcpAgents = (customAcpStore?.list().length ?? 0) > 0;
-  const customAcpChanges = customAcpStore?.onChange((entries) => {
-    hasCustomAcpAgents = entries.length > 0;
-  });
+  let customAcpIds = (customAcpStore?.list() ?? []).map(({ id }) => id);
   const chatProfiles = (): readonly ProviderSessionProfileId[] => [
     ...profiles,
-    ...(hasCustomAcpAgents ? (['custom-acp'] as const) : []),
+    ...(customAcpIds.length > 0 ? (['custom-acp'] as const) : []),
     ...(piRuntime?.generation() === undefined ? [] : (['pi'] as const)),
   ];
   if (piRuntime) {
@@ -841,6 +846,7 @@ export function bindElectronProviderSessionChat(
             profile,
             runtime: createAcpProviderSessionRuntime({
               ...acpDeps,
+              prepareCommand: customAcpCommandPreparer(acpDeps.prepareCommand),
               profiles: [
                 createCustomAcpProfile(customAcp.entry, {
                   secretEnv: customAcp.secretEnv,
@@ -866,6 +872,19 @@ export function bindElectronProviderSessionChat(
     void pool.retireStaleKeys('gemini-api', gemini.revision()).catch(() => {
       logger.warn('Failed to retire stale Gemini API sessions.');
     });
+  });
+  // A removed, edited or re-keyed agent must not keep its old process until the
+  // next send. An edit of the settings file by hand changes no revision; the
+  // options key of the next send finds that one.
+  const customAcpChanges = customAcpStore?.onChange((entries) => {
+    const ids = new Set([...customAcpIds, ...entries.map(({ id }) => id)]);
+    customAcpIds = entries.map(({ id }) => id);
+    for (const id of ids)
+      void pool
+        .retireStaleKeys(customAcpProviderId(id), customAcpStore.revision(id))
+        .catch(() => {
+          logger.warn('Failed to retire stale custom agent sessions.');
+        });
   });
   const readSavedPermissionLevel = (workspacePath: string) =>
     resolveSavedCodexPermissionLevel(

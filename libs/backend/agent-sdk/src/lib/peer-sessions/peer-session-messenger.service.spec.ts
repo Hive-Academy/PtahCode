@@ -128,6 +128,37 @@ describe('PeerSessionMessenger.send — refusals', () => {
     expect(sendMessageToSession).toHaveBeenCalledTimes(sends);
   });
 
+  it('refuses a custom sender named only by its session provider id', async () => {
+    const sendMessageToSession = jest.fn();
+    const result = await new PeerSessionMessenger(
+      logger(),
+      directoryReturning(row()),
+      adapter({ sendMessageToSession }),
+      { get: jest.fn().mockResolvedValue({ providerId: 'acp-my-agent' }) },
+    ).send({ sessionId: PEER_ID, fromSessionId: MINE, message: 'hi' });
+    expect(result.outcome).toBe('refused');
+    expect(sendMessageToSession).not.toHaveBeenCalled();
+  });
+
+  it('relays with a peer origin, also without a metadata store', async () => {
+    const sendMessageToSession = jest.fn().mockResolvedValue(undefined);
+    await messenger(
+      directoryReturning(row()),
+      adapter({ sendMessageToSession }),
+    ).send({ sessionId: PEER_ID, fromSessionId: MINE, message: 'hi' });
+    expect(sendMessageToSession).toHaveBeenCalledWith(
+      MINE,
+      expect.any(String),
+      {
+        origin: {
+          kind: 'peer',
+          from: `ptah-session:${MINE}`,
+          name: 'peer relay',
+        },
+      },
+    );
+  });
+
   it('refuses an unknown session id rather than sending anywhere', async () => {
     const sendMessageToSession = jest.fn();
     const result = await messenger(

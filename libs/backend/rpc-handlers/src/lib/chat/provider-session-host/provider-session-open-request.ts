@@ -393,8 +393,9 @@ export function createProviderSessionOpenRequests(
   /**
    * A custom agent gets the user's content and nothing else from Ptah: no
    * instructions, no Ptah MCP hint, no user servers, and Ptah's tools only
-   * when its entry turns them on (also for a history read, which has no open
-   * options). Its program comes from the entry, never from CLI detection.
+   * when its entry and the chat's open options both turn them on. A history read
+   * that no chat owns has no options, because nobody read the workspace policy
+   * for it, so it attaches none. Its program comes from the entry, never from CLI detection.
    */
   const customAcpPoolRequest = (
     requested: ProviderSessionOpenInput,
@@ -406,7 +407,7 @@ export function createProviderSessionOpenRequests(
       throw new ProviderSessionChatAdapterError('unavailable', 'acquire');
     const entry = requireCustomAcpEntry(port, providerId);
     const ptahTools =
-      entry.ptahTools === 'on' && requested.open?.ptahMcp !== false;
+      entry.ptahTools === 'on' && requested.open?.ptahMcp === true;
     const input: ProviderSessionOpenInput = {
       ...requested,
       open: {
@@ -417,7 +418,8 @@ export function createProviderSessionOpenRequests(
           : {}),
       },
     };
-    const started = JSON.stringify(customAcpProcessFields(entry));
+    const processFields = customAcpProcessFields(port, entry);
+    const started = JSON.stringify(processFields);
     const model = piRequestedModel(input.model);
     return {
       profile: 'custom-acp',
@@ -431,15 +433,12 @@ export function createProviderSessionOpenRequests(
       ...(input.open?.mcpToolProfile === 'apps'
         ? { toolProfile: 'apps' as const }
         : {}),
-      openOptionsKey: openOptionsKey(
-        input,
-        undefined,
-        customAcpProcessFields(entry),
-      ),
-      // The user may edit or delete the agent while the open waits.
+      keyRevision: port.revision(entry.id),
+      openOptionsKey: openOptionsKey(input, undefined, processFields),
+      // The user may edit or delete the agent or its secrets while the open waits.
       assertCurrent() {
         const now = requireCustomAcpEntry(port, providerId);
-        if (JSON.stringify(customAcpProcessFields(now)) !== started)
+        if (JSON.stringify(customAcpProcessFields(port, now)) !== started)
           throw new ProviderSessionChatAdapterError('unavailable', 'acquire');
       },
       resolveCustomAcp: () => resolveCustomAcpOpen(port, entry),

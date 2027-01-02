@@ -105,6 +105,12 @@ function harness(
   const commit = jest.fn().mockResolvedValue(undefined);
   const release = jest.fn();
   const prepare = jest.fn();
+  const routeFollowUpSlashCommand = jest.fn(async () => null);
+  // Every queue method is a spy that answers `undefined`.
+  const queueMethods: Record<string, jest.Mock> = {};
+  const followUpQueue = new Proxy(queueMethods, {
+    get: (target, key: string) => (target[key] ??= jest.fn()),
+  });
   const injectInterruptedAgentsContext = jest.fn(async (prompt: string) => ({
     prompt: NOTE + prompt,
     injected: true,
@@ -184,7 +190,8 @@ function harness(
       slashCommandInterceptor: {
         intercept: () => ({ action: 'passthrough' }),
       },
-      slashCommandRouter: { routeFollowUpSlashCommand: async () => null },
+      slashCommandRouter: { routeFollowUpSlashCommand },
+      followUpQueue,
       outputStyleActivation: {
         resolveSessionFields: async () => ({}),
         resolveVisualReports: () => ({
@@ -210,6 +217,7 @@ function harness(
     startChatSession,
     resumeSession,
     sendMessageToSession,
+    routeFollowUpSlashCommand,
     injectInterruptedAgentsContext,
     commit,
     release,
@@ -327,6 +335,31 @@ describe('chat prompt isolation for a custom ACP agent', () => {
     expect(h.injectInterruptedAgentsContext).not.toHaveBeenCalled();
   });
 
+  it.each(['/plan the login page', '/etc/hosts is wrong', '/clear'])(
+    'sends the follow-up %j as text, also through the queue',
+    async (prompt) => {
+      const h = harness(CUSTOM, { live: true });
+
+      await expect(
+        h.service.continueSession({ ...followUp, prompt }),
+      ).resolves.toMatchObject({ success: true });
+      await expect(
+        h.service.continueSession({
+          ...followUp,
+          prompt,
+          queueIntent: 'next-turn',
+          clientMessageId: 'message-1',
+        }),
+      ).resolves.toMatchObject({ success: true });
+
+      expect(h.sendMessageToSession.mock.calls.map((call) => call[1])).toEqual([
+        prompt,
+        prompt,
+      ]);
+      expect(h.routeFollowUpSlashCommand).not.toHaveBeenCalled();
+    },
+  );
+
   it('resumes a stored session with the user text only', async () => {
     const h = harness(CUSTOM);
 
@@ -372,6 +405,20 @@ describe('chat prompts of a built-in provider session stay as they were', () => 
 
     expect(h.sendMessageToSession.mock.calls[0][1]).toBe(NOTE + USER_TEXT);
     expect(h.commit).toHaveBeenCalledTimes(1);
+  });
+
+  it('refuses a slash follow-up in the queue', async () => {
+    const h = harness(BUILT_IN, { live: true });
+    const prompt = '/plan the login page';
+
+    await expect(
+      h.service.continueSession({
+        ...followUp,
+        prompt,
+        queueIntent: 'next-turn',
+        clientMessageId: 'message-1',
+      }),
+    ).resolves.toMatchObject({ success: false, errorCode: 'INVALID_PARAMS' });
   });
 
   it('hands the interrupted agents back after a native resume', async () => {

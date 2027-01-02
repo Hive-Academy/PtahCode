@@ -33,6 +33,7 @@ import {
 } from '@ptah-extension/platform-core';
 import { blankToUndefined } from '@ptah-extension/shared';
 import { MEMORY_TOKENS } from './di/tokens';
+import type { SessionBackgroundUsePort } from './ports/session-background-use.port';
 import {
   MEMORY_TRIGGER_DEFAULTS,
   MEMORY_TRIGGER_KEYS,
@@ -330,6 +331,12 @@ export class MemoryCuratorService {
      */
     @inject(MEMORY_CONTRACT_TOKENS.MEMORY_OWNER_RESOLVER, { isOptional: true })
     private readonly ownerResolver: IMemoryOwnerResolver | null = null,
+    /** Optional and last for the same reason. Absent: no session is marked. */
+    @inject(MEMORY_TOKENS.SESSION_BACKGROUND_USE, { isOptional: true })
+    private readonly backgroundUse: Pick<
+      SessionBackgroundUsePort,
+      'isBackgroundUseOff'
+    > | null = null,
   ) {
     this.preCompact = new PreCompactThrottle(this.logger);
     this.windowRunner = new CuratorWindowRunner(this.logger, this.llm);
@@ -381,6 +388,13 @@ export class MemoryCuratorService {
               );
         const owner = resolveOwner();
         if (owner === null)
+          return { ...EMPTY_RUN, outcome: 'stalled' as const };
+        // The hold check above knows only the marks this process has read.
+        // Skipped while unbound, so a pass then has no extra async step.
+        if (
+          this.backgroundUse &&
+          (await this.closedToBackgroundUse(data.sessionId))
+        )
           return { ...EMPTY_RUN, outcome: 'stalled' as const };
         let transcript = '';
         if (cwd) {
@@ -932,6 +946,16 @@ export class MemoryCuratorService {
     }
   }
 
+  private async closedToBackgroundUse(sessionId: string): Promise<boolean> {
+    if (!(await this.backgroundUse?.isBackgroundUseOff(sessionId)))
+      return false;
+    this.logger.debug(
+      '[memory-curator] curation skipped; background use is off',
+      { sessionId },
+    );
+    return true;
+  }
+
   private async runPass(
     input: CurateInput,
     state: PassState,
@@ -988,6 +1012,14 @@ export class MemoryCuratorService {
         { ...EMPTY_RUN },
         true,
       );
+    }
+    // Read when the pass runs, not when it was queued, so the newest mark
+    // decides and coalescing in `curate` stays synchronous.
+    if (
+      this.backgroundUse &&
+      (await this.closedToBackgroundUse(input.sessionId))
+    ) {
+      return { ...EMPTY_RUN, outcome: 'stalled' };
     }
     // The provider was unreachable moments ago: a background pass waits out
     // the back-off window with its input untouched. Checked here, at dispatch,

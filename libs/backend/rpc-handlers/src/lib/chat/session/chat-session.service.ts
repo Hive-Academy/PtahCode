@@ -4559,13 +4559,16 @@ export class ChatSessionService {
         // A slash command may end or replace the session, so it is never held
         // behind a turn; the renderer keeps it as its own ordered item.
         // The generic interceptor also matches absolute paths. Consult the
-        // stored provider only for ambiguous inputs before taking the lock.
+        // stored provider only for such inputs before taking the lock. A
+        // custom agent gets every one of them as the user's text.
+        const slashProvider = SlashCommandInterceptor.isSlashCommand(prompt)
+          ? { id: await this.storedPreparationProvider(sessionId, true) }
+          : undefined;
         if (
-          SlashCommandInterceptor.isSlashCommand(prompt) &&
+          slashProvider &&
+          !isPromptIsolatedProvider(slashProvider.id) &&
           (isAntigravitySlashInput(prompt) ||
-            !isGeminiConnectionId(
-              await this.storedPreparationProvider(sessionId, true),
-            ))
+            !isGeminiConnectionId(slashProvider.id))
         ) {
           followUpRefusalCode = 'INVALID_PARAMS';
           return {
@@ -4633,14 +4636,18 @@ export class ChatSessionService {
       //
       // Every non-passthrough action of `routeFollowUpSlashCommand` is terminal,
       // so nothing downstream of it needs a live session either.
-      const isSlashCommand = isGeminiConnectionId(preparationProviderId)
-        ? isAntigravitySlashInput(prompt)
-        : SlashCommandInterceptor.isSlashCommand(prompt);
-      const readHandoffBlocker = /^\/session-handoff(?:\s|$)/.test(
-        prompt.trim(),
-      )
-        ? () => this.readHandoffSlashBlocker(sessionId, tabId)
-        : undefined;
+      //
+      // A custom agent has its own commands, so Ptah reads none in its chat.
+      const promptIsolated = isPromptIsolatedProvider(preparationProviderId);
+      const isSlashCommand =
+        !promptIsolated &&
+        (isGeminiConnectionId(preparationProviderId)
+          ? isAntigravitySlashInput(prompt)
+          : SlashCommandInterceptor.isSlashCommand(prompt));
+      const readHandoffBlocker =
+        !promptIsolated && /^\/session-handoff(?:\s|$)/.test(prompt.trim())
+          ? () => this.readHandoffSlashBlocker(sessionId, tabId)
+          : undefined;
 
       if (requestedDelegateFirst !== undefined) {
         delegateFirstChildMetadata =
@@ -4767,57 +4774,58 @@ export class ChatSessionService {
         ReturnType<ChatSlashCommandRouterService['routeFollowUpSlashCommand']>
       > = null;
       try {
-        slashResult = await this.slashCommandRouter.routeFollowUpSlashCommand(
-          prompt,
-          sessionId,
-          tabId,
-          workspacePath,
-          slashLineage
-            ? {
-                ...params,
-                ...(params.systemPrompt &&
-                !slashChildSession &&
-                !params.surfaceMode &&
-                params.mcpToolProfile !== 'apps'
-                  ? {
-                      systemPrompt: this.voicePersona(
-                        params.systemPrompt,
-                        params,
-                      ),
-                    }
-                  : {}),
-                pluginConfigAncestorRoots: slashLineage.roots,
-                ...(slashLevel
-                  ? { resolvePermissionLevel: slashLevel.resolve }
-                  : {}),
-                ...(slashChildSession ? { isChildSession: true } : {}),
-                ...(slashDerivedPersona
-                  ? {
-                      derivedSystemPrompt: this.voicePersona(
-                        slashDerivedPersona,
-                        { delegateFirst: 'delegate-first' },
-                      ),
-                    }
-                  : {}),
-                ...(readHandoffBlocker
-                  ? {
-                      readHandoffBlocker: () => {
-                        const blocker = readHandoffBlocker();
-                        if (blocker?.busy)
-                          throw new RpcUserError(
-                            blocker.text,
-                            'HANDOFF_WORK_RUNNING',
-                          );
-                        return blocker?.text;
-                      },
-                    }
-                  : {}),
-              }
-            : params,
-          ...(isGeminiConnectionId(preparationProviderId)
-            ? [preparationProviderId]
-            : []),
-        );
+        if (!promptIsolated)
+          slashResult = await this.slashCommandRouter.routeFollowUpSlashCommand(
+            prompt,
+            sessionId,
+            tabId,
+            workspacePath,
+            slashLineage
+              ? {
+                  ...params,
+                  ...(params.systemPrompt &&
+                  !slashChildSession &&
+                  !params.surfaceMode &&
+                  params.mcpToolProfile !== 'apps'
+                    ? {
+                        systemPrompt: this.voicePersona(
+                          params.systemPrompt,
+                          params,
+                        ),
+                      }
+                    : {}),
+                  pluginConfigAncestorRoots: slashLineage.roots,
+                  ...(slashLevel
+                    ? { resolvePermissionLevel: slashLevel.resolve }
+                    : {}),
+                  ...(slashChildSession ? { isChildSession: true } : {}),
+                  ...(slashDerivedPersona
+                    ? {
+                        derivedSystemPrompt: this.voicePersona(
+                          slashDerivedPersona,
+                          { delegateFirst: 'delegate-first' },
+                        ),
+                      }
+                    : {}),
+                  ...(readHandoffBlocker
+                    ? {
+                        readHandoffBlocker: () => {
+                          const blocker = readHandoffBlocker();
+                          if (blocker?.busy)
+                            throw new RpcUserError(
+                              blocker.text,
+                              'HANDOFF_WORK_RUNNING',
+                            );
+                          return blocker?.text;
+                        },
+                      }
+                    : {}),
+                }
+              : params,
+            ...(isGeminiConnectionId(preparationProviderId)
+              ? [preparationProviderId]
+              : []),
+          );
       } finally {
         slashLevel?.settle(
           slashResult?.success === true && slashResult.startedQuery === true,
@@ -4851,7 +4859,7 @@ export class ChatSessionService {
       // After a restart the session's interrupted agents may live only in
       // metadata (no chat:resume yet); load them before deciding what to inject.
       await this.ensureResumeStateHydrated(sessionId);
-      const injection = isPromptIsolatedProvider(preparationProviderId)
+      const injection = promptIsolated
         ? {
             prompt,
             commit: async (): Promise<void> => undefined,

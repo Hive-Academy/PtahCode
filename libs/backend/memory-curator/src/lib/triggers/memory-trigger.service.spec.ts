@@ -6702,6 +6702,24 @@ describe('MemoryTriggerService — sessions closed to background use', () => {
     ).resolves.toMatchObject({ kind: 'ran' });
   });
 
+  it('a pass that finds the mark late is gated, not failed', async () => {
+    const h = harness(false);
+    // The gate before the claim reads `false`; the check in the pass `true`.
+    jest
+      .spyOn(
+        h.service as unknown as {
+          storedMarked(id: string): Promise<boolean>;
+        },
+        'storedMarked',
+      )
+      .mockResolvedValueOnce(false)
+      .mockResolvedValueOnce(true);
+    await expect(
+      h.service.curateSessionForTaskEnd(PRIVATE, '/ws'),
+    ).resolves.toEqual({ kind: 'gated', gate: 'session-end-disabled' });
+    expect(h.transcriptReader.read).not.toHaveBeenCalled();
+  });
+
   it('the boot scan and backlog recovery skip a marked session', async () => {
     const h = harness(false);
     const outcomes: unknown[] = [];

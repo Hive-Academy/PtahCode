@@ -78,7 +78,7 @@ suggested seven phases. The code needs ten, for these reasons:
 | P3 Space names its custom agent in Open chat | - | not started | - |
 | P4 Spaces on paired remote devices (TASK_2027_064_2f75) | - | in progress | - |
 | P5 agent connection per Space | - | not started | - |
-| P6 ui/message and ptah/space/submit-prompt (TASK_2027_078_df44) | - | in progress | - |
+| P6 ui/message and ptah/space/submit-prompt (TASK_2027_078_df44) | #2297 | merged | - |
 | P7 main chat view and composer inside Spaces | - | not started | - |
 | P8 Space layout and look | - | not started | - |
 | P9 #2016 gaps: save-file, model context, clipboard, open-link, Open in app | - | not started | - |

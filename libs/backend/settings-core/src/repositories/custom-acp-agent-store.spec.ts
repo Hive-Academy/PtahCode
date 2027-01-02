@@ -219,6 +219,55 @@ describe('CustomAcpAgentStore', () => {
     });
   });
 
+  describe('revision', () => {
+    it('rises when the secrets or the started process would change', async () => {
+      const { store } = setup();
+      let last = store.revision('my-agent');
+      const rises = async (change: Promise<unknown>): Promise<void> => {
+        await change;
+        expect(store.revision('my-agent')).toBeGreaterThan(last);
+        last = store.revision('my-agent');
+      };
+      await rises(store.save(withSecret));
+      await rises(store.setSecretEnv('my-agent', 'API_KEY', SECRET));
+      await rises(store.setSecretEnv('my-agent', 'API_KEY', 'rotated'));
+      await rises(store.removeSecrets('my-agent'));
+      await rises(store.save({ ...withSecret, args: ['--acp'] }));
+      await rises(store.remove('my-agent'));
+      await rises(store.save(withSecret));
+      expect(store.revision('other')).toBe(0);
+    });
+
+    it('stays for a new icon or background-use switch', async () => {
+      const { store } = setup();
+      await store.save(withSecret);
+      const before = store.revision('my-agent');
+      await store.save({ ...withSecret, icon: 'bot', backgroundUse: 'on' });
+      expect(store.revision('my-agent')).toBe(before);
+    });
+
+    it('is already new when a listener hears of the change', async () => {
+      const { store } = setup();
+      const seen: number[] = [];
+      store.onChange(() => seen.push(store.revision('my-agent')));
+      await store.save(withSecret);
+      await store.setSecretEnv('my-agent', 'API_KEY', SECRET);
+      await store.removeSecrets('my-agent');
+      const rising = [...new Set(seen)].sort((a, b) => a - b);
+      expect(seen).toHaveLength(3);
+      expect(seen).toEqual(rising);
+    });
+
+    it('rises when a deletion fails, because values may be gone', async () => {
+      const { store, secrets } = setup();
+      await store.save(withSecret);
+      const before = store.revision('my-agent');
+      secrets.storage.delete.mockRejectedValueOnce(new Error(SECRET));
+      await expect(store.removeSecrets('my-agent')).rejects.toBeDefined();
+      expect(store.revision('my-agent')).toBeGreaterThan(before);
+    });
+  });
+
   describe('secret values', () => {
     it('keeps a value only in protected storage', async () => {
       const { store, values, secrets } = setup();

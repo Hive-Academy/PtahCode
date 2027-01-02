@@ -23,7 +23,8 @@ Runs one Agent Client Protocol (ACP) agent process per session and maps its
   extension hooks, cancel behaviour, sign-in hint, error wording).
 - `createCustomAcpProfile` — the profile of a user-defined ACP agent: no
   instructions, every permission goes to the user (`alwaysAsk`), and its
-  secret values are redacted (`secretValues`).
+  secret values are redacted (`secretValues`) in stderr lines, errors and logs.
+  The agent's own message text and tool output are not redacted.
 - `grokAcpProfile` — the Grok vendor profile (`grok agent --no-leader stdio`).
 - `@ptah-extension/acp-runtime/testing` — the scripted fake ACP agent and the
   recorded-fixture reader for specs.

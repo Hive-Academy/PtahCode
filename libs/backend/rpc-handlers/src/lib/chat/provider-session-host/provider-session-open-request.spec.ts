@@ -10,6 +10,7 @@ import {
   createProviderSessionOpenRequests,
   piRequestedModel,
   providerSessionPtahMcpHint,
+  type ProviderSessionOpenInput,
 } from './provider-session-open-request';
 
 jest.mock('@ptah-extension/agent-sdk', () => ({
@@ -581,6 +582,7 @@ describe('a custom ACP agent', () => {
       secretEnvState: jest.fn((): Record<string, 'set' | 'missing'> => ({
         MINE_KEY: 'set',
       })),
+      revision: jest.fn(() => 1),
       resolveCommand: jest.fn(
         async (): Promise<string | undefined> => '/opt/mine-acp',
       ),
@@ -651,20 +653,78 @@ describe('a custom ACP agent', () => {
     expect(open).not.toHaveProperty('model');
   });
 
-  it('attaches Ptah tools only when the entry turns them on, and adds no hint', async () => {
-    const build = async (ptahTools: 'on' | 'off') => {
+  it('attaches Ptah tools only when the entry and the chat turn them on, and adds no hint', async () => {
+    const build = async (
+      ptahTools: 'on' | 'off',
+      open?: ProviderSessionOpenInput['open'],
+    ) => {
       const h = customHarness({ get: () => ({ ...entry, ptahTools }) });
-      // A history read: no open options.
-      const request = h.requests.request(custom);
+      const request = h.requests.request({ ...custom, ...(open && { open }) });
       return request.build({
         mcpToken: token,
         customAcp: await request.resolveCustomAcp?.(),
       });
     };
-    expect((await build('off')).mcp).toEqual([]);
-    const on = await build('on');
+    const chat = { ptahMcp: true, userMcp: [] };
+    expect((await build('off', chat)).mcp).toEqual([]);
+    expect((await build('on', { ...chat, ptahMcp: false })).mcp).toEqual([]);
+    const on = await build('on', chat);
     expect(on.mcp?.map(({ name }) => name)).toEqual(['ptah']);
     expect(on).not.toHaveProperty('instructions');
+  });
+
+  it('attaches no Ptah tools to a history read that no chat owns', async () => {
+    const h = customHarness({ get: () => ({ ...entry, ptahTools: 'on' }) });
+    const history = h.requests.request(custom);
+    expect(history).toMatchObject({ ptahMcp: false });
+    const open = await history.build({
+      mcpToken: token,
+      customAcp: await history.resolveCustomAcp?.(),
+    });
+    expect(open.mcp).toEqual([]);
+    // The send that follows has the chat's options, so it reopens the process.
+    const chat = h.requests.request({
+      ...custom,
+      open: { ptahMcp: true, userMcp: [] },
+    });
+    expect(chat.openOptionsKey).not.toBe(history.openOptionsKey);
+  });
+
+  it('fences and reopens an agent whose secret changed', () => {
+    let revision = 1;
+    let state: 'set' | 'missing' = 'set';
+    const h = customHarness({
+      revision: () => revision,
+      secretEnvState: () => ({ MINE_KEY: state }),
+    });
+    const first = h.requests.request(custom);
+    revision = 2;
+    expect(() => first.assertCurrent?.()).toThrow();
+    const rotated = h.requests.request(custom);
+    expect(rotated.openOptionsKey).not.toBe(first.openOptionsKey);
+    expect(rotated.keyRevision).not.toBe(first.keyRevision);
+    state = 'missing';
+    expect(() => rotated.assertCurrent?.()).toThrow();
+    expect(h.requests.request(custom).openOptionsKey).not.toBe(
+      rotated.openOptionsKey,
+    );
+  });
+
+  it('drops the error of a secret store that cannot tell its state', () => {
+    const h = customHarness({
+      secretEnvState: () => {
+        throw new Error(SECRET);
+      },
+    });
+    let error: unknown;
+    try {
+      h.requests.request(custom);
+    } catch (reason) {
+      error = reason;
+    }
+    expect(error).toMatchObject({ code: 'unavailable', operation: 'acquire' });
+    expect((error as Error).message).not.toContain(SECRET);
+    expect((error as Error).cause).toBeUndefined();
   });
 
   it.each([

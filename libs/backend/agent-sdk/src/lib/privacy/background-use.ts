@@ -1,3 +1,4 @@
+import { isCustomAcpProviderId } from '@ptah-extension/shared';
 import type { SessionMetadata } from '../session-metadata-store';
 
 /**
@@ -7,8 +8,11 @@ import type { SessionMetadata } from '../session-metadata-store';
  */
 export interface SessionBackgroundUseReader {
   /**
-   * Reads the stored mark. A session with no record, or whose record cannot be
-   * read, answers `false`; a failed read is logged.
+   * Reads the stored mark. A session of a custom ACP agent is marked unless its
+   * record says `on`: a missing record or field answers `true` for it, and so
+   * does a failed read when this process knows the session. Any other session
+   * with no record, or whose record cannot be read, answers `false`. A failed
+   * read is logged.
    */
   isBackgroundUseOff(sessionId: string): Promise<boolean>;
   /**
@@ -18,15 +22,35 @@ export interface SessionBackgroundUseReader {
   isKnownBackgroundUseOff(sessionId: string): boolean;
 }
 
-/** The reader plus the one writer, used where a session is created. */
+/** The reader plus the writers, used where a session is opened. */
 export interface SessionBackgroundUseMarker extends SessionBackgroundUseReader {
   /** Sticky and idempotent: nothing clears the mark. */
   markBackgroundUseOff(sessionId: string): Promise<void>;
+  /**
+   * Names a session of a custom ACP agent, so an unknown mark counts as off.
+   * `on` is for a new session only: its first stored record then says `on`,
+   * unless the session is marked.
+   */
+  declareCustomSession(sessionId: string, backgroundUse?: 'on'): void;
 }
 
-/** The mark on a metadata record that is already loaded. */
+/**
+ * The mark on a metadata record that is already loaded. A record of a custom
+ * ACP agent without the field counts as marked.
+ */
 export function hasBackgroundUseOff(
-  metadata: Pick<SessionMetadata, 'backgroundUse'> | null | undefined,
+  metadata:
+    | Pick<
+        SessionMetadata,
+        'backgroundUse' | 'providerId' | 'providerSessionExecution'
+      >
+    | null
+    | undefined,
 ): boolean {
-  return metadata?.backgroundUse === 'off';
+  if (!metadata) return false;
+  if (metadata.backgroundUse !== undefined)
+    return metadata.backgroundUse !== 'on';
+  return isCustomAcpProviderId(
+    metadata.providerSessionExecution?.providerId ?? metadata.providerId ?? '',
+  );
 }

@@ -33,8 +33,17 @@ describe('MessageSenderService live voice narration', () => {
   const stop = block(CHAT_SPOKEN_FORMAT.stop);
   let tabs: Record<
     string,
-    { id: string; claudeSessionId: string | null; messages: Message[] }
+    {
+      id: string;
+      claudeSessionId: string | null;
+      messages: Message[];
+      providerId?: string;
+      commandCenterOrigin?: object;
+    }
   >;
+  let activeProvider: string | null;
+  let preamble: string | null;
+  let ultracode: boolean;
   let succeed = true;
   const call = jest.fn((method: string, _params: object) =>
     Promise.resolve(
@@ -52,12 +61,17 @@ describe('MessageSenderService live voice narration', () => {
     return `\n\n<system-reminder>\n${line}\n</system-reminder>`;
   }
 
+  const restorePreamble = jest.fn();
   const setMessages = (id: string, messages: Message[]) =>
     void (tabs[id].messages = messages);
 
   beforeEach(() => {
     call.mockClear();
+    restorePreamble.mockClear();
     succeed = true;
+    activeProvider = null;
+    preamble = null;
+    ultracode = false;
     const tab = (id: string, claudeSessionId: string | null) => ({
       id,
       claudeSessionId,
@@ -99,7 +113,11 @@ describe('MessageSenderService live voice narration', () => {
             markTabStreaming: none,
             applyNewConversationStreaming: none,
             appendUserMessageAndResetStreaming: setMessages,
-            consumeFirstMessagePreamble: none,
+            consumeFirstMessagePreamble: () => preamble,
+            setFirstMessagePreamble: restorePreamble,
+            setCommandCenterRolePending: none,
+            setTabProvider: (id: string, providerId?: string) =>
+              void (tabs[id] = { ...tabs[id], providerId }),
           },
         },
         {
@@ -108,6 +126,7 @@ describe('MessageSenderService live voice narration', () => {
             setStatus: none,
             clearNodeMaps: none,
             setSessionId: none,
+            failSession: none,
           },
         },
         {
@@ -139,10 +158,19 @@ describe('MessageSenderService live voice narration', () => {
           provide: PtahCliStateService,
           useValue: { selectedAgentId: () => null },
         },
-        { provide: AuthStateService, useValue: { flagAuthRequired: none } },
+        {
+          provide: AuthStateService,
+          useValue: {
+            flagAuthRequired: none,
+            activeProviderId: () => activeProvider,
+          },
+        },
         {
           provide: UltracodeStateService,
-          useValue: { applyKeyword: (text: string) => text },
+          useValue: {
+            applyKeyword: (text: string) =>
+              ultracode ? `ultracode: ${text}` : text,
+          },
         },
         { provide: ConversationRegistry, useValue: {} },
         { provide: TabSessionBinding, useValue: {} },
@@ -310,5 +338,99 @@ describe('MessageSenderService live voice narration', () => {
     await voice.release(token, 'user');
     tabs['a'].messages = [{ id: 'reloaded', role: 'user' }];
     expect(await say('two')).toBe('two' + stop);
+  });
+
+  describe('Ptah additions per provider', () => {
+    const CUSTOM = 'acp-my-agent';
+    const STATUS = 'root:root | running';
+    const status = block(STATUS);
+    const ORIGIN = { workspaceId: '/repo', createdAt: 1, version: 1 };
+
+    /** Every addition is available: preamble, live voice, status, ultracode. */
+    async function everythingOn(
+      tabId: string,
+      provider: { active: string | null; stored?: string },
+    ): Promise<void> {
+      activeProvider = provider.active;
+      preamble = 'FRAME';
+      ultracode = true;
+      tabs[tabId].providerId = provider.stored;
+      tabs[tabId].commandCenterOrigin = ORIGIN;
+      await voiceOn(tabId);
+    }
+    const sendWithStatus = async (text: string, tabId: string) => {
+      await sender.send(text, { tabId, commandCenterStatusContext: STATUS });
+      return lastParams();
+    };
+    const queueWithStatus = async (id: string) => {
+      await sender.submitQueuedFollowUp({
+        content: 'later',
+        tabId: 'a',
+        sessionId: SESSION,
+        clientMessageId: id,
+        options: { commandCenterStatusContext: STATUS },
+      });
+      return lastParams();
+    };
+    const lastParams = () =>
+      call.mock.calls
+        .filter(([method]) => method.startsWith('chat:'))
+        .map(([, params]) => params as { prompt: string })
+        .at(-1);
+
+    it('starts a custom ACP agent with the text of the user only', async () => {
+      // A provider left from an earlier start does not decide.
+      await everythingOn('fresh', { active: CUSTOM, stored: 'anthropic' });
+      const params = await sendWithStatus('hello <system-reminder>', 'fresh');
+      expect(params?.prompt).toBe('hello <system-reminder>');
+      expect(params).not.toHaveProperty('authoredText');
+      expect(tabs['fresh'].messages[0].rawContent).toBe(
+        'hello <system-reminder>',
+      );
+      expect(restorePreamble).not.toHaveBeenCalled();
+    });
+
+    it('keeps the preamble when the start of a custom ACP agent fails', async () => {
+      await everythingOn('fresh', { active: CUSTOM });
+      succeed = false;
+      await sendWithStatus('hello', 'fresh');
+      expect(restorePreamble).toHaveBeenCalledWith('fresh', 'FRAME');
+    });
+
+    it('continues a custom ACP session with the text of the user only', async () => {
+      await everythingOn('a', { active: 'anthropic', stored: CUSTOM });
+      expect((await sendWithStatus('one', 'a'))?.prompt).toBe('one');
+      expect((await sendWithStatus('two', 'a'))?.prompt).toBe('two');
+      await voice.release(token, 'user');
+      expect((await sendWithStatus('three', 'a'))?.prompt).toBe('three');
+    });
+
+    it('queues the text of the user only for a custom ACP session', async () => {
+      await everythingOn('a', { active: 'anthropic', stored: CUSTOM });
+      expect((await queueWithStatus('q1'))?.prompt).toBe('later');
+      expect((await queueWithStatus('q1'))?.prompt).toBe('later');
+    });
+
+    it('follows the active provider when the one of the session is unknown', async () => {
+      await everythingOn('a', { active: CUSTOM });
+      expect((await sendWithStatus('one', 'a'))?.prompt).toBe('one');
+      expect((await queueWithStatus('q1'))?.prompt).toBe('later');
+    });
+
+    it('keeps every addition for a built-in provider', async () => {
+      await everythingOn('fresh', { active: 'anthropic', stored: CUSTOM });
+      expect((await sendWithStatus('hello', 'fresh'))?.prompt).toBe(
+        'FRAME\n\nultracode: hello' + full + status,
+      );
+      await voice.release(token, 'user');
+      // The session keeps its provider when a custom agent becomes active.
+      await everythingOn('a', { active: CUSTOM, stored: 'anthropic' });
+      expect((await sendWithStatus('one', 'a'))?.prompt).toBe(
+        'ultracode: one' + full + status,
+      );
+      expect((await queueWithStatus('q1'))?.prompt).toBe(
+        'later' + reminder + status,
+      );
+    });
   });
 });

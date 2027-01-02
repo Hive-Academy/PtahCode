@@ -328,10 +328,13 @@ Backend only. No UI, no RPC.
   - MODIFY `providers-settings.component.ts`, to mount the form
 
 **Carried over from P1 (findings of its batches), P2 must also do:**
-- Renderer prompt isolation: `message-sender.service.ts` adds the live-voice
-  instruction, the hidden first-message preamble and the Command Center status
-  before a message reaches the host. Skip all three when the chat provider is a
-  custom ACP agent (P1's host gate cannot strip them safely).
+- Renderer prompt isolation: DONE in P1 for the text Ptah adds to the user's
+  message (voice, preamble, status, `ultracode:`). Still open for P2: whole messages
+  that Ptah writes itself (the automatic budget hand-off message, the "resume agents"
+  and "ask about conflict" buttons, the sub-agent follow-up wrapper), the default
+  "What is in this image?" text, and a new chat in a background workspace. Turn off
+  the automatic hand-off for custom agents; decide whether the button actions count
+  as the user's content.
 - Auth status: add one `auth:getAuthStatus` row per custom agent, keyed by provider
   id. P1 deliberately adds no "always signed in" `custom-acp` row.
 - Deleting an agent does not close its running chat, because the session pool has no

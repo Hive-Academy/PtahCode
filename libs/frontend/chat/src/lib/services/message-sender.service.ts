@@ -45,6 +45,7 @@ import {
   normalizeWorkspaceRoot,
   rpcUserErrorCodeSchema,
   CHAT_ADMISSION_RPC_MARGIN_MS,
+  isCustomAcpProviderId,
   sameStoredProvider,
 } from '@ptah-extension/shared';
 import type {
@@ -118,6 +119,10 @@ export const SESSION_FOLDER_UNAVAILABLE_CODE =
 /** User-facing fallback copy matching `resolveSessionFolder` in `session-folder.ts`. */
 export const SESSION_FOLDER_UNAVAILABLE_TEXT =
   "This session's folder is not available. Open its project folder and try again.";
+
+function isCustomAcp(providerId: string | null | undefined): boolean {
+  return !!providerId && isCustomAcpProviderId(providerId);
+}
 
 /** Shared by the sender and composer without injecting the RPC graph into the input. */
 @Injectable({ providedIn: 'root' })
@@ -1081,6 +1086,34 @@ export class MessageSenderService {
   }
 
   /**
+   * The provider of a start on a tab without a session. Undefined for a tab of
+   * a background workspace: the auth state describes the active one only.
+   */
+  private startProviderOf(
+    tabId: string | null | undefined,
+  ): string | undefined {
+    if (this.ptahCliState?.selectedAgentId?.()) return 'ptah-cli';
+    return this.backgroundWorkspaceOf(tabId) === null
+      ? (this.authState?.activeProviderId?.() ?? undefined)
+      : undefined;
+  }
+
+  /**
+   * True when the next send of `tab` goes to a custom ACP agent. Ptah adds no
+   * text of its own to such a prompt. A session, or a start still in flight,
+   * keeps the provider stored on its tab; when that is unknown, and for a new
+   * start, the provider a start would take decides. A bot never runs on one.
+   */
+  private sendsUserTextOnly(tab: TabState | null | undefined): boolean {
+    if (tab?.bot) return false;
+    const stored =
+      tab && (tab.claudeSessionId || this.isInitialStartPending(tab.id))
+        ? tab.providerId
+        : undefined;
+    return isCustomAcp(stored ?? this.startProviderOf(tab?.id));
+  }
+
+  /**
    * The model the next turn of `tab` uses. The tab rule is shared with the
    * model dropdown (`resolveTabModel`), so the dropdown shows what is sent.
    * A model that belongs to the session (a child pinned by its parent, or a
@@ -1289,11 +1322,13 @@ export class MessageSenderService {
     // Ultracode mode stamps the outgoing text with the `ultracode` keyword so
     // the backend SDK plans a workflow per task. No-op (and idempotent) when
     // ultracode is off. Applied to the sanitized text so it flows to both the
-    // visible bubble and the backend prompt. A bot runs on its own settings.
+    // visible bubble and the backend prompt. A bot runs on its own settings,
+    // and a custom ACP agent gets the user's text only.
     const cleaned = this.validator.sanitize(content);
-    const sanitized = targetTab?.bot
-      ? cleaned
-      : this.ultracode.applyKeyword(cleaned);
+    const sanitized =
+      targetTab?.bot || this.sendsUserTextOnly(targetTab)
+        ? cleaned
+        : this.ultracode.applyKeyword(cleaned);
 
     // Never null for a bot tab, so its sends never take the start path.
     const sessionId = targetTab ? sessionKeyForTab(targetTab) : null;
@@ -1521,11 +1556,7 @@ export class MessageSenderService {
       // (e.g. a missing Codex session file followed by a Claude send).
       if (!activeTab?.claudeSessionId) {
         const previousProviderId = activeTab?.providerId;
-        const startProviderId = ptahCliId
-          ? 'ptah-cli'
-          : this.backgroundWorkspaceOf(activeTabId) === null
-            ? (this.authState.activeProviderId?.() ?? undefined)
-            : undefined;
+        const startProviderId = this.startProviderOf(activeTabId);
         delegateFirstProvider = startProviderId ?? null;
         const boundTabId = activeTabId;
         if (startProviderId !== previousProviderId) {
@@ -1540,11 +1571,14 @@ export class MessageSenderService {
           };
         }
       }
+      const userTextOnly = isCustomAcp(delegateFirstProvider);
       this.tabManager.markTabStreaming(activeTabId);
       this.sessionManager.setSessionId(sessionId); // Default to 'draft' state
       this.sessionManager.setStatus('streaming'); // Start streaming status so UI shows content
       // Hidden preamble (e.g. Tribunal council framing) is prepended to the
       // BACKEND prompt only; the visible bubble stays the user's plain text.
+      // A custom ACP agent never gets it (`promptFields`), but a failed start
+      // still restores it for a start on another provider.
       const firstMessagePreamble =
         this.tabManager.consumeFirstMessagePreamble(activeTabId);
       consumedPreamble = firstMessagePreamble;
@@ -1588,6 +1622,7 @@ export class MessageSenderService {
             content,
             narration.apply(backendPrompt),
             activeTab,
+            userTextOnly,
             options,
           ),
           tabId: activeTabId, // Frontend correlation ID
@@ -1609,7 +1644,7 @@ export class MessageSenderService {
         { signal: abortSignal },
       );
       this.recordRoleEnforcement(activeTabId, result.data?.sessionRoleEnforced);
-      if (result.success && result.data?.success)
+      if (!userTextOnly && result.success && result.data?.success)
         narration.accepted(userMessage.id);
       if (
         result.success &&
@@ -1865,6 +1900,7 @@ export class MessageSenderService {
     const delegateFirst =
       chatTab && chatDelegateFirstModeFor(chatTab, delegateFirstProvider);
     const images = options?.images;
+    const userTextOnly = this.sendsUserTextOnly(tab);
     const narration = this.narration.stampQueued(
       clientMessageId,
       tabId,
@@ -1880,7 +1916,13 @@ export class MessageSenderService {
       ...(sessionRole ? { sessionRole } : {}),
       ...(delegateFirst ? { delegateFirst } : {}),
       ...this.questionCardsField(chatTab),
-      ...this.promptFields(content, narration.apply(content), tab, options),
+      ...this.promptFields(
+        content,
+        narration.apply(content),
+        tab,
+        userTextOnly,
+        options,
+      ),
       sessionId,
       tabId,
       clientMessageId,
@@ -1899,7 +1941,7 @@ export class MessageSenderService {
       : attempt);
     this.recordContinueRole(tabId, result, content);
     this.bindBotSession(tabId, result.data?.sessionId);
-    if (result.success && result.data?.success)
+    if (!userTextOnly && result.success && result.data?.success)
       narration.accepted(clientMessageId);
     if (tab?.claudeSessionId === sessionId) {
       if (
@@ -1962,19 +2004,26 @@ export class MessageSenderService {
     return questionCards ? { questionCards } : {};
   }
 
+  /**
+   * The prompt of a send, with what Ptah adds to it: `backendPrompt` carries
+   * the preamble and the narration. With `userTextOnly` none of it is sent.
+   */
   private promptFields(
     content: string,
     backendPrompt: string,
     tab: Parameters<typeof commandCenterPersonaFor>[0] | null | undefined,
+    userTextOnly: boolean,
     options?: SendMessageOptions & {
       readonly commandCenterStatusContext?: string;
     },
   ): ChatPromptProvenance & { prompt: string } {
-    const prompt = this.withCommandCenterStatus(
-      backendPrompt,
-      tab,
-      options?.commandCenterStatusContext,
-    );
+    const prompt = userTextOnly
+      ? content
+      : this.withCommandCenterStatus(
+          backendPrompt,
+          tab,
+          options?.commandCenterStatusContext,
+        );
     if (options?.origin) return { prompt, origin: options.origin };
     const authoredText = options?.authoredText ?? content;
     return authoredText === prompt ? { prompt } : { prompt, authoredText };
@@ -2279,6 +2328,7 @@ export class MessageSenderService {
         : undefined;
       const delegateFirst =
         chatTab && chatDelegateFirstModeFor(chatTab, delegateFirstProvider);
+      const userTextOnly = this.sendsUserTextOnly(activeTab);
       const narration = this.narration.stamp(
         activeTabId,
         content,
@@ -2297,6 +2347,7 @@ export class MessageSenderService {
             content,
             narration.apply(content),
             activeTab,
+            userTextOnly,
             options,
           ),
           ...(options?.voice ? { voice: true as const } : {}),
@@ -2332,7 +2383,7 @@ export class MessageSenderService {
       // After a rollover the session in the reply belongs to the next bot tab.
       if (bot && !isBotRollover)
         this.bindBotSession(activeTabId, result.data?.sessionId);
-      if (result.success && result.data?.success)
+      if (!userTextOnly && result.success && result.data?.success)
         narration.accepted(userMessage.id);
 
       // The tab was wiped to a fresh chat while this continue was in flight:

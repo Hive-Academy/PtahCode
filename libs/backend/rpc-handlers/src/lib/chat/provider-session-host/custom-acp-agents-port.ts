@@ -24,6 +24,8 @@ export interface CustomAcpAgentsPort {
   /** Secret values; call it only to launch the agent. */
   getSecretEnv(id: string): Promise<Record<string, string>>;
   secretEnvState(id: string): Record<string, 'set' | 'missing'>;
+  /** Rises when the agent's secrets or the process it starts with change. */
+  revision(id: string): number;
   /** The absolute path of `command`, or undefined when it cannot be found. */
   resolveCommand(command: string): Promise<string | undefined>;
 }

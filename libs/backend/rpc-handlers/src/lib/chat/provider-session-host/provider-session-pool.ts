@@ -353,7 +353,9 @@ export class ProviderSessionPool {
       const customAcp = request.resolveCustomAcp
         ? await raceAbort(request.resolveCustomAcp(), signal)
         : undefined;
-      // A turn may have started while the program and secrets were read.
+      // While the program and secrets were read, the agent may have changed
+      // or a turn may have started; the live entry then stays.
+      if (customAcp) request.assertCurrent?.();
       if (customAcp && live?.session.isTurnRunning())
         throw new ProviderSessionChatAdapterError('unavailable', 'acquire');
       const runtime = this.runtimeOf(request, 'acquire', customAcp?.launch);
@@ -446,6 +448,7 @@ export class ProviderSessionPool {
       const customAcp = request.resolveCustomAcp
         ? await raceAbort(request.resolveCustomAcp(), signal)
         : undefined;
+      if (customAcp) request.assertCurrent?.();
       if (customAcp && live?.session.isTurnRunning())
         throw new ProviderSessionHistoryError('busy');
       const runtime = this.deps.runtimeFor(
@@ -1125,7 +1128,11 @@ export class ProviderSessionPool {
   }
 }
 
-/** Credential changes invalidate even a warm process with no native id. */
+/**
+ * Credential changes invalidate even a warm process with no native id, and so
+ * does any change to what a custom agent was started with: its key covers the
+ * agent's entry and its secrets.
+ */
 function sameConnection(
   entry: PoolEntry,
   request: ProviderSessionPoolRequest,
@@ -1134,6 +1141,8 @@ function sameConnection(
     entry.profile === request.profile &&
     (entry.profile !== 'antigravity' ||
       sameWorkspaceRoot(entry.workspaceRoot, request.workspaceRoot)) &&
+    (request.profile !== 'custom-acp' ||
+      entry.openOptionsKey === request.openOptionsKey) &&
     (request.profile !== 'pi' ||
       (entry.openOptionsKey === request.openOptionsKey &&
         (!request.nativeSessionId ||
@@ -1146,7 +1155,8 @@ function sameConnection(
 /**
  * A live entry is reopened for `request` only when both name their options
  * and they differ, no turn runs on it, and the request can resume the same
- * native session (so the conversation carries over).
+ * native session (so the conversation carries over). Pi and custom agents are
+ * stricter: `sameConnection` compares their key.
  */
 function mustReopen(
   entry: PoolEntry,

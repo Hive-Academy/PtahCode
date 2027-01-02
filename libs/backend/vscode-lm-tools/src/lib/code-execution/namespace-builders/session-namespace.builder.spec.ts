@@ -370,4 +370,21 @@ describe('sessions closed to background use', () => {
     );
     expect(h.handoff.handoff).toHaveBeenCalledTimes(1);
   });
+
+  it('ptah_session_start refuses a marked caller and serves another', async () => {
+    const h = harness({ isSessionPrivate });
+    const input = { task: 't', branch: 'b' };
+    h.setCaller('private');
+    await expect(h.session.start(input)).rejects.toThrow(
+      SESSION_PRIVATE_MESSAGE,
+    );
+    expect(h.spawner.start).not.toHaveBeenCalled();
+
+    h.setCaller('open');
+    await h.session.start(input);
+    expect(h.spawner.start).toHaveBeenCalledWith({
+      ...input,
+      callerSessionId: 'open',
+    });
+  });
 });

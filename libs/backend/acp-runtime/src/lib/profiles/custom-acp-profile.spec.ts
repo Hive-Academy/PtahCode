@@ -269,7 +269,7 @@ describe('a custom ACP agent in a chat', () => {
     await session.close();
   });
 
-  it('gives the secret to the child only, even when the agent echoes it', async () => {
+  it('gives the secret to the child only, and redacts it in stderr lines and JSON-RPC errors', async () => {
     const { agent, logger, spawns, open } = chat(
       createCustomAcpProfile(entry(), { secretEnv: { MY_TOKEN: SECRET } }),
     );

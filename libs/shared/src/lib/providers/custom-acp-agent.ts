@@ -45,18 +45,31 @@ export function customAcpSecretKey(id: string, name: string): string {
 const ENV_NAME_PATTERN = /^[A-Za-z_][A-Za-z0-9_]*$/;
 const DENIED_ENV_NAMES: ReadonlySet<string> = new Set([
   'PATH',
+  'PATHEXT',
+  'COMSPEC',
+  'HOME',
+  'ENV',
+  'BASH_ENV',
   'NODE_OPTIONS',
-  'LD_PRELOAD',
-  'LD_LIBRARY_PATH',
+  'NODE_PATH',
+  'PYTHONPATH',
+  'PYTHONSTARTUP',
+  'PYTHONHOME',
+  'PERL5OPT',
+  'PERL5LIB',
+  'RUBYOPT',
+  'RUBYLIB',
+  'JAVA_TOOL_OPTIONS',
+  '_JAVA_OPTIONS',
 ]);
-const DENIED_ENV_PREFIXES = ['DYLD_', 'ELECTRON_'] as const;
+const DENIED_ENV_PREFIXES = ['LD_', 'DYLD_', 'ELECTRON_'] as const;
 
 /**
  * True for a name that changes which code the agent process loads. The test
  * ignores case, because Windows reads `Path` and `PATH` as one variable.
  */
 export function isDeniedCustomAcpEnvName(name: string): boolean {
-  const upper = name.toUpperCase();
+  const upper = name.trim().toUpperCase();
   return (
     DENIED_ENV_NAMES.has(upper) ||
     DENIED_ENV_PREFIXES.some((prefix) => upper.startsWith(prefix))
@@ -66,6 +79,11 @@ export function isDeniedCustomAcpEnvName(name: string): boolean {
 /** True for a name that an agent entry may set. */
 export function isAllowedCustomAcpEnvName(name: string): boolean {
   return ENV_NAME_PATTERN.test(name) && !isDeniedCustomAcpEnvName(name);
+}
+
+/** Without case, because Windows reads `Key` and `KEY` as one variable. */
+function hasUniqueNames(names: readonly string[]): boolean {
+  return new Set(names.map((name) => name.toUpperCase())).size === names.length;
 }
 
 function hasNoNullCharacter(value: string): boolean {
@@ -83,11 +101,13 @@ function isAbsolutePath(command: string): boolean {
 function isCommand(command: string): boolean {
   return (
     isAbsolutePath(command) ||
-    (!/[\\/]/.test(command) && command !== '.' && command !== '..')
+    // A colon makes `C:agent.exe`, which is relative to a folder on that drive.
+    (!/[\\/:]/.test(command) && command !== '.' && command !== '..')
   );
 }
 
 const NULL_CHARACTER_MESSAGE = 'Value must not contain a null character';
+const DUPLICATE_NAME_MESSAGE = 'A variable name must not appear twice';
 const ENV_NAME_MESSAGE =
   'Use a valid variable name that does not change how the program loads';
 
@@ -135,21 +155,21 @@ export const CustomAcpAgentEntrySchema = z
         (env) => Object.keys(env).every(isAllowedCustomAcpEnvName),
         ENV_NAME_MESSAGE,
       )
+      .refine((env) => hasUniqueNames(Object.keys(env)), DUPLICATE_NAME_MESSAGE)
       .default({}),
     secretEnvNames: z
       .array(z.string().refine(isAllowedCustomAcpEnvName, ENV_NAME_MESSAGE))
-      .refine(
-        (names) => new Set(names).size === names.length,
-        'A variable name must not appear twice',
-      )
+      .refine(hasUniqueNames, DUPLICATE_NAME_MESSAGE)
       .default([]),
     backgroundUse: z.enum(['off', 'on']).default('off'),
     ptahTools: z.enum(['off', 'on']).default('off'),
     createdAt: z.string().optional(),
   })
   .refine(
-    (entry) =>
-      !entry.secretEnvNames.some((name) => Object.hasOwn(entry.env, name)),
+    ({ env, secretEnvNames }) => {
+      const plain = new Set(Object.keys(env).map((name) => name.toUpperCase()));
+      return !secretEnvNames.some((name) => plain.has(name.toUpperCase()));
+    },
     {
       path: ['secretEnvNames'],
       message: 'A variable must not be both secret and not secret',
