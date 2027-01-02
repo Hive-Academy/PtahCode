@@ -91,6 +91,8 @@ export class ComposerDraftStore {
    */
   private readonly sending = new Map<string, string[]>();
   private readonly notKeptTabs = signal<ReadonlySet<string>>(new Set());
+  /** Set once the injector is gone; the storage then belongs to a new store. */
+  private destroyed = false;
   /**
    * Tabs whose unsent text the remote client could not save for a reload.
    * This includes blocked or full storage and a pairing that changed or ended.
@@ -106,7 +108,9 @@ export class ComposerDraftStore {
     const destroyRef = inject(DestroyRef);
     destroyRef.onDestroy(unsubscribe);
     // A store that is gone must not write later, into the drafts of a new one.
+    // Other services' destroy hooks can still save into it afterwards.
     destroyRef.onDestroy(() => {
+      this.destroyed = true;
       for (const tabId of [...this.pendingPersists.keys()])
         this.cancelPersist(tabId);
     });
@@ -315,7 +319,7 @@ export class ComposerDraftStore {
     sending: boolean,
     newSend = false,
   ): void {
-    if (!this.remoteDrafts) return;
+    if (!this.remoteDrafts || this.destroyed) return;
     // Without a pending edit, only the send mark is changing. A different
     // draft written by another page must survive both marking and unmarking.
     const onlyIfUnchanged = !this.pendingPersists.has(tabId);
@@ -375,6 +379,7 @@ export class ComposerDraftStore {
 
   private schedulePersist(tabId: string): void {
     this.cancelPersist(tabId);
+    if (this.destroyed) return;
     this.pendingPersists.set(
       tabId,
       setTimeout(() => this.persistNow(tabId), REMOTE_DRAFT_DEBOUNCE_MS),
