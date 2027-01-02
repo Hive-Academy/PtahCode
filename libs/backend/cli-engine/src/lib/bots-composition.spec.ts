@@ -53,6 +53,7 @@ import {
   SDK_TOKENS,
   SessionTurnStateRegistry,
   UNATTENDED_BOT_RUN_ATTENDANCE,
+  type SdkPermissionHandler,
 } from '@ptah-extension/agent-sdk';
 import type { CliWorkspaceProvider } from '@ptah-extension/platform-cli';
 // eslint-disable-next-line @nx/enforce-module-boundaries -- Test-only access to an unexported constructor; production exports are outside this batch.
@@ -651,15 +652,26 @@ describe('CLI bots composition', () => {
         expect(result.container.isRegistered(BotsRpcHandlers)).toBe(
           bootstrapMode === 'full',
         );
-        // The host registry replaces the unattended default. The CLI builds
-        // the permission handler earlier, inside registerSdkServices (its
-        // foreground source resolves it), so the handler keeps the default;
-        // the CLI has no bot tabs, so both read every run as unattended.
+        // The host registry replaces the unattended default.
         const attendance = result.container.resolve<object>(
           SDK_TOKENS.BOT_RUN_ATTENDANCE,
         );
         expect(attendance).not.toBe(UNATTENDED_BOT_RUN_ATTENDANCE);
         expect(attendance.constructor.name).toBe('BotRunAttendanceRegistry');
+        // The bot providers register after registerSdkServices. The handler
+        // injects them once, when its singleton is built, so composition must
+        // not build it early (the governor's foreground source used to, on
+        // subscription): a bot-lane prompt would then deny every run.
+        const handler = result.container.resolve<SdkPermissionHandler>(
+          SDK_TOKENS.SDK_PERMISSION_HANDLER,
+        );
+        expect(handler['botRunAttendance']).toBe(attendance);
+        expect(handler['botRunPolicies']).toBe(
+          result.container.resolve(SDK_TOKENS.BOT_RUN_POLICY_PROVIDER),
+        );
+        expect(handler['callerCapProvider']).toBe(
+          result.container.resolve(SDK_TOKENS.CALLER_CAP_PROVIDER),
+        );
       },
     );
   });

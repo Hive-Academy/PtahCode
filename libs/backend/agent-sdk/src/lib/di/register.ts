@@ -987,10 +987,10 @@ export function registerSdkServices(
           undefined,
           undefined,
           // A session blocked on a permission or AskUserQuestion prompt is
-          // not foreground work. Resolved lazily and retried by the source on
-          // every read: in Electron the webview manager the handler needs is
-          // registered AFTER these services, so resolving at subscription
-          // time fails; the first turn transition (a read) succeeds.
+          // not foreground work. The source calls this only on a read while a
+          // session generates: building the handler during composition would
+          // run before the webview manager (Electron) and the bot providers
+          // (CLI) it injects are registered.
           () =>
             container.isRegistered(SDK_TOKENS.SDK_PERMISSION_HANDLER, true)
               ? container.resolve<SdkPermissionHandler>(
