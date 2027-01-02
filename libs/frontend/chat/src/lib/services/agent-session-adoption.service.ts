@@ -485,6 +485,14 @@ export class AgentSessionAdoptionService {
     }
     this.snapshotRevision = snapshot.revision;
     this.startupEntries.set(entries);
+    // The start can move on while no push reaches this page. An id missing here
+    // can belong to another workspace, so only a listed row clears it.
+    const hidden = [...this.hiddenStarts()];
+    const kept = hidden.filter((id) => {
+      const row = entries.get(id)?.row;
+      return !row || row.state.kind === 'reconciliation-required';
+    });
+    if (kept.length < hidden.length) this.setHiddenStarts(kept);
   }
 
   async cancelQueuedStart(row: AgentSessionStartupRow): Promise<void> {

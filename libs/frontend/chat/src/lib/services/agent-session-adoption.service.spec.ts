@@ -438,6 +438,28 @@ describe('AgentSessionAdoptionService', () => {
         expect(service.startupRows()).toEqual([again]);
       });
 
+      it('shows again when a snapshot reports that the start moved on', async () => {
+        localStorage.setItem(
+          key,
+          JSON.stringify([stuck.childSessionId, 'other-workspace-start']),
+        );
+        const reloaded = TestBed.runInInjectionContext(
+          () => new AgentSessionAdoptionService(),
+        );
+        rpc.call.mockResolvedValueOnce(snapshot(provisioning));
+        tabManager.activeWorkspacePath$.set('/ws/a');
+        reloaded.start();
+        TestBed.tick();
+        await Promise.resolve();
+        expect(JSON.parse(localStorage.getItem(key) ?? '')).toEqual([
+          'other-workspace-start',
+        ]);
+
+        const again = { ...stuck, revision: provisioning.revision + 1 };
+        push({ kind: 'changed', row: again });
+        expect(reloaded.startupRows()).toEqual([again]);
+      });
+
       it('does not hide a start in another state', async () => {
         rpc.call.mockResolvedValueOnce(snapshot(queued));
         start();
