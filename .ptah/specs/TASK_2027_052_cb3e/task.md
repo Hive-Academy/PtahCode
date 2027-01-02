@@ -1,11 +1,11 @@
 ---
 id: TASK_2027_052_cb3e
-status: in_progress
+status: in_review
 type: BUGFIX
 title: Start child sessions with the workspace provider
 depends_on: []
 created: '2027-01-02T10:21:20.047Z'
-updated: '2027-01-02T10:37:24.140Z'
+updated: '2027-01-02T10:51:59.867Z'
 description: >-
   ptah_session_start child sessions resolve the global provider instead of the
   workspace provider, ignore an explicit model, and leave worktrees behind on
