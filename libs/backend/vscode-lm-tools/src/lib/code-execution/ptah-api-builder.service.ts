@@ -1498,14 +1498,22 @@ export class PtahAPIBuilder {
    * applies: a child of another session is not found. `undefined` otherwise.
    */
   private resolveChildSdkSessionId(id: string): string | undefined {
-    const caller = getCallerSessionId();
+    // The id the child paths use: a native Codex or provider tab maps to its
+    // live thread id, under which its children are registered.
+    const caller = this.resolveChildSessionCallerId();
     if (!caller) return undefined;
     try {
       const status = this.resolveSessionSpawner()?.status({
         callerSessionId: caller,
         childSessionId: id,
       });
-      return status?.ok ? status.children[0]?.sdkSessionId : undefined;
+      const child = status?.ok ? status.children[0] : undefined;
+      // `status` follows a handoff to the latest successor. Accept only the
+      // record that was named, so a handed-off predecessor is never swapped
+      // for its successor (whose link would then be removed instead).
+      return child && (child.childSessionId === id || child.sdkSessionId === id)
+        ? child.sdkSessionId
+        : undefined;
     } catch (error: unknown) {
       // degradation-audit: reported - the id is then checked as given, which
       // the lineage check refuses when it is not an SDK id.

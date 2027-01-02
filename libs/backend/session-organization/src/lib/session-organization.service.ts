@@ -1152,7 +1152,8 @@ const MAX_LINEAGE_DEPTH = 64;
  * the answer is given only for an acyclic, bounded chain: a chain that revisits
  * a session (a stored cycle) or is longer than the bound answers false. A cycle
  * that contains the caller therefore never makes one of its own ancestors look
- * like a descendant.
+ * like a descendant. The bound applies to the whole chain above `session`, not
+ * to the distance to `ancestor`: a chain longer than 64 refuses every target in it.
  */
 function descendsFrom(
   session: string,

@@ -1602,6 +1602,31 @@ describe('unlinkTaskForAgent (TASK_2027_066)', () => {
     expect(result).toMatchObject({ ok: false, reason: 'not-permitted' });
   });
 
+  it('a chain longer than the bound refuses every target in it, even a near one', async () => {
+    const h = setup();
+    const ids = Array.from({ length: 70 }, (_, i) => `d${i}`);
+    h.store.listWorkspace.mockReturnValue(
+      new Map<string, StoredOrganization>(
+        ids.map((id, i) => [
+          id,
+          storedOrganization({
+            sessionId: id,
+            parentSessionId: i === 0 ? null : ids[i - 1],
+          }),
+        ]),
+      ),
+    );
+    h.store.listTaskLinks.mockReturnValue([linkOf(ids[69])]);
+    h.metadata.set(ids[66], { workspaceId: ROOT });
+    // d66 is three hops above d69, but d69's whole chain is 69 long.
+    const result = await h.service.unlinkTaskForAgent({
+      callerSessionId: ids[66],
+      taskId: TASK,
+      sessionId: ids[69],
+    });
+    expect(result).toMatchObject({ ok: false, reason: 'not-permitted' });
+  });
+
   it('rejects invalid input before any store call', async () => {
     const h = withLineage();
     for (const input of [

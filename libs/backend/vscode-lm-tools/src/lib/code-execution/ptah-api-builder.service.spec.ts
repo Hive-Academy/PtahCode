@@ -2275,9 +2275,29 @@ describe('PtahAPIBuilder.build() — sessionOrganization.unlinkTask (TASK_2027_0
     );
   });
 
+  it('does not swap a handed-off predecessor for its successor', async () => {
+    // `status` follows a handoff and returns the latest successor.
+    const status = jest.fn().mockReturnValue({
+      ok: true,
+      children: [
+        { childSessionId: 'successor-tab', sdkSessionId: 'successor-sdk' },
+      ],
+    });
+    const { api, unlinkTaskForAgent } = build(status);
+    await runWithMcpRequestContext({ callerSessionId: TAB_ID }, () =>
+      api.sessionOrganization.unlinkTask({
+        taskId: TASK_ID,
+        sessionId: CHILD_TAB,
+      }),
+    );
+    expect(unlinkTaskForAgent).toHaveBeenCalledWith(
+      expect.objectContaining({ sessionId: CHILD_TAB }),
+    );
+  });
+
   it('passes the id through unchanged when the spawner does not own it, or throws', async () => {
     for (const status of [
-      jest.fn().mockReturnValue({ ok: false, reason: 'not-owned' }),
+      jest.fn().mockReturnValue({ ok: false, reason: 'not-a-child-of-caller' }),
       jest.fn().mockImplementation(() => {
         throw new Error('registry offline');
       }),
