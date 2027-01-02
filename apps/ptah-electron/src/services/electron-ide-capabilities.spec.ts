@@ -1376,8 +1376,10 @@ describe('ElectronIDECapabilities', () => {
           21,
         );
         expect(result).toEqual([]);
-        // The lexical path exists (through the junction) but is never read.
-        expect(fs.exists).toHaveBeenCalledWith(`${root}/linked/secret.ts`);
+        // The junction's real path is outside: no suffix is probed through it.
+        expect(fs.exists).not.toHaveBeenCalledWith(
+          expect.stringContaining(`${root}/linked/`),
+        );
         expect(fs.readFile).toHaveBeenCalledTimes(1);
         noSecretRead(fs);
       });
@@ -2220,6 +2222,82 @@ describe('ElectronIDECapabilities', () => {
         expect(report.locations).toEqual([{ file: here, line: 0, column: 0 }]);
         expect(report.truncated).toBeUndefined();
         expect(fs.readFile).not.toHaveBeenCalledWith(link);
+      });
+
+      it.each(['EACCES', 'EMFILE', 'EIO'])(
+        'a discovered file whose realpath fails with %s is an omission: truncated, never read',
+        async (code) => {
+          const here = 'C:/repo/src/here.ts';
+          const locked = 'C:/repo/src/locked.ts';
+          const fs = memoryFs({
+            [here]: 'doThing();',
+            [locked]: 'doThing();',
+          });
+          const { cap } = build({
+            fs,
+            indexer: streamingIndexer([here, locked]),
+            realpath: async (p) => {
+              if (p !== locked) return p;
+              throw Object.assign(new Error(code), { code });
+            },
+          });
+
+          const report = await refsReport(cap, here, 0, 0);
+
+          expect(report.locations).toEqual([
+            { file: here, line: 0, column: 0 },
+          ]);
+          expect(report.truncated).toBe(true);
+          expect(fs.readFile).not.toHaveBeenCalledWith(locked);
+        },
+      );
+
+      it.each(['ENOENT', 'ENOTDIR', 'ELOOP'])(
+        'a dangling or cyclic entry (realpath %s) is skipped like an outside link, not truncated',
+        async (code) => {
+          const here = 'C:/repo/src/here.ts';
+          const dangling = 'C:/repo/src/dangling.ts';
+          const fs = memoryFs({ [here]: 'doThing();' });
+          const { cap } = build({
+            fs,
+            indexer: streamingIndexer([here, dangling]),
+            realpath: async (p) => {
+              if (p !== dangling) return p;
+              throw Object.assign(new Error(code), { code });
+            },
+          });
+
+          const report = await refsReport(cap, here, 0, 0);
+
+          expect(report.locations).toEqual([
+            { file: here, line: 0, column: 0 },
+          ]);
+          expect(report.truncated).toBeUndefined();
+          expect(fs.readFile).not.toHaveBeenCalledWith(dangling);
+        },
+      );
+
+      it('reads the canonical path it checked, and reports the discovered path', async () => {
+        // `alias.ts` is a link to `real.ts`, both inside the root.
+        const here = 'C:/repo/src/here.ts';
+        const alias = 'C:/repo/src/alias.ts';
+        const target = 'C:/repo/lib/real.ts';
+        const fs = memoryFs({ [here]: 'doThing();', [target]: 'doThing();' });
+        const { cap } = build({
+          fs,
+          indexer: streamingIndexer([here, alias]),
+          realpath: async (p) => (p === alias ? target : p),
+        });
+
+        const report = await refsReport(cap, here, 0, 0);
+
+        expect(report.locations).toContainEqual({
+          file: alias,
+          line: 0,
+          column: 0,
+        });
+        expect(fs.readFile).toHaveBeenCalledWith(target);
+        expect(fs.readFile).not.toHaveBeenCalledWith(alias);
       });
 
       it('reports a scan that stopped on an error as truncated', async () => {

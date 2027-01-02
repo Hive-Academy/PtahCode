@@ -406,6 +406,17 @@ interface IndexCandidates {
 type FileScanStatus = 'scanned' | 'unreadable' | 'too-large';
 
 /**
+ * realpath failures of a scanned file that are skipped without marking the
+ * scan truncated: the entry is missing or is a dangling or cyclic link, which
+ * must answer the same as a link that resolves outside the root.
+ */
+const SILENT_REALPATH_FAILURES: ReadonlySet<string> = new Set([
+  'ENOENT',
+  'ENOTDIR',
+  'ELOOP',
+]);
+
+/**
  * The narrowing decision for one query: the files to scan, and the exact
  * coverage object it was certified against, which is re-checked after the
  * scan (Batch 26b r1 B3).
@@ -779,21 +790,25 @@ export class ElectronIDECapabilities implements IIDECapabilities {
    * file suffixes in order. Returns null when no candidate exists, or when the
    * module lies outside the lookup root either by its directory (a `../../..`
    * import) or physically (a junction or symlink inside the workspace that
-   * points outside it) — checked BEFORE the file is read. The directory is
-   * also compared by real path, because the cursor and the root can spell a
-   * folder that was opened through a symlink differently.
+   * points outside it) — checked BEFORE any candidate is probed or read. The
+   * directory is compared by real path, which also covers a cursor and a
+   * root that spell a folder opened through a symlink differently.
    */
   private async findModuleFile(
     modulePath: string,
     lookupRoot: string,
   ): Promise<ModuleFile | null> {
+    if (isUncPath(modulePath) && !isInsideDirectory(modulePath, lookupRoot)) {
+      return null;
+    }
+    // The module's directory is compared by real path before any suffix is
+    // probed, so a directory link inside the root that leads outside is never
+    // probed through (`exists` would follow it).
     if (
-      !isInsideDirectory(modulePath, lookupRoot) &&
-      (isUncPath(modulePath) ||
-        !(await this.directoryResolvesInside(
-          parentDirectory(modulePath),
-          lookupRoot,
-        )))
+      !(await this.directoryResolvesInside(
+        parentDirectory(modulePath),
+        lookupRoot,
+      ))
     ) {
       return null;
     }
@@ -851,16 +866,32 @@ export class ElectronIDECapabilities implements IIDECapabilities {
   }
 
   private async canonicalPath(filePath: string): Promise<string | null> {
+    const result = await this.resolveRealPath(filePath);
+    return 'realPath' in result ? result.realPath : null;
+  }
+
+  /**
+   * The canonical path of `filePath`, or the error code of the failed
+   * realpath. Callers that must tell a missing or looping link apart from an
+   * I/O failure read the code; the others use `canonicalPath`.
+   */
+  private async resolveRealPath(
+    filePath: string,
+  ): Promise<{ realPath: string } | { errorCode: string | undefined }> {
     try {
-      return toForwardSlashes(await this.realpath(filePath));
-    } catch {
+      return { realPath: toForwardSlashes(await this.realpath(filePath)) };
+    } catch (error: unknown) {
       // degradation-audit: optional-capability - a path that cannot be
-      // canonicalised cannot be shown to lie inside the workspace; null
-      // leaves the import unresolved (fail closed) instead of reading it.
+      // canonicalised cannot be shown to lie inside the workspace; every
+      // caller fails closed on it (the path is never read).
       this.logger.debug(
-        '[ElectronIDECapabilities] Import target could not be canonicalised',
+        '[ElectronIDECapabilities] Path could not be canonicalised',
       );
-      return null;
+      const code =
+        typeof error === 'object' && error !== null && 'code' in error
+          ? error.code
+          : undefined;
+      return { errorCode: typeof code === 'string' ? code : undefined };
     }
   }
 
@@ -1162,7 +1193,9 @@ export class ElectronIDECapabilities implements IIDECapabilities {
    * A file whose real path is not inside `root` is never read: discovery
    * follows file and directory links, so a link inside the workspace can
    * name a file outside it. Such a file is out of scope, not an omission, so
-   * it does not mark the scan `truncated`.
+   * it does not mark the scan `truncated`; nor does a missing, dangling or
+   * cyclic entry, which must answer the same. Any other realpath failure is
+   * an omission and marks the scan `truncated`.
    */
   private async scanFiles(
     files: readonly string[],
@@ -1193,11 +1226,26 @@ export class ElectronIDECapabilities implements IIDECapabilities {
         truncated = true;
         break;
       }
-      const realFile = await this.canonicalPath(files[i]);
-      if (!realFile || !isInsideDirectory(realFile, realRoot)) continue;
+      const resolved = await this.resolveRealPath(files[i]);
+      if ('errorCode' in resolved) {
+        // A missing or looping entry (a dangling or cyclic link) is skipped
+        // silently, like a link to an outside file, so the report never
+        // tells whether that outside file exists. Any other failure (EACCES,
+        // EMFILE, EIO) is an omission of a file that may be inside.
+        if (!SILENT_REALPATH_FAILURES.has(resolved.errorCode ?? '')) {
+          truncated = true;
+          this.logger.warn(
+            '[ElectronIDECapabilities] Could not resolve file for the reference scan',
+            { file: files[i], code: resolved.errorCode },
+          );
+        }
+        continue;
+      }
+      if (!isInsideDirectory(resolved.realPath, realRoot)) continue;
       try {
         const scan = await this.collectMatchesInFile(
           files[i],
+          resolved.realPath,
           matcherFor(files[i]),
           identifier,
           locations,
@@ -1225,17 +1273,20 @@ export class ElectronIDECapabilities implements IIDECapabilities {
    * Read a file (at most MAX_SCAN_FILE_BYTES), then append matches of the
    * identifier outside string/comment nodes to `out`, stopping at the match
    * cap. Matches are streamed, never collected in full first (r1 M3); the
-   * file is only parsed when it has at least one raw match.
+   * file is only parsed when it has at least one raw match. The bytes come
+   * from `readPath` (the canonical path the caller checked against the
+   * root); `filePath` names the location and the language.
    */
   private async collectMatchesInFile(
     filePath: string,
+    readPath: string,
     matcher: RegExp,
     identifier: string,
     out: Location[],
   ): Promise<{ status: FileScanStatus; capped: boolean }> {
     let size: number;
     try {
-      size = (await this.fs.stat(filePath)).size;
+      size = (await this.fs.stat(readPath)).size;
     } catch (error: unknown) {
       this.logger.warn('[ElectronIDECapabilities] Could not stat file', {
         file: filePath,
@@ -1246,7 +1297,7 @@ export class ElectronIDECapabilities implements IIDECapabilities {
     if (size > MAX_SCAN_FILE_BYTES) {
       return { status: 'too-large', capped: false };
     }
-    const content = await this.safeReadFile(filePath);
+    const content = await this.safeReadFile(readPath);
     if (content === null) return { status: 'unreadable', capped: false };
 
     matcher.lastIndex = 0;
