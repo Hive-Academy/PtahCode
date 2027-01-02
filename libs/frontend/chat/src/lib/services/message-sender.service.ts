@@ -21,11 +21,13 @@
 import {
   DestroyRef,
   Injectable,
+  Injector,
   effect,
   inject,
   signal,
   untracked,
 } from '@angular/core';
+import { v4 as uuidv4 } from 'uuid';
 import {
   ClaudeRpcService,
   RpcResult,
@@ -80,6 +82,7 @@ import {
 } from './chat-store/background-work';
 import { isTabBusyGenerating } from './chat-store/tab-busy';
 import { PromptDeliveryStore } from './prompt-delivery.store';
+import { BotTabSyncService } from './bot-tab-sync.service';
 import { UltracodeStateService } from './ultracode-state.service';
 import {
   PROJECT_PAGE_HOST_AVAILABLE,
@@ -174,6 +177,24 @@ export class SessionFolderUnavailableStore {
 }
 
 const SLASH_COMMAND = /^\/[a-zA-Z]/;
+/** The one slash command the host runs in a bot conversation. */
+export const BOT_ROLLOVER_COMMAND = '/rollover';
+
+/**
+ * Longer than the host's own rollover budget (180 s, which includes writing
+ * the handoff summary), so the host answers before the renderer gives up.
+ */
+export const BOT_ROLLOVER_RPC_TIMEOUT_MS = 210_000;
+
+/**
+ * The session id a send or queue RPC of the tab carries. A bot tab has none
+ * until its first turn; the host then resolves the bot by the tab id.
+ */
+export function sessionKeyForTab(
+  tab: Pick<TabState, 'id' | 'bot' | 'claudeSessionId'>,
+): SessionId | null {
+  return tab.claudeSessionId ?? (tab.bot ? SessionId.safeParse(tab.id) : null);
+}
 
 /**
  * Whether `content` is the `/compact` slash command, parsed as the host does
@@ -273,6 +294,13 @@ export interface FollowUpQueueBridge {
     },
   ): void;
   isSendingCommand(tabId: string): boolean;
+  /** Show a direct bot send that the host queued as run `runId`. */
+  trackQueuedBotRun?(
+    tabId: string,
+    content: string,
+    runId: string,
+    options?: SendMessageOptions,
+  ): QueuedFollowUpRef | null;
   pump(tabId: string): void;
 }
 
@@ -281,6 +309,43 @@ export type DirectContinueCancelReason = 'stop' | 'error';
 type DirectContinueFlight = {
   cancelled?: DirectContinueCancelReason;
 };
+
+/**
+ * One message of a bot tab, from its first attempt to a definitive reply. The
+ * host stores one run per `id`, so every attempt has to carry the same one.
+ */
+interface BotSubmission {
+  readonly id: string;
+  /** The host dedupes per conversation, so a replacement tab keeps the id. */
+  readonly conversationId: string;
+  readonly fingerprint: string;
+  /** A previous attempt may already have created a run. */
+  unconfirmed: boolean;
+  /** Another send of the same text during an attempt is a second message. */
+  inFlight: boolean;
+}
+
+function botSubmissionFingerprint(
+  content: string,
+  options: SendMessageOptions | undefined,
+): string {
+  return JSON.stringify([content, options?.files ?? [], options?.images ?? []]);
+}
+
+/** Refusal codes the host can also answer after it stored the run. */
+const BOT_RUN_MAY_EXIST_CODES: ReadonlySet<string> = new Set([
+  'SEND_TIMEOUT',
+  'PERSISTENCE_UNAVAILABLE',
+  'BOT_REVISION_CONFLICT',
+]);
+
+/** A timeout or a lost connection has neither data nor a code. */
+function isDefinitiveBotReply(result: RpcResult<ChatContinueResult>): boolean {
+  if (result.success && result.data?.success !== false) return true;
+  const code = result.data?.errorCode ?? result.errorCode;
+  if (code) return !BOT_RUN_MAY_EXIST_CODES.has(code);
+  return result.data !== undefined;
+}
 
 @Injectable({ providedIn: 'root' })
 export class FollowUpQueueBridgeSlot {
@@ -318,6 +383,8 @@ export function mapChatSendFailureText(
       return (
         error ?? 'This chat provider does not support the requested option.'
       );
+    case 'BOT_SESSION_OWNED':
+      return 'This session belongs to a bot. Open the bot again to continue.';
     case SESSION_FOLDER_UNAVAILABLE_CODE:
       return error ?? SESSION_FOLDER_UNAVAILABLE_TEXT;
     default:
@@ -352,6 +419,7 @@ export class MessageSenderService {
   private readonly authState = inject(AuthStateService);
   private readonly ultracode = inject(UltracodeStateService);
   private readonly narration = inject(VoiceNarrationService);
+  private readonly injector = inject(Injector);
   private readonly delivery = inject(PromptDeliveryStore);
   private readonly sendLock = inject(CommandCenterSendLockService);
   private readonly carryOver = inject(ProviderCarryOverService);
@@ -380,6 +448,9 @@ export class MessageSenderService {
   /** Tabs currently between `beginStop` and `endStop` so new direct continues start cancelled. */
   private readonly stoppingContinueTabs = new Set<string>();
 
+  /** Per bot tab, its last direct message until the host answers definitively. */
+  private readonly botSubmissions = new Map<string, BotSubmission>();
+
   /** Grace-window expiry timers for timed-out starts, by tab. */
   private readonly startGraceTimers = new Map<
     string,
@@ -394,6 +465,7 @@ export class MessageSenderService {
       this.pendingInitialStarts.delete(event.tabId);
       this.inFlightDirectContinues.delete(event.tabId);
       this.stoppingContinueTabs.delete(event.tabId);
+      this.moveBotSubmissionToReplacement(event.tabId);
       this.folderUnavailable.clear(event.tabId);
     });
     if (unsubscribe) destroyRef.onDestroy(unsubscribe);
@@ -414,6 +486,7 @@ export class MessageSenderService {
       this.pendingInitialStarts.clear();
       this.inFlightDirectContinues.clear();
       this.stoppingContinueTabs.clear();
+      this.botSubmissions.clear();
       this.startAbandonedListeners.clear();
     });
   }
@@ -518,6 +591,94 @@ export class MessageSenderService {
     this.bumpPendingStarts();
   }
 
+  /** The message of the tab whose last attempt ended without an answer. */
+  private unconfirmedBotSubmission(
+    tabId: string,
+    content: string,
+    options: SendMessageOptions | undefined,
+  ): BotSubmission | undefined {
+    const earlier = this.botSubmissions.get(tabId);
+    return earlier &&
+      !earlier.inFlight &&
+      earlier.fingerprint === botSubmissionFingerprint(content, options)
+      ? earlier
+      : undefined;
+  }
+
+  /** A retry that enters the queue needs the original id before it is stored. */
+  botRetryId(
+    tabId: string,
+    content: string,
+    options?: SendMessageOptions,
+  ): string | undefined {
+    return this.unconfirmedBotSubmission(tabId, content, options)?.id;
+  }
+
+  /**
+   * A rollover replaces the tab of a bot, and its unanswered message may have
+   * run on the host. The same text sent in the new tab must keep its id.
+   */
+  private moveBotSubmissionToReplacement(closedTabId: string): void {
+    const submission = this.botSubmissions.get(closedTabId);
+    if (!submission) return;
+    this.botSubmissions.delete(closedTabId);
+    const next = this.tabManager.findBotTabByConversation?.(
+      submission.conversationId,
+    );
+    if (next && next.id !== closedTabId) {
+      this.botSubmissions.set(next.id, submission);
+    }
+  }
+
+  private beginBotSubmission(
+    tabId: string,
+    content: string,
+    options: SendMessageOptions | undefined,
+  ): BotSubmission {
+    const submission = this.unconfirmedBotSubmission(
+      tabId,
+      content,
+      options,
+    ) ?? {
+      id: uuidv4(),
+      conversationId:
+        this.tabManager.findTabByIdAcrossWorkspaces(tabId)?.tab.bot
+          ?.conversationId ?? '',
+      fingerprint: botSubmissionFingerprint(content, options),
+      unconfirmed: false,
+      inFlight: false,
+    };
+    this.botSubmissions.set(tabId, submission);
+    return submission;
+  }
+
+  /** Await one attempt; keep its id for a retry unless the reply is definitive. */
+  private async trackBotSubmission(
+    submission: BotSubmission,
+    attempt: Promise<RpcResult<ChatContinueResult>>,
+  ): Promise<RpcResult<ChatContinueResult>> {
+    submission.inFlight = true;
+    let definitive = false;
+    try {
+      const result = await attempt;
+      // The host can refuse a retry (e.g. the bot is now disabled) before it
+      // looks up the first run. Only a reply from the run resolves that doubt.
+      definitive =
+        (!submission.unconfirmed || result.success) &&
+        isDefinitiveBotReply(result);
+      return result;
+    } finally {
+      submission.inFlight = false;
+      submission.unconfirmed = !definitive;
+      // A rollover may have moved it to the replacement tab meanwhile.
+      if (definitive) {
+        for (const [key, held] of this.botSubmissions) {
+          if (held === submission) this.botSubmissions.delete(key);
+        }
+      }
+    }
+  }
+
   private isInitialStartPending(tabId: string): boolean {
     const state = this.pendingInitialStarts.get(tabId);
     return !!state && (state.inFlight || state.awaitingBind);
@@ -579,6 +740,8 @@ export class MessageSenderService {
 
   beginStopForTab(tabId: string): void {
     this.stoppingContinueTabs.add(tabId);
+    // Stop ends the message on the host too: the same text is then a new one.
+    this.botSubmissions.delete(tabId);
     this.cancelInFlightContinues(tabId, 'stop');
   }
 
@@ -1087,18 +1250,15 @@ export class MessageSenderService {
       console.warn(
         `[MessageSender] Invalid message content: ${validation.reason}`,
       );
+      // Nothing was written: no bubble holds the text, so the composer keeps
+      // the draft and its attachments for the user to correct.
       return {
         success: false,
         error: validation.reason ?? 'Invalid message content',
+        keepDraft: true,
+        attachmentsNeverAdmitted: true,
       };
     }
-    // Ultracode mode stamps the outgoing text with the `ultracode` keyword so
-    // the backend SDK plans a workflow per task. No-op (and idempotent) when
-    // ultracode is off. Applied to the sanitized text so it flows to both the
-    // visible bubble and the backend prompt.
-    const sanitized = this.ultracode.applyKeyword(
-      this.validator.sanitize(content),
-    );
     const targetTabId = options?.tabId;
     const sendingTabId = targetTabId ?? this.tabManager.activeTabId();
     if (sendingTabId && this.isStartPending(sendingTabId)) {
@@ -1126,7 +1286,17 @@ export class MessageSenderService {
         this.tabManager.activeTab())
       : this.tabManager.activeTab();
 
-    const sessionId = targetTab?.claudeSessionId;
+    // Ultracode mode stamps the outgoing text with the `ultracode` keyword so
+    // the backend SDK plans a workflow per task. No-op (and idempotent) when
+    // ultracode is off. Applied to the sanitized text so it flows to both the
+    // visible bubble and the backend prompt. A bot runs on its own settings.
+    const cleaned = this.validator.sanitize(content);
+    const sanitized = targetTab?.bot
+      ? cleaned
+      : this.ultracode.applyKeyword(cleaned);
+
+    // Never null for a bot tab, so its sends never take the start path.
+    const sessionId = targetTab ? sessionKeyForTab(targetTab) : null;
     const hasExistingSession = Boolean(targetTab && sessionId != null);
     const effectiveTabId = targetTab?.id ?? sendingTabId;
 
@@ -1217,7 +1387,12 @@ export class MessageSenderService {
     const queued = bridge.enqueue(tabId, content, options, placement);
     return queued
       ? { success: true, queued }
-      : { success: false, error: 'Invalid message content' };
+      : {
+          success: false,
+          error: 'Invalid message content',
+          keepDraft: true,
+          attachmentsNeverAdmitted: true,
+        };
   }
 
   /**
@@ -1678,13 +1853,17 @@ export class MessageSenderService {
       );
     }
     const folderKey = this.folderUnavailable.key(tabId);
-    const effectiveModel = this.modelForTab(tab);
-    const effectiveEffort = this.resolveEffort(options?.effort, tab);
-    const delegateFirstProvider = this.delegateFirstProviderOf(tab);
-    const systemPrompt = tab && sessionPersonaFor(tab, delegateFirstProvider);
-    const sessionRole = tab && commandCenterSessionRoleFor(tab);
+    // The bot record decides model, effort, prompt and role of a bot turn.
+    const chatTab = tab?.bot ? null : tab;
+    const effectiveModel = chatTab && this.modelForTab(chatTab);
+    const effectiveEffort =
+      chatTab && this.resolveEffort(options?.effort, chatTab);
+    const delegateFirstProvider = this.delegateFirstProviderOf(chatTab);
+    const systemPrompt =
+      chatTab && sessionPersonaFor(chatTab, delegateFirstProvider);
+    const sessionRole = chatTab && commandCenterSessionRoleFor(chatTab);
     const delegateFirst =
-      tab && chatDelegateFirstModeFor(tab, delegateFirstProvider);
+      chatTab && chatDelegateFirstModeFor(chatTab, delegateFirstProvider);
     const images = options?.images;
     const narration = this.narration.stampQueued(
       clientMessageId,
@@ -1692,15 +1871,21 @@ export class MessageSenderService {
       content,
       options?.origin,
     );
-    const result = await this.claudeRpcService.call('chat:continue', {
+    // The queue chose the id at enqueue time. A later send of identical text
+    // while the entry is held must not change the id used by its controls.
+    const botRetry = tab?.bot
+      ? this.unconfirmedBotSubmission(tabId, content, options)
+      : undefined;
+    const attempt = this.claudeRpcService.call('chat:continue', {
       ...(sessionRole ? { sessionRole } : {}),
       ...(delegateFirst ? { delegateFirst } : {}),
-      ...this.questionCardsField(tab),
+      ...this.questionCardsField(chatTab),
       ...this.promptFields(content, narration.apply(content), tab, options),
       sessionId,
       tabId,
       clientMessageId,
       queueIntent: 'next-turn',
+      ...(options?.voice ? { voice: true as const } : {}),
       name: tab?.name,
       ...(systemPrompt ? { systemPrompt } : {}),
       ...(this.vscodeService.isElectron ? { ptahUiFence: true } : {}),
@@ -1709,7 +1894,11 @@ export class MessageSenderService {
       ...(images && images.length > 0 ? { images } : {}),
       ...(effectiveEffort ? { effort: effectiveEffort } : {}),
     });
+    const result = await (botRetry?.id === clientMessageId
+      ? this.trackBotSubmission(botRetry, attempt)
+      : attempt);
     this.recordContinueRole(tabId, result, content);
+    this.bindBotSession(tabId, result.data?.sessionId);
     if (result.success && result.data?.success)
       narration.accepted(clientMessageId);
     if (tab?.claudeSessionId === sessionId) {
@@ -1727,6 +1916,14 @@ export class MessageSenderService {
       }
     }
     return result;
+  }
+
+  /** The first turn of a bot tab reveals its session in the reply. */
+  private bindBotSession(tabId: string, value: SessionId | undefined): void {
+    const tab = this.tabManager.findTabByIdAcrossWorkspaces(tabId)?.tab;
+    if (!tab?.bot || tab.claudeSessionId) return;
+    const sessionId = SessionId.safeParse(value);
+    if (sessionId) this.tabManager.attachSession(tabId, sessionId);
   }
 
   private recordContinueRole(
@@ -1839,6 +2036,10 @@ export class MessageSenderService {
     const images = options?.images;
     const effort = options?.effort;
     const activeTabId = options?.tabId ?? this.tabManager.activeTabId();
+    const bot = activeTabId
+      ? this.tabManager.findTabByIdAcrossWorkspaces(activeTabId)?.tab.bot
+      : null;
+    const isBotRollover = !!bot && content.trim() === BOT_ROLLOVER_COMMAND;
     if (
       options?.checkBudgetAdvisory &&
       this.folderUnavailable.forTab(activeTabId)
@@ -1860,6 +2061,20 @@ export class MessageSenderService {
       if (!directContinueTracked || !activeTabId) return;
       directContinueTracked = false;
       this.endDirectContinue(activeTabId, flight, pump);
+    };
+    let previousTabStatus: SessionStatus | null = null;
+    // `/rollover` is a command to the bot, not a message of its transcript.
+    const undoPrompt = (tabId: string, messageId: string): void =>
+      isBotRollover
+        ? this.withdrawRefusedPrompt(tabId, messageId, previousTabStatus)
+        : this.rollBackUnsentPrompt(tabId, messageId);
+    // A refused `/rollover` can leave a turn of the bot running, so the tab
+    // keeps the status that `undoPrompt` restored, and with it the Stop.
+    const settleFailedTab = (tabId: string): void => {
+      if (isBotRollover) return;
+      this.tabManager.markLoaded(tabId);
+      this.tabManager.markTabIdle(tabId);
+      this.sessionManager.setStatus('loaded');
     };
     const cancelledOutcome = (
       errorText?: string,
@@ -1919,6 +2134,7 @@ export class MessageSenderService {
       // validating it against the active root misses the session file and
       // detaches the tab into a fresh conversation in the wrong folder.
       const cachedWorkspacePath =
+        bot?.workspaceRoot ??
         this.backgroundWorkspaceOf(activeTabId) ??
         this.vscodeService.config().workspaceRoot;
       let resolvedWorkspacePath = cachedWorkspacePath;
@@ -1942,7 +2158,9 @@ export class MessageSenderService {
         }
       }
 
-      if (resolvedWorkspacePath) {
+      // The host resolves a bot's session itself, and a bot tab must never fall
+      // back to an ordinary new chat.
+      if (resolvedWorkspacePath && !bot) {
         const validationResult = await this.validateSessionExists(
           sessionId,
           resolvedWorkspacePath,
@@ -2009,7 +2227,7 @@ export class MessageSenderService {
       // `/compact` on a chat of another provider continues it in a new chat
       // on the active provider (decisions.md rows 20, 22). Every other result
       // runs today's `/compact` below, unchanged, so its refusal is too.
-      if (resolvedWorkspacePath && isCompactCommand(content)) {
+      if (!bot && resolvedWorkspacePath && isCompactCommand(content)) {
         const carried = await this.tryCompactCarryOver(
           sessionId,
           activeTabId,
@@ -2029,7 +2247,7 @@ export class MessageSenderService {
       }
       if (flight.cancelled) return cancelledOutcome();
       const folderKey = this.folderUnavailable.key(activeTabId);
-      const previousTabStatus = activeTab?.status ?? null;
+      previousTabStatus = activeTab?.status ?? null;
       this.sessionManager.setStatus('resuming');
       this.tabManager.markResuming(activeTabId);
       const userMessage = createExecutionChatMessage({
@@ -2038,7 +2256,8 @@ export class MessageSenderService {
         rawContent: content,
         files,
         ...(images && images.length > 0 ? { imageCount: images.length } : {}),
-        sessionId,
+        // An unbound bot tab sends its tab id, which is not a session.
+        ...(bot && !activeTab?.claudeSessionId ? {} : { sessionId }),
       });
       this.delivery.markSending(userMessage.id);
       this.tabManager.setMessages(activeTabId, [
@@ -2047,35 +2266,43 @@ export class MessageSenderService {
       ]);
       this.streamingHandler.recordUserPromptBoundary(activeTabId, userMessage);
       sentPromptId = userMessage.id;
-      const effectiveModel = this.modelForTab(activeTab);
-      const effectiveEffort = this.resolveEffort(effort, activeTab);
-      const sessionRole = activeTab && commandCenterSessionRoleFor(activeTab);
-      const delegateFirstProvider = this.delegateFirstProviderOf(activeTab);
-      const systemPrompt = activeTab
-        ? sessionPersonaFor(activeTab, delegateFirstProvider)
+      // The bot record decides model, effort, prompt and role of a bot turn.
+      const chatTab = bot ? null : activeTab;
+      const effectiveModel = bot ? undefined : this.modelForTab(chatTab);
+      const effectiveEffort = bot
+        ? undefined
+        : this.resolveEffort(effort, chatTab);
+      const sessionRole = chatTab && commandCenterSessionRoleFor(chatTab);
+      const delegateFirstProvider = this.delegateFirstProviderOf(chatTab);
+      const systemPrompt = chatTab
+        ? sessionPersonaFor(chatTab, delegateFirstProvider)
         : undefined;
       const delegateFirst =
-        activeTab && chatDelegateFirstModeFor(activeTab, delegateFirstProvider);
+        chatTab && chatDelegateFirstModeFor(chatTab, delegateFirstProvider);
       const narration = this.narration.stamp(
         activeTabId,
         content,
         options?.origin,
       );
-      const result = await this.claudeRpcService.call(
+      const submission = bot
+        ? this.beginBotSubmission(activeTabId, content, options)
+        : undefined;
+      const attempt = this.claudeRpcService.call(
         'chat:continue',
         {
           ...(sessionRole ? { sessionRole } : {}),
           ...(delegateFirst ? { delegateFirst } : {}),
-          ...this.questionCardsField(activeTab),
+          ...this.questionCardsField(chatTab),
           ...this.promptFields(
             content,
             narration.apply(content),
             activeTab,
             options,
           ),
+          ...(options?.voice ? { voice: true as const } : {}),
           sessionId,
           tabId: activeTabId, // For event routing
-          clientMessageId: userMessage.id,
+          clientMessageId: submission?.id ?? userMessage.id,
           name: activeTab?.name, // Send session name (support late naming)
           ...(systemPrompt ? { systemPrompt } : {}),
           ...(resolvedWorkspacePath
@@ -2093,9 +2320,18 @@ export class MessageSenderService {
           // holding it unseen. Direct callers keep the backend hold.
           ...(options?.idleOnly ? { admission: 'require-idle' as const } : {}),
         },
-        { signal: abortSignal },
+        {
+          signal: abortSignal,
+          ...(isBotRollover ? { timeout: BOT_ROLLOVER_RPC_TIMEOUT_MS } : {}),
+        },
       );
+      const result = await (submission
+        ? this.trackBotSubmission(submission, attempt)
+        : attempt);
       this.recordContinueRole(activeTabId, result, content);
+      // After a rollover the session in the reply belongs to the next bot tab.
+      if (bot && !isBotRollover)
+        this.bindBotSession(activeTabId, result.data?.sessionId);
       if (result.success && result.data?.success)
         narration.accepted(userMessage.id);
 
@@ -2187,7 +2423,7 @@ export class MessageSenderService {
       }
 
       if (result.data?.cancelled === true) {
-        this.rollBackUnsentPrompt(activeTabId, userMessage.id);
+        undoPrompt(activeTabId, userMessage.id);
         this.tabManager.markLoaded(activeTabId);
         this.tabManager.markTabIdle(activeTabId);
         this.sessionManager.setStatus('loaded');
@@ -2210,7 +2446,8 @@ export class MessageSenderService {
       }
       const authFailed = this.handleAuthRequired(
         result,
-        resolvedWorkspacePath
+        // A bot conversation cannot be carried over, so it gets no offer.
+        resolvedWorkspacePath && !bot
           ? {
               sessionId,
               tabId: activeTabId,
@@ -2241,11 +2478,14 @@ export class MessageSenderService {
           '[MessageSender] Failed to continue chat:',
           result.data?.error ?? result.error,
         );
-        this.resumeNotice.flagIfResumeFailed(
-          result.errorCode ?? result.data?.errorCode,
-          activeTabId,
-          sessionId,
-        );
+        // The notice offers a fresh start in this tab, which a bot tab refuses.
+        if (!bot) {
+          this.resumeNotice.flagIfResumeFailed(
+            result.errorCode ?? result.data?.errorCode,
+            activeTabId,
+            sessionId,
+          );
+        }
         const failedTab =
           this.tabManager.findTabByIdAcrossWorkspaces(activeTabId)?.tab;
         if (failedTab) {
@@ -2254,10 +2494,8 @@ export class MessageSenderService {
             result.data?.error ?? result.error,
           );
         }
-        this.rollBackUnsentPrompt(activeTabId, userMessage.id);
-        this.tabManager.markLoaded(activeTabId);
-        this.tabManager.markTabIdle(activeTabId);
-        this.sessionManager.setStatus('loaded');
+        undoPrompt(activeTabId, userMessage.id);
+        settleFailedTab(activeTabId);
         if (flight.cancelled === 'stop') {
           return {
             success: false,
@@ -2274,14 +2512,46 @@ export class MessageSenderService {
       }
       this.delivery.markAccepted(userMessage.id);
       this.folderUnavailable.clear(activeTabId, folderKey);
-      if (result.data?.settled === true) {
-        this.streamingHandler.removeUserPromptBoundary(
+      const queuedRunId =
+        bot && result.data?.queueState === 'queued'
+          ? result.data.queuedMessageId
+          : undefined;
+      if (queuedRunId) {
+        // The bot is busy with a turn this tab did not see. The message waits
+        // as a queued card, so its bubble comes back only on delivery.
+        const queued = this.followUpBridge.current?.trackQueuedBotRun?.(
           activeTabId,
-          userMessage.id,
+          content,
+          queuedRunId,
+          options,
         );
+        if (queued) {
+          this.withdrawRefusedPrompt(
+            activeTabId,
+            userMessage.id,
+            previousTabStatus,
+          );
+          return { success: true, queued };
+        }
+      }
+      // A rollover runs to its end inside the call; no turn streams after it.
+      if (result.data?.settled === true || isBotRollover) {
+        // The host answers success also when it kept the old session.
+        undoPrompt(activeTabId, userMessage.id);
         this.tabManager.markLoaded(activeTabId);
         this.tabManager.markTabIdle(activeTabId);
         this.sessionManager.setStatus('loaded');
+        // The rollover push that moves the bot to its new tab can be lost.
+        // A tab that is still here then shows a session that has ended.
+        if (
+          isBotRollover &&
+          bot &&
+          this.tabManager.findTabByIdAcrossWorkspaces(activeTabId)
+        ) {
+          void this.injector
+            .get(BotTabSyncService)
+            .refreshConversation(bot.conversationId);
+        }
         return { success: true, settled: true };
       }
       if (result.data?.enqueued !== true) {
@@ -2289,6 +2559,21 @@ export class MessageSenderService {
           activeTabId,
           userMessage.id,
         );
+      }
+      // A rollover can replace the bot tab while the call runs. Its turn then
+      // streams in the new tab, and nothing would clear a mark on the old id.
+      if (bot && !this.tabManager.findTabByIdAcrossWorkspaces(activeTabId)) {
+        this.sessionManager.setStatus('loaded');
+        return { success: true };
+      }
+      // Stop reached the host while this turn was being prepared, and the
+      // reply still says the message was accepted. The turn it announces is
+      // the one that Stop ended, and no later event would idle the tab again.
+      if (bot && flight.cancelled === 'stop') {
+        this.tabManager.markLoaded(activeTabId);
+        this.tabManager.markTabIdle(activeTabId);
+        this.sessionManager.setStatus('loaded');
+        return { success: true };
       }
       this.sessionManager.setStatus('streaming');
       this.tabManager.markStreaming(activeTabId);
@@ -2299,12 +2584,12 @@ export class MessageSenderService {
       console.error('[MessageSender] Failed to continue conversation:', error);
       if (activeTabId) {
         if (sentPromptId) {
-          this.rollBackUnsentPrompt(activeTabId, sentPromptId);
+          undoPrompt(activeTabId, sentPromptId);
         }
-        this.tabManager.markLoaded(activeTabId);
-        this.tabManager.markTabIdle(activeTabId);
+        settleFailedTab(activeTabId);
+      } else {
+        this.sessionManager.setStatus('loaded');
       }
-      this.sessionManager.setStatus('loaded');
       return {
         success: false,
         error: error instanceof Error ? error.message : String(error),

@@ -45,6 +45,7 @@ describe('DelegateFirstHintService', () => {
       },
     ],
     ['a child session', { isChildSession: true }],
+    ['a bot chat', { bot: { botId: 'b' } }],
   ])('does not offer it in %s', (_name, tab) => {
     expect(create().offerFor(tab as HintTab, 'anthropic')).toBe(false);
   });

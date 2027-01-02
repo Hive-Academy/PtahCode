@@ -30,6 +30,7 @@ import {
 } from './follow-up-queue.service';
 import { SessionLoaderService } from './session-loader.service';
 import { KnowledgeInjectionStore } from '../knowledge-injection.store';
+import { sessionKeyForTab } from '../message-sender.service';
 
 interface AbortTarget {
   readonly tabId: string;
@@ -90,16 +91,26 @@ export class ConversationService {
     this.messageFinalization.clearPendingPromptsForSession(tabId, sessionId);
   }
 
+  /**
+   * A bot tab has no session until its first reply, but its first turn can
+   * already run: the tab id then names the session, as it does for the send.
+   */
   private activeAbortTarget(): AbortTarget | null {
     const tab = this.tabManager.activeTab();
-    return tab?.claudeSessionId
-      ? { tabId: tab.id, sessionId: tab.claudeSessionId }
-      : null;
+    const sessionId = tab ? sessionKeyForTab(tab) : null;
+    return tab && sessionId ? { tabId: tab.id, sessionId } : null;
   }
 
   private tabForTarget(target: AbortTarget): TabState | null {
     const tab = this.tabManager.findTabByIdAcrossWorkspaces(target.tabId)?.tab;
-    return tab?.claudeSessionId === target.sessionId ? tab : null;
+    if (!tab) return null;
+    // The reply that binds a bot tab to its session can arrive while Stop
+    // runs. The tab id named the session when Stop started; it still does.
+    const unboundBotTarget =
+      !!tab.bot && target.sessionId === SessionId.safeParse(tab.id);
+    return unboundBotTarget || sessionKeyForTab(tab) === target.sessionId
+      ? tab
+      : null;
   }
 
   /**
@@ -118,6 +129,9 @@ export class ConversationService {
     tab: TabState | null | undefined,
   ): string | null {
     const streamingMessageId = tab?.streamingState?.currentMessageId ?? null;
+    // Successive bot rollovers can share the last user bubble. Until a stream
+    // identifies the work, only coalesce Stops while the request is in flight.
+    if (tab?.bot && !streamingMessageId) return null;
     const messages = tab?.messages ?? [];
     let lastUserMessageId: string | null = null;
     for (let i = messages.length - 1; i >= 0; i--) {

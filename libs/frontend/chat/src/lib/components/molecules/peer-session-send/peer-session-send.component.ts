@@ -17,6 +17,7 @@ import { TabManagerService } from '@ptah-extension/chat-state';
 import { PeerSessionFacade } from '@ptah-extension/core';
 import { ChatStore } from '../../../services/chat.store';
 import { SESSION_CONTEXT } from '../../../tokens/session-context.token';
+import { BOT_PEER_SEND_REASON } from '../bot-tab-banner/bot-tab-labels';
 import { PeerSessionSendDialogComponent } from './peer-session-send-dialog.component';
 import { PeerSessionSendState } from './peer-session-send-state';
 
@@ -157,11 +158,12 @@ export class PeerSessionSendComponent {
 
   /** Whether sending is allowed from this tab/session context. */
   readonly canSend = computed(() => {
-    return this.fromSessionId() !== null && !this.attachedReadOnly();
+    return this.cannotSendReason() === null;
   });
 
   /** Explanation when sending cannot proceed. */
   readonly cannotSendReason = computed<string | null>(() => {
+    if (this.resolvedTab()?.bot) return BOT_PEER_SEND_REASON;
     if (this.attachedReadOnly()) {
       return 'Session is attached to external messaging — read-only.';
     }
@@ -348,7 +350,13 @@ export class PeerSessionSendComponent {
     const targetSessionId = this._selectedSessionId();
     const text = this._message().trim();
 
-    if (!fromSessionId || !targetSessionId || !text || this.isSending()) {
+    if (
+      !this.canSend() ||
+      !fromSessionId ||
+      !targetSessionId ||
+      !text ||
+      this.isSending()
+    ) {
       return;
     }
 

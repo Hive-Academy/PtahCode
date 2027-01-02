@@ -1542,8 +1542,8 @@ export class SdkPermissionHandler implements ISdkPermissionHandler {
   }
 
   /**
-   * Immediate denial at the prompt boundary for active bot runs: the Talk panel
-   * has no interactive approval or question surface, so prompting would hang or
+   * Immediate denial at the prompt boundary for active bot runs: a bot run
+   * has no interactive approval or question surface here, so prompting would hang or
    * auto-resolve silently.
    */
   private buildBotNoPromptDenial(toolName: string): PermissionResult {

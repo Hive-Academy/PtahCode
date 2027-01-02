@@ -208,6 +208,8 @@ export class MessageBubbleComponent {
   readonly permissionResponded = output<PermissionResponse>();
   /** Branch/rewind require main-session message IDs, which lane events do not have. */
   readonly userActions = input(true);
+  /** False hides only branch/rewind; `userActions` also hides the assistant header. */
+  readonly historyActions = input(true);
   /** Main transcript opts into compact agent tiles; other hosts stay inline. */
   readonly agentTileMode = input<boolean>(false);
 

@@ -25,6 +25,8 @@ import type { SessionId } from '@ptah-extension/shared';
  *     gets `chat:tab-closed` instead, so it drops only this tab's binding
  *     and stream-end record rather than stranding them for a later
  *     offline-parent-delivery resume to target.
+ *   - A bot tab takes the same path: the host reads `tab-close` as a release
+ *     of the tab, so the bot keeps working.
  *   - A tab that was not a local chat (`remoteOwner`) has no session on this
  *     host. Its close sends nothing, whatever id the event carries.
  *

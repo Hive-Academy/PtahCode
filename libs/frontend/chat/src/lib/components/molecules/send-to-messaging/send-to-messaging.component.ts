@@ -16,6 +16,7 @@ import { TabManagerService } from '@ptah-extension/chat-state';
 import { ClaudeRpcService, VSCodeService } from '@ptah-extension/core';
 import { NativePopoverComponent } from '@ptah-extension/ui';
 
+import { BOT_HANDOFF_REASON } from '../bot-tab-banner/bot-tab-labels';
 import {
   HandoffBindingPickerComponent,
   type HandoffBindingRow,
@@ -80,13 +81,22 @@ const RESULT_BASE_CLASS =
           >
             <span class="inline-flex items-center gap-1">
               @if (detaching()) {
-                <span class="loading loading-spinner loading-xs" aria-hidden="true"></span>
+                <span
+                  class="loading loading-spinner loading-xs"
+                  aria-hidden="true"
+                ></span>
               } @else {
-                <lucide-angular [img]="UnlinkIcon" class="size-3.5 text-info" aria-hidden="true" />
+                <lucide-angular
+                  [img]="UnlinkIcon"
+                  class="size-3.5 text-info"
+                  aria-hidden="true"
+                />
               }
               Resolve back to webview
             </span>
-            <span class="text-xs text-base-content-muted">Driven from {{ attachedPlatformLabel() }} · read-only here</span>
+            <span class="text-xs text-base-content-muted"
+              >Driven from {{ attachedPlatformLabel() }} · read-only here</span
+            >
           </button>
         } @else {
           <!-- Detached: hand this session off to a messaging platform -->
@@ -103,7 +113,6 @@ const RESULT_BASE_CLASS =
               type="button"
               role="menuitem"
               class="btn btn-ghost btn-sm h-auto min-h-8 w-full flex-col items-start justify-center py-1 text-left font-normal"
-              [class.opacity-60]="!canHandOff()"
               [attr.aria-disabled]="canHandOff() ? null : 'true'"
               [title]="triggerTooltip()"
               aria-haspopup="listbox"
@@ -111,9 +120,14 @@ const RESULT_BASE_CLASS =
               (click)="canHandOff() && togglePicker()"
               data-testid="tile-send-to-messaging-btn"
             >
-              <span>{{ HANDOFF_LABEL }}</span>
+              <span [class.opacity-60]="!canHandOff()">{{
+                HANDOFF_LABEL
+              }}</span>
               @if (unavailableReason(); as reason) {
-                <span class="max-w-full truncate text-xs text-base-content-muted">{{ reason }}</span>
+                <span
+                  class="max-w-full truncate text-xs text-base-content-muted"
+                  >{{ reason }}</span
+                >
               }
             </button>
 
@@ -246,6 +260,7 @@ export class SendToMessagingComponent {
     if (tab.attachedBinding != null) {
       return 'this session is already handed off';
     }
+    if (tab.bot) return BOT_HANDOFF_REASON;
     if (!tab.claudeSessionId) {
       return 'no session yet — send a message first';
     }

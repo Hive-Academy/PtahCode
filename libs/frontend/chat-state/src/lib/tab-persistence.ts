@@ -57,6 +57,7 @@ import {
 } from '@ptah-extension/shared';
 import { isWorkflowKind } from '@ptah-extension/chat-types';
 import type {
+  BotTabBinding,
   SessionStatus,
   TabAgentOrigin,
   TabState,
@@ -373,6 +374,26 @@ function restoredAgentOrigin(tab: TabState): TabAgentOrigin | undefined {
   };
 }
 
+/** Stored bot binding, validated. A malformed record is dropped. */
+function restoredBotBinding(tab: TabState): BotTabBinding | undefined {
+  const raw: unknown = tab.bot;
+  if (!raw || typeof raw !== 'object') return undefined;
+  const binding = raw as Record<string, unknown>;
+  const botId = binding['botId'];
+  const botName = binding['botName'];
+  const workspaceRoot = binding['workspaceRoot'];
+  const conversationId = binding['conversationId'];
+  if (
+    !isNonEmptyString(botId) ||
+    !isNonEmptyString(botName) ||
+    !isNonEmptyString(workspaceRoot) ||
+    !isNonEmptyString(conversationId)
+  ) {
+    return undefined;
+  }
+  return { botId, botName, workspaceRoot, conversationId };
+}
+
 /** A persisted marker is trusted only after all of its fields are checked. */
 export function validCommandCenterOrigin(
   value: unknown,
@@ -421,6 +442,7 @@ export function sanitizeRestoredTab(
     .min(1)
     .max(128)
     .safeParse(tab.providerId);
+  const bot = restoredBotBinding(tab);
   const sanitized: TabState & { compactHeightUnits?: unknown } = {
     ...tab,
     ...identity,
@@ -434,6 +456,10 @@ export function sanitizeRestoredTab(
     // Persisted, but external input on the way back: a malformed record is
     // dropped and the tab restores as an ordinary one.
     agentOrigin: restoredAgentOrigin(tab),
+    bot,
+    // The host decides whether a bot still runs. A stale live flag would also
+    // stop the session loader from filling the restored tab.
+    hasLiveSession: bot ? false : tab.hasLiveSession,
     isChildSession: tab.isChildSession === true ? true : undefined,
     handoffFrom: restoredHandoffLineage(tab.handoffFrom),
     commandCenterOrigin: commandCenter ? tab.commandCenterOrigin : undefined,

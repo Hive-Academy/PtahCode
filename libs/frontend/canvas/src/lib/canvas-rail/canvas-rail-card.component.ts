@@ -23,6 +23,7 @@ import {
   CompactSessionCardComponent,
   SendToMessagingComponent,
   SESSION_CARD_ACTIONS,
+  BOT_RENAME_REASON,
   SESSION_FORCED_CARD,
   SessionOrganizationCache,
   TabManagerService,
@@ -586,19 +587,23 @@ export const SPLIT_ALREADY_FOCUSED_REASON =
                   data-action="rename"
                   class="btn btn-ghost btn-sm h-auto min-h-8 compact:min-h-11 flex-col items-start justify-center py-1 text-left font-normal"
                   aria-haspopup="dialog"
-                  [attr.aria-disabled]="sessionId() ? null : 'true'"
+                  [attr.aria-disabled]="renameBlockedReason() ? 'true' : null"
                   [attr.aria-describedby]="
-                    sessionId() ? null : 'rail-rename-reason-' + tabId()
+                    renameBlockedReason()
+                      ? 'rail-rename-reason-' + tabId()
+                      : null
                   "
                   (click)="startRename()"
                 >
-                  <span>Rename</span>
-                  @if (!sessionId()) {
+                  <span [class.opacity-60]="!!renameBlockedReason()"
+                    >Rename</span
+                  >
+                  @if (renameBlockedReason(); as reason) {
                     <span
                       [id]="'rail-rename-reason-' + tabId()"
                       aria-hidden="true"
                       class="text-xs text-base-content-muted"
-                      >{{ draftReason }}</span
+                      >{{ reason }}</span
                     >
                   }
                 </button>
@@ -1002,6 +1007,10 @@ export class CanvasRailCardComponent implements SessionCardActions {
     () => this.tabs.findTabByIdAcrossWorkspaces(this.tabId())?.tab ?? null,
   );
   readonly sessionId = computed(() => this.tab()?.claudeSessionId ?? null);
+  protected readonly renameBlockedReason = computed(() => {
+    if (this.tab()?.bot) return BOT_RENAME_REASON;
+    return this.sessionId() ? null : this.draftReason;
+  });
   protected readonly isCommandCenter = computed(() => {
     const tab = this.tab();
     if (!tab || tab.agentOrigin) return false;
@@ -1142,7 +1151,7 @@ export class CanvasRailCardComponent implements SessionCardActions {
     this.moveDownRequested.emit(this.tabId());
   }
   startRename(): void {
-    if (!this.sessionId()) return;
+    if (this.renameBlockedReason()) return;
     clearTimeout(this.announcementTimer);
     this.announcement.set('');
     this.closeMenu();

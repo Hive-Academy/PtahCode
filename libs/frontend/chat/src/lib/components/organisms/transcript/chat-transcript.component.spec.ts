@@ -80,6 +80,32 @@ describe('ChatTranscriptComponent — lane event slots', () => {
     ).toBeNull();
   });
 
+  it('passes the history actions setting to bubbles and lane rows', () => {
+    const h = makeHarness(signal(true));
+    h.messagesSig.set([
+      createExecutionChatMessage({ id: 'u1', role: 'user', rawContent: 'hi' }),
+      createExecutionChatMessage({
+        id: 'm2',
+        role: 'user',
+        inboundPeer: { label: 'codex · Glm' },
+        rawContent:
+          '<agent-report agent-id="lane-1" agent="Glm" cli="codex">Body</agent-report>',
+      }),
+    ]);
+    h.fixture.detectChanges();
+    const laneBranch = () =>
+      h.fixture.nativeElement.querySelector(
+        '[data-testid="lane-event-branch"]',
+      );
+    expect(h.bubbleComponents()[0].historyActions).toBe(true);
+    expect(laneBranch()).not.toBeNull();
+
+    h.fixture.componentRef.setInput('historyActions', false);
+    h.fixture.detectChanges();
+    expect(h.bubbleComponents()[0].historyActions).toBe(false);
+    expect(laneBranch()).toBeNull();
+  });
+
   it('renders a failed lane card as superseded once the same lane finished later', () => {
     const h = makeHarness(signal(true));
     const notice = (id: string, verdict: string, at: number) =>
@@ -91,7 +117,9 @@ describe('ChatTranscriptComponent — lane event slots', () => {
         rawContent: `<agent-lane-completed agent-id="lane-1" agent="Glm" cli="codex" status="${verdict === 'failed' ? 'failed' : 'completed'}" verdict="${verdict}" completed-at="2026-01-01T00:00:${String(at).padStart(2, '0')}.000Z">Body</agent-lane-completed>`,
       });
     const chipOf = (index: number) =>
-      (h.fixture.nativeElement as HTMLElement).querySelectorAll('[data-testid="lane-event-chip"]')[index];
+      (h.fixture.nativeElement as HTMLElement).querySelectorAll(
+        '[data-testid="lane-event-chip"]',
+      )[index];
     h.messagesSig.set([
       notice('m1', 'failed', 10),
       createExecutionChatMessage({ id: 'm2', role: 'assistant', timestamp: 2 }),
@@ -107,7 +135,8 @@ describe('ChatTranscriptComponent — lane event slots', () => {
       role: 'user',
       timestamp: 1,
       inboundPeer: { label: 'codex · Glm' },
-      rawContent: '<agent-lane-completed agent-id="lane-1" agent="Glm" cli="codex" status="failed" verdict="failed">Body</agent-lane-completed>',
+      rawContent:
+        '<agent-lane-completed agent-id="lane-1" agent="Glm" cli="codex" status="failed" verdict="failed">Body</agent-lane-completed>',
     });
     h.messagesSig.set([
       legacyFailure,

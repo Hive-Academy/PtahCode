@@ -300,7 +300,7 @@
           } @else {
             You
           }
-          @if (userActions()) {
+          @if (userActions() && historyActions()) {
             <!-- Keep actions on the header row so they reserve no space below the bubble. -->
             <div
               class="cs-user-actions ml-auto flex h-4 compact:h-auto gap-1 items-center opacity-0 group-hover:opacity-100 group-focus-within:opacity-100 hover:opacity-100 focus-within:opacity-100 transition-opacity duration-200"

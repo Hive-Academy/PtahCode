@@ -11,43 +11,43 @@
         <div role="menu" aria-label="Session actions"
           class="absolute right-0 top-full z-30 mt-1 min-w-32 rounded-box border border-surface-border bg-surface-3 p-1 shadow-lg"
           (keydown)="onMenuKeydown($event)">
-          @if (sessionId()) {
+          @if (canRename()) {
             <button type="button" role="menuitem" data-inspector-menu-action="rename"
               ptahButton variant="ghost" size="xs" density="compact" align="start" class="w-full"
               (click)="select('rename', true)">Rename</button>
-            @if (organizer.available()) {
-              <button type="button" role="menuitem" data-inspector-menu-action="organize"
-                ptahButton variant="ghost" size="xs" density="compact" align="start" class="w-full"
-                (click)="select('organize', true)">Organize</button>
-            }
+          }
+          @if (canOrganize()) {
+            <button type="button" role="menuitem" data-inspector-menu-action="organize"
+              ptahButton variant="ghost" size="xs" density="compact" align="start" class="w-full"
+              (click)="select('organize', true)">Organize</button>
           }
           @if (running()) {
             <button type="button" role="menuitem" data-inspector-menu-action="stop"
               ptahButton variant="ghost" tone="danger" size="xs" density="compact" align="start" class="w-full"
-              [disabled]="!sessionId()" [title]="sessionId() ? 'Stop session' : 'Session not yet saved'"
+              [disabled]="!stopKey()" [title]="stopKey() ? 'Stop session' : 'Session not yet saved'"
               (click)="select('stop', true)">Stop session</button>
           }
         </div>
       }
     }
   } @else {
-    @if (sessionId()) {
+    @if (canRename()) {
       <button type="button" data-inspector-action="rename"
         ptahIconButton size="xs" density="compact" label="Rename session" (click)="select('rename')">
         <lucide-angular [img]="PencilIcon" class="size-3.5" aria-hidden="true" />
       </button>
-      @if (organizer.available()) {
-        <button type="button" data-inspector-action="organize"
-          ptahIconButton size="xs" density="compact" label="Organize session" (click)="select('organize')">
-          <lucide-angular [img]="FolderOpenIcon" class="size-3.5" aria-hidden="true" />
-        </button>
-      }
+    }
+    @if (canOrganize()) {
+      <button type="button" data-inspector-action="organize"
+        ptahIconButton size="xs" density="compact" label="Organize session" (click)="select('organize')">
+        <lucide-angular [img]="FolderOpenIcon" class="size-3.5" aria-hidden="true" />
+      </button>
     }
     @if (running()) {
       <button type="button" data-inspector-action="stop"
         ptahIconButton variant="ghost" tone="danger" size="xs" density="compact" label="Stop session"
-        [title]="sessionId() ? 'Stop session' : 'Session not yet saved'"
-        [disabled]="!sessionId()" (click)="select('stop')">
+        [title]="stopKey() ? 'Stop session' : 'Session not yet saved'"
+        [disabled]="!stopKey()" (click)="select('stop')">
         <lucide-angular [img]="SquareIcon" class="size-3.5" aria-hidden="true" />
       </button>
     }

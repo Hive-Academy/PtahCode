@@ -101,6 +101,15 @@ export {
   type QueuedFollowUpPhase,
   type QueuedFollowUpRef,
 } from './lib/queued-follow-up.store';
+export {
+  BotTabStateStore,
+  type BotUnavailableReason,
+} from './lib/bot-tab-state.store';
+export type {
+  OpenBotTabRequest,
+  OpenBotTabResult,
+  RebindBotTabRequest,
+} from './lib/bot-tab';
 export { ChildTabCloseService } from './lib/child-tab-close.service';
 export {
   AUTO_SESSION_TITLE_MAX_LENGTH,

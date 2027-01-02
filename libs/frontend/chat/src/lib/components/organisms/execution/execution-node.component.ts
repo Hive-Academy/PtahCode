@@ -22,6 +22,7 @@ import {
   SURFACE_ACTIVE,
   SurfaceRouterService,
 } from '@ptah-extension/core';
+import { BotTabLauncherService } from '../../../services/bot-tab-launcher.service';
 import { INCREMENTAL_STREAMING_PRESENTATION_ENABLED } from '../../../services/scroll-dirty.service';
 import { LucideAngularModule, Info } from 'lucide-angular';
 import { InlineAgentBubbleComponent } from './inline-agent-bubble.component';
@@ -365,8 +366,8 @@ function scheduleFrame(cb: () => void): FrameHandle {
                 [isError]="botDraftFailed()"
                 [nodeError]="node().error"
                 [toolOutput]="node().toolOutput"
-                (talkToBot)="openBot($event.botId, true)"
-                (openInBots)="openBot($event.botId, false)"
+                (talkToBot)="talkToBot($event.botId)"
+                (openInBots)="openBot($event.botId)"
               />
             </div>
           }
@@ -891,13 +892,16 @@ export class ExecutionNodeComponent {
     );
   });
 
-  /** Opens the Bots page at one bot; `talk` opens its conversation. */
-  protected openBot(botId: string, talk: boolean): void {
+  /** Opens the bot as a chat tab of this workspace. */
+  protected talkToBot(botId: string): void {
+    void this.injector.get(BotTabLauncherService).openFromChat(botId);
+  }
+
+  /** Opens the Bots page at one bot. */
+  protected openBot(botId: string): void {
     void this.injector
       .get(SurfaceRouterService)
-      .navigateToSurface('bots', [], {
-        queryParams: talk ? { botId, mode: 'talk' } : { botId },
-      })
+      .navigateToSurface('bots', [], { queryParams: { botId } })
       .then((result) => {
         if (result === 'failed') {
           this.logger.error('ExecutionNode', 'Could not open the Bots page');

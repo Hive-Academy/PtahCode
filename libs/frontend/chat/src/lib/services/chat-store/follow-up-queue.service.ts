@@ -17,10 +17,12 @@ import {
   SessionId,
   parseRpcUserErrorCode,
   providerRuntimeFor,
+  type BotRun,
   type QueuedFollowUpSnapshot,
   type RpcMethodResult,
 } from '@ptah-extension/shared';
 import {
+  BotTabStateStore,
   CommandCenterSendLockService,
   QueuedFollowUpStore,
   TabManagerService,
@@ -38,6 +40,7 @@ import {
   FollowUpQueueBridgeSlot,
   MessageSenderService,
   SESSION_FOLDER_UNAVAILABLE_CODE,
+  sessionKeyForTab,
   type SendOutcome,
 } from '../message-sender.service';
 import { MessageValidationService } from '../message-validation.service';
@@ -193,6 +196,7 @@ const FAILURE_REASON = {
   SEND_TIMEOUT: 'the request timed out',
   CODEX_UNAVAILABLE: 'the provider is not connected',
   SESSION_DRIVEN_ELSEWHERE: 'the session is connected elsewhere',
+  BOT_SESSION_OWNED: 'the session belongs to a bot',
 } as const;
 const NEW_CHAT_FAILURE = 'a new chat is starting in this tab';
 const UNKNOWN_FAILURE = 'the request could not be completed';
@@ -268,6 +272,19 @@ export class FollowUpQueueService {
   private readonly authState = inject(AuthStateService);
   private readonly validator = inject(MessageValidationService);
   private readonly logger = inject(LoggingService);
+  private readonly botStates = inject(BotTabStateStore);
+  /**
+   * Run id -> client message id of the messages a bot tab queued. The host
+   * names a bot run by its run id in the stream and in `chat:queued-list`.
+   */
+  private readonly botRunMessages = new Map<
+    string,
+    { readonly tabId: string; readonly clientMessageId: string }
+  >();
+  /** Queued bot messages that a snapshot of the conversation has contained. */
+  private readonly seenBotEntries = new Set<string>();
+  /** Bot messages with a withdraw or "send now" request in flight. */
+  private readonly botRequests = new Set<string>();
   private readonly bridgeSlot = inject(FollowUpQueueBridgeSlot);
   private readonly budgetAdvisories = new Map<string, PendingBudgetAdvisory>();
   private readonly stoppingBudgetAdvisories = new Set<PendingBudgetAdvisory>();
@@ -298,6 +315,8 @@ export class FollowUpQueueService {
   private readonly busyRetries = new Map<string, BusyRetryState>();
   /** Tabs currently between `beginStop` and `endStop`; cleared on `endStop`. */
   private readonly stoppingTabs = new Set<string>();
+  /** Replaced tab id to its latest replacement, recorded only during a Stop. */
+  private readonly stopReplacements = new Map<string, string>();
   /** Tabs associated with an active Stop keyed by sessionId. */
   private readonly stopTabsBySession = new Map<string, Set<string>>();
   /** In-flight `submitting` entries cancelled by Stop or `draftHeld`, keyed by clientMessageId. */
@@ -333,6 +352,7 @@ export class FollowUpQueueService {
       this.headPriorityByTab.clear();
       for (const id of [...this.busyRetries.keys()]) this.clearBusyRetry(id);
       this.stoppingTabs.clear();
+      this.stopReplacements.clear();
       this.stopTabsBySession.clear();
       this.cancelledSubmits.clear();
       if (this.bridgeSlot.current === this) this.bridgeSlot.current = null;
@@ -351,6 +371,9 @@ export class FollowUpQueueService {
         for (const tabId of tabIds) this.pump(tabId);
       });
     });
+    // The bot service sends no `chat:queued-message-state`, so conversation
+    // snapshots settle the queued messages of a bot tab.
+    effect(() => this.settleBotEntries());
     // A removed workspace takes its tabs with no close event.
     effect(() => {
       this.tabManager.tabs();
@@ -382,6 +405,8 @@ export class FollowUpQueueService {
   /** Budget advice waits independently of composer traffic and its send-now actions. */
   enqueueBudgetAdvisory(request: BudgetAdvisory): QueuedFollowUpRef | null {
     if (this.budgetAdvisories.has(request.sessionId)) return null;
+    // A bot continues through its own rollover, never the hand-off advisory.
+    if (this.findTab(request.tabId)?.bot) return null;
     const entry: PendingBudgetAdvisory = {
       ...request,
       clientMessageId: request.automatic ? mintAutomaticAdvisoryId() : uuidv4(),
@@ -953,37 +978,25 @@ export class FollowUpQueueService {
       return null;
     }
     const sanitized = this.validator.sanitize(content);
-    const sendOptions: QueuedFollowUpOptions = {
-      ...(options?.origin && { origin: options.origin }),
-      ...(options?.authoredText !== undefined && {
-        authoredText: options.authoredText,
-      }),
-      ...(options?.workspacePath !== undefined && {
-        workspacePath: options.workspacePath,
-      }),
-      ...(options?.files?.length ? { files: options.files } : {}),
-      ...(options?.images?.length ? { images: options.images } : {}),
-      ...(options?.effort !== undefined ? { effort: options.effort } : {}),
-      ...(options?.commandCenterStatusContext !== undefined && {
-        commandCenterStatusContext: options.commandCenterStatusContext,
-      }),
-      ...(options?.ownerToken !== undefined && {
-        ownerToken: options.ownerToken,
-      }),
-    };
+    const sendOptions = this.queueOptions(options);
     const ownerToken = options?.ownerToken;
     const tab = this.findTab(tabId);
     const retry = this.uncertainRetries.get(tabId);
     this.uncertainRetries.delete(tabId);
+    const retryId =
+      retry &&
+      !!tab &&
+      retry.sessionId === sessionKeyForTab(tab) &&
+      retry.content === sanitized &&
+      retry.origin === sendOptions.origin &&
+      retry.authoredText === sendOptions.authoredText
+        ? retry.clientMessageId
+        : tab?.bot
+          ? this.sender.botRetryId(tabId, sanitized, sendOptions)
+          : undefined;
     const entry: QueuedFollowUpEntry = {
-      clientMessageId:
-        retry &&
-        retry.sessionId === tab?.claudeSessionId &&
-        retry.content === sanitized &&
-        retry.origin === sendOptions.origin &&
-        retry.authoredText === sendOptions.authoredText
-          ? retry.clientMessageId
-          : uuidv4(),
+      // A second copy enqueued while the retry is held is a separate message.
+      clientMessageId: retryId && !this.store.get(retryId) ? retryId : uuidv4(),
       tabId,
       sessionId: tab?.claudeSessionId ?? null,
       content: sanitized,
@@ -1003,6 +1016,149 @@ export class FollowUpQueueService {
       tabId,
       sessionId: entry.sessionId,
     };
+  }
+
+  private queueOptions(
+    options: QueuedFollowUpOptions | undefined,
+  ): QueuedFollowUpOptions {
+    return {
+      ...(options?.origin && { origin: options.origin }),
+      ...(options?.authoredText !== undefined && {
+        authoredText: options.authoredText,
+      }),
+      ...(options?.workspacePath !== undefined && {
+        workspacePath: options.workspacePath,
+      }),
+      ...(options?.files?.length ? { files: options.files } : {}),
+      ...(options?.images?.length ? { images: options.images } : {}),
+      ...(options?.effort !== undefined ? { effort: options.effort } : {}),
+      ...(options?.commandCenterStatusContext !== undefined && {
+        commandCenterStatusContext: options.commandCenterStatusContext,
+      }),
+      ...(options?.ownerToken !== undefined && {
+        ownerToken: options.ownerToken,
+      }),
+      ...(options?.voice && { voice: true as const }),
+    };
+  }
+
+  /**
+   * Show a direct bot send that the host queued, because the bot was busy with
+   * a turn this tab did not see. The host already holds it; nothing is sent.
+   */
+  trackQueuedBotRun(
+    tabId: string,
+    content: string,
+    runId: string,
+    options?: SendMessageOptions,
+  ): QueuedFollowUpRef | null {
+    const tab = this.findTab(tabId);
+    if (!tab) return null;
+    const sessionId = tab.claudeSessionId ?? null;
+    if (!this.store.get(runId)) {
+      const sendOptions = this.queueOptions(options);
+      this.store.add({
+        clientMessageId: runId,
+        tabId,
+        sessionId,
+        content,
+        ...(Object.keys(sendOptions).length > 0
+          ? { options: sendOptions }
+          : {}),
+        isCommand: false,
+        phase: 'queued',
+      });
+    }
+    return { clientMessageId: runId, tabId, sessionId };
+  }
+
+  /**
+   * Settle queued messages of bot tabs from the conversation snapshots. A
+   * message is delivered once its run runs. One that a snapshot held and that
+   * then left without running goes back to the composer. Only a pushed
+   * snapshot proves that: the reply to `bots:open` can be older than the
+   * queued run, and a failed message could then be sent twice.
+   */
+  private settleBotEntries(): void {
+    for (const entry of this.store.entries()) {
+      if (entry.phase === 'held') continue;
+      const tab = untracked(() => this.findTab(entry.tabId));
+      const snapshot = this.botStates.snapshotForTab(tab);
+      if (!tab || !snapshot) continue;
+      const id = entry.clientMessageId;
+      const isEntryRun = (run: BotRun): boolean =>
+        run.id === id ||
+        run.clientMessageId === id ||
+        this.botRunMessages.get(run.id)?.clientMessageId === id;
+      const { activeRun, queued } = snapshot;
+      const active = activeRun && isEntryRun(activeRun) ? activeRun : null;
+      if (active?.state === 'running') {
+        this.rememberBotRun(entry.tabId, active.id, id);
+        untracked(() => this.deliver(id, 'delivered'));
+      } else if (active || queued.some(isEntryRun)) {
+        this.seenBotEntries.add(id);
+      } else if (
+        entry.phase === 'queued' &&
+        this.seenBotEntries.has(id) &&
+        this.botStates.isPushed(snapshot.id) &&
+        !this.botRequests.has(id)
+      ) {
+        untracked(() => this.settleLostBotEntry(entry, tab));
+      }
+    }
+  }
+
+  private settleLostBotEntry(entry: QueuedFollowUpEntry, tab: TabState): void {
+    if (tab.lastTerminalReason === 'aborted_streaming') {
+      // Stop also clears the bot's queue.
+      const settled = this.settleEntry(entry.clientMessageId, 'withdrawn');
+      if (settled) this.restoreEntriesToComposer(entry.tabId, [settled]);
+      return;
+    }
+    this.fail(entry.clientMessageId, undefined, UNCONFIRMED_SEND_MESSAGE);
+  }
+
+  private rememberBotRun(
+    tabId: string,
+    runId: string,
+    clientMessageId: string,
+  ): void {
+    if (runId !== clientMessageId)
+      this.botRunMessages.set(runId, { tabId, clientMessageId });
+  }
+
+  private forgetBotRuns(tabId: string): void {
+    for (const [runId, run] of this.botRunMessages) {
+      if (run.tabId === tabId) this.botRunMessages.delete(runId);
+    }
+  }
+
+  /** The id this renderer uses for a message the host names by its run id. */
+  private localMessageId(tab: TabState, id: string): string {
+    const known = this.botRunMessages.get(id)?.clientMessageId;
+    if (known) return known;
+    const sentAs = this.botStates
+      .snapshotForTab(tab)
+      ?.queued.find((run) => run.id === id)?.clientMessageId;
+    return sentAs && this.store.get(sentAs) ? sentAs : id;
+  }
+
+  /** The session id to name in an RPC about this entry. */
+  private sessionForEntry(entry: QueuedFollowUpEntry): SessionId | null {
+    if (entry.sessionId) return SessionId.safeParse(entry.sessionId);
+    const tab = this.findTab(entry.tabId);
+    return tab?.bot ? sessionKeyForTab(tab) : null;
+  }
+
+  /** An entry of a bot tab can predate the session the tab got since. */
+  private isEntryOfSession(
+    entry: Pick<QueuedFollowUpEntry, 'sessionId' | 'tabId'>,
+    sessionId: string,
+  ): boolean {
+    return (
+      entry.sessionId === sessionId ||
+      (entry.sessionId === null && !!this.findTab(entry.tabId)?.bot)
+    );
   }
 
   /** Apply one `chat:queued-message-state` push. It never releases anything. */
@@ -1098,7 +1254,7 @@ export class FollowUpQueueService {
   /** The ordered stream can confirm consumption before the queue receipt arrives. */
   handleConsumedPrompt(
     sessionId: string,
-    clientMessageId: string,
+    consumedId: string,
     outcome: 'delivered' | 'steered',
     timestamp: number,
     payload?: {
@@ -1108,10 +1264,13 @@ export class FollowUpQueueService {
       readonly excludeTabIds?: ReadonlySet<string>;
     },
   ): void {
+    const clientMessageId =
+      this.botRunMessages.get(consumedId)?.clientMessageId ?? consumedId;
     if (outcome === 'steered' && payload?.steeredText !== undefined) {
       this.cancelReceiptCheck(clientMessageId);
       const entry = this.store.get(clientMessageId);
-      const owned = entry?.sessionId === sessionId ? entry : undefined;
+      const owned =
+        entry && this.isEntryOfSession(entry, sessionId) ? entry : undefined;
       if (owned) this.settleEntry(clientMessageId, outcome);
       // `tabs()` has only the active workspace. The user can change it between
       // Send now and the boundary, and no later event adds the bubble.
@@ -1155,7 +1314,7 @@ export class FollowUpQueueService {
       return;
     }
     const entry = this.store.get(clientMessageId);
-    if (entry?.sessionId === sessionId)
+    if (entry && this.isEntryOfSession(entry, sessionId))
       this.deliver(clientMessageId, outcome, timestamp);
   }
 
@@ -1213,8 +1372,16 @@ export class FollowUpQueueService {
       if (!result.success || !result.data) return;
       // The view may have moved on during the await; the items stay keyed to
       // the captured tab and session either way.
-      if (this.findTab(tabId)?.claudeSessionId !== sessionId) return;
-      const snapshots = validSnapshots(result.data.items);
+      const tab = this.findTab(tabId);
+      if (!tab || sessionKeyForTab(tab) !== sessionId) return;
+      const snapshots = validSnapshots(result.data.items).map((item) =>
+        tab.bot
+          ? {
+              ...item,
+              clientMessageId: this.localMessageId(tab, item.clientMessageId),
+            }
+          : item,
+      );
       const current = this.budgetAdvisories.get(sessionId);
       const snapshot = snapshots.find(isAutomaticAdvisorySnapshot);
       if (snapshot && (!advisory || current === advisory))
@@ -1226,6 +1393,11 @@ export class FollowUpQueueService {
           item.clientMessageId !== current?.clientMessageId,
       );
       this.store.reconcile(tabId, sessionId, items);
+      if (!tab.claudeSessionId) {
+        // The tab id is not a session: keep the items open to the first one.
+        for (const item of items)
+          this.store.update(item.clientMessageId, { sessionId: null });
+      }
     } catch (error: unknown) {
       this.logger.warn(LOG, 'chat:queued-list failed', {
         errorName: error instanceof Error ? error.name : typeof error,
@@ -1254,8 +1426,9 @@ export class FollowUpQueueService {
       this.pump(entry.tabId);
       return true;
     }
-    const session = entry.sessionId && SessionId.safeParse(entry.sessionId);
+    const session = this.sessionForEntry(entry);
     if (!session) return false;
+    this.botRequests.add(entry.clientMessageId);
     try {
       const result = await this.rpc.call('chat:queued-withdraw', {
         sessionId: session,
@@ -1263,11 +1436,12 @@ export class FollowUpQueueService {
         clientMessageId: entry.clientMessageId,
       });
       if (!result.success || result.data?.withdrawn !== true) return false;
-      const settled = this.settleEntry(entry.clientMessageId, 'withdrawn');
+      const settled =
+        this.settleEntry(entry.clientMessageId, 'withdrawn') ?? entry;
       if (options.restore) {
-        this.restoreEntriesToComposer(entry.tabId, [settled ?? entry]);
+        this.restoreEntriesToComposer(settled.tabId, [settled]);
       }
-      this.pump(entry.tabId);
+      this.pump(settled.tabId);
       return true;
     } catch (error: unknown) {
       // degradation-audit: reported - logged at warn here; false keeps the
@@ -1276,12 +1450,21 @@ export class FollowUpQueueService {
         errorName: error instanceof Error ? error.name : typeof error,
       });
       return false;
+    } finally {
+      this.endBotRequest(entry.clientMessageId);
     }
+  }
+
+  /** A snapshot can arrive before the reply; judge the entry after both. */
+  private endBotRequest(clientMessageId: string): void {
+    this.botRequests.delete(clientMessageId);
+    untracked(() => this.settleBotEntries());
   }
 
   /** Send now is available for native-runtime steering and Claude interruption. */
   canSendNow(tabId: string): boolean {
-    return !!this.findTab(tabId)?.claudeSessionId;
+    const tab = this.findTab(tabId);
+    return !!tab && sessionKeyForTab(tab) !== null;
   }
 
   /**
@@ -1294,6 +1477,8 @@ export class FollowUpQueueService {
    */
   isClaudeSession(tabId: string): boolean {
     const tab = this.findTab(tabId);
+    // Bots run on the Claude Agent SDK only.
+    if (tab?.bot) return true;
     return (
       !!tab?.claudeSessionId &&
       providerRuntimeFor(
@@ -1308,12 +1493,13 @@ export class FollowUpQueueService {
    */
   async sendNow(ref: QueuedFollowUpRef): Promise<void> {
     const entry = this.store.get(ref.clientMessageId);
-    const session = entry?.sessionId && SessionId.safeParse(entry.sessionId);
+    const session = entry && this.sessionForEntry(entry);
     if (!entry || entry.phase !== 'queued' || !session) return;
     // The tab moves to a new chat: the old session takes no prompt now.
     if (this.sender.isMovingToNewChat?.(entry.tabId))
       return this.noteFor(entry, NOTE.steerFailed);
     this.store.update(entry.clientMessageId, { note: undefined });
+    this.botRequests.add(entry.clientMessageId);
     try {
       const result = await this.rpc.call('chat:queued-steer', {
         sessionId: session,
@@ -1345,6 +1531,8 @@ export class FollowUpQueueService {
         errorName: error instanceof Error ? error.name : typeof error,
       });
       this.noteFor(entry, NOTE.steerFailed);
+    } finally {
+      this.endBotRequest(entry.clientMessageId);
     }
   }
 
@@ -1455,60 +1643,70 @@ export class FollowUpQueueService {
 
   /**
    * Stop, after `chat:abort`: the items the backend confirmed withdrawn come
-   * back first (they are older), then the held ones, all in FIFO order.
+   * back first (they are older), then the held ones, all in FIFO order. A tab
+   * that a rollover replaced during the Stop gets them in its replacement.
    */
   restoreAfterStop(
     tabId: string,
     withdrawn: unknown,
     heldTexts: readonly string[],
   ): void {
-    const snapshots = validSnapshots(withdrawn)
-      .filter(
-        (snapshot): snapshot is QueuedFollowUpSnapshot & { tabId: string } =>
-          typeof (snapshot as { tabId?: unknown }).tabId === 'string',
-      )
-      .filter((snapshot) => {
-        const advisory = [
-          ...this.stoppingBudgetAdvisories,
-          ...this.budgetAdvisories.values(),
-        ].find(
-          (entry) =>
-            entry.automatic &&
-            entry.clientMessageId === snapshot.clientMessageId,
+    try {
+      const snapshots = validSnapshots(withdrawn)
+        .filter(
+          (snapshot): snapshot is QueuedFollowUpSnapshot & { tabId: string } =>
+            typeof (snapshot as { tabId?: unknown }).tabId === 'string',
+        )
+        .filter((snapshot) => {
+          const advisory = [
+            ...this.stoppingBudgetAdvisories,
+            ...this.budgetAdvisories.values(),
+          ].find(
+            (entry) =>
+              entry.automatic &&
+              entry.clientMessageId === snapshot.clientMessageId,
+          );
+          if (!advisory) return !isAutomaticAdvisorySnapshot(snapshot);
+          this.settleBudgetAdvisory(advisory, 'stopped');
+          return false;
+        });
+      const withdrawnByTab = new Map<string, QueuedFollowUpEntry[]>();
+      for (const snapshot of snapshots) {
+        const settled = this.settleEntry(snapshot.clientMessageId, 'withdrawn');
+        const options: QueuedFollowUpOptions | undefined =
+          (settled?.options as QueuedFollowUpOptions | undefined) ??
+          this.stopWithdrawnOptions.get(snapshot.clientMessageId);
+        const ownerToken = settled?.ownerToken ?? options?.ownerToken;
+        this.stopWithdrawnOptions.delete(snapshot.clientMessageId);
+        const list = withdrawnByTab.get(snapshot.tabId) ?? [];
+        list.push({
+          clientMessageId: snapshot.clientMessageId,
+          tabId: snapshot.tabId,
+          sessionId: settled?.sessionId ?? null,
+          content: snapshot.content,
+          ...(options ? { options } : {}),
+          ...(ownerToken !== undefined ? { ownerToken } : {}),
+          isCommand: settled?.isCommand ?? false,
+          phase: 'queued',
+        });
+        withdrawnByTab.set(snapshot.tabId, list);
+      }
+      for (const [owner, entries] of withdrawnByTab) {
+        this.restoreEntriesToComposer(
+          this.stopReplacements.get(owner) ?? owner,
+          entries,
         );
-        if (!advisory) return !isAutomaticAdvisorySnapshot(snapshot);
-        this.settleBudgetAdvisory(advisory, 'stopped');
-        return false;
-      });
-    const withdrawnByTab = new Map<string, QueuedFollowUpEntry[]>();
-    for (const snapshot of snapshots) {
-      const settled = this.settleEntry(snapshot.clientMessageId, 'withdrawn');
-      const options: QueuedFollowUpOptions | undefined =
-        (settled?.options as QueuedFollowUpOptions | undefined) ??
-        this.stopWithdrawnOptions.get(snapshot.clientMessageId);
-      const ownerToken = settled?.ownerToken ?? options?.ownerToken;
-      this.stopWithdrawnOptions.delete(snapshot.clientMessageId);
-      const list = withdrawnByTab.get(snapshot.tabId) ?? [];
-      list.push({
-        clientMessageId: snapshot.clientMessageId,
-        tabId: snapshot.tabId,
-        sessionId: settled?.sessionId ?? null,
-        content: snapshot.content,
-        ...(options ? { options } : {}),
-        ...(ownerToken !== undefined ? { ownerToken } : {}),
-        isCommand: settled?.isCommand ?? false,
-        phase: 'queued',
-      });
-      withdrawnByTab.set(snapshot.tabId, list);
-    }
-    for (const [owner, entries] of withdrawnByTab) {
-      this.restoreEntriesToComposer(owner, entries);
-    }
-    const heldEntries = this.stopHeldEntries.get(tabId);
-    this.stopHeldEntries.delete(tabId);
-    this.toComposer(tabId, heldTexts);
-    if (heldTexts.length > 0 && heldEntries?.length) {
-      this.restoreEntryAttachmentsToComposer(tabId, heldEntries);
+      }
+      const heldEntries = this.stopHeldEntries.get(tabId);
+      this.stopHeldEntries.delete(tabId);
+      const targetTabId = this.stopReplacements.get(tabId) ?? tabId;
+      this.toComposer(targetTabId, heldTexts);
+      if (heldTexts.length > 0 && heldEntries?.length) {
+        this.restoreEntryAttachmentsToComposer(targetTabId, heldEntries);
+      }
+    } finally {
+      // `endStop` ran before this call; another session can still be stopping.
+      if (this.stopWithdrawals.size === 0) this.stopReplacements.clear();
     }
   }
 
@@ -1585,7 +1783,7 @@ export class FollowUpQueueService {
     if (this.sender.isDirectContinueInFlight?.(tabId)) return;
     const tab = this.findTab(tabId);
     if (!tab) return;
-    const bound = tab.claudeSessionId;
+    const bound = sessionKeyForTab(tab);
     if (!bound) return; // a new session is still starting
     this.draftHeldOfOtherSessions(tab, bound);
     const entries = this.store.forTab(tabId);
@@ -1614,7 +1812,7 @@ export class FollowUpQueueService {
       ) {
         return;
       }
-      if (HANDOFF_SLASH.test(entry.content.trim())) {
+      if (!tab.bot && HANDOFF_SLASH.test(entry.content.trim())) {
         if (!this.heldHandoffTabs.has(tabId))
           void this.checkHeldHandoff(entry, bound);
       } else {
@@ -1776,9 +1974,15 @@ export class FollowUpQueueService {
       this.attachmentOutcomes.get(clientMessageId);
     // An in-flight request can have consumed uploads even before its reply.
     this.attachmentOutcomes.set(clientMessageId, 'possibly-used');
-    this.store.update(clientMessageId, { phase: 'submitting', sessionId });
+    this.store.update(clientMessageId, {
+      phase: 'submitting',
+      // The key of an unbound bot tab is its tab id, which is no session.
+      ...(sessionId === tabId ? {} : { sessionId }),
+    });
     let outcome: 'queued' | 'admitted' | 'failed' = 'failed';
     let startedTurn = false;
+    // A bot retry of a message whose turn already answered it: no turn ran.
+    let answeredRetry = false;
     let reason = UNKNOWN_FAILURE;
     let uncertain = false;
     let busyRefusal = false;
@@ -1799,12 +2003,19 @@ export class FollowUpQueueService {
         options: submitOptions,
       });
       const data = result.data;
+      const queuedTabId = this.currentTabId(entry);
+      if (data?.queuedMessageId && this.findTab(queuedTabId)?.bot)
+        this.rememberBotRun(queuedTabId, data.queuedMessageId, clientMessageId);
       if (
         result.success &&
         data?.success !== false &&
         data?.cancelled !== true
       ) {
         outcome = data?.queueState === 'queued' ? 'queued' : 'admitted';
+        // Only the bot router answers `settled` without a `queueState`. A
+        // chat session's `settled` + `admitted` is a turn that ran and ended
+        // fast, so its prompt keeps its bubble.
+        answeredRetry = data?.settled === true && data.queueState === undefined;
         startedTurn = data?.enqueued === true && data.settled !== true;
       } else {
         if (
@@ -1859,7 +2070,9 @@ export class FollowUpQueueService {
     if (outcome === 'failed' && uncertain && this.store.get(clientMessageId)) {
       const cancelAtTimeout =
         this.cancelledSubmits.get(clientMessageId) ??
-        (this.stoppingTabs.has(tabId) ? { mode: 'stop' as const } : undefined);
+        (this.stoppingTabs.has(this.currentTabId(entry))
+          ? { mode: 'stop' as const }
+          : undefined);
       abandonAttempted = Boolean(cancelAtTimeout);
       const receipt = await this.lookupReceipt(
         sessionId,
@@ -1878,9 +2091,13 @@ export class FollowUpQueueService {
         reason = safeFailureReason(receipt.errorCode, false, false);
       }
     }
+    // A rollover can have replaced the tab while the requests were in flight.
+    const currentTabId = this.currentTabId(entry);
     const cancelInfo =
       this.cancelledSubmits.get(clientMessageId) ??
-      (this.stoppingTabs.has(tabId) ? { mode: 'stop' as const } : undefined);
+      (this.stoppingTabs.has(currentTabId)
+        ? { mode: 'stop' as const }
+        : undefined);
     this.cancelledSubmits.delete(clientMessageId);
     // A push may have settled it while the RPC was in flight.
     const current = this.store.get(clientMessageId);
@@ -1894,10 +2111,25 @@ export class FollowUpQueueService {
         this.clearBusyRetry(clientMessageId);
         // The session was idle, so the message started a turn at once. Status
         // only: the turn's own turn_state (or its hidden status copy) ends it.
-        if (startedTurn && this.findTab(tabId)?.claudeSessionId === sessionId) {
-          this.tabManager.markStreaming(tabId);
+        if (
+          startedTurn &&
+          this.findTab(currentTabId)?.claudeSessionId === sessionId
+        ) {
+          this.tabManager.markStreaming(currentTabId);
         }
-        this.deliver(clientMessageId, admittedOutcome);
+        if (answeredRetry) {
+          // The earlier attempt's reply is already in the tab and no turn
+          // will consume a boundary. A direct first attempt kept its bubble,
+          // so add nothing. If no bubble shows the prompt, append one without
+          // a boundary: which reply answered it is unknown, so it cannot be
+          // placed above that reply.
+          this.cancelReceiptCheck(clientMessageId);
+          const answered = this.settleEntry(clientMessageId, admittedOutcome);
+          if (answered && !this.showsPrompt(answered))
+            this.appendDeliveredBubble(answered, undefined, false);
+        } else {
+          this.deliver(clientMessageId, admittedOutcome);
+        }
       } else if (current.phase === 'submitting') {
         if (uncertain) {
           this.clearBusyRetry(clientMessageId);
@@ -1914,7 +2146,7 @@ export class FollowUpQueueService {
         } else if (cancelInfo) {
           this.clearBusyRetry(clientMessageId);
           this.settleCancelledSubmit(clientMessageId, cancelInfo);
-        } else if (busyRefusal && this.holdForBusyRetry(entry, tabId)) {
+        } else if (busyRefusal && this.holdForBusyRetry(entry, currentTabId)) {
           // Keep held at head until turn end or bounded backoff retry.
         } else {
           this.clearBusyRetry(clientMessageId);
@@ -1923,7 +2155,12 @@ export class FollowUpQueueService {
       }
     }
     this.sending.delete(tabId);
-    this.pump(tabId);
+    this.pump(currentTabId);
+  }
+
+  /** The tab an entry is in now; a bot rollover can move it to a new tab. */
+  private currentTabId(entry: QueuedFollowUpEntry): string {
+    return this.store.get(entry.clientMessageId)?.tabId ?? entry.tabId;
   }
 
   private async settleCancelledUncertainSubmit(
@@ -2049,10 +2286,15 @@ export class FollowUpQueueService {
   }
 
   private scheduleReceiptRecheck(
-    entry: QueuedFollowUpEntry,
-    sessionId: SessionId,
+    submitted: QueuedFollowUpEntry,
+    submittedTo: SessionId,
   ): void {
-    const id = entry.clientMessageId;
+    const id = submitted.clientMessageId;
+    // After a rollover, ask about the entry in the tab and session it has now.
+    const current = this.store.get(id);
+    const moved = current && current.tabId !== submitted.tabId ? current : null;
+    const entry = moved ?? submitted;
+    const sessionId = (moved && this.sessionForEntry(moved)) ?? submittedTo;
     const check = this.receiptChecks.get(id) ?? {
       cancelled: false,
       attempt: 0,
@@ -2265,7 +2507,11 @@ export class FollowUpQueueService {
       this.attachmentOutcomes.get(clientMessageId);
     // An in-flight request can have consumed uploads even before its reply.
     this.attachmentOutcomes.set(clientMessageId, 'possibly-used');
-    this.store.update(clientMessageId, { phase: 'submitting', sessionId });
+    this.store.update(clientMessageId, {
+      phase: 'submitting',
+      // The key of an unbound bot tab is its tab id, which is no session.
+      ...(sessionId === tabId ? {} : { sessionId }),
+    });
     let outcome: SendOutcome | undefined;
     try {
       this.sendingCommandTabs.add(tabId);
@@ -2359,6 +2605,7 @@ export class FollowUpQueueService {
     outcome: Parameters<QueuedFollowUpStore['settle']>[1],
   ): RestorableFollowUpEntry | null {
     this.cancelledSubmits.delete(clientMessageId);
+    this.seenBotEntries.delete(clientMessageId);
     const attachmentOutcome = this.attachmentOutcomes.get(clientMessageId);
     this.attachmentOutcomes.delete(clientMessageId);
     const entry = this.store.settle(
@@ -2399,6 +2646,19 @@ export class FollowUpQueueService {
     );
   }
 
+  /** Whether the tab's latest user bubble is this entry's prompt. */
+  private showsPrompt(
+    entry: Pick<QueuedFollowUpEntry, 'tabId' | 'clientMessageId' | 'content'>,
+  ): boolean {
+    const messages = this.findTab(entry.tabId)?.messages ?? [];
+    const lastUser = [...messages].reverse().find((m) => m.role === 'user');
+    return (
+      !!lastUser &&
+      (lastUser.id === entry.clientMessageId ||
+        lastUser.rawContent === entry.content)
+    );
+  }
+
   /** The user bubble, once a turn took the item, on the tab still showing its session. */
   private appendDeliveredBubble(
     entry: Pick<
@@ -2406,9 +2666,13 @@ export class FollowUpQueueService {
       'tabId' | 'sessionId' | 'clientMessageId' | 'content' | 'options'
     >,
     consumedAt?: number,
+    recordBoundary = consumedAt === undefined,
   ): void {
     const tab = this.findTab(entry.tabId);
-    if (!tab?.claudeSessionId || tab.claudeSessionId !== entry.sessionId)
+    if (!tab) return;
+    const sessionId = tab.claudeSessionId;
+    const isUnboundBotEntry = !!tab.bot && entry.sessionId === null;
+    if (!isUnboundBotEntry && (!sessionId || sessionId !== entry.sessionId))
       return;
     if (tab.messages.some((message) => message.id === entry.clientMessageId))
       return;
@@ -2420,10 +2684,10 @@ export class FollowUpQueueService {
       ...(consumedAt === undefined ? {} : { timestamp: consumedAt }),
       files: entry.options?.files,
       ...(images && images.length > 0 ? { imageCount: images.length } : {}),
-      sessionId: tab.claudeSessionId,
+      ...(sessionId ? { sessionId } : {}),
     });
     this.tabManager.setMessages(tab.id, [...tab.messages, message]);
-    if (consumedAt === undefined)
+    if (recordBoundary)
       this.streamingHandler.recordUserPromptBoundary(tab.id, message);
   }
 
@@ -2454,8 +2718,14 @@ export class FollowUpQueueService {
         this.stopUnboundAdvisory(entry);
     }
     this.heldHandoffTabs.delete(event.tabId);
+    // First, so the cleanup below finds only what stays with the old tab.
+    if (event.replacedByTabId)
+      this.moveToReplacement(event.tabId, event.replacedByTabId);
+    this.forgetBotRuns(event.tabId);
     this.cancelTabReceiptChecks(event.tabId);
-    this.stopHeldEntries.delete(event.tabId);
+    // A Stop in flight still restores these, to the replacement tab.
+    if (!this.stopReplacements.has(event.tabId))
+      this.stopHeldEntries.delete(event.tabId);
     if (event.kind === 'reset') {
       // The tab survives as a fresh conversation: what it still held goes
       // back to its composer; items already in the backend stay with the old
@@ -2467,6 +2737,7 @@ export class FollowUpQueueService {
       this.stopWithdrawnOptions.delete(entry.clientMessageId);
       this.cancelledSubmits.delete(entry.clientMessageId);
       this.attachmentOutcomes.delete(entry.clientMessageId);
+      this.seenBotEntries.delete(entry.clientMessageId);
     }
     this.clearTabStopState(event.tabId);
     this.headPriorityByTab.delete(event.tabId);
@@ -2474,16 +2745,83 @@ export class FollowUpQueueService {
     this.composerRestore.discard(event.tabId);
   }
 
+  /**
+   * A rollover replaced a bot tab. What the host never got goes to the
+   * composer of the new tab. What it got or is getting runs in the new
+   * session, so its entry moves there.
+   */
+  private moveToReplacement(tabId: string, newTabId: string): void {
+    if (this.stopWithdrawals.size > 0) {
+      for (const [from, to] of this.stopReplacements) {
+        if (to === tabId) this.stopReplacements.set(from, newTabId);
+      }
+      this.stopReplacements.set(tabId, newTabId);
+    }
+    const waiting = this.composerRestore.consume(tabId);
+    if (waiting !== null) this.composerRestore.restore(newTabId, [waiting]);
+    const attachments = this.composerRestore.consumeAttachments(tabId);
+    if (attachments) {
+      this.composerRestore.restoreAttachments(
+        newTabId,
+        attachments.files,
+        attachments.images,
+      );
+    }
+    const settled: RestorableFollowUpEntry[] = [];
+    for (const entry of this.store.forTab(tabId)) {
+      if (entry.phase !== 'held') {
+        // A command in flight is the `/rollover` that replaced the tab.
+        if (!entry.isCommand) this.moveEntry(entry, newTabId);
+        continue;
+      }
+      this.clearBusyRetry(entry.clientMessageId);
+      const removed = this.settleEntry(entry.clientMessageId, 'withdrawn');
+      if (removed) settled.push(removed);
+    }
+    this.restoreEntriesToComposer(newTabId, settled);
+  }
+
+  /**
+   * Keeps the client message id, and with it all state keyed by that id. No
+   * session, so the first one of the new tab can settle the entry.
+   */
+  private moveEntry(entry: QueuedFollowUpEntry, newTabId: string): void {
+    const { clientMessageId } = entry;
+    const oldSession = this.sessionForEntry(entry);
+    if (entry.ownerToken !== undefined) {
+      // No bot send carries an owner token today. If one does, its owner
+      // stops watching when the old tab closes, so it cannot settle there.
+      this.logger.warn(LOG, 'moved an owned follow-up to a replacement tab', {
+        clientMessageId,
+        tabId: newTabId,
+      });
+    }
+    // The store never re-targets an entry: listeners of the closed tab hear
+    // `withdrawn`, as for any closed tab.
+    this.store.settle(clientMessageId, 'withdrawn');
+    this.store.add({ ...entry, tabId: newTabId, sessionId: null });
+    for (const [runId, run] of this.botRunMessages) {
+      if (run.clientMessageId === clientMessageId)
+        this.botRunMessages.set(runId, { ...run, tabId: newTabId });
+    }
+    if (this.receiptChecks.has(clientMessageId)) {
+      this.cancelReceiptCheck(clientMessageId);
+      if (oldSession) this.scheduleReceiptRecheck(entry, oldSession);
+    }
+  }
+
   private forgetRemovedTabs(): void {
     const tabIds = new Set(this.store.entries().map((entry) => entry.tabId));
     for (const tabId of tabIds) {
       if (this.findTab(tabId)) continue;
+      this.forgetBotRuns(tabId);
       this.cancelTabReceiptChecks(tabId);
       this.stopHeldEntries.delete(tabId);
       for (const entry of this.store.forTab(tabId)) {
         this.stopWithdrawnOptions.delete(entry.clientMessageId);
         this.cancelledSubmits.delete(entry.clientMessageId);
         this.attachmentOutcomes.delete(entry.clientMessageId);
+        this.seenBotEntries.delete(entry.clientMessageId);
       }
       this.clearTabStopState(tabId);
       this.headPriorityByTab.delete(tabId);

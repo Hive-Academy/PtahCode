@@ -47,6 +47,7 @@ describe('PeerSessionSendComponent', () => {
       id: string;
       claudeSessionId?: string | null;
       attachedBinding?: { bindingId: string } | null;
+      bot?: { botId: string };
     }>
   >([
     {
@@ -141,6 +142,27 @@ describe('PeerSessionSendComponent', () => {
         'No active session in this tab yet',
       );
     });
+
+    it.each(['session-origin-111', null])(
+      'disables sending from a bot tab with session %s',
+      async (claudeSessionId) => {
+        currentSessionIdSignal.set('session-other');
+        tabsSignal.set([
+          { id: 'tab-1', claudeSessionId, bot: { botId: 'bot-1' } },
+        ]);
+        fixture.detectChanges();
+
+        expect(component.canSend()).toBe(false);
+        expect(component.cannotSendReason()).toBe(
+          'A bot chat cannot send messages to other sessions.',
+        );
+
+        component.onSessionSelected(mockReachableSession);
+        component.onMessageChange('hello');
+        await component.onSendRequested();
+        expect(mockFacade.send).not.toHaveBeenCalled();
+      },
+    );
 
     it('disables sending when session is attached to messaging (read-only)', () => {
       tabsSignal.set([

@@ -5,7 +5,11 @@ import {
   TestBed,
 } from '@angular/core/testing';
 import { By } from '@angular/platform-browser';
-import { TabManagerService } from '@ptah-extension/chat-state';
+import {
+  BotTabStateStore,
+  TabManagerService,
+} from '@ptah-extension/chat-state';
+import type { BotTabBinding } from '@ptah-extension/chat-types';
 import { SetupStatusStore } from '@ptah-extension/chat-ui';
 import { buildLaunchers } from '@ptah-extension/chat-ui/vitals';
 import {
@@ -25,6 +29,13 @@ import {
 } from '../../../tokens/session-embed-chrome.token';
 
 describe('empty chat', () => {
+  const BOT: BotTabBinding = {
+    botId: 'bot-1',
+    botName: 'Reviewer',
+    workspaceRoot: '/workspace',
+    conversationId: 'conversation-1',
+  };
+  let bot: BotTabBinding | undefined;
   const ready = signal(false);
   const resume = signal<{ id: string; name: string } | null>(null);
   const bind = jest.fn<void, [ChatVitalsHost]>();
@@ -36,6 +47,7 @@ describe('empty chat', () => {
   const scanError = signal<string | null>(null);
 
   beforeEach(async () => {
+    bot = undefined;
     ready.set(false);
     resume.set(null);
     nextAction.set('run-setup');
@@ -51,7 +63,7 @@ describe('empty chat', () => {
           useValue: {
             activeWorkspacePath: '/workspace',
             findTabByIdAcrossWorkspaces: () => ({
-              tab: { claudeSessionId: 'current' },
+              tab: { claudeSessionId: 'current', bot },
               workspacePath: '/other',
             }),
           },
@@ -216,6 +228,28 @@ describe('empty chat', () => {
       fixture.debugElement.query(By.css('img')).attributes['aria-hidden'],
     ).toBe('true');
   });
+  it('shows the bot instead of the orchestrator hero on a bot tab', async () => {
+    bot = BOT;
+    const fixture = TestBed.createComponent(ChatEmptyStateComponent);
+    fixture.componentRef.setInput('tabId', 'tab-bot');
+    fixture.detectChanges();
+    const host: HTMLElement = fixture.nativeElement;
+    expect(host.textContent).toContain('Reviewer');
+    expect(host.textContent).toContain(
+      'Type a message to start. Rules and memory of this bot apply.',
+    );
+    expect(await fixture.getDeferBlocks()).toHaveLength(0);
+    expect(bind).not.toHaveBeenCalled();
+
+    TestBed.inject(BotTabStateStore).markUnavailable(
+      BOT.conversationId,
+      'disabled',
+    );
+    fixture.detectChanges();
+    expect(host.textContent).not.toContain('Type a message to start');
+    expect(host.textContent).toContain('This bot is disabled.');
+  });
+
   describe('session embed chrome', () => {
     const mountShell = (chrome: SessionEmbedChrome) => {
       TestBed.overrideProvider(SESSION_EMBED_CHROME, { useValue: chrome });
@@ -232,7 +266,8 @@ describe('empty chat', () => {
         'Start a command to see live agent output.',
       );
       expect(
-        host.querySelector('[data-testid="rail-empty-state"] lucide-angular')
+        host
+          .querySelector('[data-testid="rail-empty-state"] lucide-angular')
           ?.getAttribute('aria-hidden'),
       ).toBe('true');
       expect(await fixture.getDeferBlocks()).toHaveLength(0);

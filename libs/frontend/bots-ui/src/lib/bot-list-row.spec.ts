@@ -302,6 +302,7 @@ describe('BotListRowComponent', () => {
       'Talk to bot - Reviewer',
     );
     expect(talkBtn?.getAttribute('aria-label')).toBe('Talk to bot - Reviewer');
+    expect(talkBtn?.title).toBe('Talk to bot');
 
     const talk = jest.fn();
     const selected = jest.fn();
