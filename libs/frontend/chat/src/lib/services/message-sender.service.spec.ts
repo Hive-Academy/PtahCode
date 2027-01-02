@@ -76,10 +76,12 @@ import {
   PermissionHandlerService,
 } from '@ptah-extension/chat-streaming';
 import { MessageValidationService } from './message-validation.service';
+import { BotTabSyncService } from './bot-tab-sync.service';
 import type { TabState } from '@ptah-extension/chat-types';
 import {
   CHAT_ADMISSION_RPC_MARGIN_MS,
   CLIENT_MESSAGE_ID_PATTERN,
+  TabId,
   type ExecutionChatMessage,
   type InlineImageAttachment,
   type SessionId,
@@ -137,6 +139,7 @@ describe('MessageSenderService', () => {
     markResuming: jest.Mock;
     setStatus: jest.Mock;
     detachSessionAndMarkLoaded: jest.Mock;
+    attachSession: jest.Mock;
     setMessages: jest.Mock;
     consumeFirstMessagePreamble: jest.Mock;
     setFirstMessagePreamble: jest.Mock;
@@ -168,6 +171,7 @@ describe('MessageSenderService', () => {
     Pick<MessageValidationService, 'validate' | 'sanitize'>
   >;
   let rpcCall: jest.Mock;
+  let refreshConversation: jest.Mock;
   let recordBoundary: jest.Mock;
   let removeBoundary: jest.Mock;
   let retirePendingPrompt: jest.Mock;
@@ -280,6 +284,9 @@ describe('MessageSenderService', () => {
       detachSessionAndMarkLoaded: jest.fn((tabId: string) =>
         applyPatch(tabId, { claudeSessionId: null, status: 'loaded' }),
       ),
+      attachSession: jest.fn((tabId: string, sessionId: string) =>
+        applyPatch(tabId, { claudeSessionId: sessionId as SessionId }),
+      ),
       setMessages: jest.fn((tabId: string, messages: ExecutionChatMessage[]) =>
         applyPatch(tabId, { messages }),
       ),
@@ -317,6 +324,7 @@ describe('MessageSenderService', () => {
     >;
 
     rpcCall = jest.fn();
+    refreshConversation = jest.fn().mockResolvedValue(undefined);
     recordBoundary = jest.fn();
     removeBoundary = jest.fn();
     retirePendingPrompt = jest.fn();
@@ -365,6 +373,7 @@ describe('MessageSenderService', () => {
         },
         { provide: MessageValidationService, useValue: validator },
         { provide: ClaudeRpcService, useValue: { call: rpcCall } },
+        { provide: BotTabSyncService, useValue: { refreshConversation } },
         {
           provide: VSCodeService,
           useValue: { config: vscodeConfig, postMessage: jest.fn() },
@@ -425,11 +434,18 @@ describe('MessageSenderService', () => {
   describe('send', () => {
     it('warns and skips on invalid content', async () => {
       validator.validate.mockReturnValue({ valid: false, reason: 'empty' });
-      await service.send('');
+      const outcome = await service.send('');
       expect(consoleWarn).toHaveBeenCalledWith(
         expect.stringContaining('Invalid message content'),
       );
       expect(rpcCall).not.toHaveBeenCalled();
+      // No bubble holds the text: the composer must keep the draft.
+      expect(outcome).toEqual({
+        success: false,
+        error: 'empty',
+        keepDraft: true,
+        attachmentsNeverAdmitted: true,
+      });
     });
 
     it('routes to startNewConversation when no session exists', async () => {
@@ -4838,6 +4854,547 @@ describe('MessageSenderService', () => {
       workspace.set('D:/repo');
       expect(store.forTab(tabId)).toBeNull();
     });
+  });
+
+  describe('bot tabs', () => {
+    const TAB = '11111111-1111-4111-8111-111111111111';
+    const SESSION = '22222222-2222-4222-8222-222222222222';
+    const RUN = '33333333-3333-4333-8333-333333333333';
+    const bot = {
+      botId: 'helper',
+      botName: 'Helper',
+      workspaceRoot: 'D:/repo',
+      conversationId: 'conversation-1',
+    };
+    const openBot = (claudeSessionId: string | null = null): void => {
+      tabsSignal.set([makeTab({ id: TAB, claudeSessionId, bot })]);
+      activeTabIdSignal.set(TAB);
+    };
+    const methods = (): string[] => rpcCall.mock.calls.map((c) => c[0]);
+    const continueParams = () =>
+      rpcCall.mock.calls.find((c) => c[0] === 'chat:continue')?.[1];
+
+    it('continues with the tab id before the first turn and binds the session of the reply', async () => {
+      openBot();
+      rpcCall.mockResolvedValue(
+        rpcSuccess({ success: true, sessionId: SESSION as SessionId }),
+      );
+
+      const outcome = await service.send('hello', {
+        tabId: TAB,
+        files: ['a.md'],
+        images: [{ data: 'aGk=', mediaType: 'image/png' }],
+        voice: true,
+      });
+
+      expect(outcome).toEqual({ success: true });
+      expect(methods()).toEqual(['chat:continue']);
+      expect(continueParams()).toMatchObject({
+        prompt: 'hello',
+        sessionId: TAB,
+        tabId: TAB,
+        files: ['a.md'],
+        images: [{ data: 'aGk=', mediaType: 'image/png' }],
+        voice: true,
+      });
+      expect(tabManager.attachSession).toHaveBeenCalledWith(TAB, SESSION);
+      expect(tabsSignal()[0].messages[0].sessionId).toBeUndefined();
+    });
+
+    it('does not revive the first turn when its reply comes after Stop', async () => {
+      openBot();
+      let answer: (reply: unknown) => void = () => undefined;
+      rpcCall.mockReturnValue(
+        new Promise((resolve) => {
+          answer = resolve;
+        }),
+      );
+
+      const sending = service.send('hello', { tabId: TAB, idleOnly: true });
+      await new Promise((resolve) => setTimeout(resolve, 0));
+      expect(methods()).toEqual(['chat:continue']);
+      // What Stop does for a tab whose turn has no session yet.
+      service.beginStopForTab(TAB);
+      answer(rpcSuccess({ success: true, sessionId: SESSION as SessionId }));
+      const outcome = await sending;
+      service.endStopForTab(TAB);
+
+      expect(outcome).toEqual({ success: true });
+      expect(tabManager.attachSession).toHaveBeenCalledWith(TAB, SESSION);
+      expect(tabManager.markStreaming).not.toHaveBeenCalled();
+      expect(tabManager.markTabStreaming).not.toHaveBeenCalled();
+      expect(tabManager.markTabIdle).toHaveBeenCalledWith(TAB);
+    });
+
+    it('starts the turn of a first send that no Stop touched', async () => {
+      openBot();
+      rpcCall.mockResolvedValue(
+        rpcSuccess({ success: true, sessionId: SESSION as SessionId }),
+      );
+
+      await service.send('hello', { tabId: TAB, idleOnly: true });
+
+      expect(tabManager.markStreaming).toHaveBeenCalledWith(TAB);
+    });
+
+    it('uses the bound session, validates nothing and sends none of the chat settings', async () => {
+      openBot(SESSION);
+      rpcCall.mockResolvedValue(rpcSuccess({ success: true }));
+
+      await service.send('/compact', { tabId: TAB, effort: 'high' });
+
+      expect(methods()).toEqual(['chat:continue']);
+      const params = continueParams();
+      expect(params).toMatchObject({ sessionId: SESSION, prompt: '/compact' });
+      for (const key of [
+        'model',
+        'effort',
+        'systemPrompt',
+        'sessionRole',
+        'delegateFirst',
+        'voice',
+      ])
+        expect(params).not.toHaveProperty(key);
+      expect(tabManager.attachSession).not.toHaveBeenCalled();
+    });
+
+    it('does not add the ultracode keyword', async () => {
+      openBot(SESSION);
+      rpcCall.mockResolvedValue(rpcSuccess({ success: true }));
+      await TestBed.inject(UltracodeStateService).enable();
+
+      await service.send('hello', { tabId: TAB });
+
+      expect(continueParams().prompt).toBe('hello');
+    });
+
+    it('shows a refusal in plain words and never falls back to a new chat', async () => {
+      openBot(SESSION);
+      rpcCall.mockResolvedValue({
+        ...rpcError('raw host text'),
+        errorCode: 'BOT_SESSION_OWNED',
+      });
+
+      const outcome = await service.send('hello', { tabId: TAB });
+
+      expect(outcome.success).toBe(false);
+      expect(outcome.error).toBe(
+        'This session belongs to a bot. Open the bot again to continue.',
+      );
+      expect(methods()).not.toContain('chat:start');
+      expect(tabManager.detachSessionAndMarkLoaded).not.toHaveBeenCalled();
+      expect(tabsSignal()[0].status).toBe('loaded');
+      expect(streamingTabIds.has(TAB)).toBe(false);
+    });
+
+    it('settles /rollover at once and leaves the next session to the next tab', async () => {
+      openBot();
+      rpcCall.mockResolvedValue(
+        rpcSuccess({ success: true, sessionId: SESSION as SessionId }),
+      );
+
+      const outcome = await service.send('/rollover', { tabId: TAB });
+
+      expect(outcome).toEqual({ success: true, settled: true });
+      expect(continueParams().prompt).toBe('/rollover');
+      expect(tabManager.attachSession).not.toHaveBeenCalled();
+      expect(streamingTabIds.has(TAB)).toBe(false);
+      // The host can answer success and keep the session.
+      expect(tabsSignal()[0].messages).toEqual([]);
+    });
+
+    it('waits longer than the host for /rollover and uses the default timeout for a message', async () => {
+      openBot(SESSION);
+      rpcCall.mockResolvedValue(rpcSuccess({ success: true }));
+
+      await service.send('hello', { tabId: TAB });
+      await service.send('/rollover', { tabId: TAB });
+
+      const [message, rollover] = rpcCall.mock.calls.filter(
+        ([method]) => method === 'chat:continue',
+      );
+      expect(message[2].timeout).toBeUndefined();
+      expect(rollover[1]).toMatchObject({ prompt: '/rollover' });
+      expect(rollover[2].timeout).toBe(210_000);
+    });
+
+    describe('/rollover without the push that moves the bot', () => {
+      beforeEach(() => {
+        openBot(SESSION);
+        rpcCall.mockResolvedValue(rpcSuccess({ success: true, settled: true }));
+      });
+
+      it('asks the host about the conversation while the old tab is still open', async () => {
+        await service.send('/rollover', { tabId: TAB });
+
+        expect(refreshConversation).toHaveBeenCalledWith(bot.conversationId);
+      });
+
+      it('does not ask when the push has already replaced the tab', async () => {
+        rpcCall.mockImplementation(async () => {
+          tabsSignal.set([]);
+          return rpcSuccess({ success: true, settled: true });
+        });
+
+        await service.send('/rollover', { tabId: TAB });
+
+        expect(refreshConversation).not.toHaveBeenCalled();
+      });
+
+      it('does not ask after an ordinary message', async () => {
+        rpcCall.mockResolvedValue(rpcSuccess({ success: true }));
+
+        await service.send('hello', { tabId: TAB });
+
+        expect(refreshConversation).not.toHaveBeenCalled();
+      });
+    });
+
+    it.each([
+      ['is refused', () => Promise.resolve(rpcError('raw host text'))],
+      ['throws', () => Promise.reject(new Error('raw'))],
+    ])('leaves no /rollover bubble when the command %s', async (_l, reply) => {
+      openBot(SESSION);
+      rpcCall.mockImplementation(reply);
+
+      const outcome = await service.send('/rollover', { tabId: TAB });
+
+      expect(outcome.success).toBe(false);
+      expect(tabsSignal()[0].messages).toEqual([]);
+      expect(tabsSignal()[0].status).toBe('loaded');
+    });
+
+    it.each([
+      [
+        'is refused',
+        () =>
+          Promise.resolve({
+            ...rpcError('raw host text'),
+            errorCode: 'BOT_ACTIVE_WORK',
+          }),
+      ],
+      ['throws', () => Promise.reject(new Error('raw'))],
+    ])(
+      'keeps the running turn of the bot stoppable when /rollover %s',
+      async (_l, reply) => {
+        openBot(SESSION);
+        tabsSignal.update(([tab]) => [{ ...tab, status: 'streaming' }]);
+        tabManager.markTabStreaming(TAB);
+        rpcCall.mockImplementation(reply);
+
+        const outcome = await service.send('/rollover', { tabId: TAB });
+
+        expect(outcome.success).toBe(false);
+        expect(tabsSignal()[0].status).toBe('streaming');
+        expect(streamingTabIds.has(TAB)).toBe(true);
+        expect(sessionManager.setStatus).toHaveBeenLastCalledWith('streaming');
+      },
+    );
+
+    it('shows a direct send that the busy bot queued as a queued card, not a bubble', async () => {
+      openBot(SESSION);
+      rpcCall.mockResolvedValue(
+        rpcSuccess({
+          success: true,
+          queueState: 'queued',
+          queuedMessageId: RUN,
+        }),
+      );
+
+      const outcome = await service.send('later', { tabId: TAB, voice: true });
+
+      expect(outcome).toMatchObject({
+        success: true,
+        queued: { clientMessageId: RUN, tabId: TAB },
+      });
+      expect(tabsSignal()[0].messages).toEqual([]);
+      expect(tabsSignal()[0].status).toBe('loaded');
+      expect(TestBed.inject(QueuedFollowUpStore).get(RUN)).toMatchObject({
+        phase: 'queued',
+        content: 'later',
+        options: { voice: true },
+      });
+    });
+
+    it.each([
+      ['queued', { queueState: 'queued', queuedMessageId: RUN }],
+      ['admitted', { queueState: 'admitted' }],
+    ] as const)(
+      'does not mark a tab streaming that was replaced before the %s reply',
+      async (_l, reply) => {
+        openBot(SESSION);
+        rpcCall.mockImplementation(async () => {
+          const next = makeTab({ id: 'tab-next', claudeSessionId: null, bot });
+          tabsSignal.set([next]);
+          activeTabIdSignal.set(next.id);
+          return rpcSuccess({ success: true, ...reply });
+        });
+
+        const outcome = await service.send('later', { tabId: TAB });
+
+        expect(outcome).toEqual({ success: true });
+        expect(streamingTabIds.size).toBe(0);
+        expect(tabManager.markStreaming).not.toHaveBeenCalled();
+        expect(sessionManager.setStatus).toHaveBeenLastCalledWith('loaded');
+      },
+    );
+
+    describe('message id of a retried send', () => {
+      const UUID =
+        /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/;
+      const IMAGE = { data: 'aGk=', mediaType: 'image/png' as const };
+      const timeout = () => rpcError('RPC timeout: chat:continue');
+      const sentIds = (): string[] =>
+        rpcCall.mock.calls
+          .filter(([method]) => method === 'chat:continue')
+          .map(([, params]) => params.clientMessageId);
+      const send = (text: string, extra = {}) =>
+        service.send(text, { tabId: TAB, idleOnly: true, ...extra });
+
+      beforeEach(() => openBot(SESSION));
+
+      it.each([
+        ['times out', () => Promise.resolve(timeout())],
+        ['throws', () => Promise.reject(new Error('lost'))],
+        [
+          'is a storage failure that can follow the stored run',
+          () =>
+            Promise.resolve({
+              ...rpcError('raw'),
+              errorCode: 'PERSISTENCE_UNAVAILABLE',
+            }),
+        ],
+      ])('keeps one UUID while the reply %s', async (_l, reply) => {
+        rpcCall.mockImplementation(reply);
+        const attachments = { files: ['a.md'], images: [IMAGE] };
+
+        await send('run it', attachments);
+        await send('run it', { files: ['a.md'], images: [{ ...IMAGE }] });
+        await send('run it', attachments);
+
+        const [first, ...retries] = sentIds();
+        expect(first).toMatch(UUID);
+        expect(retries).toEqual([first, first]);
+        const bubbles = tabsSignal()[0].messages.map((m) => m.id);
+        expect(new Set(bubbles).size).toBe(3);
+      });
+
+      it.each([
+        ['text', 'run it again', { files: ['a.md'], images: [IMAGE] }],
+        ['files', 'run it', { files: ['b.md'], images: [IMAGE] }],
+        [
+          'images',
+          'run it',
+          { files: ['a.md'], images: [{ ...IMAGE, data: 'aG8=' }] },
+        ],
+      ])('uses a new id after changed %s', async (_l, text, attachments) => {
+        rpcCall.mockResolvedValue(timeout());
+
+        await send('run it', { files: ['a.md'], images: [IMAGE] });
+        await send(text, attachments);
+        await send('run it', { files: ['a.md'], images: [IMAGE] });
+
+        expect(new Set(sentIds()).size).toBe(3);
+      });
+
+      it.each([
+        ['success', () => rpcSuccess({ success: true })],
+        [
+          'a refusal in the reply',
+          () =>
+            rpcSuccess({ success: false, errorCode: 'SESSION_ENDED' as const }),
+        ],
+      ])('uses a new id after %s', async (_l, reply) => {
+        rpcCall.mockResolvedValueOnce(timeout()).mockResolvedValue(reply());
+
+        await send('run it');
+        await send('run it');
+        tabsSignal.update(([tab]) => [{ ...tab, status: 'loaded' }]);
+        streamingTabIds.clear();
+        await send('run it');
+
+        const [first, retry, next] = sentIds();
+        expect(retry).toBe(first);
+        expect(next).toMatch(UUID);
+        expect(next).not.toBe(first);
+      });
+
+      it.each(['direct', 'queued'])(
+        'keeps the original id after a %s retry is refused before the host checks for a run',
+        async (path) => {
+          rpcCall
+            .mockResolvedValueOnce(timeout())
+            .mockResolvedValueOnce({
+              ...rpcError('raw'),
+              errorCode: 'BOT_DISABLED',
+            })
+            .mockResolvedValue(rpcSuccess({ success: true }));
+          await send('run it');
+          const [first] = sentIds();
+          if (path === 'queued') {
+            await service.submitQueuedFollowUp({
+              content: 'run it',
+              sessionId: SESSION as SessionId,
+              tabId: TAB,
+              clientMessageId: service.botRetryId(TAB, 'run it') ?? RUN,
+            });
+          } else {
+            await send('run it');
+          }
+          await send('run it');
+          expect(sentIds()).toEqual([first, first, first]);
+          expect(service.botRetryId(TAB, 'run it')).toBeUndefined();
+        },
+      );
+
+      it('does not reserve an id for a first attempt refused before admission', async () => {
+        rpcCall.mockResolvedValue({
+          ...rpcError('raw'),
+          errorCode: 'BOT_DISABLED',
+        });
+        await send('run it');
+        expect(service.botRetryId(TAB, 'run it')).toBeUndefined();
+      });
+
+      it('uses a new id after Stop', async () => {
+        rpcCall.mockResolvedValue(timeout());
+
+        await send('run it');
+        service.beginStopForTab(TAB);
+        service.endStopForTab(TAB);
+        await send('run it');
+
+        const [first, next] = sentIds();
+        expect(next).not.toBe(first);
+      });
+
+      it('keeps the id when a rollover replaces the tab before the retry', async () => {
+        const NEXT = TabId.from('44444444-4444-4444-8444-444444444444');
+        Object.assign(tabManager, {
+          findBotTabByConversation: jest.fn(
+            () => tabsSignal().find((tab) => tab.id === NEXT) ?? null,
+          ),
+        });
+        rpcCall.mockResolvedValue(timeout());
+
+        await send('run it');
+        // The replacement opens first, then the old tab closes.
+        tabsSignal.update(([old]) => [
+          { ...old, id: NEXT, claudeSessionId: null },
+        ]);
+        activeTabIdSignal.set(NEXT);
+        tabManager.onTabClosed.mock.calls[0][0]({ tabId: TAB });
+        await service.send('run it', { tabId: NEXT, idleOnly: true });
+
+        const [first, retry] = sentIds();
+        expect(retry).toBe(first);
+      });
+
+      it('forgets the id when the bot tab closes without a replacement', async () => {
+        Object.assign(tabManager, {
+          findBotTabByConversation: jest.fn(() => null),
+        });
+        rpcCall.mockResolvedValue(timeout());
+
+        await send('run it');
+        tabManager.onTabClosed.mock.calls[0][0]({ tabId: TAB });
+        await send('run it');
+
+        const [first, next] = sentIds();
+        expect(next).not.toBe(first);
+      });
+
+      it('keeps the id when the retry goes through the queue, for that message only', async () => {
+        rpcCall
+          .mockResolvedValueOnce(timeout())
+          .mockResolvedValue(
+            rpcSuccess({ success: true, queueState: 'admitted' }),
+          );
+        const queue = (
+          content: string,
+          clientMessageId = service.botRetryId(TAB, content) ?? RUN,
+        ) =>
+          service.submitQueuedFollowUp({
+            content,
+            sessionId: SESSION as SessionId,
+            tabId: TAB,
+            clientMessageId,
+          });
+
+        await send('run it');
+        await queue('other');
+        // An older held copy already has its own id, even for matching text.
+        await queue('run it', RUN);
+        await queue('run it');
+        await queue('run it');
+
+        const [first] = sentIds();
+        expect(sentIds()).toEqual([first, RUN, RUN, first, RUN]);
+      });
+
+      it('keeps the bubble id as the message id of an ordinary chat', async () => {
+        tabsSignal.set([makeTab({ id: TAB, claudeSessionId: SESSION })]);
+        rpcCall.mockImplementation(async (method: string) =>
+          method === 'session:validate'
+            ? rpcSuccess({ exists: true })
+            : rpcSuccess({ success: true }),
+        );
+
+        await send('hello');
+
+        expect(sentIds()).toEqual([tabsSignal()[0].messages[0].id]);
+      });
+    });
+
+    it('sends a queued follow-up with the same key, the voice flag and no chat settings', async () => {
+      openBot();
+      rpcCall.mockResolvedValue(
+        rpcSuccess({
+          success: true,
+          queueState: 'admitted',
+          sessionId: SESSION as SessionId,
+        }),
+      );
+
+      await service.submitQueuedFollowUp({
+        content: 'next',
+        sessionId: TAB as SessionId,
+        tabId: TAB,
+        clientMessageId: RUN,
+        options: { voice: true, effort: 'high' },
+      });
+
+      expect(continueParams()).toMatchObject({
+        sessionId: TAB,
+        clientMessageId: RUN,
+        voice: true,
+      });
+      expect(continueParams()).not.toHaveProperty('model');
+      expect(continueParams()).not.toHaveProperty('effort');
+      expect(tabManager.attachSession).toHaveBeenCalledWith(TAB, SESSION);
+    });
+  });
+
+  it('carries the voice flag of an ordinary chat', async () => {
+    tabsSignal.set([
+      makeTab({
+        id: 'tab-1',
+        claudeSessionId: '22222222-2222-4222-8222-222222222222',
+      }),
+    ]);
+    rpcCall.mockImplementation(async (method: string) =>
+      method === 'session:validate'
+        ? rpcSuccess({ exists: true })
+        : rpcSuccess({ success: true }),
+    );
+
+    await service.send('hello', { tabId: 'tab-1', voice: true });
+
+    expect(rpcCall).toHaveBeenCalledWith(
+      'chat:continue',
+      expect.objectContaining({ voice: true }),
+      expect.anything(),
+    );
   });
 });
 

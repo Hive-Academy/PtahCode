@@ -1372,6 +1372,102 @@ describe('ChatInputComponent live voice', () => {
     });
   });
 
+  describe('the voice mark of a bot message', () => {
+    const bot = {
+      botId: 'bot-1',
+      botName: 'Helper',
+      workspaceRoot: '/ws',
+      conversationId: 'conversation-1',
+    };
+    const sent = () => chat.sendOrQueueMessage.mock.calls;
+
+    async function createBotTab(): Promise<void> {
+      tabs.tabs.update((all) =>
+        all.map((tab) => (tab.id === 'a' ? { ...tab, bot } : tab)),
+      );
+      configure();
+      await create();
+    }
+
+    async function send(): Promise<void> {
+      // Typed text enables the button on the next render.
+      await settle();
+      byId('chat-send-btn')?.click();
+      await settle();
+    }
+
+    it('marks a spoken message', async () => {
+      await createBotTab();
+      await toggle();
+      await speakClip(session());
+      rpc.transcriptions[0]('check the build');
+      await settle();
+      await send();
+      expect(sent()).toEqual([
+        ['check the build', expect.objectContaining({ voice: true })],
+      ]);
+    });
+
+    it('marks a message with both typed and spoken words', async () => {
+      await createBotTab();
+      type('please');
+      await toggle();
+      await speakClip(session());
+      rpc.transcriptions[0]('check the build');
+      await settle();
+      await send();
+      expect(sent()).toEqual([
+        ['please check the build', expect.objectContaining({ voice: true })],
+      ]);
+    });
+
+    it('does not mark text typed before live voice was turned on', async () => {
+      await createBotTab();
+      type('typed first');
+      await toggle();
+      await send();
+      expect(sent()).toHaveLength(1);
+      expect(sent()[0][0]).toBe('typed first');
+      expect(sent()[0][1]).not.toHaveProperty('voice');
+    });
+
+    it('does not mark text typed while live voice is on, also after a spoken message', async () => {
+      await createBotTab();
+      await toggle();
+      await speakClip(session());
+      rpc.transcriptions[0]('spoken');
+      await settle();
+      await send();
+      type('typed');
+      await send();
+      expect(sent()).toHaveLength(2);
+      expect(sent()[0][1]).toHaveProperty('voice', true);
+      expect(sent()[1][0]).toBe('typed');
+      expect(sent()[1][1]).not.toHaveProperty('voice');
+    });
+
+    it('does not mark a typed message while live voice is off', async () => {
+      await createBotTab();
+      type('typed');
+      await send();
+      expect(sent()).toHaveLength(1);
+      expect(sent()[0][1]).not.toHaveProperty('voice');
+    });
+
+    it('does not mark an image that is sent without words', async () => {
+      await createBotTab();
+      fixture.debugElement.injector
+        .get(ComposerAttachmentsService)
+        .images.set([
+          { name: 'a.png', data: 'x', mediaType: 'image/png' } as never,
+        ]);
+      await toggle();
+      await send();
+      expect(sent()).toHaveLength(1);
+      expect(sent()[0][1]).not.toHaveProperty('voice');
+    });
+  });
+
   describe('a second tab or pane', () => {
     const image = { name: 'a.png', data: 'x', mediaType: 'image/png' } as never;
 

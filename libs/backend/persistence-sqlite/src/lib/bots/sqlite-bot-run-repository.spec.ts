@@ -15,6 +15,7 @@ import { createMockLogger } from '../testing/mock-logger';
 import { sql as sql0084 } from '../migrations/0084_bots';
 import { sql as sql0105 } from '../migrations/0105_bot_runs';
 import { sql as sql0108 } from '../migrations/0108_bot_run_attachments';
+import { run as run0110 } from '../migrations/0110_bot_delegation_conversations';
 import type { SqliteDatabase } from '../sqlite-connection.service';
 import { registerPersistenceSqliteServices } from '../di/register';
 import { PERSISTENCE_TOKENS } from '../di/tokens';
@@ -85,6 +86,10 @@ function openStore(path = ':memory:', initializeSchema = true) {
     raw.exec(sql0084);
     raw.exec(sql0105);
     raw.exec(sql0108);
+    raw.exec(
+      'CREATE TABLE schema_migrations (version INTEGER PRIMARY KEY, applied_at INTEGER NOT NULL)',
+    );
+    run0110(wrapDb(raw));
   }
   const db = wrapDb(raw);
   let time = 1000;

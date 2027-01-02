@@ -28,6 +28,7 @@ import {
   IDE_CAPABILITIES_TOKEN,
   McpCallerWorkspaceResolver,
   ARTIFACT_NOTIFICATION_TOKEN,
+  getCallerReadRoots,
   PROJECT_STATE_NOTIFICATION_TOKEN,
   type ProjectStateNotification,
 } from '@ptah-extension/vscode-lm-tools';
@@ -267,6 +268,8 @@ export function registerPhase3Storage(
         astAnalysis,
         treeSitter,
         logger,
+        undefined,
+        getCallerReadRoots,
       ),
     });
     logger.info(

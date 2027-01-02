@@ -2071,7 +2071,8 @@ describe('GithubSetupService', () => {
 
     // M7 through facade: window 1 enters stop-failed on clone, then window 1 is destroyed -> host retries stop -> window 2 sees busy: false and the cancelled op.
     const cloneStarted = deferred<void>();
-    let stopConfirm!: (v: 'confirmed' | 'unconfirmed') => void;
+    const retryStarted = deferred<void>();
+    const stopConfirm = deferred<'confirmed'>();
     let closeChild!: (v: { kind: 'closed'; code: number | null }) => void;
     let stopCalls = 0;
     h.setProcessHandler((input) => {
@@ -2090,9 +2091,8 @@ describe('GithubSetupService', () => {
           stop: () => {
             stopCalls++;
             if (stopCalls === 1) return Promise.resolve('unconfirmed');
-            return new Promise((resolve) => {
-              stopConfirm = resolve;
-            });
+            retryStarted.resolve();
+            return stopConfirm.promise;
           },
         };
       }
@@ -2120,10 +2120,17 @@ describe('GithubSetupService', () => {
 
     h.mainWindow.triggerDestroyed(1);
     h.mainWindow.setMainWindow(2);
-    await new Promise((res) => setTimeout(res, 10));
+    await retryStarted.promise;
+    const idle = deferred<void>();
+    const unsubscribe = h.service.onChange((windowId, push) => {
+      if (windowId === 2 && 'state' in push && push.state?.busy === false) {
+        idle.resolve();
+      }
+    });
     closeChild({ kind: 'closed', code: null });
-    stopConfirm('confirmed');
-    await new Promise((res) => setTimeout(res, 20));
+    stopConfirm.resolve('confirmed');
+    await idle.promise;
+    unsubscribe();
     expect(h.service.getState(2)).toMatchObject({
       busy: false,
       operations: [{ operationId: op.value.operationId, state: 'cancelled' }],

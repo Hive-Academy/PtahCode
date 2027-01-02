@@ -1654,11 +1654,14 @@ export function createAcpSession(config: AcpSessionConfig): AcpSession {
       ) {
         try {
           config.onPromptError(promptErrorForObserver(rpc));
-        } catch {
-          logger?.warn(
-            '[AcpSessionHandle] prompt error observer failed',
-            logContext,
-          );
+        } catch (observerError: unknown) {
+          logger?.warn('[AcpSessionHandle] prompt error observer failed', {
+            ...logContext,
+            error:
+              observerError instanceof Error
+                ? observerError.message
+                : String(observerError),
+          });
         }
       }
       if (rejected) throw rejectKey();

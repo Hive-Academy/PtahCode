@@ -1,5 +1,8 @@
 import { Injectable, inject } from '@angular/core';
-import { TabManagerService } from '@ptah-extension/chat-state';
+import {
+  BotTabStateStore,
+  TabManagerService,
+} from '@ptah-extension/chat-state';
 import {
   AgentMonitorStore,
   BackgroundAgentStore,
@@ -9,6 +12,7 @@ import type {
   AskUserQuestionRequest,
   PermissionRequest,
 } from '@ptah-extension/shared';
+import { botDisplayName } from '../../components/molecules/bot-tab-banner/bot-tab-labels';
 import {
   buildSessionAgentRoster,
   orchestratorAgent,
@@ -34,6 +38,7 @@ export class SessionAgentRosterService {
   private readonly background = inject(BackgroundAgentStore);
   private readonly permissionHandler = inject(PermissionHandlerService);
   private readonly tabManager = inject(TabManagerService);
+  private readonly botState = inject(BotTabStateStore);
 
   /**
    * Open permission and question requests targeted at `tabId`: the routed
@@ -79,6 +84,7 @@ export class SessionAgentRosterService {
     const roster = buildSessionAgentRoster({
       sessionId: tab.claudeSessionId ?? null,
       tabStatus: tab.status,
+      mainAgentName: botDisplayName(tab, this.botState.snapshotForTab(tab)),
       subagents: [...this.monitor.subagents().values()],
       cliAgents: this.monitor.agents(),
       backgroundAgents: this.background.agents(),
@@ -89,13 +95,10 @@ export class SessionAgentRosterService {
     // the terminal reason while settling the tab, whose status is still loaded.
     if (tab.status !== 'loaded') return roster;
     if (tab.lastTerminalReason === 'api_error') {
-      return [
-        orchestratorAgent('failed', roster[0].openRequestIds),
-        ...roster.slice(1),
-      ];
+      return [{ ...roster[0], status: 'failed' }, ...roster.slice(1)];
     }
     if (!tab.claudeSessionId) {
-      return [orchestratorAgent(null, roster[0].openRequestIds), ...roster.slice(1)];
+      return [{ ...roster[0], status: null }, ...roster.slice(1)];
     }
     return roster;
   }
@@ -114,8 +117,8 @@ export class SessionAgentRosterService {
     }
     if (!request.sessionId) return false;
     return (
-      this.tabManager.findTabBySessionIdAcrossWorkspaces(request.sessionId)
-        ?.tab.id === tabId
+      this.tabManager.findTabBySessionIdAcrossWorkspaces(request.sessionId)?.tab
+        .id === tabId
     );
   }
 }

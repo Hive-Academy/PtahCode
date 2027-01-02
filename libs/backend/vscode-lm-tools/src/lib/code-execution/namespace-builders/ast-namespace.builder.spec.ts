@@ -70,6 +70,9 @@ jest.mock('web-tree-sitter', () => {
   return actual;
 });
 
+import * as nodeFs from 'fs';
+import * as os from 'os';
+import * as nodePath from 'path';
 import { Result } from '@ptah-extension/shared';
 import type { Logger } from '@ptah-extension/vscode-core';
 import type {
@@ -110,6 +113,8 @@ interface FsMock {
 
 interface WsMock {
   getWorkspaceRoot: jest.Mock;
+  /** Read by the containment guard of the path-taking reads. */
+  getWorkspaceFolders: jest.Mock;
 }
 
 function createParser(): ParserMock {
@@ -169,7 +174,10 @@ function makeDeps(): {
     readFile: jest.fn().mockResolvedValue('code'),
     stat: jest.fn().mockResolvedValue({ type: FileType.File }),
   };
-  const ws: WsMock = { getWorkspaceRoot: jest.fn().mockReturnValue('D:/ws') };
+  const ws: WsMock = {
+    getWorkspaceRoot: jest.fn().mockReturnValue('D:/ws'),
+    getWorkspaceFolders: jest.fn().mockReturnValue(['D:/ws']),
+  };
 
   const deps: AstNamespaceDependencies = {
     treeSitterParser: parser as unknown as TreeSitterParserService,
@@ -290,6 +298,23 @@ describe('buildAstNamespace — analyze', () => {
     expect(parser.queryExports).not.toHaveBeenCalled();
   });
 
+  it('24a classifies a padded export request by its trimmed name', async () => {
+    const coverageOf = async (file: string): Promise<unknown> => {
+      const { deps } = makeDeps();
+      const failure = await buildAstNamespace(deps)
+        .queryExports(file)
+        .then(
+          () => undefined,
+          (error: unknown) => error,
+        );
+      const message = failure instanceof Error ? failure.message : '';
+      return JSON.parse(message.slice(0, message.indexOf('} ') + 1));
+    };
+    expect(await coverageOf('  Main.java  ')).toEqual(
+      await coverageOf('Main.java'),
+    );
+  });
+
   it('resolves workspace-relative paths, reads the file and delegates to analyzeSource', async () => {
     const { deps, analysis, fs } = makeDeps();
     analysis.analyzeSource.mockResolvedValue(
@@ -304,10 +329,11 @@ describe('buildAstNamespace — analyze', () => {
     const out = await buildAstNamespace(deps).analyze('src/a.ts');
 
     expect(fs.readFile).toHaveBeenCalledWith(expect.stringContaining('a.ts'));
+    // The requested name, not the canonical read path, names the source.
     expect(analysis.analyzeSource).toHaveBeenCalledWith(
       'code',
       'typescript',
-      expect.stringContaining('a.ts'),
+      'src/a.ts',
     );
     expect(out).toEqual({
       parseStatus: 'unknown',
@@ -354,6 +380,7 @@ describe('buildAstNamespace — analyze', () => {
   it('throws when there is no workspace root for a relative path', async () => {
     const { deps, ws } = makeDeps();
     ws.getWorkspaceRoot.mockReturnValue(undefined);
+    ws.getWorkspaceFolders.mockReturnValue([]);
 
     await expect(buildAstNamespace(deps).analyze('src/a.ts')).rejects.toThrow(
       /No workspace folder/,
@@ -365,13 +392,26 @@ describe('buildAstNamespace — analyze', () => {
     analysis.analyzeSource.mockResolvedValue(
       Result.ok({ functions: [], classes: [], imports: [], exports: [] }),
     );
+    // The disambiguation case: both roots are open folders of the host.
+    ws.getWorkspaceFolders.mockReturnValue(['D:/ws', 'D:/other-ws']);
 
     await buildAstNamespace(deps).analyze('src/a.ts', 'D:/other-ws');
 
-    // The active-workspace root must be bypassed entirely.
-    expect(ws.getWorkspaceRoot).not.toHaveBeenCalled();
     const readPath = fs.readFile.mock.calls[0][0] as string;
     expect(readPath.replace(/\\/g, '/')).toBe('D:/other-ws/src/a.ts');
+  });
+
+  it.each([
+    ['an explicit root the host does not have open', 'src/a.ts', 'D:/other-ws'],
+    ['an absolute path outside the workspace', 'D:/abs/a.ts', undefined],
+    ['a relative path that climbs out', '../abs/a.ts', undefined],
+  ])('reads no file for %s', async (_label, file, explicitRoot) => {
+    const { deps, fs } = makeDeps();
+
+    await expect(
+      buildAstNamespace(deps).analyze(file, explicitRoot),
+    ).rejects.toThrow(/outside the workspace/);
+    expect(fs.readFile).not.toHaveBeenCalled();
   });
 
   it('falls back to the active workspace root when workspaceRoot is blank', async () => {
@@ -392,11 +432,99 @@ describe('buildAstNamespace — analyze', () => {
     analysis.analyzeSource.mockResolvedValue(
       Result.ok({ functions: [], classes: [], imports: [], exports: [] }),
     );
+    ws.getWorkspaceFolders.mockReturnValue(['D:/ws', 'D:/other-ws']);
 
-    await buildAstNamespace(deps).analyze('D:/abs/a.ts', 'D:/other-ws');
+    await buildAstNamespace(deps).analyze('D:/ws/abs/a.ts', 'D:/other-ws');
 
-    expect(ws.getWorkspaceRoot).not.toHaveBeenCalled();
-    expect(fs.readFile).toHaveBeenCalledWith('D:/abs/a.ts');
+    expect(fs.readFile).toHaveBeenCalledWith('D:/ws/abs/a.ts');
+  });
+
+  /**
+   * Lays out `<tmp>/sub/` and `<tmp>/<name>` as a file link to
+   * `<tmp>/<target>`, and returns the requested path `<tmp>/sub/../<name>`
+   * (read by its canonical path), or null when links cannot be created.
+   */
+  function linkedRequest(tmp: string, name: string, target: string) {
+    nodeFs.mkdirSync(nodePath.join(tmp, 'sub'));
+    nodeFs.writeFileSync(nodePath.join(tmp, target), 'code');
+    try {
+      nodeFs.symlinkSync(
+        nodePath.join(tmp, target),
+        nodePath.join(tmp, name),
+        'file',
+      );
+    } catch (error: unknown) {
+      console.warn(
+        `[T4] language spec skipped: cannot create a file link (${String(error)})`,
+      );
+      return null;
+    }
+    return `${tmp.replace(/\\/g, '/')}/sub/../${name}`;
+  }
+
+  function makeTmp(): string {
+    return nodeFs.realpathSync(
+      nodeFs.mkdtempSync(nodePath.join(os.tmpdir(), 'ptah-ast-lang-')),
+    );
+  }
+
+  it('takes the language and coverage from the requested name when the read path is a link target with another name', async () => {
+    // The link target here is `a.ts.orig`, but the file was asked for as `a.ts`.
+    const tmp = makeTmp();
+    try {
+      const requested = linkedRequest(tmp, 'a.ts', 'a.ts.orig');
+      if (!requested) return;
+      const { deps, analysis, fs, ws } = makeDeps();
+      ws.getWorkspaceRoot.mockReturnValue(tmp);
+      ws.getWorkspaceFolders.mockReturnValue([tmp]);
+      analysis.analyzeSource.mockResolvedValue(
+        Result.ok({
+          functions: [],
+          classes: [],
+          imports: [],
+          exports: [],
+          parseStatus: 'ok',
+          errorNodeCount: 0,
+        }),
+      );
+
+      const out = await buildAstNamespace(deps).analyze(requested);
+
+      const readPath = (fs.readFile.mock.calls[0][0] as string).replace(
+        /\\/g,
+        '/',
+      );
+      expect(readPath.endsWith('/a.ts.orig')).toBe(true);
+      expect(analysis.analyzeSource).toHaveBeenCalledWith(
+        'code',
+        'typescript',
+        expect.any(String),
+      );
+      expect(out.language).toBe('typescript');
+      // Coverage classifies `a.ts`, not the unrecognised `a.ts.orig`.
+      expect(out.coverage.analyzed).toBe(1);
+    } finally {
+      nodeFs.rmSync(tmp, { recursive: true, force: true });
+    }
+  });
+
+  it('classifies the coverage of an unsupported-type refusal by the requested name', async () => {
+    // This suite's language map has no `.h`, so `config.h` is refused; the
+    // coverage still names it C (parsed as C++), not `config.h.linux`.
+    const tmp = makeTmp();
+    try {
+      const requested = linkedRequest(tmp, 'config.h', 'config.h.linux');
+      if (!requested) return;
+      const { deps, ws } = makeDeps();
+      ws.getWorkspaceRoot.mockReturnValue(tmp);
+      ws.getWorkspaceFolders.mockReturnValue([tmp]);
+
+      await expect(buildAstNamespace(deps).analyze(requested)).rejects.toThrow(
+        /"approximations":\["c:parsed-as-cpp"\].*Unsupported file type: \.h\./,
+      );
+    } finally {
+      nodeFs.rmSync(tmp, { recursive: true, force: true });
+    }
   });
 });
 
@@ -754,6 +882,9 @@ describe('buildAstNamespace — 24c parse honesty (REAL parser, .tsx with JSX)',
       } as unknown as IFileSystemProvider,
       workspaceProvider: {
         getWorkspaceRoot: () => 'D:/ws',
+        // A host reports its root as an open folder; the containment guard
+        // needs that list.
+        getWorkspaceFolders: () => ['D:/ws'],
       } as unknown as IWorkspaceProvider,
     });
     // Loading the WASM grammars exceeds Jest's 5 s default under parallel load.
@@ -825,6 +956,9 @@ describe('buildAstNamespace — import merge and parameter names (REAL parser, .
       } as unknown as IFileSystemProvider,
       workspaceProvider: {
         getWorkspaceRoot: () => 'D:/ws',
+        // A host reports its root as an open folder; the containment guard
+        // needs that list.
+        getWorkspaceFolders: () => ['D:/ws'],
       } as unknown as IWorkspaceProvider,
     });
   }, 60_000);

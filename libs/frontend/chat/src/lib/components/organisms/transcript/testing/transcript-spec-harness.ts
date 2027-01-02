@@ -47,6 +47,7 @@ export class TranscriptMessageBubbleStub {
   @Input() isStreaming = false;
   @Input() isFinalizing = false;
   @Input() isSessionActive = false;
+  @Input() historyActions = true;
   // The clean-turn inputs and outputs the transcript binds (A1-3).
   @Input() turn: TurnContext | null = null;
   @Input() viewMode: 'full' | 'compact' = 'full';

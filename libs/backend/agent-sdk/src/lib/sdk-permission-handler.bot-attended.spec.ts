@@ -21,7 +21,18 @@ import {
   type PermissionLevel,
 } from '@ptah-extension/shared';
 import { SdkPermissionHandler } from './sdk-permission-handler';
+import type { CallerCapProvider } from './permission/caller-cap.provider';
+import { classifyToolAtLevel } from './permission/classify-tool-at-level';
+import { createBotRunPolicyGate } from './permission/bot-run-policy-gate';
 import { BOT_HOST_DENIED_TOOLS } from './permission/bot-host-denied-tools';
+import { createGatewayApprovalGate } from './permission/gateway-approval-gate';
+import {
+  AUTO_EDIT_TOOLS,
+  DANGEROUS_TOOLS,
+  NETWORK_TOOLS,
+  SAFE_TOOLS,
+  SUBAGENT_TOOLS,
+} from './permission/permission-tool-classifier';
 import type {
   BotRunPolicyLookup,
   BotRunPolicyProvider,
@@ -32,6 +43,7 @@ import type {
 } from './permission/bot-run-attendance.port';
 import type {
   CanUseTool,
+  HookInput,
   PermissionResult,
 } from './types/sdk-types/claude-sdk.types';
 
@@ -75,6 +87,7 @@ function makeHarness(
     policy?: () => BotRunPolicySnapshot;
     attended?: (lookup: BotRunAttendanceLookup) => boolean;
     omitAttendance?: boolean;
+    callerCapProvider?: CallerCapProvider;
   } = {},
 ) {
   const logger: MockLogger = createMockLogger();
@@ -126,6 +139,7 @@ function makeHarness(
     undefined,
     provider,
     attendance,
+    options.callerCapProvider,
   );
 
   const callbackFor = (
@@ -153,6 +167,7 @@ function makeHarness(
 
   return {
     handler,
+    provider,
     isAttended,
     callbackFor,
     permissionRequests,
@@ -197,6 +212,185 @@ describe('SdkPermissionHandler — attended bot run prompts', () => {
       handler.dispose();
     }
     container.clearInstances();
+  });
+
+  it.each([
+    ['Bash', 'yolo'],
+    ['Edit', 'auto-edit'],
+    ['TaskStop', 'yolo'],
+  ] as const)('requires a host prompt for %s under %s', async (tool, level) => {
+    const h = track(
+      makeHarness({
+        policy: () =>
+          makePolicy({
+            mode: 'auto',
+            initialLevel: 'yolo',
+            allow: [tool],
+            callerCap: {
+              callerSessionId: BOT_TAB,
+              level: 'ask',
+              deny: [],
+              attended: true,
+            },
+          }),
+        callerCapProvider: { current: () => ({ level: 'yolo', deny: [] }) },
+      }),
+    );
+    const pending = invoke(
+      h.callbackFor(BOT_TAB, { levelResolver: () => level }),
+      tool,
+    );
+    await waitFor(() => h.permissionRequests().length === 1);
+    const id = h.permissionRequests()[0].payload['id'] as string;
+    expect(h.handler.isHostOnlyPrompt(id)).toBe(true);
+    h.handler.handleResponse(id, { id, decision: 'deny' }, 'host');
+    await expect(pending).resolves.toMatchObject({ behavior: 'deny' });
+  });
+
+  it.each<[PermissionLevel, string]>([
+    ['ask', 'Read'],
+    ['ask', 'Edit'],
+    ['auto-edit', 'Edit'],
+    ['auto-edit', 'Bash'],
+    ['yolo', 'Bash'],
+  ])('matches the handler shortcut at %s for %s', async (level, tool) => {
+    const h = track(makeHarness());
+    const pending = invoke(
+      h.callbackFor(BOT_TAB, { levelResolver: () => level }),
+      tool,
+    );
+    if (classifyToolAtLevel(level, tool) === 'ask') {
+      await waitFor(() => h.permissionRequests().length === 1);
+      const id = h.permissionRequests()[0].payload['id'] as string;
+      h.handler.handleResponse(id, { id, decision: 'deny' }, 'host');
+      await expect(pending).resolves.toMatchObject({ behavior: 'deny' });
+    } else {
+      await flushMicrotasks();
+      expect(h.permissionRequests()).toHaveLength(0);
+      await expect(pending).resolves.toMatchObject({ behavior: 'allow' });
+    }
+  });
+
+  it('keeps the question flow and exit denial under a caller ask', async () => {
+    const h = track(
+      makeHarness({
+        policy: () =>
+          makePolicy({
+            callerCap: {
+              callerSessionId: BOT_TAB,
+              level: 'ask',
+              deny: [],
+              attended: true,
+            },
+          }),
+        callerCapProvider: { current: () => ({ level: 'ask', deny: [] }) },
+      }),
+    );
+    const callback = h.callbackFor(BOT_TAB);
+    const pending = invoke(callback, 'AskUserQuestion', QUESTION_INPUT);
+    await waitFor(() => h.questionRequests().length === 1);
+    const id = h.questionRequests()[0].payload['id'] as string;
+    h.handler.handleQuestionResponse(
+      { id, answers: { 'Which file?': 'b.ts' } },
+      'host',
+    );
+    await expect(pending).resolves.toMatchObject({ behavior: 'allow' });
+    await expect(invoke(callback, 'ExitPlanMode')).resolves.toMatchObject({
+      behavior: 'deny',
+    });
+    expect(h.permissionRequests()).toHaveLength(0);
+  });
+
+  it('keeps the outer ask when the live level rises before the handler rechecks', async () => {
+    const h = track(
+      makeHarness({
+        policy: () =>
+          makePolicy({
+            allow: ['Bash'],
+            callerCap: {
+              callerSessionId: BOT_TAB,
+              level: 'yolo',
+              deny: [],
+              attended: true,
+            },
+          }),
+        callerCapProvider: { current: () => ({ level: 'yolo', deny: [] }) },
+      }),
+    );
+    const gate = createBotRunPolicyGate({
+      provider: h.provider,
+      getIds: () => ({ routingId: BOT_TAB }),
+      callerCapProvider: { current: () => ({ level: 'ask', deny: [] }) },
+      next: jest.fn().mockResolvedValue({ behavior: 'allow' }),
+      prompt: h.callbackFor(BOT_TAB),
+    });
+    const pending = invoke(gate.canUseTool, 'Bash');
+    await waitFor(() => h.permissionRequests().length === 1);
+    const id = h.permissionRequests()[0].payload['id'] as string;
+    h.handler.handleResponse(id, { id, decision: 'allow' }, 'host');
+    await expect(pending).resolves.toMatchObject({ behavior: 'allow' });
+  });
+
+  it('honors a caller ask and host denial after the gateway cached an allow', async () => {
+    const tool = 'mcp__ptah__calendar__add_event';
+    let level: PermissionLevel = 'yolo';
+    const callerCapProvider: CallerCapProvider = {
+      current: () => ({ level, deny: [] }),
+    };
+    const h = track(
+      makeHarness({
+        policy: () =>
+          makePolicy({
+            delegated: true,
+            mode: 'auto',
+            initialLevel: 'yolo',
+            allow: [tool],
+            callerCap: {
+              callerSessionId: ORDINARY_TAB,
+              level: 'yolo',
+              deny: [],
+              attended: true,
+            },
+          }),
+        callerCapProvider,
+      }),
+    );
+    const prompt = h.callbackFor(BOT_TAB, {
+      isBotSession: true,
+      levelResolver: () => 'yolo',
+    });
+    const isGatewayTool = jest.fn((name: string) => name === tool);
+    const gateway = createGatewayApprovalGate(prompt, { isGatewayTool });
+    const gate = createBotRunPolicyGate({
+      provider: h.provider,
+      callerCapProvider,
+      getIds: () => ({ routingId: BOT_TAB }),
+      isAttended: h.isAttended,
+      next: gateway.canUseTool,
+      prompt,
+    });
+    const result = await gateway.hookMatcher.hooks[0](
+      {
+        hook_event_name: 'PreToolUse',
+        session_id: BOT_TAB,
+        tool_name: tool,
+        tool_input: {},
+        tool_use_id: 'tu',
+      } as unknown as HookInput,
+      'tu',
+      { signal: new AbortController().signal },
+    );
+    expect(isGatewayTool).toHaveBeenCalledWith(tool);
+    expect(result).toEqual({});
+    expect(h.permissionRequests()).toHaveLength(0);
+
+    level = 'ask';
+    const pending = invoke(gate.canUseTool, tool, {}, 'tu');
+    await waitFor(() => h.permissionRequests().length === 1);
+    const id = h.permissionRequests()[0].payload['id'] as string;
+    expect(h.handler.isHostOnlyPrompt(id)).toBe(true);
+    h.handler.handleResponse(id, { id, decision: 'deny' }, 'host');
+    await expect(pending).resolves.toMatchObject({ behavior: 'deny' });
   });
 
   it('prompts an attended run after the gate decided "ask" and applies a host answer', async () => {
@@ -313,6 +507,150 @@ describe('SdkPermissionHandler — attended bot run prompts', () => {
     expect(h.permissionRequests()).toHaveLength(0);
     expect(h.questionRequests()).toHaveLength(0);
   });
+
+  it.each<[string, Partial<BotRunPolicySnapshot>, PermissionLevel]>([
+    ['direct bot at ask', {}, 'ask'],
+    [
+      'delegated bot at ask',
+      {
+        delegated: true,
+        callerCap: {
+          callerSessionId: BOT_TAB,
+          level: 'yolo',
+          deny: [],
+          attended: true,
+        },
+      },
+      'ask',
+    ],
+    [
+      'delegated full-auto bot under a caller at ask',
+      {
+        mode: 'auto',
+        initialLevel: 'yolo',
+        delegated: true,
+        callerCap: {
+          callerSessionId: BOT_TAB,
+          level: 'ask',
+          deny: [],
+          attended: true,
+        },
+      },
+      'yolo',
+    ],
+  ])(
+    'denies at once, with the reason, when nobody can answer for a %s',
+    async (_label, overrides, level) => {
+      const h = track(
+        makeHarness({
+          policy: () => makePolicy(overrides),
+          attended: () => false,
+          callerCapProvider: { current: () => ({ level: 'yolo', deny: [] }) },
+        }),
+      );
+      const prompt = jest
+        .spyOn(
+          h.handler as unknown as {
+            requestUserPermission: () => Promise<PermissionResult>;
+          },
+          'requestUserPermission',
+        )
+        .mockReturnValue(new Promise<PermissionResult>(() => undefined));
+
+      let result: PermissionResult | undefined;
+      void invoke(
+        h.callbackFor(BOT_TAB, { levelResolver: () => level }),
+        'Bash',
+        {
+          command: 'ls',
+        },
+      ).then((value) => {
+        result = value;
+      });
+      // Microtasks only: a prompt or a timer would leave the result unset.
+      for (let i = 0; i < 5; i++) await flushMicrotasks();
+
+      expect(result).toMatchObject({ behavior: 'deny', interrupt: false });
+      const message = result?.behavior === 'deny' ? result.message : '';
+      expect(message).toContain('Bash');
+      expect(message).toContain(
+        'this bot run has no interactive surface and cannot ask for approval',
+      );
+      expect(h.isAttended).toHaveBeenCalledTimes(1);
+      expect(prompt).not.toHaveBeenCalled();
+      expect(h.permissionRequests()).toHaveLength(0);
+    },
+  );
+
+  // The hook must deny exactly the calls that the handler cannot allow alone.
+  it.each(['yolo', 'ask'] as const)(
+    'the hook and the handler agree on every tool of an unattended delegated run under a caller at %s',
+    async (level) => {
+      const callerCapProvider: CallerCapProvider = {
+        current: () => ({ level: 'yolo', deny: [] }),
+      };
+      const h = track(
+        makeHarness({
+          policy: () =>
+            makePolicy({
+              allow: ['Write', 'mcp__other__allowed', 'AskUserQuestion'],
+              delegated: true,
+              callerCap: {
+                callerSessionId: BOT_TAB,
+                level,
+                deny: [],
+                attended: true,
+              },
+            }),
+          attended: () => false,
+          callerCapProvider,
+        }),
+      );
+      const gate = createBotRunPolicyGate({
+        provider: h.provider,
+        callerCapProvider,
+        getIds: () => ({ routingId: BOT_TAB }),
+        isAttended: h.isAttended,
+      });
+      const callback = h.callbackFor(BOT_TAB, { isBotSession: true });
+      const hookDecisions: Record<string, unknown> = {};
+      const handlerDecisions: Record<string, unknown> = {};
+      for (const toolName of new Set([
+        ...SAFE_TOOLS,
+        ...DANGEROUS_TOOLS,
+        ...NETWORK_TOOLS,
+        ...SUBAGENT_TOOLS,
+        ...AUTO_EDIT_TOOLS,
+        'AskUserQuestion',
+        'ExitPlanMode',
+        'UnknownTool',
+        'mcp__other__tool',
+        'mcp__other__allowed',
+        'mcp__ptah__ptah_cron_create',
+      ])) {
+        const output = await gate.hookMatcher.hooks[0](
+          {
+            hook_event_name: 'PreToolUse',
+            session_id: BOT_TAB,
+            tool_name: toolName,
+            tool_input: {},
+            tool_use_id: 'tu',
+          } as unknown as HookInput,
+          'tu',
+          { signal: new AbortController().signal },
+        );
+        hookDecisions[toolName] = (
+          output as { hookSpecificOutput: { permissionDecision: string } }
+        ).hookSpecificOutput.permissionDecision;
+        const { behavior } = await invoke(callback, toolName);
+        handlerDecisions[toolName] = behavior === 'allow' ? 'ask' : 'deny';
+      }
+
+      expect(hookDecisions).toEqual(handlerDecisions);
+      expect(hookDecisions).toMatchObject({ Read: 'ask', Bash: 'deny' });
+      expect(h.permissionRequests()).toHaveLength(0);
+    },
+  );
 
   it('denies when the host binds no attendance port', async () => {
     const h = track(makeHarness({ omitAttendance: true }));

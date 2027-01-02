@@ -3,7 +3,12 @@
  *
  * One pure decision function {@link decideBotToolCall} serves both seams:
  * 1. A matcher-less `PreToolUse` hook placed FIRST in `hooks.PreToolUse` so SDK
- *    allow rules and `bypassPermissions` (`yolo`) cannot bypass deny rules.
+ *    allow rules and `bypassPermissions` (`yolo`) cannot bypass deny rules. In
+ *    a delegated run below full auto it denies a call that needs an answer when
+ *    nobody attends the run, and sends every other call to `canUseTool` with a
+ *    hook `ask`. A hook `deny` is final. A hook `ask` opens a permission
+ *    request, which a `PermissionRequest` hook of a settings file can also
+ *    answer.
  * 2. The top of `decide()` in `SdkPermissionHandler.createCallback` (and
  *    {@link createBotRunPolicyGate}'s `canUseTool` pre-check), before cron,
  *    unattended, safe-tool, yolo, auto-edit, background-agent, and rule-store
@@ -13,7 +18,14 @@
  * snapshot, or thrown error denies the call. Never reads
  * `UnattendedSessionPolicyRegistry`.
  */
-import type { BotRunPolicySnapshot } from '@ptah-extension/shared';
+import type {
+  BotRunPolicySnapshot,
+  PermissionLevel,
+} from '@ptah-extension/shared';
+import { buildBotNoPromptDenyMessage } from '../system-abort-permission-message';
+import type { BotRunAttendanceLookup } from './bot-run-attendance.port';
+import type { CallerCapProvider } from './caller-cap.provider';
+import { classifyToolAtLevel } from './classify-tool-at-level';
 import type {
   CanUseTool,
   HookCallback,
@@ -24,13 +36,15 @@ import {
   isBotHostDeniedTool,
   matchesBotToolList,
 } from './bot-host-denied-tools';
-import type {
-  BotRunPolicyLookup,
-  BotRunPolicyLookupIds,
-  BotRunPolicyProvider,
+import {
+  botPolicyInitialLevel,
+  isDelegatedBotPolicy,
+  type BotRunPolicyLookup,
+  type BotRunPolicyLookupIds,
+  type BotRunPolicyProvider,
 } from './bot-run-policy.provider';
 import { parseBotRunPolicySnapshot } from './bot-run-policy-snapshot';
-import { SAFE_TOOLS } from './permission-tool-classifier';
+import { AUTO_EDIT_TOOLS, SAFE_TOOLS } from './permission-tool-classifier';
 
 export type BotToolCallSeam = 'pre-tool-use' | 'can-use-tool';
 
@@ -45,6 +59,7 @@ export const BOT_POLICY_NO_NEXT_CALLBACK_DENY_MESSAGE =
 
 export interface DecideBotToolCallInput {
   readonly provider?: BotRunPolicyProvider;
+  readonly callerCapProvider?: CallerCapProvider;
   readonly ids: BotRunPolicyLookupIds;
   readonly toolName: string;
   readonly toolInput?: unknown;
@@ -72,6 +87,22 @@ export type BotToolCallDecision =
       readonly isBotSession: true;
     }
   | {
+      /**
+       * `pre-tool-use`: send the call to `canUseTool`, ahead of allow rules.
+       * `can-use-tool`: the caller's level needs an approval prompt.
+       */
+      readonly outcome: 'ask';
+      /**
+       * True when only a person can allow the call; false when the bot's own
+       * rules allow it in `canUseTool`.
+       */
+      readonly needsAnswer: boolean;
+      readonly policy: BotRunPolicySnapshot;
+      readonly botId: string;
+      readonly runId: string;
+      readonly isBotSession: true;
+    }
+  | {
       readonly outcome: 'allow';
       readonly policy: BotRunPolicySnapshot;
       readonly botId: string;
@@ -95,10 +126,18 @@ export interface BotRunPolicyGate {
 
 export interface BotRunPolicyGateOptions {
   readonly provider?: BotRunPolicyProvider;
+  readonly callerCapProvider?: CallerCapProvider;
   readonly getIds: () => BotRunPolicyLookupIds;
   readonly next?: CanUseTool;
+  /** Direct permission handler, bypassing cached cron and gateway decisions. */
+  readonly prompt?: CanUseTool;
   /** Defaults to `true` because the gate is attached for bot sessions. */
   readonly isBotSession?: boolean;
+  /**
+   * Whether a person attends the run. A missing or throwing check counts as
+   * not attended, so the hook denies a call that needs an answer.
+   */
+  readonly isAttended?: (lookup: BotRunAttendanceLookup) => boolean;
   readonly onError?: (error: unknown, toolName: string) => void;
 }
 
@@ -120,6 +159,16 @@ function hookDeny(reason: string): HookJSONOutput {
     hookSpecificOutput: {
       hookEventName: 'PreToolUse',
       permissionDecision: 'deny',
+      permissionDecisionReason: reason,
+    },
+  };
+}
+
+function hookAsk(reason: string): HookJSONOutput {
+  return {
+    hookSpecificOutput: {
+      hookEventName: 'PreToolUse',
+      permissionDecision: 'ask',
       permissionDecisionReason: reason,
     },
   };
@@ -148,6 +197,37 @@ function isBackgroundShellToolCall(
   return !(typeof value === 'string' && value.trim().toLowerCase() === 'false');
 }
 
+// Preserve an outer ask if the live level rises before the handler rechecks.
+export const BOT_CALLER_ASK = Symbol('botCallerAsk');
+
+const LEVELS: readonly PermissionLevel[] = ['plan', 'ask', 'auto-edit', 'yolo'];
+
+function callerDecision(
+  policy: BotRunPolicySnapshot,
+  input: DecideBotToolCallInput,
+): 'allow' | 'ask' | 'deny' | 'unattended' {
+  const cap = policy.callerCap;
+  if (!cap) return policy.delegated ? 'deny' : 'allow';
+  if (matchesBotToolList(cap.deny, input.toolName)) return 'deny';
+
+  const live = input.callerCapProvider?.current(cap.callerSessionId);
+  if (
+    !live ||
+    !Array.isArray(live.deny) ||
+    !live.deny.every((name) => typeof name === 'string' && name.trim()) ||
+    matchesBotToolList(live.deny, input.toolName)
+  ) {
+    return 'deny';
+  }
+
+  const rank = Math.min(LEVELS.indexOf(cap.level), LEVELS.indexOf(live.level));
+  const level = LEVELS[rank];
+  if (!level) return 'deny';
+  const result = classifyToolAtLevel(level, input.toolName, input.toolInput);
+  if (result === 'ask' && !cap.attended) return 'unattended';
+  return result;
+}
+
 /**
  * Evaluates a single tool call against the session's live bot run policy.
  *
@@ -156,9 +236,13 @@ function isBackgroundShellToolCall(
  * 2. In `hostDeny` or `deny`: deny at every level, including subagents.
  * 2b. `noTools: true` (rollover summary): deny every tool call before safe-tool,
  *     `AskUserQuestion`, and `allow` exceptions at both seams.
- * 3. Mode `deny`: allow safe reads, questions, and explicit `allow`; deny all else.
- * 4. In `allow`: allow in `canUseTool`; return no decision in `PreToolUse`.
- * 5. No decision: continue along the normal path at the live session level.
+ * 3. Apply the stored and live caller limits before any allow.
+ * 4. Mode deny can veto even a caller prompt.
+ * 5. PreToolUse asks when the caller's level asks or a delegated run starts below
+ *    full auto, and says whether the call needs a person's answer. Otherwise,
+ *    and always for a direct bot, it gives no decision.
+ * 6. canUseTool asks when the caller's level asks, else applies explicit allow.
+ * 7. Otherwise continue at the live session level.
  */
 export function decideBotToolCall(
   input: DecideBotToolCallInput,
@@ -247,47 +331,59 @@ export function decideBotToolCall(
       );
     }
 
+    if (policy.available && !matchesBotToolList(policy.available, toolName)) {
+      return deny(`Tool "${toolName}" is unavailable to this bot.`);
+    }
+
+    const caller = callerDecision(policy, input);
+    if (caller === 'deny') {
+      return deny(`Tool "${toolName}" is denied by the caller's permissions.`);
+    }
+
+    if (caller === 'unattended') {
+      return deny(buildBotNoPromptDenyMessage(toolName));
+    }
+
     const explicitlyAllowed = matchesBotToolList(policy.allow, toolName);
-
-    // Rule 3: mode 'deny' allows only safe reads, questions, and explicit allow.
-    if (policy.mode === 'deny') {
-      const isSafeRead = SAFE_TOOLS.includes(toolName);
-      const isQuestion = toolName === 'AskUserQuestion';
-      if (!isSafeRead && !isQuestion && !explicitlyAllowed) {
-        return deny(
-          `Tool "${toolName}" is denied because this bot runs in deny mode.`,
-        );
-      }
-      if (explicitlyAllowed && isDirectAllowEligible(toolName)) {
-        return seam === 'can-use-tool'
-          ? { outcome: 'allow', policy, botId, runId, isBotSession: true }
-          : {
-              outcome: 'no-decision',
-              policy,
-              botId,
-              runId,
-              isBotSession: true,
-            };
-      }
-      return {
-        outcome: 'no-decision',
-        policy,
-        botId,
-        runId,
-        isBotSession: true,
-      };
+    if (
+      policy.mode === 'deny' &&
+      !SAFE_TOOLS.includes(toolName) &&
+      toolName !== 'AskUserQuestion' &&
+      !explicitlyAllowed
+    ) {
+      return deny(
+        `Tool "${toolName}" is denied because this bot runs in deny mode.`,
+      );
     }
 
-    // Rule 4: explicit allow allows in canUseTool; PreToolUse returns no decision
-    // so downstream cron, gateway, and paused gates still run.
-    if (explicitlyAllowed && isDirectAllowEligible(toolName)) {
-      return seam === 'can-use-tool'
-        ? { outcome: 'allow', policy, botId, runId, isBotSession: true }
-        : { outcome: 'no-decision', policy, botId, runId, isBotSession: true };
+    const active = { policy, botId, runId, isBotSession: true } as const;
+    if (caller === 'ask') {
+      return { outcome: 'ask', needsAnswer: true, ...active };
+    }
+    // The SDK starts at ask for an auto-edit cap. Both caller limits have
+    // allowed this call, so an automatic bot can still perform file edits.
+    const autoEdit =
+      policy.delegated === true &&
+      policy.mode === 'auto' &&
+      policy.callerCap?.level === 'auto-edit' &&
+      AUTO_EDIT_TOOLS.includes(toolName);
+    const directlyAllowed =
+      (explicitlyAllowed || autoEdit) && isDirectAllowEligible(toolName);
+    if (seam === 'pre-tool-use') {
+      return isDelegatedBotPolicy(policy) &&
+        botPolicyInitialLevel(policy) !== 'yolo'
+        ? {
+            outcome: 'ask',
+            needsAnswer: !directlyAllowed && !SAFE_TOOLS.includes(toolName),
+            ...active,
+          }
+        : { outcome: 'no-decision', ...active };
     }
 
-    // Rule 5: no decision -> normal path at the live session level.
-    return { outcome: 'no-decision', policy, botId, runId, isBotSession: true };
+    if (directlyAllowed) {
+      return { outcome: 'allow', ...active };
+    }
+    return { outcome: 'no-decision', ...active };
   } catch (error: unknown) {
     // degradation-audit: reported - caller logs via onError, and the gate
     // fails closed by denying the tool call.
@@ -305,6 +401,20 @@ export function createBotRunPolicyGate(
 ): BotRunPolicyGate {
   const isBotSession = options.isBotSession ?? true;
 
+  const isAttended = (
+    lookup: BotRunAttendanceLookup,
+    toolName: string,
+  ): boolean => {
+    try {
+      return options.isAttended?.(lookup) === true;
+    } catch (error: unknown) {
+      // degradation-audit: reported - the run counts as unattended and the
+      // hook denies the call (fail closed).
+      options.onError?.(error, toolName);
+      return false;
+    }
+  };
+
   const hook: HookCallback = async (hookInput) => {
     if (hookInput.hook_event_name !== 'PreToolUse') return {};
     try {
@@ -320,6 +430,7 @@ export function createBotRunPolicyGate(
       };
       const decision = decideBotToolCall({
         provider: options.provider,
+        callerCapProvider: options.callerCapProvider,
         ids,
         toolName: hookInput.tool_name,
         toolInput: hookInput.tool_input,
@@ -329,6 +440,20 @@ export function createBotRunPolicyGate(
       });
       if (decision.outcome === 'deny') {
         return hookDeny(decision.reason);
+      }
+      if (decision.outcome === 'ask') {
+        if (
+          decision.needsAnswer &&
+          !isAttended({ runId: decision.runId, ...ids }, hookInput.tool_name)
+        ) {
+          return hookDeny(buildBotNoPromptDenyMessage(hookInput.tool_name));
+        }
+        // A PermissionRequest hook of a settings file must not decide a call
+        // of an attended delegated run. This `ask` does not prevent that: it
+        // must be handled before the host marks delegated tabs as attended.
+        return hookAsk(
+          `Tool "${hookInput.tool_name}" needs a decision from the bot's permission handler.`,
+        );
       }
       return {};
     } catch (error: unknown) {
@@ -343,6 +468,7 @@ export function createBotRunPolicyGate(
     try {
       decision = decideBotToolCall({
         provider: options.provider,
+        callerCapProvider: options.callerCapProvider,
         ids: options.getIds(),
         toolName,
         toolInput: input,
@@ -373,7 +499,12 @@ export function createBotRunPolicyGate(
         updatedInput: input,
       };
     }
-    if (options.next) {
+    if (decision.outcome === 'ask') {
+      if (options.prompt) {
+        const promptContext = { ...context, [BOT_CALLER_ASK]: true };
+        return options.prompt(toolName, input, promptContext);
+      }
+    } else if (options.next) {
       return options.next(toolName, input, context);
     }
     return {

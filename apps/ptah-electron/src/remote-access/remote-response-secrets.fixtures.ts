@@ -536,6 +536,7 @@ function gateway(h: SweepHarness) {
       listMessages: () => [{ id, bindingId: id, body: 'hello', botToken }],
     },
     broadcaster,
+    { assertNotBotOwned: async () => undefined },
   );
 }
 const bot = {

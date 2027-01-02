@@ -131,7 +131,21 @@
                           <div class="text-error">Failed · {{ state.detail }}</div>
                         }
                         @case ('reconciliation-required') {
-                          <div class="text-warning">Reconciliation required · {{ state.detail }}</div>
+                          <!-- Warning colour on the icon only: text-warning
+                               text at this size fails contrast in light. -->
+                          <div
+                            class="flex items-start gap-1.5 text-base-content"
+                            data-testid="session-startup-reconciliation"
+                          >
+                            <lucide-angular
+                              [img]="TriangleAlertIcon"
+                              class="w-3.5 h-3.5 mt-px shrink-0 text-warning"
+                              aria-hidden="true"
+                            />
+                            <span class="min-w-0">
+                              Reconciliation required · {{ state.detail }}
+                            </span>
+                          </div>
                           <p class="text-base-content-muted">
                             Verify that Git has finished and inspect the worktree and branch before retrying.
                           </p>
@@ -177,6 +191,16 @@
                         (click)="onDismissStart(row)"
                         data-testid="dismiss-session-start"
                       >{{ dismissing ? 'Dismissing…' : 'Dismiss' }}</button>
+                    }
+                    @if (state.kind === 'reconciliation-required') {
+                      <button
+                        type="button"
+                        ptahButton
+                        variant="ghost"
+                        [attr.aria-label]="'Dismiss card for ' + row.label"
+                        (click)="onHideStart(row)"
+                        data-testid="hide-session-start"
+                      >Dismiss</button>
                     }
                   </div>
                 </li>

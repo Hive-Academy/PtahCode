@@ -178,7 +178,7 @@ describe('MCP surface — session/root divergence (TASK_2026_200 criteria 1-5)',
       const analyzer = mockWorkspaceAnalyzer();
       const astAnalysis = mockAstAnalysis();
       const fileSystemProvider = mockFileSystemProvider();
-      const { provider } = buildSessionAwareProvider(IDE_ROOT, {
+      const { provider, raw } = buildSessionAwareProvider(IDE_ROOT, {
         'tab-1': SESSION_B_ROOT,
       });
 
@@ -188,11 +188,17 @@ describe('MCP surface — session/root divergence (TASK_2026_200 criteria 1-5)',
         workspaceProvider: provider,
         fileSystemProvider: mockFileSystemProvider(),
       });
+      // As `PtahAPIBuilder.build()` wires it: the host roots hold the
+      // session-derived root and the open folders.
       const astNs = buildAstNamespace({
         treeSitterParser: {} as never,
         astAnalysis,
         fileSystemProvider,
         workspaceProvider: provider,
+        getHostWorkspaceRoots: () => [
+          provider.getWorkspaceRoot() ?? '',
+          ...raw.getWorkspaceFolders(),
+        ],
       });
 
       await runWithMcpRequestContext({ callerSessionId: 'tab-1' }, async () => {

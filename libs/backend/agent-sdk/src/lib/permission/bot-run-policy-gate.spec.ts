@@ -1,4 +1,10 @@
-import type { BotRunPolicySnapshot } from '@ptah-extension/shared';
+import type {
+  BotCallerCap,
+  BotCallerLevel,
+  BotRunPolicySnapshot,
+} from '@ptah-extension/shared';
+import type { BotRunAttendanceLookup } from './bot-run-attendance.port';
+import type { CallerCapProvider } from './caller-cap.provider';
 import type {
   CanUseTool,
   HookCallback,
@@ -304,6 +310,8 @@ describe('decideBotToolCall', () => {
         'mcp__ptah__ptah_session_send',
         'mcp__ptah__ptah_session_stop',
         'mcp__ptah__ptah_session_handoff',
+        'mcp__ptah__ptah_session_status',
+        'mcp__ptah__ptah_session_read',
         'mcp__ptah__ptah_cron_create',
         'CronCreate',
         'CronDelete',
@@ -543,6 +551,316 @@ describe('createBotRunPolicyGate', () => {
     await expect(
       hook(preToolUseInput('Read'), 'tu-3', { signal }),
     ).resolves.toEqual({});
+  });
+
+  describe('hook of a below-full-auto bot', () => {
+    const setup = (
+      overrides: Partial<BotRunPolicySnapshot>,
+      live?: BotCallerLevel,
+      attendance: {
+        isAttended?: (lookup: BotRunAttendanceLookup) => boolean;
+      } = { isAttended: () => true },
+    ) => {
+      const onError = jest.fn();
+      const allowed = async (
+        _tool: string,
+        input: Record<string, unknown>,
+      ): Promise<PermissionResult> => ({
+        behavior: 'allow',
+        updatedInput: input,
+      });
+      const next = jest.fn(allowed);
+      const prompt = jest.fn(allowed);
+      const gate = createBotRunPolicyGate({
+        provider: makeProvider({
+          kind: 'active',
+          botId: 'bot-1',
+          runId: 'run-1',
+          policy: makePolicy(overrides),
+        }),
+        callerCapProvider: live
+          ? { current: () => ({ level: live, deny: [] }) }
+          : undefined,
+        ...attendance,
+        getIds: () => ({ routingId: 'tab-1' }),
+        next,
+        prompt,
+        onError,
+      });
+      const signal = new AbortController().signal;
+      return {
+        next,
+        prompt,
+        onError,
+        hook: (toolName: string) =>
+          gate.hookMatcher.hooks[0](preToolUseInput(toolName), 'tu', {
+            signal,
+          }),
+        call: (toolName: string) =>
+          gate.canUseTool(
+            toolName,
+            {},
+            { signal, toolUseID: 'tu', requestId: 'req' },
+          ),
+      };
+    };
+    const hookDecision = (permissionDecision: 'ask' | 'deny') => ({
+      hookSpecificOutput: {
+        hookEventName: 'PreToolUse',
+        permissionDecision,
+        permissionDecisionReason: expect.any(String),
+      },
+    });
+    const cap = (overrides: Partial<BotCallerCap> = {}): BotCallerCap => ({
+      callerSessionId: 'caller',
+      level: 'yolo',
+      deny: [],
+      attended: true,
+      ...overrides,
+    });
+
+    // An attended delegated run sends every call to canUseTool with a hook
+    // `ask`; a direct bot's hook stays silent.
+    it.each<
+      [
+        string,
+        string,
+        Partial<BotRunPolicySnapshot>,
+        BotCallerLevel | undefined,
+      ]
+    >([
+      ['direct', 'gives no decision for', {}, undefined],
+      [
+        'delegated',
+        'sends to canUseTool',
+        { delegated: true, callerCap: cap() },
+        'yolo',
+      ],
+    ])(
+      'the hook of a %s ask bot %s every call that is not denied',
+      async (label, _effect, overrides, live) => {
+        const { hook, call, next, prompt } = setup(
+          { allow: ['Write'], deny: ['Edit'], ...overrides },
+          live,
+        );
+        for (const toolName of ['Bash', 'Write', 'Read', 'mcp__other__tool']) {
+          await expect(hook(toolName)).resolves.toEqual(
+            label === 'direct' ? {} : hookDecision('ask'),
+          );
+        }
+        await expect(hook('Edit')).resolves.toEqual(hookDecision('deny'));
+
+        await expect(call('Write')).resolves.toMatchObject({
+          behavior: 'allow',
+        });
+        expect(next).not.toHaveBeenCalled();
+        await call('Bash');
+        expect(next).toHaveBeenCalledTimes(1);
+        expect(prompt).not.toHaveBeenCalled();
+      },
+    );
+
+    const NO_SURFACE =
+      'this bot run has no interactive surface and cannot ask for approval';
+    const throwing = () => {
+      throw new Error('attendance store gone');
+    };
+
+    it.each<[string, { isAttended?: () => boolean }]>([
+      ['nobody attends the run', { isAttended: () => false }],
+      ['the attendance check is missing', {}],
+      ['the attendance check throws', { isAttended: throwing }],
+    ])(
+      'the hook of a delegated ask bot denies a call that needs an answer when %s',
+      async (_label, attendance) => {
+        const { hook, onError } = setup(
+          { allow: ['Write'], delegated: true, callerCap: cap() },
+          'yolo',
+          attendance,
+        );
+        for (const toolName of [
+          'Bash',
+          'mcp__other__tool',
+          'AskUserQuestion',
+          'ExitPlanMode',
+        ]) {
+          const output = await hook(toolName);
+          expect(output).toEqual(hookDecision('deny'));
+          expect(JSON.stringify(output)).toContain(toolName);
+          expect(JSON.stringify(output)).toContain(NO_SURFACE);
+        }
+        expect(onError).toHaveBeenCalledTimes(
+          attendance.isAttended === throwing ? 4 : 0,
+        );
+        // The bot's own rules allow these without an answer.
+        for (const toolName of ['Read', 'Skill', 'Write']) {
+          await expect(hook(toolName)).resolves.toEqual(hookDecision('ask'));
+        }
+      },
+    );
+
+    it('the hook checks attendance for the run of the call', async () => {
+      const isAttended = jest.fn(() => true);
+      const { hook } = setup({ delegated: true, callerCap: cap() }, 'yolo', {
+        isAttended,
+      });
+      await expect(hook('Bash')).resolves.toEqual(hookDecision('ask'));
+      expect(isAttended).toHaveBeenCalledWith({
+        runId: 'run-1',
+        routingId: 'tab-1',
+        sessionId: expect.any(String),
+      });
+    });
+
+    it('the hook denies a caller ask in an unattended run, allowed tools included', async () => {
+      const { hook } = setup(
+        { allow: ['Write'], delegated: true, callerCap: cap({ level: 'ask' }) },
+        'yolo',
+        { isAttended: () => false },
+      );
+      const output = await hook('Write');
+      expect(output).toEqual(hookDecision('deny'));
+      expect(JSON.stringify(output)).toContain(NO_SURFACE);
+    });
+
+    it('a direct bot hook gives no decision when nobody attends the run', async () => {
+      const isAttended = jest.fn(() => false);
+      const { hook } = setup({}, undefined, { isAttended });
+      await expect(hook('Bash')).resolves.toEqual({});
+      expect(isAttended).not.toHaveBeenCalled();
+    });
+
+    it('names the tool and the reason at both seams when the caller is unattended', async () => {
+      const { hook, call, prompt } = setup(
+        { delegated: true, callerCap: cap({ level: 'ask', attended: false }) },
+        'yolo',
+      );
+      const output = await hook('Bash');
+      expect(output).toEqual(hookDecision('deny'));
+      for (const text of ['Bash', NO_SURFACE]) {
+        expect(JSON.stringify(output)).toContain(text);
+        await expect(call('Bash')).resolves.toMatchObject({
+          behavior: 'deny',
+          message: expect.stringContaining(text),
+        });
+      }
+      expect(prompt).not.toHaveBeenCalled();
+    });
+
+    const autoEditPolicy = {
+      delegated: true,
+      mode: 'auto',
+      initialLevel: 'ask',
+      callerCap: cap({ level: 'auto-edit' }),
+    } as const;
+
+    it.each(['Edit', 'Write', 'NotebookEdit'])(
+      'lets an automatic bot use %s under an auto-edit cap without a prompt',
+      async (tool) => {
+        const { hook, call, next, prompt } = setup(
+          autoEditPolicy,
+          'auto-edit',
+          { isAttended: () => false },
+        );
+        await expect(hook(tool)).resolves.toEqual(hookDecision('ask'));
+        await expect(call(tool)).resolves.toMatchObject({ behavior: 'allow' });
+        expect(next).not.toHaveBeenCalled();
+        expect(prompt).not.toHaveBeenCalled();
+      },
+    );
+
+    it('retains caller prompts and denials under an auto-edit cap', async () => {
+      const shell = setup(autoEditPolicy, 'yolo');
+      await expect(shell.hook('Bash')).resolves.toEqual(hookDecision('ask'));
+      await shell.call('Bash');
+      expect(shell.prompt).toHaveBeenCalledTimes(1);
+
+      const ask = setup(autoEditPolicy, 'ask');
+      await expect(ask.hook('Edit')).resolves.toEqual(hookDecision('ask'));
+      await ask.call('Edit');
+      expect(ask.prompt).toHaveBeenCalledTimes(1);
+
+      for (const denied of [
+        setup(autoEditPolicy, 'plan'),
+        setup({ ...autoEditPolicy, deny: ['Edit'] }, 'auto-edit'),
+        setup({ ...autoEditPolicy, hostDeny: ['Edit'] }, 'auto-edit'),
+      ]) {
+        await expect(denied.hook('Edit')).resolves.toEqual(
+          hookDecision('deny'),
+        );
+        await expect(denied.call('Edit')).resolves.toMatchObject({
+          behavior: 'deny',
+        });
+        expect(denied.prompt).not.toHaveBeenCalled();
+      }
+    });
+
+    it('a full-auto bot without a caller ask gives no hook decision', async () => {
+      const fullAuto = { mode: 'auto', initialLevel: 'yolo' } as const;
+      await expect(setup(fullAuto).hook('Bash')).resolves.toEqual({});
+      await expect(
+        setup({ ...fullAuto, delegated: true, callerCap: cap() }, 'yolo').hook(
+          'Bash',
+        ),
+      ).resolves.toEqual({});
+    });
+
+    it.each<
+      [string, Partial<BotRunPolicySnapshot>, BotCallerLevel | undefined]
+    >([
+      ['direct', {}, undefined],
+      ['delegated', { delegated: true, callerCap: cap() }, 'yolo'],
+    ])(
+      'a %s deny-mode bot keeps its denials at both seams',
+      async (label, overrides, live) => {
+        const { hook, call, next } = setup(
+          { mode: 'deny', allow: ['Write'], ...overrides },
+          live,
+        );
+        await expect(hook('Bash')).resolves.toEqual(hookDecision('deny'));
+        await expect(call('Bash')).resolves.toMatchObject({ behavior: 'deny' });
+        await expect(hook('Write')).resolves.toEqual(
+          label === 'direct' ? {} : hookDecision('ask'),
+        );
+        await expect(call('Write')).resolves.toMatchObject({
+          behavior: 'allow',
+        });
+        expect(next).not.toHaveBeenCalled();
+      },
+    );
+
+    it.each<[string, BotCallerLevel, BotCallerLevel]>([
+      ['stored', 'ask', 'yolo'],
+      ['live', 'yolo', 'ask'],
+    ])(
+      'a full-auto bot under a %s caller ask prompts when attended and denies when not',
+      async (_label, stored, live) => {
+        const policyFor = (attended: boolean) =>
+          ({
+            mode: 'auto',
+            initialLevel: 'yolo',
+            delegated: true,
+            callerCap: cap({ level: stored, attended }),
+          }) as const;
+
+        const attended = setup(policyFor(true), live);
+        await expect(attended.hook('Bash')).resolves.toEqual(
+          hookDecision('ask'),
+        );
+        await attended.call('Bash');
+        expect(attended.prompt).toHaveBeenCalledTimes(1);
+        expect(attended.next).not.toHaveBeenCalled();
+
+        const unattended = setup(policyFor(false), live);
+        await expect(unattended.hook('Bash')).resolves.toEqual(
+          hookDecision('deny'),
+        );
+        await expect(unattended.call('Bash')).resolves.toMatchObject({
+          behavior: 'deny',
+        });
+        expect(unattended.prompt).not.toHaveBeenCalled();
+      },
+    );
   });
 
   it('passes hookInput.session_id when getIds().sessionId is absent and fails closed on throw', async () => {
@@ -950,4 +1268,150 @@ describe('createBotRunPolicyGate', () => {
       ).toBe('allow');
     });
   });
+});
+
+describe('delegated caller limits', () => {
+  const callerCap: BotCallerCap = {
+    callerSessionId: 'caller',
+    level: 'yolo',
+    deny: [],
+    attended: true,
+  };
+  const policy = makePolicy({
+    mode: 'deny',
+    allow: ['Bash'],
+    delegated: true,
+    callerCap,
+  });
+
+  it.each(['can-use-tool', 'pre-tool-use'] as const)(
+    '%s enforces both policies',
+    (seam) => {
+      const live = { ...callerCap };
+      const current = jest.fn(() => live);
+      const decide = (
+        overrides: Partial<BotRunPolicySnapshot> = {},
+        toolName = 'Bash',
+      ) =>
+        decideBotToolCall({
+          provider: makeProvider({
+            kind: 'active',
+            botId: 'bot',
+            runId: 'run',
+            policy: { ...policy, ...overrides },
+          }),
+          callerCapProvider: { current },
+          ids: {},
+          toolName,
+          seam,
+        }).outcome;
+      const allow = seam === 'can-use-tool' ? 'allow' : 'ask';
+      expect(decide()).toBe(allow);
+      expect(current).toHaveBeenCalledWith(callerCap.callerSessionId);
+      expect(decide({ deny: ['Bash'] })).toBe('deny');
+      expect(decide({ available: [] })).toBe('deny');
+      expect(decide({ available: ['Bash'] })).toBe(allow);
+      expect(decide({ available: null })).toBe(allow);
+      expect(decide({ callerCap: { ...callerCap, deny: ['Bash'] } })).toBe(
+        'deny',
+      );
+      live.deny = ['Bash'];
+      expect(decide()).toBe('deny');
+      live.deny = [];
+      live.level = 'ask';
+      expect(decide()).toBe('ask');
+      expect(decide({ allow: [] })).toBe('deny');
+      expect(decide({ callerCap: { ...callerCap, attended: false } })).toBe(
+        'deny',
+      );
+      expect(decide({ mode: 'auto', initialLevel: 'yolo' })).toBe('ask');
+      live.level = 'plan';
+      expect(decide()).toBe('deny');
+      expect(decide({}, 'Read')).toBe(
+        seam === 'can-use-tool' ? 'no-decision' : 'ask',
+      );
+      live.level = 'yolo';
+      expect(
+        decide({
+          delegated: false,
+          callerCap: { ...callerCap, level: 'ask' },
+        }),
+      ).toBe('ask');
+      expect(decide({ callerCap: { ...callerCap, level: 'plan' } })).toBe(
+        'deny',
+      );
+      expect(decide({ callerCap: undefined })).toBe('deny');
+      expect(decide({ callerCap: undefined }, 'Read')).toBe('deny');
+    },
+  );
+
+  it('fails closed on ask without a prompt handler even if next allows', async () => {
+    const gate = createBotRunPolicyGate({
+      provider: makeProvider({
+        kind: 'active',
+        botId: 'bot',
+        runId: 'run',
+        policy,
+      }),
+      getIds: () => ({}),
+      callerCapProvider: { current: () => ({ level: 'ask', deny: [] }) },
+      next: jest.fn().mockResolvedValue({ behavior: 'allow' }),
+    });
+    await expect(
+      gate.canUseTool(
+        'Bash',
+        {},
+        {
+          signal: new AbortController().signal,
+          toolUseID: 'shell',
+          requestId: 'shell',
+        },
+      ),
+    ).resolves.toMatchObject({ behavior: 'deny' });
+  });
+
+  it.each<[string, CallerCapProvider | undefined]>([
+    ['missing', undefined],
+    ['gone', { current: () => undefined }],
+    [
+      'unreadable',
+      {
+        current: () => {
+          throw new Error('offline');
+        },
+      },
+    ],
+    [
+      'invalid',
+      { current: () => ({ level: 'unknown' as BotCallerLevel, deny: [] }) },
+    ],
+  ])(
+    'blocks even reads at both seams when caller is %s',
+    async (_, callerCapProvider) => {
+      const gate = createBotRunPolicyGate({
+        provider: makeProvider({
+          kind: 'active',
+          botId: 'bot',
+          runId: 'run',
+          policy,
+        }),
+        getIds: () => ({}),
+        callerCapProvider,
+        next: jest.fn().mockResolvedValue({ behavior: 'allow' }),
+      });
+      const signal = new AbortController().signal;
+      await expect(
+        gate.hookMatcher.hooks[0](preToolUseInput('Read'), 'read', { signal }),
+      ).resolves.toMatchObject({
+        hookSpecificOutput: { permissionDecision: 'deny' },
+      });
+      await expect(
+        gate.canUseTool(
+          'Read',
+          {},
+          { signal, toolUseID: 'read', requestId: 'read' },
+        ),
+      ).resolves.toMatchObject({ behavior: 'deny' });
+    },
+  );
 });

@@ -18,9 +18,11 @@ import {
   BotsStopParamsSchema,
   BotsWithdrawParamsSchema,
   type BotConversation,
+  type BotRecord,
   type BotRolloverPrompt,
   type BotRunChannel,
   type BotRunSource,
+  type BotsMessageParams,
   type BotsMessageResult,
   type BotsOpenResult,
   type BotsPromoteToSteerResult,
@@ -44,10 +46,13 @@ import type {
   BotSessionHostPort,
   BotWorkspaceAuthorizationPort,
 } from './bot-ports';
+import { BOT_CONTEXT_FULL_ERROR, recordRunOutcome } from './bot-run-outcome';
 import { runBotReconcile, type BotReconcileResult } from './bot-reconcile';
 import { BotRolloverCoordinator } from './bot-rollover';
 import {
   BotRunConfigResolver,
+  assertBotCanRun,
+  callerCapOf,
   mapRunRepoError,
   toBotConversation,
   toBotRun,
@@ -59,6 +64,27 @@ import { BotDomainError } from './bot-schema-upgrades';
 
 const SLASH_COMMAND_REGEX = /^\/[a-zA-Z]/;
 const RECONCILE_THROTTLE_MS = 5_000;
+
+export function assertNoSlashCommand(prompt: string): void {
+  if (SLASH_COMMAND_REGEX.test(prompt.trim())) {
+    throw new BotDomainError(
+      'INVALID_PARAMS',
+      'Slash commands are not supported in bot conversations.',
+    );
+  }
+}
+
+/** One message for a known conversation; see {@link BotConversationService.submit}. */
+export interface BotConversationSubmission {
+  readonly target: BotPumpTarget;
+  readonly bot: BotRecord;
+  readonly snapshot: BotConversationSnapshot;
+  readonly params: BotsMessageParams;
+  readonly source: BotRunSource;
+  readonly channel: BotRunChannel | null;
+  /** Runs in the same tick as the write of a new run; throws to refuse it. */
+  readonly admit?: () => void;
+}
 
 export interface BotConversationDependencies {
   readonly botRepository: Pick<BotRepository, 'get'>;
@@ -76,7 +102,8 @@ export interface BotConversationDependencies {
    * Receives a fresh snapshot after every change of a conversation (open,
    * message, stop, rollover, withdraw, promote, run state changes from host
    * events and background dispatch). Changes in one tick are coalesced.
-   * Listener errors are logged and never break the operation.
+   * A delegation conversation reports nothing. Listener errors are logged and
+   * never break the operation.
    */
   readonly onConversationChanged?: (conversation: BotConversation) => void;
 }
@@ -92,18 +119,25 @@ export class BotConversationService {
   private readonly now: () => number;
   private readonly newId: () => string;
   private readonly hostIdentityValue: BotHostIdentity;
-  private readonly runRepository: BotRunRepository;
+  /** Reports every committed write to `onConversationChanged`. */
+  readonly runRepository: BotRunRepository;
   private readonly changedConversationIds = new Set<string>();
   private changeFlushScheduled = false;
-  private readonly configResolver: BotRunConfigResolver;
+  readonly configResolver: BotRunConfigResolver;
   private readonly pump: BotRunPump;
   private readonly rolloverCoordinator: BotRolloverCoordinator;
   private readonly promptTooLongByLink = new Map<string, BotRolloverPrompt>();
+  /** Stopped or failed delegations whose session end is not confirmed. */
+  private readonly unendedSessions = new Map<string, 'stopped' | 'failed'>();
   private readonly unsubscribeHost: () => void;
   private reconcilePromise: Promise<BotReconcileResult> | null = null;
   private lastReconcileAt: number | null = null;
   private lastReconcileResult: BotReconcileResult | null = null;
   private disposed = false;
+
+  get hostIdentity(): BotHostIdentity {
+    return this.hostIdentityValue;
+  }
 
   constructor(private readonly deps: BotConversationDependencies) {
     this.now = deps.now ?? Date.now;
@@ -214,30 +248,37 @@ export class BotConversationService {
     this.assertNotDisposed();
     await this.ensureReconciled();
     const params = this.parse(BotsMessageParamsSchema, input);
-    if (SLASH_COMMAND_REGEX.test(params.prompt.trim())) {
-      throw new BotDomainError(
-        'INVALID_PARAMS',
-        'Slash commands are not supported in bot conversations.',
-      );
-    }
+    assertNoSlashCommand(params.prompt);
 
     const authorizedRoot = await this.configResolver.authorizeWorkspace(
       params.workspaceRoot,
     );
     const bot = this.configResolver.loadBot(params.botId, authorizedRoot);
-    if (bot.archivedAt !== null) {
-      throw new BotDomainError('BOT_ARCHIVED', 'Archived bots cannot run.');
-    }
-    if (!bot.enabled) {
-      throw new BotDomainError('BOT_DISABLED', 'Bot is disabled.');
-    }
+    assertBotCanRun(bot);
 
-    let snapshot = this.openConversation(bot.id, authorizedRoot);
-    const target: BotPumpTarget = {
-      conversationId: snapshot.conversation.id,
-      botId: bot.id,
-      workspaceRoot: authorizedRoot,
-    };
+    const snapshot = this.openConversation(bot.id, authorizedRoot);
+    return this.submit({
+      target: {
+        conversationId: snapshot.conversation.id,
+        botId: bot.id,
+        workspaceRoot: authorizedRoot,
+      },
+      bot,
+      snapshot,
+      params,
+      source,
+      channel,
+    });
+  }
+
+  /**
+   * Queues, steers or starts `params` in the conversation of `target`. The
+   * caller has authorized the workspace and checked that the bot can run.
+   */
+  async submit(input: BotConversationSubmission): Promise<BotsMessageResult> {
+    const { target, bot, params, source, channel } = input;
+    const authorizedRoot = target.workspaceRoot;
+    let snapshot = input.snapshot;
     this.pump.rememberTarget(target);
     const stopGeneration = this.pump.stopGeneration(snapshot.conversation.id);
     if (
@@ -245,11 +286,11 @@ export class BotConversationService {
       this.pump.hasPendingCancelledPreparation(snapshot.conversation.id)
     ) {
       await this.pump.resolvePendingCancelledPreparations(target);
-      snapshot = this.findConversationOrThrow(bot.id, authorizedRoot);
+      snapshot = this.findByIdOrThrow(target.conversationId);
     }
     if (this.pump.hasPendingSteerConfirmation(snapshot.conversation.id)) {
       await this.pump.resolvePendingSteerConfirmations(target);
-      snapshot = this.findConversationOrThrow(bot.id, authorizedRoot);
+      snapshot = this.findByIdOrThrow(target.conversationId);
     }
 
     let existing = this.runRepository.findRunByClientMessageId(
@@ -299,7 +340,11 @@ export class BotConversationService {
         snapshot.conversation.rolloverToken === null) ||
       params.mode === 'steer'
     ) {
-      await this.configResolver.resolveForClaim(bot.id, authorizedRoot);
+      await this.configResolver.resolveForClaim(
+        bot.id,
+        authorizedRoot,
+        callerCapOf(snapshot.conversation),
+      );
     } else {
       await this.configResolver.assertSupportedSubmission(bot, authorizedRoot);
     }
@@ -325,12 +370,25 @@ export class BotConversationService {
         prompt: params.prompt,
         attachments,
         expectedStopGeneration: stopGeneration,
+        ...(input.admit ? { admit: input.admit } : {}),
       });
     } else {
+      // A duplicate may have arrived during the asynchronous runtime check.
+      if (
+        input.admit &&
+        !existing &&
+        !this.runRepository.findRunByClientMessageId(
+          target.conversationId,
+          params.clientMessageId,
+        )
+      ) {
+        input.admit();
+      }
       let enqueued;
       try {
         enqueued = this.runRepository.enqueue({
           conversationId: snapshot.conversation.id,
+          queueOwner: this.hostIdentityValue,
           clientMessageId: params.clientMessageId,
           mode: params.mode,
           source,
@@ -360,7 +418,7 @@ export class BotConversationService {
       }
     }
 
-    const fresh = this.findConversationOrThrow(bot.id, authorizedRoot);
+    const fresh = this.findByIdOrThrow(target.conversationId);
     return {
       run: toBotRun(run),
       conversation: this.buildConversation(fresh, bot),
@@ -484,12 +542,7 @@ export class BotConversationService {
     ) {
       return notPromoted();
     }
-    if (bot.archivedAt !== null) {
-      throw new BotDomainError('BOT_ARCHIVED', 'Archived bots cannot run.');
-    }
-    if (!bot.enabled) {
-      throw new BotDomainError('BOT_DISABLED', 'Bot is disabled.');
-    }
+    assertBotCanRun(bot);
 
     const stopGeneration = this.pump.stopGeneration(snapshot.conversation.id);
     if (
@@ -559,15 +612,32 @@ export class BotConversationService {
       params.workspaceRoot,
     );
     const bot = this.configResolver.loadBot(params.botId, authorizedRoot);
-    let snapshot = this.runRepository.findConversation(bot.id, authorizedRoot);
+    const snapshot = this.runRepository.findConversation(
+      bot.id,
+      authorizedRoot,
+    );
     if (!snapshot) {
       return { conversation: null };
     }
-    const target: BotPumpTarget = {
-      conversationId: snapshot.conversation.id,
-      botId: bot.id,
-      workspaceRoot: authorizedRoot,
-    };
+    const conversation = await this.refresh(
+      {
+        conversationId: snapshot.conversation.id,
+        botId: bot.id,
+        workspaceRoot: authorizedRoot,
+      },
+      bot,
+      snapshot,
+    );
+    return { conversation };
+  }
+
+  /** Settles what the host missed and returns the current conversation. */
+  async refresh(
+    target: BotPumpTarget,
+    bot: BotRecord,
+    initial: BotConversationSnapshot,
+  ): Promise<BotConversation> {
+    let snapshot = initial;
     this.pump.rememberTarget(target);
     if (
       snapshot.activeRun !== null &&
@@ -575,15 +645,118 @@ export class BotConversationService {
     ) {
       await this.pump.resolvePendingCancelledPreparations(target);
       snapshot =
-        this.runRepository.findConversation(bot.id, authorizedRoot) ?? snapshot;
+        this.runRepository.findConversationById(target.conversationId) ??
+        snapshot;
     }
 
     if (this.reconcileMissedTurnSettle(snapshot)) {
       snapshot =
-        this.runRepository.findConversation(bot.id, authorizedRoot) ?? snapshot;
+        this.runRepository.findConversationById(target.conversationId) ??
+        snapshot;
     }
 
-    return { conversation: this.buildConversation(snapshot, bot) };
+    return this.buildConversation(snapshot, bot);
+  }
+
+  /** Dispatches the queue of an idle conversation; config errors are thrown. */
+  dispatch(target: BotPumpTarget): Promise<void> {
+    return this.pump.dispatchNext(target, { propagateConfigError: true });
+  }
+
+  /** Stops the active run and cancels the queue of one conversation. */
+  async stopRuns(
+    target: BotPumpTarget,
+    endingCallerRunId: string | null = null,
+  ): ReturnType<BotRunPump['stop']> {
+    let stoppedByPump = false;
+    try {
+      const result = await this.pump.stop(target);
+      stoppedByPump = result.stoppedRunId !== null;
+      return result;
+    } finally {
+      // A turn event can settle the run while stop waits for the lock.
+      // Cancelling the queue can also fail after the active turn was stopped.
+      const { conversationId } = target;
+      if (
+        !stoppedByPump &&
+        endingCallerRunId &&
+        !this.unendedSessions.has(conversationId)
+      ) {
+        this.unendedSessions.set(conversationId, 'stopped');
+        const run = this.runRepository.findRun(
+          conversationId,
+          endingCallerRunId,
+        );
+        if (run?.state !== 'stopped') {
+          this.unendedSessions.delete(conversationId);
+        }
+      }
+    }
+  }
+
+  /**
+   * Marks the active run of a conversation that {@link stopRuns} could not stop
+   * as failed, cancels its queue and ends its session, so the turn cannot go on
+   * unseen. Throws when the session did not end; the next call ends it, also
+   * when the run is already failed. Returns true when it failed a run or
+   * ended a session, false when there was nothing to do.
+   */
+  async failRuns(target: BotPumpTarget, error: string): Promise<boolean> {
+    const { conversationId } = target;
+    const snapshot = this.runRepository.findConversationById(conversationId);
+    // Recorded first: the run can be settled although the call below throws.
+    const recorded =
+      snapshot !== null &&
+      (snapshot.activeRun !== null || snapshot.queued.length > 0) &&
+      !this.unendedSessions.has(conversationId);
+    if (recorded) this.unendedSessions.set(conversationId, 'failed');
+    try {
+      await this.pump.failActiveRun(target, error);
+    } catch (failure: unknown) {
+      // Queued work can remain after settlement if cancelling it failed.
+      const now = this.runRepository.findConversationById(conversationId);
+      if (recorded && now?.activeRun) {
+        this.unendedSessions.delete(conversationId);
+      }
+      throw failure;
+    }
+    return this.endPendingSession(target);
+  }
+
+  /**
+   * Ends the session of a stopped turn or retries a pending session end.
+   * A stop already retires an unbound session by its tab, but only interrupts
+   * the current turn of a bound session.
+   */
+  async endPendingSession(
+    target: BotPumpTarget,
+    stoppedRunId: string | null = null,
+  ): Promise<boolean> {
+    const { conversationId } = target;
+    if (stoppedRunId !== null) {
+      this.unendedSessions.set(conversationId, 'stopped');
+    }
+    const pending = this.unendedSessions.get(conversationId);
+    if (pending === undefined) return false;
+    const link =
+      this.runRepository.findConversationById(conversationId)?.activeLink;
+    if (
+      link &&
+      (pending === 'failed' || link.sessionId !== null) &&
+      !(await this.pump.endIdleSession(target, link.sessionId))
+    ) {
+      throw new BotDomainError(
+        'BOT_ACTIVE_WORK',
+        'The session of the bot run did not end.',
+      );
+    }
+    this.unendedSessions.delete(conversationId);
+    return true;
+  }
+
+  /** Refuses use after dispose and settles runs of dead host processes. */
+  async ready(): Promise<void> {
+    await this.ensureReconciled();
   }
 
   async rollover(input: unknown): Promise<BotsRolloverResult> {
@@ -685,6 +858,7 @@ export class BotConversationService {
       isDispatching: (runId) => this.pump.isDispatching(runId),
       hasInFlightRollover: (conversationId) =>
         this.rolloverCoordinator.hasInFlight(conversationId),
+      firstOfProcess: this.lastReconcileAt === null,
       logger: this.deps.logger,
     })
       .then((result) => {
@@ -708,6 +882,7 @@ export class BotConversationService {
   dispose(): void {
     if (this.disposed) return;
     this.disposed = true;
+    this.unendedSessions.clear();
     this.changedConversationIds.clear();
     this.unsubscribeHost();
     this.rolloverCoordinator.dispose();
@@ -753,6 +928,17 @@ export class BotConversationService {
     }
 
     if (event.type === 'turn-settled') {
+      recordRunOutcome(
+        this.runRepository,
+        link.conversationId,
+        event,
+        this.deps.logger,
+      );
+      // A delegation never rolls over: a full context ends its run.
+      const contextFull =
+        event.promptTooLong === true &&
+        this.runRepository.findConversationById(link.conversationId)
+          ?.conversation.kind === 'delegation';
       if (event.promptTooLong) {
         this.promptTooLongByLink.set(
           link.id,
@@ -789,7 +975,9 @@ export class BotConversationService {
         : steeringSteerRunId !== undefined &&
             (event.outcome === 'interrupted' || event.outcome === 'stopped')
           ? 'steered'
-          : event.outcome;
+          : contextFull && event.outcome === 'completed'
+            ? 'failed'
+            : event.outcome;
       let persistedError: string | null = null;
       if (state === 'failed' || state === 'interrupted') {
         if (event.error !== undefined) {
@@ -799,14 +987,17 @@ export class BotConversationService {
             event.error,
           );
         }
-        persistedError = sanitizeRunErrorCode({
-          errorCode: event.errorCode,
-          error: event.error,
-          fallbackCode:
-            state === 'failed'
-              ? 'PROVIDER_SESSION_RUNTIME_FAILED'
-              : 'SESSION_ENDED',
-        });
+        persistedError =
+          contextFull && state === 'failed'
+            ? BOT_CONTEXT_FULL_ERROR
+            : sanitizeRunErrorCode({
+                errorCode: event.errorCode,
+                error: event.error,
+                fallbackCode:
+                  state === 'failed'
+                    ? 'PROVIDER_SESSION_RUNTIME_FAILED'
+                    : 'SESSION_ENDED',
+              });
       }
       let settledTarget: boolean;
       if (
@@ -852,7 +1043,7 @@ export class BotConversationService {
 
       const steering = this.pump.isSteering(run.id);
       const target = this.pump.getTarget(link.conversationId);
-      if (event.outcome === 'completed' && !steering && !isStopping) {
+      if (state === 'completed' && !steering) {
         if (target) {
           if (this.pump.isDispatching(run.id)) {
             this.pump.requestRerun(link.conversationId);
@@ -866,6 +1057,14 @@ export class BotConversationService {
             });
           }
         }
+      }
+      if (
+        !steering &&
+        !isStopping &&
+        state !== 'completed' &&
+        state !== 'steered'
+      ) {
+        this.pump.cancelDelegationQueue(link.conversationId);
       }
       if (target && !steering && !isStopping && state !== 'steered') {
         this.endIdleSession(target, link.sessionId ?? event.sessionId);
@@ -894,7 +1093,7 @@ export class BotConversationService {
           event.reason,
         );
       }
-      this.runRepository.settleRun({
+      const { settled } = this.runRepository.settleRun({
         runId: run.id,
         state: 'interrupted',
         error: sanitizeRunErrorCode({
@@ -903,11 +1102,15 @@ export class BotConversationService {
           fallbackCode: 'SESSION_ENDED',
         }),
       });
+      if (settled) this.pump.cancelDelegationQueue(link.conversationId);
     }
   }
 
   /** Ends the live query once the conversation has nothing left to run. */
-  private endIdleSession(target: BotPumpTarget, sessionId: string): void {
+  private endIdleSession(
+    target: BotPumpTarget,
+    sessionId: string | null,
+  ): void {
     void this.pump.endIdleSession(target, sessionId).catch((error: unknown) => {
       // degradation-audit: reported — logged; the query stays live and the next run reuses it
       logInternalBotFailure(
@@ -949,11 +1152,13 @@ export class BotConversationService {
     if (this.deps.sessionHost.isTurnActive(sessionId)) {
       return false;
     }
-    return this.runRepository.settleRun({
+    const { settled } = this.runRepository.settleRun({
       runId: activeRun.id,
       state: 'interrupted',
       error: 'TURN_SETTLE_MISSED',
-    }).settled;
+    });
+    if (settled) this.pump.cancelDelegationQueue(snapshot.conversation.id);
+    return settled;
   }
 
   /** Queues one coalesced change event for the conversation. */
@@ -978,7 +1183,10 @@ export class BotConversationService {
       try {
         const snapshot =
           this.runRepository.findConversationById(conversationId);
-        if (snapshot === null) continue;
+        // The listener shows direct conversations; a delegated task is not one.
+        if (snapshot === null || snapshot.conversation.kind === 'delegation') {
+          continue;
+        }
         const bot = this.configResolver.loadBot(
           snapshot.conversation.botId,
           snapshot.conversation.workspaceRoot,
@@ -1006,12 +1214,16 @@ export class BotConversationService {
     }
   }
 
-  private buildConversation(
+  buildConversation(
     snapshot: BotConversationSnapshot,
     bot: BotConversationSubject,
   ): BotConversation {
     let rolloverPrompt: BotRolloverPrompt | null = null;
-    if (snapshot.activeLink?.sessionId) {
+    // The prompt offers a rollover, which only a direct conversation has.
+    if (
+      snapshot.conversation.kind !== 'delegation' &&
+      snapshot.activeLink?.sessionId
+    ) {
       const usage = this.deps.sessionHost.contextUsage(
         snapshot.activeLink.sessionId,
       );
@@ -1045,6 +1257,14 @@ export class BotConversationService {
     workspaceRoot: string,
   ): BotConversationSnapshot {
     const snapshot = this.runRepository.findConversation(botId, workspaceRoot);
+    if (!snapshot) {
+      throw new BotDomainError('BOT_NOT_FOUND', 'Bot conversation not found.');
+    }
+    return snapshot;
+  }
+
+  private findByIdOrThrow(conversationId: string): BotConversationSnapshot {
+    const snapshot = this.runRepository.findConversationById(conversationId);
     if (!snapshot) {
       throw new BotDomainError('BOT_NOT_FOUND', 'Bot conversation not found.');
     }

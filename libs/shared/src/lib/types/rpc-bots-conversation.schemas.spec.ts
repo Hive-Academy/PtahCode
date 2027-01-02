@@ -6,11 +6,13 @@ import {
   BOT_TRANSCRIPT_TEXT_MAX_LENGTH,
   BOTS_BOT_CHANGED_EVENT,
   BOTS_CONVERSATION_CHANGED_EVENT,
+  BotCallerCapSchema,
   BotConversationSchema,
   BotResolvedConfigSchema,
   BotRunPolicySnapshotSchema,
   BotRunSchema,
   BotRunStateSchema,
+  BotRunUsageSchema,
   BotSessionLinkSchema,
   BotTranscriptEntrySchema,
   BotsBotChangedEventSchema,
@@ -618,5 +620,75 @@ describe('bot conversation contracts', () => {
     ]) {
       expect(BotsBotChangedEventSchema.safeParse(bad).success).toBe(false);
     }
+  });
+
+  it('accepts a delegated policy snapshot with a caller cap and keeps direct snapshots valid', () => {
+    const cap = {
+      callerSessionId: 'caller-session-1',
+      level: 'ask' as const,
+      deny: ['Bash'],
+      attended: true,
+      callerRuntime: 'claude-sdk' as const,
+    };
+    expect(BotCallerCapSchema.safeParse(cap).success).toBe(true);
+    expect(
+      BotRunPolicySnapshotSchema.safeParse({
+        ...policy,
+        delegated: true,
+        callerCap: cap,
+        available: ['Read'],
+      }).success,
+    ).toBe(true);
+    expect(BotRunPolicySnapshotSchema.safeParse(policy).success).toBe(true);
+    expect(
+      BotRunPolicySnapshotSchema.safeParse({ ...policy, available: null })
+        .success,
+    ).toBe(true);
+  });
+
+  it('refuses a caller cap with an unknown level, a blank session id or extra keys', () => {
+    const cap = {
+      callerSessionId: 'caller-session-1',
+      level: 'ask' as const,
+      deny: [],
+      attended: false,
+    };
+    for (const bad of [
+      { ...cap, level: 'bypass' },
+      { ...cap, callerSessionId: '  ' },
+      { ...cap, callerRuntime: 'codex-app-server' },
+      { ...cap, extra: true },
+    ]) {
+      expect(BotCallerCapSchema.safeParse(bad).success).toBe(false);
+    }
+  });
+
+  it('carries optional nullable run usage with a closed cost source', () => {
+    const usage = {
+      inputTokens: 10,
+      outputTokens: 5,
+      costUsd: 0.02,
+      costSource: 'reported' as const,
+    };
+    expect(BotRunUsageSchema.safeParse(usage).success).toBe(true);
+    expect(
+      BotRunUsageSchema.safeParse({
+        inputTokens: null,
+        outputTokens: null,
+        costUsd: null,
+        costSource: null,
+      }).success,
+    ).toBe(true);
+    expect(
+      BotRunUsageSchema.safeParse({ ...usage, costSource: 'guessed' }).success,
+    ).toBe(false);
+    expect(BotRunUsageSchema.safeParse({ ...usage, costUsd: -1 }).success).toBe(
+      false,
+    );
+    expect(BotRunSchema.safeParse({ ...activeRun, usage }).success).toBe(true);
+    expect(BotRunSchema.safeParse({ ...activeRun, usage: null }).success).toBe(
+      true,
+    );
+    expect(BotRunSchema.safeParse(activeRun).success).toBe(true);
   });
 });

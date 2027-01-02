@@ -118,6 +118,10 @@ export function bindingMatchesUrl(
   if ((binding.agentId ?? undefined) !== agentId) return false;
   if ((binding.sessionId ?? undefined) !== sessionId) return false;
   if ((binding.workspaceRoot ?? undefined) !== workspaceRoot) return false;
+  // A blank root is a declared one; `present` would read it as absent.
+  if (url.workspaceRoot !== undefined && workspaceRoot === undefined) {
+    return false;
+  }
   if ((binding.toolProfile ?? undefined) !== profileOf(urlProfile)) {
     return false;
   }

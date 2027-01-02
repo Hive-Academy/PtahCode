@@ -2,6 +2,7 @@ import { z } from 'zod';
 import {
   BOT_PROMPT_MAX_LENGTH,
   BOT_RUNS_MAX_LIMIT,
+  BotCallerCapSchema,
   BotIdSchema,
   BotMessageFilesSchema,
   BotMessageImagesSchema,
@@ -16,6 +17,8 @@ import {
 import {
   BotRunRepositoryError,
   type BotRunAttachments,
+  type RecordBotRunResultInput,
+  type RecordBotRunUsageInput,
   type ClaimRolloverRunInput,
   type StoredBotConversation,
   type StoredBotRun,
@@ -86,11 +89,36 @@ export const sqliteErrorDetailsSchema = z.object({
   errcode: z.number().optional(),
 });
 
+export const conversationIdRowSchema = z.object({ id: UuidSchema });
+export const delegationRunCountRowSchema = z.object({
+  delegation_runs: NonNegativeIntSchema,
+});
+
+const CostUsdSchema = z.number().nonnegative();
+const CostSourceSchema = z.enum(['reported', 'estimated']);
+
+export const runUsageInputSchema: z.ZodType<RecordBotRunUsageInput> =
+  z.strictObject({
+    inputTokens: NonNegativeIntSchema.nullable().optional(),
+    outputTokens: NonNegativeIntSchema.nullable().optional(),
+    costUsd: CostUsdSchema.nullable().optional(),
+    costSource: CostSourceSchema.nullable().optional(),
+  });
+export const runResultInputSchema: z.ZodType<RecordBotRunResultInput> =
+  z.strictObject({
+    resultText: z.string().nullable().optional(),
+    transcriptRef: NonBlankTextSchema.nullable().optional(),
+  });
+
 export const conversationRowSchema = z.object({
   id: UuidSchema,
   bot_id: BotIdSchema,
   workspace_root: NonBlankTextSchema,
   workspace_key: NonBlankTextSchema,
+  kind: z.enum(['direct', 'delegation']),
+  spawn_id: NonBlankTextSchema.nullable(),
+  caller_cap_json: z.string().nullable(),
+  runtime_key: NonBlankTextSchema.nullable(),
   rollover_token: NonBlankTextSchema.nullable(),
   rollover_started_at: NonNegativeIntSchema.nullable(),
   rollover_owner_pid: PositiveIntSchema.nullable(),
@@ -110,6 +138,8 @@ export const linkRowSchema = z.object({
   predecessor_link_id: UuidSchema.nullable(),
   successor_id: UuidSchema.nullable(),
   handoff_summary: z.string().nullable(),
+  runtime_key: NonBlankTextSchema.nullable(),
+  runtime_session_id: NonBlankTextSchema.nullable(),
   failure: NonBlankTextSchema.nullable(),
   created_at: NonNegativeIntSchema,
   ended_at: NonNegativeIntSchema.nullable(),
@@ -140,6 +170,13 @@ export const runRowSchema = z.object({
   started_at: NonNegativeIntSchema.nullable(),
   ended_at: NonNegativeIntSchema.nullable(),
   sdk_session_id: NonBlankTextSchema.nullable(),
+  input_tokens: NonNegativeIntSchema.nullable(),
+  output_tokens: NonNegativeIntSchema.nullable(),
+  cost_usd: CostUsdSchema.nullable(),
+  cost_source: CostSourceSchema.nullable(),
+  runtime_handle: NonBlankTextSchema.nullable(),
+  result_text: z.string().nullable(),
+  transcript_ref: NonBlankTextSchema.nullable(),
 });
 
 export const attachmentRowSchema = z.discriminatedUnion('kind', [
@@ -207,6 +244,17 @@ export function parseOrInvalid<T>(schema: z.ZodType<T>, input: unknown): T {
   return result.data;
 }
 
+/** Parses a stored JSON column with `schema`, mapping failures to `'invalid'`. */
+function parseJsonColumn<T>(schema: z.ZodType<T>, text: string): T {
+  let json: unknown;
+  try {
+    json = JSON.parse(text);
+  } catch {
+    throw new BotRunRepositoryError('invalid', 'Bot run repository: invalid');
+  }
+  return parseOrInvalid(schema, json);
+}
+
 /** Decodes a raw `bot_conversations` row into {@link StoredBotConversation}. */
 export function decodeConversation(raw: unknown): StoredBotConversation {
   const row = parseOrInvalid(conversationRowSchema, raw);
@@ -214,6 +262,13 @@ export function decodeConversation(raw: unknown): StoredBotConversation {
     id: row.id,
     botId: row.bot_id,
     workspaceRoot: row.workspace_root,
+    kind: row.kind,
+    spawnId: row.spawn_id,
+    callerCap:
+      row.caller_cap_json === null
+        ? null
+        : parseJsonColumn(BotCallerCapSchema, row.caller_cap_json),
+    runtimeKey: row.runtime_key,
     rolloverToken: row.rollover_token,
     rolloverStartedAt: row.rollover_started_at,
     rolloverOwnerPid: row.rollover_owner_pid,
@@ -237,6 +292,8 @@ export function decodeLink(raw: unknown): StoredBotSessionLink {
     predecessorId: row.predecessor_link_id,
     successorId: row.successor_id,
     handoffSummary: row.handoff_summary,
+    runtimeKey: row.runtime_key,
+    runtimeSessionId: row.runtime_session_id,
     failure: row.failure,
     createdAt: row.created_at,
     endedAt: row.ended_at,
@@ -246,16 +303,10 @@ export function decodeLink(raw: unknown): StoredBotSessionLink {
 /** Decodes a raw `bot_runs` row (with joined `sdk_session_id` and config JSON) into {@link StoredBotRun}. */
 export function decodeRun(raw: unknown): StoredBotRun {
   const row = parseOrInvalid(runRowSchema, raw);
-  let config: StoredBotRun['config'] = null;
-  if (row.resolved_config_json !== null) {
-    let json: unknown;
-    try {
-      json = JSON.parse(row.resolved_config_json);
-    } catch {
-      throw new BotRunRepositoryError('invalid', 'Bot run repository: invalid');
-    }
-    config = parseOrInvalid(BotResolvedConfigSchema, json);
-  }
+  const config: StoredBotRun['config'] =
+    row.resolved_config_json === null
+      ? null
+      : parseJsonColumn(BotResolvedConfigSchema, row.resolved_config_json);
   return {
     id: row.id,
     conversationId: row.conversation_id,
@@ -281,5 +332,12 @@ export function decodeRun(raw: unknown): StoredBotRun {
     queuedAt: row.queued_at,
     startedAt: row.started_at,
     endedAt: row.ended_at,
+    inputTokens: row.input_tokens,
+    outputTokens: row.output_tokens,
+    costUsd: row.cost_usd,
+    costSource: row.cost_source,
+    runtimeHandle: row.runtime_handle,
+    resultText: row.result_text,
+    transcriptRef: row.transcript_ref,
   };
 }

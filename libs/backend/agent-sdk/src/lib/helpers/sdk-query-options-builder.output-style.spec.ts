@@ -165,7 +165,18 @@ describe('buildFlagSettings — no style is active (G4b)', () => {
   it('the shared constant is frozen, so an accidental mutation cannot silently succeed', () => {
     expect(Object.isFrozen(PTAH_DISABLE_SDK_AUTO_MEMORY)).toBe(true);
     expect(Object.isFrozen(buildFlagSettings())).toBe(true);
-    expect(Object.isFrozen(buildFlagSettings(undefined, undefined, undefined, undefined, undefined, true))).toBe(true);
+    expect(
+      Object.isFrozen(
+        buildFlagSettings(
+          undefined,
+          undefined,
+          undefined,
+          undefined,
+          undefined,
+          true,
+        ),
+      ),
+    ).toBe(true);
   });
 });
 
@@ -295,13 +306,13 @@ describe('build() wiring', () => {
     // (TASK_2026_414), which is why `autoCompact` is an argument here and not
     // a second settings object. The subagent prompt-cache TTL rides it too
     // (TASK_2026_597 N1), and only from this call. The excludes of repeated
-    // CLAUDE.md copies ride it last.
+    // CLAUDE.md copies and the skill switches ride it last.
     //
     // Whitespace-collapsed because the call is formatted across lines; the
     // argument ORDER is what this guard is pinning.
     const normalized = source.replace(/\s+/g, ' ');
     expect(normalized).toContain(
-      "settings: buildFlagSettingsArg( flagStyleConfig, 'accept', this.logger, autoCompact, { ...capabilityFlags, deniedSkillNames: uniqueNames([ ...(capabilityFlags.deniedSkillNames ?? []), ...safeDeniedBundledSkills, ]), }, subagentTtl.sdkValue, claudeMdExcludes, enabledBundledSkills.size === 0, ),",
+      "settings: buildFlagSettingsArg( flagStyleConfig, 'accept', this.logger, autoCompact, { ...capabilityFlags, deniedSkillNames: uniqueNames([ ...(capabilityFlags.deniedSkillNames ?? []), ...safeDeniedBundledSkills, ]), }, subagentTtl.sdkValue, claudeMdExcludes, enabledBundledSkills.size === 0, disableSkillShell, ),",
     );
     // The bare reference is what this task replaced. If it reappears on the
     // options object, the flag tier stops carrying the style.

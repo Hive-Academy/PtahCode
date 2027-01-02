@@ -10,6 +10,12 @@ import type {
  *
  * `purgeInTransaction` reports nothing: it deletes the bot's conversations,
  * so no snapshot is left to send.
+ *
+ * Changes of a delegation conversation are not pushed: listeners match events
+ * by bot id and would show a delegated task as the direct conversation. The
+ * lane view will carry its own event. The writes that only a delegation has
+ * report nothing here; `BotConversationService` drops the id of a delegation
+ * for the writes that both kinds share.
  */
 export function observeRunRepositoryChanges(
   repository: BotRunRepository,
@@ -29,6 +35,12 @@ export function observeRunRepositoryChanges(
       onChanged(snapshot.conversation.id);
       return snapshot;
     },
+    openDelegationConversation: (input) =>
+      repository.openDelegationConversation(input),
+    findConversationBySpawnId: (spawnId) =>
+      repository.findConversationBySpawnId(spawnId),
+    tightenCallerCap: (conversationId, cap) =>
+      repository.tightenCallerCap(conversationId, cap),
     findConversationById: (conversationId) =>
       repository.findConversationById(conversationId),
     findConversation: (botId, workspaceRoot) =>
@@ -64,6 +76,16 @@ export function observeRunRepositoryChanges(
       const result = repository.confirmSteer(input);
       runChanged(result.targetRun);
       return result;
+    },
+    recordRunUsage: (runId, usage) => {
+      const run = repository.recordRunUsage(runId, usage);
+      runChanged(run);
+      return run;
+    },
+    recordRunResult: (runId, result) => {
+      const run = repository.recordRunResult(runId, result);
+      runChanged(run);
+      return run;
     },
     releaseSteerPending: (runId) => {
       const run = repository.releaseSteerPending(runId);
@@ -137,8 +159,11 @@ export function observeRunRepositoryChanges(
     findLinkBySession: (idOrTabId) => repository.findLinkBySession(idOrTabId),
     activeOrLatestRun: (linkId) => repository.activeOrLatestRun(linkId),
     listUnsettledRuns: () => repository.listUnsettledRuns(),
+    listOrphanedDelegationQueues: () =>
+      repository.listOrphanedDelegationQueues(),
     listActiveRollovers: () => repository.listActiveRollovers(),
     countRuns: (botId) => repository.countRuns(botId),
+    countDelegationRuns: (filter) => repository.countDelegationRuns(filter),
     purgeInTransaction: (botId, retention) =>
       repository.purgeInTransaction(botId, retention),
   };

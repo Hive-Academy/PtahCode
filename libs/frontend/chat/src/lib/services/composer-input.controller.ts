@@ -103,8 +103,11 @@ export interface ComposerInputSources {
    * `@` shows this reason as its one row and a file cannot be chosen.
    */
   readonly filesUnsupportedReason?: Signal<string | null>;
-  /** Append the prompt catalogue after the `/` entries. */
-  readonly prompts: boolean;
+  /**
+   * Append the prompt catalogue after the `/` entries. A signal when it
+   * depends on the tab the composer shows.
+   */
+  readonly prompts: boolean | Signal<boolean>;
   /** Enter (no Shift) with the suggestions closed. */
   readonly submit: () => void;
   /** Ctrl/Cmd+Enter. Without it, Ctrl/Cmd+Enter submits like Enter. */
@@ -164,6 +167,11 @@ export class ComposerInputController {
     () => this.sources()?.filesUnsupportedReason?.() ?? null,
   );
 
+  private readonly promptsEnabled = computed(() => {
+    const prompts = this.sources()?.prompts ?? false;
+    return typeof prompts === 'function' ? prompts() : prompts;
+  });
+
   /** Spinner row: a fetch is running, or the `/` source is still loading. */
   readonly isLoadingSuggestions = computed(
     () =>
@@ -208,7 +216,7 @@ export class ComposerInputController {
         ),
         notice: group.commands.length === 0 ? group.emptyReason : undefined,
       }));
-      if (this.sources()?.prompts) {
+      if (this.promptsEnabled()) {
         groups.push({
           label: 'Prompts',
           items: this.toPromptSuggestionItems(query),
@@ -612,7 +620,7 @@ export class ComposerInputController {
     // the commands so the dropdown renders one command group then prompts.
     this._localSuggestions.set([
       ...this.matchCommands(commands, query),
-      ...(this.sources()?.prompts ? this.toPromptSuggestionItems(query) : []),
+      ...(this.promptsEnabled() ? this.toPromptSuggestionItems(query) : []),
     ]);
   }
 
@@ -747,7 +755,7 @@ export class ComposerInputController {
       this.commandSource().state === 'discovery'
     ) {
       this._localSuggestions.set(
-        this.sources()?.prompts
+        this.promptsEnabled()
           ? this.toPromptSuggestionItems(this._currentQuery())
           : [],
       );

@@ -33,14 +33,21 @@ export interface BotRunPolicyProvider {
 
 export const BOT_RUN_POLICY_PROVIDER_TOKEN = SDK_TOKENS.BOT_RUN_POLICY_PROVIDER;
 
+/** Whether another session delegated this run, so caller limits apply to it. */
+export function isDelegatedBotPolicy(policy: BotRunPolicySnapshot): boolean {
+  return Boolean(policy.delegated || policy.callerCap);
+}
+
 /**
  * Start permission level implied by a bot's policy snapshot. Mode `'deny'`
- * always starts at `'ask'` (plus rule 3 enforcement) and `'auto'` starts at
- * `'yolo'`.
+ * and delegated calls below yolo need a prompt-capable session.
  */
 export function botPolicyInitialLevel(
   policy: BotRunPolicySnapshot,
 ): 'ask' | 'yolo' {
   if (policy.mode === 'deny') return 'ask';
+  if (isDelegatedBotPolicy(policy) && policy.callerCap?.level !== 'yolo') {
+    return 'ask';
+  }
   return policy.initialLevel === 'yolo' ? 'yolo' : 'ask';
 }

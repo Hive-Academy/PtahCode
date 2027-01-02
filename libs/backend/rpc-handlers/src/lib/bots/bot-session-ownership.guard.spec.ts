@@ -32,6 +32,8 @@ function makeLink(
     predecessorId: null,
     successorId: null,
     handoffSummary: null,
+    runtimeKey: null,
+    runtimeSessionId: null,
     failure: null,
     createdAt: 1,
     endedAt: null,
@@ -59,6 +61,13 @@ function makeRun(overrides: Partial<StoredBotRun> = {}): StoredBotRun {
     sessionId: 'sdk-bot',
     hostPid: null,
     hostStartedAt: null,
+    inputTokens: null,
+    outputTokens: null,
+    costUsd: null,
+    costSource: null,
+    runtimeHandle: null,
+    resultText: null,
+    transcriptRef: null,
     error: null,
     queuedAt: 1,
     startedAt: 2,
@@ -199,6 +208,36 @@ describe('BotSessionOwnershipGuard', () => {
         ).rejects.toMatchObject({ errorCode: 'BOT_SESSION_OWNED' });
       },
     );
+  });
+
+  it('reports a delegation link as delegation and refuses ordinary chat on it', async () => {
+    const runRepo = {
+      findLinkBySession: jest.fn((id: string) =>
+        id === 'tab-lane' ? makeLink({ tabId: 'tab-lane' }) : null,
+      ),
+      findConversationById: jest.fn(() => ({
+        conversation: {
+          id: 'conv-1',
+          botId: BOT_UUID,
+          workspaceRoot: '/ws',
+          kind: 'delegation',
+        },
+      })),
+    };
+    const guard = new BotSessionOwnershipGuard(runRepo as never, null, null);
+    const ids = { sessionId: 'tab-lane', tabId: 'tab-lane' };
+
+    await expect(guard.inspectOwnership(ids)).resolves.toMatchObject({
+      owned: true,
+      linkKind: 'delegation',
+      conversationId: 'conv-1',
+    });
+    await expect(guard.assertNotBotOwned(ids)).rejects.toMatchObject({
+      errorCode: 'BOT_SESSION_OWNED',
+    });
+    await expect(
+      guard.assertCanStartOrdinaryChat({ tabId: 'tab-lane' }),
+    ).rejects.toMatchObject({ errorCode: 'BOT_SESSION_OWNED' });
   });
 
   it('refuses with BOT_SESSION_OWNED when provenance association or metadata botId matches', async () => {

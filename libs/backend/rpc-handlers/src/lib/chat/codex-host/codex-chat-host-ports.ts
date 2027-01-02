@@ -399,7 +399,7 @@ export function createCodexChatHostPorts(
     createScope: deps.createScope,
     metadata: deps.metadata,
     approvals: deps.approvals,
-    callbacks: (id, turn) => deps.callbacks(id, turn),
+    callbacks: (id, turn, billingMode) => deps.callbacks(id, turn, billingMode),
     async resolveBilling(context, home, signal) {
       const billingMode = await resolveBillingMode(
         home,

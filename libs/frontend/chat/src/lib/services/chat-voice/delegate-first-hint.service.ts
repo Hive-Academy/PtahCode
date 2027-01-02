@@ -7,7 +7,11 @@ const STORAGE_KEY = 'ptah.voice.delegateFirstHint.dismissed';
 
 type HintTab = Pick<
   TabState,
-  'delegateFirst' | 'commandCenterOrigin' | 'agentOrigin' | 'isChildSession'
+  | 'delegateFirst'
+  | 'commandCenterOrigin'
+  | 'agentOrigin'
+  | 'isChildSession'
+  | 'bot'
 >;
 
 /**
@@ -30,6 +34,8 @@ export class DelegateFirstHintService {
     if (!tab || this.dismissedFlag()) return false;
     if (validCommandCenterOrigin(tab.commandCenterOrigin)) return false;
     if (tab.agentOrigin != null || tab.isChildSession === true) return false;
+    // A bot controls its own settings, and its composer hides the switch.
+    if (tab.bot) return false;
     if (tab.delegateFirst === true) return false;
     return delegateFirstProviderSupported(providerId);
   }

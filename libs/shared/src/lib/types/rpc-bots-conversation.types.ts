@@ -9,12 +9,15 @@ export type BotRunPolicyMode = z.output<typeof schemas.BotRunPolicyModeSchema>;
 export type BotRunInitialLevel = z.output<
   typeof schemas.BotRunInitialLevelSchema
 >;
+export type BotCallerLevel = z.output<typeof schemas.BotCallerLevelSchema>;
+export type BotCallerCap = z.output<typeof schemas.BotCallerCapSchema>;
 export type BotRunPolicySnapshot = z.output<
   typeof schemas.BotRunPolicySnapshotSchema
 >;
 export type BotResolvedConfig = z.output<
   typeof schemas.BotResolvedConfigSchema
 >;
+export type BotRunUsage = z.output<typeof schemas.BotRunUsageSchema>;
 export type BotRun = z.output<typeof schemas.BotRunSchema>;
 export type BotSessionLinkState = z.output<
   typeof schemas.BotSessionLinkStateSchema

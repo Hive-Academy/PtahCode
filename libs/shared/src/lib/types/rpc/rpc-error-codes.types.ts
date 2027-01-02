@@ -33,6 +33,10 @@ export const RPC_USER_ERROR_CODES = [
   'BOT_SESSION_OWNED',
   /** Input for a bot session arrived without the admitted active run. */
   'BOT_RUN_REQUIRED',
+  /** The caller of a bot delegation has no limits Ptah can express (G26). */
+  'BOT_DELEGATION_CALLER_UNSUPPORTED',
+  /** A delegation limit (per caller, per bot or per host) is reached. */
+  'BOT_DELEGATION_LIMIT',
   'REVIEW_DISABLED',
   'SESSION_NOT_FOUND',
   /** The live session registration changed during follow-up admission. */

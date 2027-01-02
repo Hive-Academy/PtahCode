@@ -5,6 +5,7 @@ import {
   type SessionIdResolvedCallbackRegistry,
   type SessionLifecycleManager,
   type SessionTurnStateRegistry,
+  type StopCallbackRegistry,
   type BotTurnDispatch,
 } from '@ptah-extension/agent-sdk';
 import type {
@@ -30,6 +31,7 @@ import type { BotRunRepository } from '@ptah-extension/persistence-sqlite';
 import type { ModelSettings } from '@ptah-extension/settings-core';
 import {
   isTerminalTurnPhase,
+  stripSpokenBlock,
   type BotRolloverPrompt,
   type IAgentAdapter,
   type SessionId,
@@ -54,6 +56,11 @@ import {
 } from './bot-session-host-helpers';
 import { resolveBotHostExecution } from './bot-session-host-resolution';
 import type { BotRunAttendanceRegistry } from './bot-run-attendance.registry';
+import {
+  turnUsageBetween,
+  type BotHostSessionStats,
+  type BotHostSessionStatsReader,
+} from './bot-turn-usage';
 import { runBotHostRolloverSummary } from './bot-session-host-summary';
 
 export interface BotHostContextUsageReader {
@@ -105,6 +112,13 @@ export interface BotSessionHostDependencies {
   readonly sessionLifecycle?: Pick<SessionLifecycleManager, 'find'> &
     Partial<Pick<SessionLifecycleManager, 'onBotTurnDispatched'>>;
   readonly contextUsagePort?: BotHostContextUsageReader;
+  /**
+   * Session totals. The stream adds each accepted SDK result to them before it
+   * publishes the terminal state of the turn. Absent: settles carry no usage.
+   */
+  readonly sessionStats?: BotHostSessionStatsReader;
+  /** Full final text of each turn. Absent: settles carry no result text. */
+  readonly stopEvents?: Pick<StopCallbackRegistry, 'register'>;
   readonly historyRouter?: Pick<SessionHistoryRouter, 'readSessionHistory'>;
   readonly runRepository?: Pick<BotRunRepository, 'listActiveRollovers'>;
   readonly processStartTimeProbe?: Pick<
@@ -124,6 +138,7 @@ export interface BotSessionHostDependencies {
 const EMITTED_REVISION_CAP = 512;
 const PENDING_RETIREMENT_CAP = 256;
 const RUN_TRACKING_CAP = 512;
+const RESULT_TEXT_MAX_LENGTH = 100_000;
 
 function setCapped<K, V>(map: Map<K, V>, key: K, value: V): void {
   if (!map.has(key) && map.size >= RUN_TRACKING_CAP) {
@@ -148,6 +163,12 @@ interface TurnRunBinding {
    * the run. Cleared by that end.
    */
   previousRetirementId: string | null;
+  /**
+   * Session totals before this turn; `null` for a session with no earlier turn
+   * and `undefined` while they are unknown.
+   */
+  statsBefore: BotHostSessionStats | null | undefined;
+  resultText?: string;
 }
 
 type TurnEndMark = NonNullable<
@@ -399,17 +420,15 @@ export class BotSessionHostAdapter implements BotSessionHostPort {
     }
   }
 
-  async retireUnboundSession(tabId: string): Promise<boolean> {
-    const record = this.deps.sessionLifecycle?.find(tabId);
-    const activeId = record?.realSessionId ?? tabId;
-    const isActive =
-      this.deps.sdkAdapter.isSessionActive(activeId as SessionId) ||
-      (activeId !== tabId &&
-        this.deps.sdkAdapter.isSessionActive(tabId as SessionId));
-    if (!isActive) {
-      return false;
-    }
+  async retireUnboundSession(tabId: string, mode?: 'idle'): Promise<boolean> {
     try {
+      const record = this.deps.sessionLifecycle?.find(tabId);
+      const activeId = record?.realSessionId ?? tabId;
+      const isActive =
+        this.deps.sdkAdapter.isSessionActive(activeId as SessionId) ||
+        (activeId !== tabId &&
+          this.deps.sdkAdapter.isSessionActive(tabId as SessionId));
+      if (!isActive) return mode === 'idle';
       await this.deps.sdkAdapter.interruptSession(
         activeId as SessionId,
         'user-stop',
@@ -682,7 +701,10 @@ export class BotSessionHostAdapter implements BotSessionHostPort {
         ({ tabId, sessionId, event }) => {
           const targetSessionId = sessionId ?? tabId;
           if (!targetSessionId) return;
-          if (!isTerminalTurnPhase(event.phase)) return;
+          if (!isTerminalTurnPhase(event.phase)) {
+            this.noteStatsBefore(targetSessionId, tabId);
+            return;
+          }
           this.emitTerminalTurnState(targetSessionId, tabId, event);
         },
       );
@@ -712,6 +734,18 @@ export class BotSessionHostAdapter implements BotSessionHostPort {
       },
     );
     this.upstreamUnsubscribers.push(unsubGenerating);
+
+    if (this.deps.stopEvents) {
+      const unsub = this.deps.stopEvents.register((stop) => {
+        const binding = this.turnRunBySession.get(stop.sessionId);
+        if (binding === undefined || stop.lastAssistantMessage === null) return;
+        binding.resultText = stripSpokenBlock(stop.lastAssistantMessage).slice(
+          0,
+          RESULT_TEXT_MAX_LENGTH,
+        );
+      });
+      this.upstreamUnsubscribers.push(unsub);
+    }
 
     const lifecycle = this.deps.sessionLifecycle;
     if (lifecycle?.onBotTurnDispatched) {
@@ -794,18 +828,53 @@ export class BotSessionHostAdapter implements BotSessionHostPort {
       );
     }
     const contextUsage = this.contextUsage(sessionId) ?? undefined;
-    const runId = this.takeTurnRun(sessionId, tabId);
+    const run = this.takeTurnRun(sessionId, tabId);
+    const usage = run && this.turnUsage(run, sessionId, [sessionId, tabId]);
     this.emit({
       type: 'turn-settled',
       ...(tabId ? { tabId } : {}),
       sessionId,
-      ...(runId !== undefined ? { runId } : {}),
+      ...(run ? { runId: run.runId } : {}),
       outcome,
       ...(errorCode !== undefined ? { errorCode } : {}),
       ...(error !== undefined ? { error } : {}),
       ...(promptTooLong ? { promptTooLong: true } : {}),
       ...(contextUsage ? { contextUsage } : {}),
+      ...(usage ? { usage } : {}),
+      ...(run?.resultText !== undefined ? { resultText: run.resultText } : {}),
     });
+  }
+
+  private readStats(
+    keys: readonly (string | null | undefined)[],
+  ): BotHostSessionStats | undefined {
+    for (const key of keys) {
+      const stats = key ? this.deps.sessionStats?.snapshot(key) : null;
+      if (stats) return stats;
+    }
+    return undefined;
+  }
+
+  /** Totals that were not readable at dispatch are read when the turn streams. */
+  private noteStatsBefore(sessionId: string, tabId: string | undefined): void {
+    const binding = this.turnRunBySession.get(sessionId);
+    if (binding === undefined || binding.statsBefore !== undefined) return;
+    binding.statsBefore = this.readStats([sessionId, tabId]);
+  }
+
+  private turnUsage(
+    run: TurnRunBinding,
+    sessionId: string,
+    keys: readonly (string | undefined)[],
+  ): ReturnType<typeof turnUsageBetween> {
+    const after = this.readStats(keys);
+    if (run.statsBefore === undefined || after === undefined) return undefined;
+    const record = this.deps.sessionLifecycle?.find(sessionId);
+    return turnUsageBetween(
+      run.statsBefore,
+      after,
+      record?.usageCostSource === 'reported',
+    );
   }
 
   /**
@@ -834,6 +903,8 @@ export class BotSessionHostAdapter implements BotSessionHostPort {
       runId: dispatch.botRunId,
       turnEndFloor: this.lastTurnEnd(keys)?.sequence ?? 0,
       previousRetirementId: dispatch.previousEndRetirementId,
+      statsBefore:
+        dispatch.realSessionId === null ? null : this.readStats(keys),
     };
     for (const key of keys) {
       setCapped(this.turnRunBySession, key, binding);
@@ -875,7 +946,7 @@ export class BotSessionHostAdapter implements BotSessionHostPort {
   private takeTurnRun(
     sessionId: string,
     tabId: string | undefined,
-  ): string | undefined {
+  ): TurnRunBinding | undefined {
     const binding = this.turnRunBySession.get(sessionId);
     if (binding === undefined) return undefined;
     const turnEnd = this.lastTurnEnd([sessionId, tabId]);
@@ -888,6 +959,9 @@ export class BotSessionHostAdapter implements BotSessionHostPort {
     if (retiresPrevious || turnEnd.unattributed) {
       if (retiresPrevious) binding.previousRetirementId = null;
       binding.turnEndFloor = Math.max(binding.turnEndFloor, turnEnd.sequence);
+      // This end belongs to another turn, and so do its usage and text.
+      binding.statsBefore = this.readStats([sessionId, tabId]);
+      binding.resultText = undefined;
       this.deps.logger.debug(
         retiresPrevious
           ? '[BotSessionHostAdapter] Turn end of the previous turn skipped for the dispatched run'
@@ -897,7 +971,7 @@ export class BotSessionHostAdapter implements BotSessionHostPort {
       return undefined;
     }
     this.forgetTurnRun(binding.runId);
-    return binding.runId;
+    return binding;
   }
 
   /** The newest real turn end the registry reports for any of `keys`. */

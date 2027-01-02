@@ -77,14 +77,14 @@ import { avatarErrorMessage, botErrorMessage } from './bot-error-messages';
             }
           </span>
           <span class="name">{{ item.name }}</span>
-          <ptah-status
-            [status]="status() === 'enabled' ? 'online' : 'pending'"
-            [label]="statusLabel()"
-          />
           @if (item.description) {
             <span class="description">{{ item.description }}</span>
           }
           <span class="metadata">
+            <ptah-status
+              [status]="status() === 'enabled' ? 'online' : 'pending'"
+              [label]="statusLabel()"
+            />
             <span ptahBadge>{{
               item.scope.kind === 'user' ? 'User' : 'Workspace'
             }}</span>
@@ -101,10 +101,11 @@ import { avatarErrorMessage, botErrorMessage } from './bot-error-messages';
             class="talk-btn"
             data-testid="row-talk-to-bot"
             [attr.aria-label]="talkAccessibleName()"
+            title="Talk to bot"
             (click)="talkToBot.emit(item.id)"
           >
             <lucide-icon [img]="talkIcon" [size]="14" aria-hidden="true" />
-            Talk to bot
+            <span class="talk-label">Talk to bot</span>
           </button>
         }
       </div>
@@ -124,6 +125,7 @@ import { avatarErrorMessage, botErrorMessage } from './bot-error-messages';
     `
       :host {
         display: block;
+        container-type: inline-size;
       }
       .row-shell {
         display: flex;
@@ -132,7 +134,7 @@ import { avatarErrorMessage, botErrorMessage } from './bot-error-messages';
       }
       .bot-row {
         display: grid;
-        grid-template-columns: 32px minmax(0, 1fr) auto;
+        grid-template-columns: 32px minmax(0, 1fr);
         gap: 4px 8px;
         flex: 1 1 auto;
         min-width: 0;
@@ -145,6 +147,15 @@ import { avatarErrorMessage, botErrorMessage } from './bot-error-messages';
       }
       .talk-btn {
         flex-shrink: 0;
+      }
+      /* Icon only in the narrow list: the text would cut the bot name. */
+      .talk-label {
+        display: none;
+      }
+      @container (min-width: 420px) {
+        .talk-label {
+          display: inline;
+        }
       }
       .bot-row:hover {
         background: var(--surface-1);
@@ -184,7 +195,7 @@ import { avatarErrorMessage, botErrorMessage } from './bot-error-messages';
       }
       .description,
       .metadata {
-        grid-column: 2 / -1;
+        grid-column: 2;
         color: var(--bcm);
       }
       .metadata {

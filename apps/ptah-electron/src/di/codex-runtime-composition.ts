@@ -92,6 +92,7 @@ import {
   type CodexBackgroundRunnerPorts,
 } from '@ptah-extension/cli-agent-runtime';
 import { electronCodexAccountHome } from './codex-account-probe-composition';
+import { withCodexChatLimitEvidence } from './chat-limit-evidence';
 import { withCodexChatThreadLimits } from './codex-chat-thread-limits';
 import { createElectronBackgroundMcpAttachmentFactory } from './background-mcp-attachment-factory';
 
@@ -1049,7 +1050,7 @@ function createElectronCodexAdapterPorts(
   sessions: NonNullable<CodexChatAdapterPorts['sessions']>,
 ): CodexChatHostPorts & Pick<CodexChatAdapterPorts, 'driver'> {
   const { container, input, logger, metadataStore, store, lookup } = context;
-  const { tabId, preparedTabs } = context.state;
+  const { tabId, preparedTabs, profiles } = context.state;
   const { deps, broadcaster } = host;
   const { createScope } = scope;
   // Resolved on use, so the registration order does not matter here.
@@ -1177,17 +1178,25 @@ function createElectronCodexAdapterPorts(
         ? store.read(row.codexThread.contextId)
         : undefined;
     },
-    callbacks: (id, turn) =>
-      createCodexChatEventCallbacks({
-        sessionId: id,
-        tabId: tabId(id),
-        turn,
-        logger,
-        webviewManager: deps.webviewManager,
-        delivery: container.resolve<CodexChatEventCallbacksDeps['delivery']>(
-          CHAT_TOKENS.STREAM_DELIVERY_COORDINATOR,
-        ),
-      }),
+    callbacks: (id, turn, billingMode) =>
+      withCodexChatLimitEvidence(
+        createCodexChatEventCallbacks({
+          sessionId: id,
+          tabId: tabId(id),
+          turn,
+          logger,
+          webviewManager: deps.webviewManager,
+          delivery: container.resolve<CodexChatEventCallbacksDeps['delivery']>(
+            CHAT_TOKENS.STREAM_DELIVERY_COORDINATOR,
+          ),
+        }),
+        {
+          container,
+          logger,
+          profile: profiles.get(id)?.profile,
+          billingMode,
+        },
+      ),
   });
   const limitedProfile = withCodexChatThreadLimits(ports.profile, {
     container,

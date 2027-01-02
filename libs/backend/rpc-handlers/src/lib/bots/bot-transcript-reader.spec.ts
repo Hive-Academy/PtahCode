@@ -34,6 +34,8 @@ function makeLink(
     predecessorId: null,
     successorId: null,
     handoffSummary: null,
+    runtimeKey: null,
+    runtimeSessionId: null,
     failure: null,
     createdAt: 1000,
     endedAt: null,
@@ -51,6 +53,13 @@ function makeRun(overrides: Partial<StoredBotRun> = {}): StoredBotRun {
     trigger: 'manual',
     hostPid: 123,
     hostStartedAt: 1000,
+    inputTokens: null,
+    outputTokens: null,
+    costUsd: null,
+    costSource: null,
+    runtimeHandle: null,
+    resultText: null,
+    transcriptRef: null,
     sequence: 1,
     kind: 'message',
     source: 'ui',
@@ -74,6 +83,10 @@ function makeSnapshot(): BotConversationSnapshot {
     id: CONV_ID,
     botId: BOT_ID,
     workspaceRoot: WORKSPACE,
+    kind: 'direct',
+    spawnId: null,
+    callerCap: null,
+    runtimeKey: null,
     rolloverToken: null,
     rolloverStartedAt: null,
     rolloverOwnerPid: null,
@@ -102,6 +115,7 @@ function setup(
     eventsBySession?: Record<string, FlatStreamEventUnion[]>;
     botExists?: boolean;
     snapshot?: BotConversationSnapshot | null;
+    delegation?: BotConversationSnapshot;
     withHistoryRead?: boolean;
   } = {},
 ) {
@@ -122,6 +136,9 @@ function setup(
   const runRepository = {
     findConversation: jest.fn(() =>
       options.snapshot === undefined ? makeSnapshot() : options.snapshot,
+    ),
+    findConversationById: jest.fn((id: string) =>
+      options.delegation?.conversation.id === id ? options.delegation : null,
     ),
     listRuns: jest.fn(
       ({
@@ -1564,5 +1581,77 @@ describe('BotTranscriptReader', () => {
     expect(result.entries[199].runId).toBe(
       '01955b3c-8f8a-7f2a-9a3b-000000000020',
     );
+  });
+
+  describe('delegated conversations', () => {
+    const CALLER = 'caller-tab';
+
+    function delegationSnapshot(): BotConversationSnapshot {
+      const snapshot = makeSnapshot();
+      return {
+        ...snapshot,
+        conversation: {
+          ...snapshot.conversation,
+          kind: 'delegation',
+          spawnId: 'spawn-1',
+          callerCap: {
+            callerSessionId: CALLER,
+            level: 'ask',
+            deny: [],
+            attended: true,
+          },
+        },
+      };
+    }
+
+    function delegationSetup() {
+      return setup({
+        // The direct lookup of the repository never returns a delegation.
+        snapshot: null,
+        delegation: delegationSnapshot(),
+        ...buildMultiAssistantConversation(1, 1),
+      });
+    }
+
+    it('is readable by id for its caller and never through the direct path', async () => {
+      const { reader } = delegationSetup();
+
+      const byId = await reader.readDelegationTranscript({
+        conversationId: CONV_ID,
+        callerSessionId: CALLER,
+      });
+      expect(byId.entries.map((entry) => entry.role)).toEqual([
+        'user',
+        'assistant',
+      ]);
+
+      await expect(
+        reader.readTranscript({ botId: BOT_ID, workspaceRoot: WORKSPACE }),
+      ).resolves.toEqual({ entries: [], nextCursor: null });
+    });
+
+    it('refuses another session, an unknown id and a direct conversation', async () => {
+      const { reader } = delegationSetup();
+      await expect(
+        reader.readDelegationTranscript({
+          conversationId: CONV_ID,
+          callerSessionId: 'other-tab',
+        }),
+      ).rejects.toMatchObject({ code: 'BOT_SESSION_OWNED' });
+      await expect(
+        reader.readDelegationTranscript({
+          conversationId: 'missing',
+          callerSessionId: CALLER,
+        }),
+      ).rejects.toMatchObject({ code: 'BOT_NOT_FOUND' });
+
+      const direct = setup({ delegation: makeSnapshot() });
+      await expect(
+        direct.reader.readDelegationTranscript({
+          conversationId: CONV_ID,
+          callerSessionId: CALLER,
+        }),
+      ).rejects.toMatchObject({ code: 'BOT_NOT_FOUND' });
+    });
   });
 });

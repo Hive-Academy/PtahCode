@@ -127,6 +127,14 @@ function setup(persistence = true) {
     SDK_TOKENS.SDK_SESSION_TURN_STATE_REGISTRY,
     new SessionTurnStateRegistry(),
   );
+  // Registered by the SDK services in production. The delegation caller watches
+  // it for the end of a caller session, so a stand-in keeps the graph resolvable.
+  c.registerInstance(SDK_TOKENS.SDK_SESSION_LIFECYCLE_MANAGER, {
+    find: jest.fn(),
+    isBotSession: jest.fn(() => false),
+    onRecordRemoved: jest.fn(() => () => undefined),
+    onRealSessionIdRebound: jest.fn(() => () => undefined),
+  });
   if (persistence) {
     c.registerInstance(PERSISTENCE_TOKENS.SQLITE_DB_PATH, ':memory:');
     registerPersistenceSqliteServices(c, c.resolve<Logger>(TOKENS.LOGGER));
@@ -295,12 +303,15 @@ describe('Electron bots composition (B10)', () => {
       BOTS_TOKENS.CATALOG,
       SDK_TOKENS.BOT_RUN_POLICY_PROVIDER,
       SDK_TOKENS.BOT_RUN_ATTENDANCE,
+      SDK_TOKENS.CALLER_CAP_PROVIDER,
+      BOTS_TOKENS.DELEGATION_CALLER,
       BOT_SESSION_OWNERSHIP_GUARD_TOKEN,
       BOT_CHAT_COMMAND_ROUTER_TOKEN,
       BOTS_TOKENS.SESSION_HOST,
       BOT_TRANSCRIPT_READER_TOKEN,
       BOTS_TOKENS.APPLICATION,
       BOTS_TOKENS.CONVERSATION,
+      BOTS_TOKENS.DELEGATION,
       BOT_DRAFT_TOKENS.CHANGE_NOTIFIER,
       BOT_DRAFT_TOKENS.DESKTOP_CONTROL,
       BOT_DRAFT_TOKENS.BOTS_PORT,
@@ -659,13 +670,13 @@ describe('Electron bots composition (B10)', () => {
       'registerBotsServices(container, {',
       'new BotsRpcHandlers(',
     );
-    // Conversation changes are pushed to the renderer, not polled.
+    // Conversation changes are pushed to the bot tabs of the chat, not polled.
     expectInOrder(
       helper,
       'registerBotsServices(container, {',
       'onConversationChanged: createBotConversationChangedBroadcaster(container)',
     );
-    // Bot record changes are pushed too, for a conversation panel that is open.
+    // Bot record changes are pushed too, for the same bot tabs.
     expectInOrder(
       helper,
       'const onBotChanged = createBotChangedBroadcaster(container)',

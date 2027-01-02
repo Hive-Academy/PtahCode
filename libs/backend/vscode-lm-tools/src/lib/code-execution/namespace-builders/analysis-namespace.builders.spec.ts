@@ -159,7 +159,10 @@ function makeMocks(): AnalysisNamespaceDependencies & {
     reserveBuild: jest.Mock;
     getBuildState: jest.Mock;
   };
-  _workspaceProvider: { getWorkspaceRoot: jest.Mock };
+  _workspaceProvider: {
+    getWorkspaceRoot: jest.Mock;
+    getWorkspaceFolders: jest.Mock;
+  };
   _fileSystemProvider: { findFiles: jest.Mock };
 } {
   const _contextOptimizer = {
@@ -192,6 +195,9 @@ function makeMocks(): AnalysisNamespaceDependencies & {
   };
   const _workspaceProvider = {
     getWorkspaceRoot: jest.fn().mockReturnValue('D:/ws'),
+    // The containment guard of the path-taking reads uses the host's open
+    // folders beside the session root.
+    getWorkspaceFolders: jest.fn().mockReturnValue(['D:/ws']),
   };
   const _fileSystemProvider = { findFiles: jest.fn().mockResolvedValue([]) };
 
@@ -260,7 +266,7 @@ describe('buildContextNamespace', () => {
     expect(out.content).toBe('// ok');
   });
 
-  it('enrichFile passes an absolute path through unchanged', async () => {
+  it('enrichFile passes an absolute path inside the workspace through unchanged', async () => {
     const deps = makeMocks();
     deps._contextEnrichment.generateStructuralSummary.mockResolvedValue({
       content: '// ok',
@@ -269,14 +275,93 @@ describe('buildContextNamespace', () => {
       originalTokenCount: 20,
       reductionPercentage: 50,
     });
-    const abs = 'D:\\elsewhere\\b.ts';
+    const abs = '/ws/b.ts';
+    deps._workspaceProvider.getWorkspaceRoot.mockReturnValue('/ws');
+    deps._workspaceProvider.getWorkspaceFolders.mockReturnValue(['/ws']);
 
     await buildContextNamespace(deps).enrichFile(abs);
 
     expect(
       deps._contextEnrichment.generateStructuralSummary,
     ).toHaveBeenCalledWith(abs, 'typescript');
-    expect(deps._workspaceProvider.getWorkspaceRoot).not.toHaveBeenCalled();
+  });
+
+  it('enrichFile takes the language from the requested name when the read path is a link target with another name', async () => {
+    // An absolute path with `..` is read by its canonical path. The link
+    // target here is `b.ts.orig`, but the file was asked for as `b.ts`.
+    const tmp = fs.realpathSync(
+      fs.mkdtempSync(path.join(os.tmpdir(), 'ptah-enrich-lang-')),
+    );
+    try {
+      fs.mkdirSync(path.join(tmp, 'sub'));
+      fs.writeFileSync(path.join(tmp, 'b.ts.orig'), 'export const b = 1;');
+      try {
+        fs.symlinkSync(
+          path.join(tmp, 'b.ts.orig'),
+          path.join(tmp, 'b.ts'),
+          'file',
+        );
+      } catch (error: unknown) {
+        console.warn(
+          `[T4] language spec skipped: cannot create a file link (${String(error)})`,
+        );
+        return;
+      }
+      const deps = makeMocks();
+      deps._contextEnrichment.generateStructuralSummary.mockResolvedValue({
+        content: '// ok',
+        mode: 'full',
+        tokenCount: 10,
+        originalTokenCount: 20,
+        reductionPercentage: 50,
+      });
+      deps._workspaceProvider.getWorkspaceRoot.mockReturnValue(tmp);
+      deps._workspaceProvider.getWorkspaceFolders.mockReturnValue([tmp]);
+
+      await buildContextNamespace(deps).enrichFile(
+        `${tmp.replace(/\\/g, '/')}/sub/../b.ts`,
+      );
+
+      const [readPath, language] =
+        deps._contextEnrichment.generateStructuralSummary.mock.calls[0];
+      expect(String(readPath).replace(/\\/g, '/')).toMatch(/\/b\.ts\.orig$/);
+      expect(language).toBe('typescript');
+    } finally {
+      fs.rmSync(tmp, { recursive: true, force: true });
+    }
+  });
+
+  it.each([
+    ['an absolute path outside the workspace', '/elsewhere/b.ts'],
+    ['a relative path that climbs out', '../elsewhere/b.ts'],
+  ])('enrichFile reads no file for %s', async (_label, file) => {
+    const deps = makeMocks();
+    deps._workspaceProvider.getWorkspaceRoot.mockReturnValue('/ws');
+    deps._workspaceProvider.getWorkspaceFolders.mockReturnValue(['/ws']);
+
+    const out = await buildContextNamespace(deps).enrichFile(file);
+
+    expect(
+      deps._contextEnrichment.generateStructuralSummary,
+    ).not.toHaveBeenCalled();
+    expect(out.mode).toBe('full');
+    expect(out.reason).toBe('read-failed');
+    expect(out.content).toContain('outside the workspace');
+  });
+
+  it('enrichFile reads no file when the caller root is not an open folder', async () => {
+    const deps = makeMocks();
+    // The session root can come from the `/workspace/{root}` segment of the
+    // caller's MCP URL, so it may not widen the allowed set on its own.
+    deps._workspaceProvider.getWorkspaceRoot.mockReturnValue('/elsewhere');
+    deps._workspaceProvider.getWorkspaceFolders.mockReturnValue(['/ws']);
+
+    const out = await buildContextNamespace(deps).enrichFile('b.ts');
+
+    expect(
+      deps._contextEnrichment.generateStructuralSummary,
+    ).not.toHaveBeenCalled();
+    expect(out.reason).toBe('read-failed');
   });
 
   it('enrichFile swallows errors and returns a read-failed full result', async () => {
@@ -297,6 +382,7 @@ describe('buildContextNamespace', () => {
   it('enrichFile reports read-failed when a relative path has no workspace root', async () => {
     const deps = makeMocks();
     deps._workspaceProvider.getWorkspaceRoot.mockReturnValue(undefined);
+    deps._workspaceProvider.getWorkspaceFolders.mockReturnValue([]);
 
     const out = await buildContextNamespace(deps).enrichFile('src/a.ts');
 
@@ -1511,9 +1597,12 @@ describe('buildDependencyNamespace', () => {
       'Dependency graph unavailable: not built yet',
     );
     expect(deps._dependencyGraph.getDependencies).not.toHaveBeenCalled();
-    expect(warn).toHaveBeenCalledWith('[DependencyNamespace] getDependents failed', {
-      errorName: 'GraphNotBuilt',
-    });
+    expect(warn).toHaveBeenCalledWith(
+      '[DependencyNamespace] getDependents failed',
+      {
+        errorName: 'GraphNotBuilt',
+      },
+    );
   });
 
   it('getDependencies / getDependents reject when the covering graph has no node for the file', async () => {
@@ -1532,9 +1621,12 @@ describe('buildDependencyNamespace', () => {
     );
     expect(deps._dependencyGraph.getDependencies).not.toHaveBeenCalled();
     expect(deps._dependencyGraph.getDependents).not.toHaveBeenCalled();
-    expect(warn).toHaveBeenCalledWith('[DependencyNamespace] getDependents failed', {
-      errorName: 'FileNotInGraph',
-    });
+    expect(warn).toHaveBeenCalledWith(
+      '[DependencyNamespace] getDependents failed',
+      {
+        errorName: 'FileNotInGraph',
+      },
+    );
   });
 
   it('getDependencies / getDependents resolve [] for a lookup that found nothing', async () => {
@@ -1838,7 +1930,12 @@ describe('ptah_context_enrich_file on .tsx through the real dispatcher (Batch 29
   afterAll(() => parser.dispose());
 
   function dispatcherDeps(): ProtocolHandlerDependencies {
-    const workspaceProvider = { getWorkspaceRoot: () => ROOT };
+    // A host reports its root as an open folder; the containment guard needs
+    // that list.
+    const workspaceProvider = {
+      getWorkspaceRoot: () => ROOT,
+      getWorkspaceFolders: () => [ROOT],
+    };
     const enrichment = new RealContextEnrichmentService(
       parser,
       {

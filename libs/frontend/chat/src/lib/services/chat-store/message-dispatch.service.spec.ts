@@ -123,7 +123,9 @@ describe('MessageDispatchService', () => {
 
     closeListeners = [];
     const tabManagerMock = {
-      onTabClosed: (listener: (event: { tabId: string; kind: string }) => void) => {
+      onTabClosed: (
+        listener: (event: { tabId: string; kind: string }) => void,
+      ) => {
         closeListeners.push(listener);
         return () => undefined;
       },
@@ -269,15 +271,23 @@ describe('MessageDispatchService', () => {
       const outcome = { success: false, cancelled: true };
       const log = jest.spyOn(console, 'error').mockImplementation();
       sendMock.mockImplementation(async () => {
-        tabs = tabs.map((tab) => ({ ...tab, status: 'streaming', lastTerminalReason: 'api_error' }));
+        tabs = tabs.map((tab) => ({
+          ...tab,
+          status: 'streaming',
+          lastTerminalReason: 'api_error',
+        }));
         return outcome;
       });
       try {
-        await expect(service.sendOrQueueMessage('/compact')).resolves.toEqual(outcome);
+        await expect(service.sendOrQueueMessage('/compact')).resolves.toEqual(
+          outcome,
+        );
         expect(setMessagesMock).not.toHaveBeenCalled();
         expect(tabs[0].status).toBe('loaded');
         expect(tabs[0].lastTerminalReason).toBeNull();
-        expect(TestBed.inject(TabManagerService).markTabIdle).toHaveBeenCalledWith('tab-1');
+        expect(
+          TestBed.inject(TabManagerService).markTabIdle,
+        ).toHaveBeenCalledWith('tab-1');
         expect(log).not.toHaveBeenCalled();
       } finally {
         log.mockRestore();
@@ -291,13 +301,21 @@ describe('MessageDispatchService', () => {
         return outcome;
       });
 
-      await expect(service.sendOrQueueMessage('/compact')).resolves.toEqual(outcome);
+      await expect(service.sendOrQueueMessage('/compact')).resolves.toEqual(
+        outcome,
+      );
 
       expect(setMessagesMock).not.toHaveBeenCalled();
       expect(tabs[0].lastTerminalReason).toBe('api_error');
-      expect(TestBed.inject(TabManagerService).markLoaded).not.toHaveBeenCalled();
-      expect(TestBed.inject(TabManagerService).markTabIdle).not.toHaveBeenCalled();
-      expect(TestBed.inject(TabManagerService).setLastTerminalReason).not.toHaveBeenCalled();
+      expect(
+        TestBed.inject(TabManagerService).markLoaded,
+      ).not.toHaveBeenCalled();
+      expect(
+        TestBed.inject(TabManagerService).markTabIdle,
+      ).not.toHaveBeenCalled();
+      expect(
+        TestBed.inject(TabManagerService).setLastTerminalReason,
+      ).not.toHaveBeenCalled();
     });
 
     it('blocks /context slash command for non-Anthropic providers', async () => {
@@ -348,8 +366,13 @@ describe('MessageDispatchService', () => {
 
     it('queues a typed handoff on a legacy work refusal', async () => {
       activeTabStatus.set('awaiting-background');
-      sendMock.mockResolvedValue({ success: false, error: 'Work is still running in this session.' });
-      const outcome = await service.sendOrQueueMessage('/session-handoff', { tabId: 'tab-1' });
+      sendMock.mockResolvedValue({
+        success: false,
+        error: 'Work is still running in this session.',
+      });
+      const outcome = await service.sendOrQueueMessage('/session-handoff', {
+        tabId: 'tab-1',
+      });
       expect(outcome?.queued).toBeDefined();
       expect(setMessagesMock).not.toHaveBeenCalled();
     });
@@ -358,13 +381,24 @@ describe('MessageDispatchService', () => {
       activeTabStatus.set('awaiting-background');
       sendMock.mockResolvedValue({ success: false, turnInFlight: true });
 
-      const outcome = await service.sendOrQueueMessage('late', { tabId: 'tab-1' });
+      const outcome = await service.sendOrQueueMessage('late', {
+        tabId: 'tab-1',
+      });
 
-      expect(sendMock).toHaveBeenCalledWith('late', { tabId: 'tab-1', idleOnly: true });
-      expect(enqueueMock).toHaveBeenCalledWith('tab-1', 'late', { tabId: 'tab-1' });
+      expect(sendMock).toHaveBeenCalledWith('late', {
+        tabId: 'tab-1',
+        idleOnly: true,
+      });
+      expect(enqueueMock).toHaveBeenCalledWith('tab-1', 'late', {
+        tabId: 'tab-1',
+      });
       expect(outcome).toEqual({
         success: true,
-        queued: { clientMessageId: 'cm-1', tabId: 'tab-1', sessionId: 'sess-1' },
+        queued: {
+          clientMessageId: 'cm-1',
+          tabId: 'tab-1',
+          sessionId: 'sess-1',
+        },
       });
       // No failure bubble: the queued card is the only trace of the message.
       expect(setMessagesMock).not.toHaveBeenCalled();
@@ -373,7 +407,10 @@ describe('MessageDispatchService', () => {
     it('queues a refused earlier send ahead of a message sent while it was in flight', async () => {
       let refuse!: (outcome: unknown) => void;
       sendMock.mockImplementationOnce(
-        () => new Promise((resolve) => { refuse = resolve; }),
+        () =>
+          new Promise((resolve) => {
+            refuse = resolve;
+          }),
       );
       const first = service.sendOrQueueMessage('first', { tabId: 'tab-1' });
       // Sent while the first idle-only send is still in flight.
@@ -385,7 +422,10 @@ describe('MessageDispatchService', () => {
       refuse({ success: false, turnInFlight: true });
       await Promise.all([first, second]);
 
-      expect(enqueueMock.mock.calls.map((c) => c[1])).toEqual(['first', 'second']);
+      expect(enqueueMock.mock.calls.map((c) => c[1])).toEqual([
+        'first',
+        'second',
+      ]);
     });
 
     it('never queues a waiting message into a reset or closed tab', async () => {
@@ -394,7 +434,10 @@ describe('MessageDispatchService', () => {
         const restore = TestBed.inject(ComposerRestoreService);
         let refuse!: (outcome: unknown) => void;
         sendMock.mockImplementationOnce(
-          () => new Promise((resolve) => { refuse = resolve; }),
+          () =>
+            new Promise((resolve) => {
+              refuse = resolve;
+            }),
         );
         const first = service.sendOrQueueMessage('first', { tabId: 'tab-1' });
         const second = service.sendOrQueueMessage('second', {
@@ -432,7 +475,10 @@ describe('MessageDispatchService', () => {
         ]);
 
         sendMock.mockImplementationOnce(
-          () => new Promise((resolve) => { refuse = resolve; }),
+          () =>
+            new Promise((resolve) => {
+              refuse = resolve;
+            }),
         );
         enqueueMock.mockClear();
         const third = service.sendOrQueueMessage('third', { tabId: 'tab-1' });
@@ -440,7 +486,10 @@ describe('MessageDispatchService', () => {
         await Promise.resolve();
         tabs = [];
         refuse({ success: true });
-        await expect(fourth).resolves.toEqual({ success: false, cancelled: true });
+        await expect(fourth).resolves.toEqual({
+          success: false,
+          cancelled: true,
+        });
         await third;
         expect(enqueueMock).not.toHaveBeenCalled();
       } finally {
@@ -454,11 +503,16 @@ describe('MessageDispatchService', () => {
         const restore = TestBed.inject(ComposerRestoreService);
         let refuse!: (outcome: unknown) => void;
         sendMock.mockImplementationOnce(
-          () => new Promise((resolve) => { refuse = resolve; }),
+          () =>
+            new Promise((resolve) => {
+              refuse = resolve;
+            }),
         );
         const first = service.sendOrQueueMessage('first', { tabId: 'tab-1' });
         // The wire shape `imageForSend` emits for an uploaded image.
-        const uploaded = { uploadId: 'upl-1' } as unknown as InlineImageAttachment;
+        const uploaded = {
+          uploadId: 'upl-1',
+        } as unknown as InlineImageAttachment;
         const second = service.sendOrQueueMessage('second', {
           tabId: 'tab-1',
           images: [uploaded, { data: 'AAAA', mediaType: 'image/png' }],
@@ -498,13 +552,17 @@ describe('MessageDispatchService', () => {
         tabs = [makeTab({ claudeSessionId: null })];
         let finish!: (outcome: unknown) => void;
         sendMock.mockImplementationOnce(
-          () => new Promise((resolve) => { finish = resolve; }),
+          () =>
+            new Promise((resolve) => {
+              finish = resolve;
+            }),
         );
         const first = service.sendOrQueueMessage('first', { tabId: 'tab-1' });
         const second = service.sendOrQueueMessage('second', { tabId: 'tab-1' });
         await Promise.resolve();
         // /clear resets the tab, and a new conversation binds its session.
-        for (const listener of closeListeners) listener({ tabId: 'tab-1', kind: 'reset' });
+        for (const listener of closeListeners)
+          listener({ tabId: 'tab-1', kind: 'reset' });
         tabs = [makeTab({ claudeSessionId: 'sess-other' })];
         finish({ success: true });
         await first;
@@ -531,7 +589,10 @@ describe('MessageDispatchService', () => {
       tabs = [makeTab({ claudeSessionId: null })];
       let finish!: (outcome: unknown) => void;
       sendMock.mockImplementationOnce(
-        () => new Promise((resolve) => { finish = resolve; }),
+        () =>
+          new Promise((resolve) => {
+            finish = resolve;
+          }),
       );
       const first = service.sendOrQueueMessage('first', { tabId: 'tab-1' });
       const second = service.sendOrQueueMessage('second', { tabId: 'tab-1' });
@@ -542,7 +603,9 @@ describe('MessageDispatchService', () => {
       await first;
 
       await expect(second).resolves.toMatchObject({ success: true });
-      expect(enqueueMock).toHaveBeenCalledWith('tab-1', 'second', { tabId: 'tab-1' });
+      expect(enqueueMock).toHaveBeenCalledWith('tab-1', 'second', {
+        tabId: 'tab-1',
+      });
     });
 
     it('when not streaming, dispatches via MessageSender.send', async () => {
@@ -562,7 +625,11 @@ describe('MessageDispatchService', () => {
       activeTabStatus.set('streaming');
       await expect(service.sendOrQueueMessage('queued')).resolves.toEqual({
         success: true,
-        queued: { clientMessageId: 'cm-1', tabId: 'tab-1', sessionId: 'sess-1' },
+        queued: {
+          clientMessageId: 'cm-1',
+          tabId: 'tab-1',
+          sessionId: 'sess-1',
+        },
       });
 
       activeTabStatus.set('loaded');
@@ -585,13 +652,15 @@ describe('MessageDispatchService', () => {
     });
 
     it('holds a retry in the follow-up queue while chat:start may still run on the host', async () => {
-      tabs = [makeTab({ id: 'tab-1', claudeSessionId: null, status: 'loaded' })];
+      tabs = [makeTab({ claudeSessionId: null })];
       isStartPendingMock.mockReturnValue(true);
 
       await service.sendOrQueueMessage('retry', { tabId: 'tab-1' });
 
       expect(sendMock).not.toHaveBeenCalled();
-      expect(enqueueMock).toHaveBeenCalledWith('tab-1', 'retry', { tabId: 'tab-1' });
+      expect(enqueueMock).toHaveBeenCalledWith('tab-1', 'retry', {
+        tabId: 'tab-1',
+      });
     });
 
     it('checks the explicit target tab id for the self-heal streaming flag', async () => {
@@ -667,7 +736,9 @@ describe('MessageDispatchService', () => {
       ];
       await service.sendOrQueueMessage('after the error');
 
-      expect(sendMock).toHaveBeenCalledWith('after the error', { idleOnly: true });
+      expect(sendMock).toHaveBeenCalledWith('after the error', {
+        idleOnly: true,
+      });
     });
 
     it.each(['awaiting-background', 'sleeping'] as const)(
@@ -747,7 +818,9 @@ describe('MessageDispatchService', () => {
       await service.sendOrQueueMessage('after the stray event');
 
       expect(queueOrAppendMock).not.toHaveBeenCalled();
-      expect(sendMock).toHaveBeenCalledWith('after the stray event', { idleOnly: true });
+      expect(sendMock).toHaveBeenCalledWith('after the stray event', {
+        idleOnly: true,
+      });
     });
   });
 
@@ -851,13 +924,22 @@ describe('MessageDispatchService', () => {
       expect(sendMock).not.toHaveBeenCalled();
     });
 
-    it('refuses invalid queued text', async () => {
+    it('refuses invalid queued text and keeps the draft with a notice', async () => {
+      const banner = TestBed.inject(ActionBannerService);
       activeTabStatus.set('streaming');
       enqueueMock.mockReturnValueOnce(null);
       await expect(service.sendOrQueueMessage('   ')).resolves.toEqual({
         success: false,
         error: 'Invalid message content',
+        keepDraft: true,
+        attachmentsNeverAdmitted: true,
       });
+      expect(banner.banner()).toEqual({
+        kind: 'info',
+        message: 'Invalid message content',
+        tabId: 'tab-1',
+      });
+      banner.clear();
     });
   });
 });

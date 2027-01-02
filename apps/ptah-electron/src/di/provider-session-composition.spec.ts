@@ -927,7 +927,7 @@ describe('Electron provider-session composition', () => {
         throw new Error('Expected the prompt error observer');
       const reset = Math.floor(Date.now() / 1000) + 60;
       deps.onPromptError(
-        { profile: 'copilot', runId: 'chat-1' },
+        { profile: 'copilot', runId: 'chat-1', baseEnv: {} },
         {
           code: 429,
           message: 'Synthetic rate limit',
@@ -942,6 +942,50 @@ describe('Electron provider-session composition', () => {
         { observedAt: expect.any(Number), until: reset * 1000 },
       );
       expect(recordOwnerEvidence).not.toHaveBeenCalled();
+    } finally {
+      await binding.dispose();
+      await h.scope.dispose();
+    }
+  });
+
+  it('records an Antigravity prompt limit on its launch owner, never for a Gemini API chat', async () => {
+    const h = harness();
+    const recordOwnerEvidence = jest.fn();
+    h.scope.registerInstance(AUTH_PROVIDERS_TOKENS.PLAN_LIMIT_LEDGER, {
+      recordOwnerEvidence,
+      snapshotFor: () => undefined,
+    });
+    h.scope.registerInstance(AUTH_PROVIDERS_TOKENS.PROVIDER_OWNER_RESOLVER, {
+      ownerForAntigravityAcpLaunch:
+        ProviderOwnerResolver.prototype.ownerForAntigravityAcpLaunch,
+    });
+    const binding = bindElectronProviderSessionChat(
+      h.scope,
+      { lookup } as never,
+      input(),
+    );
+    try {
+      const deps = jest
+        .mocked(createAcpProviderSessionRuntime)
+        .mock.calls.at(-1)?.[0];
+      const session = {
+        profile: 'antigravity' as const,
+        runId: 'chat-1',
+        baseEnv: {},
+        model: 'gemini-4-hydrogen',
+      };
+      const error = {
+        code: -32603,
+        message: 'RESOURCE_EXHAUSTED: quota exceeded, reset after 1h0m0s.',
+      };
+      deps?.onPromptError?.({ ...session, credentialKind: 'api-key' }, error);
+      expect(recordOwnerEvidence).not.toHaveBeenCalled();
+      deps?.onPromptError?.(session, error);
+      expect(recordOwnerEvidence).toHaveBeenCalledTimes(1);
+      expect(recordOwnerEvidence).toHaveBeenCalledWith(
+        expect.objectContaining({ providerId: 'antigravity' }),
+        expect.objectContaining({ modelScope: 'antigravity/gemini' }),
+      );
     } finally {
       await binding.dispose();
       await h.scope.dispose();
