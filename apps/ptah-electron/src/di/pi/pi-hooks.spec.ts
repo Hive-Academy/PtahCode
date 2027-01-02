@@ -702,15 +702,15 @@ it('shows a gate reminder only for enabled chats with file changes, without bloc
     status: 'completed' as const,
     filesChanged: true,
   };
-  expect(hooks.turnEnded(event)).toContain('/codex:review');
-  expect(hooks.turnEnded({ ...event, sessionId: 'off' })).toBeUndefined();
-  expect(hooks.turnEnded({ ...event, filesChanged: false })).toBeUndefined();
-  expect(hooks.turnEnded({ ...event, status: 'interrupted' })).toContain(
+  expect(hooks.gateNotice(event)).toContain('/codex:review');
+  expect(hooks.gateNotice({ ...event, sessionId: 'off' })).toBeUndefined();
+  expect(hooks.gateNotice({ ...event, filesChanged: false })).toBeUndefined();
+  expect(hooks.gateNotice({ ...event, status: 'interrupted' })).toContain(
     '/codex:review',
   );
   enabled.mockImplementation(() => {
     throw new Error('private');
   });
-  expect(hooks.turnEnded(event)).toContain('unavailable');
+  expect(hooks.gateNotice(event)).toContain('unavailable');
   expect(logger.warn).toHaveBeenCalledWith('PI_CODEX_GATE_FAILED');
 });

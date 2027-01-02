@@ -1,4 +1,5 @@
 import type { PiDiscoverCommands } from './pi-command';
+import * as commands from './pi-command';
 import 'reflect-metadata';
 import {
   PAGE_QUESTION_DENY_MESSAGE,
@@ -1113,6 +1114,184 @@ describe('Pi Electron host', () => {
       live.child.messages.filter((m) => m.type === 'prompt').at(-1),
     ).toMatchObject({ text: expect.stringContaining('gate is on') });
     expect(services.discoverCommands).not.toHaveBeenCalled();
+  });
+  it('checks the changed turn id and clears gate activity between turns', async () => {
+    const services = f.services();
+    services.manager.previewPiLane.mockResolvedValue({
+      ...f.card,
+      effectiveMode: 'auto-edit',
+      proposedMode: 'auto-edit',
+    });
+    f.services.mockReturnValue(services);
+    const a = await f.open();
+    await a.storeUser();
+    if (!(a.session instanceof PiLiveSession)) throw Error();
+    const ports = a.session['ports'];
+    await ports.expandCommand?.(a.session['request'], {
+      text: '/codex:gate on',
+      userTypedSlash: true,
+    });
+    const turn = a.turn;
+    const op = a.session['operation'](
+      required(a.session['turn']),
+      'write-gate',
+    );
+    const changed = await ports.gate(op, 'write', {
+      path: 'gate-test.ts',
+      content: 'changed',
+    });
+    expect(changed.errorText).toBeUndefined();
+    expect(changed.outcome).toBe('completed');
+    expect(
+      ports.hooks?.gateNotice?.('one', {
+        turnId: turn.turnId,
+        status: 'completed',
+      }),
+    ).toContain('/codex:review');
+    // Another write followed by a mismatched turn must not produce a notice.
+    await ports.gate({ ...op, requestId: 'write-again' }, 'write', {
+      path: 'gate-test.ts',
+      content: 'again',
+    });
+    expect(
+      ports.hooks?.gateNotice?.('one', {
+        turnId: 'stale',
+        status: 'completed',
+      }),
+    ).toBeUndefined();
+    expect(
+      ports.hooks?.gateNotice?.('one', {
+        turnId: turn.turnId,
+        status: 'completed',
+      }),
+    ).toBeUndefined();
+    const shell = await ports.gate({ ...op, requestId: 'bash-gate' }, 'bash', {
+      command: 'printf gate',
+    });
+    expect(shell.outcome).toBe('completed');
+    expect(
+      ports.hooks?.gateNotice?.('one', {
+        turnId: turn.turnId,
+        status: 'completed',
+      }),
+    ).toContain('/codex:review');
+    // Exercise post-spawn tracking with a completed host lane call.
+    const call = jest
+      .spyOn(NativeToolBridge.prototype, 'call')
+      .mockResolvedValueOnce({
+        agentId: 'rescue',
+        cli: 'codex',
+        status: 'running',
+      });
+    try {
+      const spawned = await ports.gate(
+        { ...op, requestId: 'spawn-gate' },
+        'ptah_agent_spawn',
+        { ...spawn, permission: 'auto-edit', network: 'deny' },
+      );
+      expect(spawned.errorText).toBeUndefined();
+      expect(spawned.outcome).toBe('completed');
+    } finally {
+      call.mockRestore();
+    }
+    expect(
+      ports.hooks?.gateNotice?.('one', {
+        turnId: turn.turnId,
+        status: 'completed',
+      }),
+    ).toContain('/codex:review');
+    a.child.send({ ...turn, type: 'settled', status: 'completed' });
+    await until(() => !a.session.isTurnRunning());
+    const next = await a.session.prompt({ text: 'read only' });
+    expect(
+      ports.hooks?.gateNotice?.('one', {
+        turnId: next.turnId,
+        status: 'completed',
+      }),
+    ).toBeUndefined();
+    const b = await f.open('two');
+    await b.finish();
+    await b.session.prompt({
+      text: '/codex:gate status',
+      userTypedSlash: true,
+    });
+    expect(
+      b.child.messages.filter((m) => m.type === 'prompt').at(-1),
+    ).toMatchObject({ text: expect.stringContaining('gate is off') });
+  });
+  it('does not apply a gate toggle rejected by the model window check', async () => {
+    const a = await f.open();
+    await a.finish();
+    const expansion = jest
+      .spyOn(commands, 'expandPiCommand')
+      .mockResolvedValueOnce({ text: 'large '.repeat(100000), nextGate: true });
+    try {
+      await expect(
+        a.session.prompt({ text: '/codex:gate on', userTypedSlash: true }),
+      ).rejects.toThrow('model window');
+    } finally {
+      expansion.mockRestore();
+    }
+    await a.session.prompt({
+      text: '/codex:gate status',
+      userTypedSlash: true,
+    });
+    expect(
+      a.child.messages.filter((m) => m.type === 'prompt').at(-1),
+    ).toMatchObject({ text: expect.stringContaining('gate is off') });
+  });
+  it('refuses unavailable commands in Plan mode but permits read commands and gate control', async () => {
+    const a = await f.open();
+    await a.finish();
+    await a.session.setPermission('plan');
+    for (const command of [
+      'review',
+      'adversarial-review',
+      'rescue task',
+      'cancel lane',
+    ]) {
+      await expect(
+        a.session.prompt({ text: '/codex:' + command, userTypedSlash: true }),
+      ).rejects.toThrow('Leave Plan mode');
+    }
+    for (const command of [
+      'status',
+      'result lane',
+      'setup',
+      'gate on',
+      'gate status',
+      'gate off',
+    ]) {
+      const turn = await a.session.prompt({
+        text: '/codex:' + command,
+        userTypedSlash: true,
+      });
+      a.child.send({ ...turn, type: 'settled', status: 'completed' });
+      await until(() => !a.session.isTurnRunning());
+    }
+  });
+  it('refuses tool commands when tools are disabled but permits gate control', async () => {
+    const key = 'provider.ptah-pi.selection';
+    await f.settings.writeGlobal(key, {
+      ...f.settings.readGlobal<Record<string, unknown>>(key),
+      toolProfile: 'disabled',
+    });
+    const a = await f.open();
+    await a.finish();
+    for (const command of [
+      'review',
+      'adversarial-review',
+      'rescue task',
+      'cancel lane',
+      'status',
+      'result lane',
+      'setup',
+    ]) {
+      await expect(
+        a.session.prompt({ text: '/codex:' + command, userTypedSlash: true }),
+      ).rejects.toThrow('Enable tools');
+    }
+    await a.session.prompt({ text: '/codex:gate on', userTypedSlash: true });
   });
   it('is inert until a model is saved', async () => {
     await f.settings.writeGlobal(saved, undefined);

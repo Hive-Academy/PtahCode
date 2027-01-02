@@ -2371,6 +2371,36 @@ describe('buildAgentNamespace — thin delegates', () => {
     expect(mocks.processManager.getStatus).toHaveBeenCalledWith('foreign');
     expect(mocks.processManager.stop).not.toHaveBeenCalled();
   });
+  it('stops an owned Pi lane after checking its status', async () => {
+    const { deps, mocks } = makeDeps();
+    mocks.processManager.getStatus.mockReturnValue({
+      agentId: 'owned',
+      parentSessionId: 'chat',
+    });
+    mocks.processManager.stop.mockResolvedValue({
+      agentId: 'owned',
+      status: 'stopped',
+    } as AgentProcessInfo);
+    await expect(
+      AgentSpawnEnvironment.withPiCall(
+        { ownerId: 'chat', chatMode: 'ask', check: () => undefined },
+        () => buildAgentNamespace(deps).stop('owned'),
+      ),
+    ).resolves.toMatchObject({ agentId: 'owned', status: 'stopped' });
+    expect(mocks.processManager.getStatus).toHaveBeenCalledWith('owned');
+    expect(mocks.processManager.stop).toHaveBeenCalledWith('owned');
+  });
+  it('refuses empty Pi stop ids before status lookup', async () => {
+    const { deps, mocks } = makeDeps();
+    await expect(
+      AgentSpawnEnvironment.withPiCall(
+        { ownerId: 'chat', chatMode: 'ask', check: () => undefined },
+        () => buildAgentNamespace(deps).stop(''),
+      ),
+    ).rejects.toThrow('Agent id is required');
+    expect(mocks.processManager.getStatus).not.toHaveBeenCalled();
+    expect(mocks.processManager.stop).not.toHaveBeenCalled();
+  });
   it('stop() awaits and returns the manager result', async () => {
     const { deps, mocks } = makeDeps();
     mocks.processManager.stop.mockResolvedValue({

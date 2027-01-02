@@ -175,7 +175,8 @@ export interface PiRuntimePorts {
       expansion?: PiPromptExpansion,
     ): void;
     toolCompleted(runId: string, event: PiToolHookEvent): void;
-    turnEnded(runId: string, event: PiTurnEndHookEvent): string | void;
+    gateNotice?(runId: string, event: PiTurnEndHookEvent): string | void;
+    turnEnded(runId: string, event: PiTurnEndHookEvent): void;
     compactionStarted(runId: string, event: PiCompactionHookEvent): void;
   };
 }
@@ -1216,6 +1217,27 @@ export class PiLiveSession implements ProviderSession {
       code = 'journal-failed';
     }
     if (this.closing) broken = true;
+    if (
+      turn.admitted &&
+      turn.kind === 'prompt' &&
+      (status !== 'failed' || this.outputTurnId === turn.id)
+    ) {
+      this.hook((h) => {
+        const notice = h.gateNotice?.(this.request.runId, {
+          turnId: turn.id,
+          status,
+          lastAssistantMessage: turn.lastAssistantText || null,
+          effortLevel: turn.effort ?? null,
+          hasBackgroundWork: false,
+        });
+        if (notice)
+          this.event({
+            type: 'textDelta',
+            itemId: 'pi-codex-gate/' + turn.id,
+            delta: notice,
+          });
+      });
+    }
     // Standalone usage completes an open assistant message. Keep it open
     // through the error and let the terminal carry the counts in that case.
     const usageOnTerminal =
@@ -1237,20 +1259,6 @@ export class PiLiveSession implements ProviderSession {
     if (turn.admitted && turn.kind === 'prompt') {
       const error =
         status === 'failed' ? turn.terminalError(broken, code) : undefined;
-      this.hook((h) => {
-        const notice = h.turnEnded(this.request.runId, {
-          status,
-          lastAssistantMessage: turn.lastAssistantText || null,
-          effortLevel: turn.effort ?? null,
-          hasBackgroundWork: false,
-        });
-        if (notice)
-          this.event({
-            type: 'textDelta',
-            itemId: 'pi-codex-gate/' + turn.id,
-            delta: notice,
-          });
-      });
       this.event({
         ...(usageOnTerminal && usage ? { usage } : {}),
         type: 'terminal',
@@ -1258,6 +1266,15 @@ export class PiLiveSession implements ProviderSession {
         disposition: broken ? 'broken' : 'reusable',
         ...(error ? { error } : {}),
       });
+      this.hook((h) =>
+        h.turnEnded(this.request.runId, {
+          turnId: turn.id,
+          status,
+          lastAssistantMessage: turn.lastAssistantText || null,
+          effortLevel: turn.effort ?? null,
+          hasBackgroundWork: false,
+        }),
+      );
     } else if (!turn.admitted) turn.admission.reject(failure(code));
     if (status === 'completed') turn.completion.resolve();
     else

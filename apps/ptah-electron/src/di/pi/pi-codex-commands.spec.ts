@@ -1,6 +1,11 @@
+import { resolveCliLaneDefaultPair } from '@ptah-extension/shared';
+import { CodexAppServerLaneAdapter } from '@ptah-extension/cli-agent-runtime';
+// Contract test uses the authoritative schema, which has no public export.
+// eslint-disable-next-line @nx/enforce-module-boundaries
+import { AgentSpawnArgsSchema } from '../../../../../libs/backend/vscode-lm-tools/src/lib/code-execution/mcp-core/agent-spawn-args.schema';
 import { expandPiCodexCommand as expand } from './pi-codex-commands';
 const run = (name: string, args = '') =>
-  expand('codex:' + name, args, '/workspace');
+  expand('codex:' + name, args, '/workspace').text;
 const values = (text: string) => JSON.parse(text.split('JSON arguments: ')[1]);
 it.each(['review', 'adversarial-review'])(
   'expands %s with a fixed read-only policy',
@@ -59,11 +64,54 @@ it('refuses unknown subcommands and missing rescue tasks', () => {
   expect(() => run('rescue', '  ')).toThrow('Usage');
   expect(() => run('gate', 'yes')).toThrow('Usage');
 });
-it('toggles only the supplied chat flag, default off', () => {
+it('returns pure per-chat gate transitions, default off', () => {
   const a = { enabled: false },
     b = { enabled: false };
   expect(run('gate', 'status')).toContain('is off');
-  expect(expand('codex:gate', 'on', '/', a)).toContain('is on');
-  expect(expand('codex:gate', 'status', '/', b)).toContain('is off');
-  expect(expand('codex:gate', 'off', '/', a)).toContain('is off');
+  const on = expand('codex:gate', 'on', '/', a);
+  expect(a.enabled).toBe(false);
+  expect(on.nextGate).toBe(true);
+  if (on.nextGate === undefined) throw Error('Missing gate transition');
+  a.enabled = on.nextGate;
+  expect(a.enabled).toBe(true);
+  expect(expand('codex:gate', 'status', '/', a).text).toContain('is on');
+  expect(expand('codex:gate', 'status', '/', b).text).toContain('is off');
+  expect(b.enabled).toBe(false);
+  const off = expand('codex:gate', 'off', '/', a);
+  expect(off.nextGate).toBe(false);
+  if (off.nextGate === undefined) throw Error('Missing gate transition');
+  a.enabled = off.nextGate;
+  expect(expand('codex:gate', 'status', '/', a).text).toContain('is off');
 });
+it.each(['review', 'adversarial-review', 'rescue', 'status', 'cancel'])(
+  'loads deferred tool for %s',
+  (name) => {
+    expect(
+      run(name, name === 'rescue' ? 'task' : name === 'cancel' ? 'id' : ''),
+    ).toContain('first call tool_search with');
+  },
+);
+it('caps rescue text', () => {
+  expect(() => run('rescue', 'x'.repeat(8001))).toThrow('8000');
+  expect(values(run('rescue', 'x'.repeat(8000))).task).toHaveLength(8000);
+});
+
+it.each(['review', 'adversarial-review', 'rescue'])(
+  'emits schema-valid %s arguments',
+  (name) => {
+    const args = AgentSpawnArgsSchema.parse(
+      values(run(name, name === 'rescue' ? 'Fix the issue' : '')),
+    );
+    // The static capability fields need no runtime, credentials, or binary probe.
+    const capabilities = CodexAppServerLaneAdapter.prototype.capabilities();
+    expect(
+      resolveCliLaneDefaultPair(capabilities, {
+        permission: args.permission,
+        network: args.network,
+      }),
+    ).toMatchObject({
+      permission: name === 'rescue' ? 'auto-edit' : 'plan',
+      network: 'deny',
+    });
+  },
+);

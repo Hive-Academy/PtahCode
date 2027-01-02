@@ -36,6 +36,7 @@ export interface PiToolHookEvent {
   readonly errorText?: string;
 }
 export interface PiTurnEndHookEvent {
+  readonly turnId?: string;
   readonly status: 'completed' | 'failed' | 'interrupted';
   readonly lastAssistantMessage?: string | null;
   readonly effortLevel?: string | null;
@@ -228,7 +229,7 @@ export function createPiHooks(ports: {
         isInterrupt: e.outcome === 'cancelled',
       }));
     },
-    turnEnded(e: Session & PiTurnEndHookEvent) {
+    gateNotice(e: Session & PiTurnEndHookEvent) {
       let notice: string | undefined;
       try {
         if (
@@ -241,7 +242,10 @@ export function createPiHooks(ports: {
         logger.warn('PI_CODEX_GATE_FAILED');
         notice = 'Codex review gate unavailable. Run /codex:review manually.';
       }
-      if (e.status !== 'completed') return notice;
+      return notice;
+    },
+    turnEnded(e: Session & PiTurnEndHookEvent) {
+      if (e.status !== 'completed') return;
       const base = stamp(e);
       const msg = e.lastAssistantMessage;
       send('stop', () => ({
@@ -251,7 +255,6 @@ export function createPiHooks(ports: {
         hasBackgroundWork: e.hasBackgroundWork === true,
       }));
       send('sessionActivity', () => ({ ...base, role: 'assistant' }));
-      return notice;
     },
     compactionStarted(e: Session & PiCompactionHookEvent) {
       const { sessionId, workspaceRoot: cwd, trigger, preTokens = 0 } = e;

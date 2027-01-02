@@ -1649,7 +1649,10 @@ export function buildAgentNamespace(
 
     stop: async (agentId) => {
       // getStatus enforces parentSessionId against the host-owned Pi call.
-      if (AgentSpawnEnvironment.piCall) agentProcessManager.getStatus(agentId);
+      if (AgentSpawnEnvironment.piCall) {
+        if (!agentId?.trim()) throw new Error('Agent id is required');
+        agentProcessManager.getStatus(agentId);
+      }
       return agentProcessManager.stop(agentId);
     },
 

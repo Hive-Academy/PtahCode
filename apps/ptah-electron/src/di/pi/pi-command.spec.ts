@@ -17,7 +17,9 @@ const discovery = jest.fn<
 >();
 const skills = { names: ['plugin'], read: jest.fn(async () => 'plugin body') };
 const expand = (text: string) =>
-  expandPiCommand(text, root, discovery, skills, signal);
+  expandPiCommand(text, root, discovery, skills, signal).then(
+    (result) => result.text,
+  );
 beforeEach(() => {
   jest.clearAllMocks();
   discovery.mockResolvedValue({
@@ -94,7 +96,7 @@ it('reserves codex commands before discovery or skills, including a shadowing co
 
 it('keeps gate state per chat and refuses malformed reserved names', async () => {
   const gate = { enabled: false };
-  await expandPiCommand(
+  const expanded = await expandPiCommand(
     '/codex:gate on',
     root,
     discovery,
@@ -102,7 +104,10 @@ it('keeps gate state per chat and refuses malformed reserved names', async () =>
     signal,
     gate,
   );
-  expect(gate.enabled).toBe(true);
+  expect(gate.enabled).toBe(false);
+  expect(expanded.nextGate).toBe(true);
+  if (expanded.nextGate === undefined) throw Error('Missing gate transition');
+  gate.enabled = expanded.nextGate;
   await expect(
     expandPiCommand(
       '/codex:gate status',
@@ -112,7 +117,33 @@ it('keeps gate state per chat and refuses malformed reserved names', async () =>
       signal,
       gate,
     ),
-  ).resolves.toContain('is on');
+  ).resolves.toMatchObject({ text: expect.stringContaining('is on') });
   await expect(expand('/codex:foo!')).rejects.toThrow('Valid subcommands');
   expect(discovery).not.toHaveBeenCalled();
+});
+
+it.each(['/Codex:review', '/CODEX:review'])(
+  'reserves case variant %s',
+  async (text) => {
+    await expect(expand(text)).resolves.toContain('ptah_agent_spawn');
+    expect(discovery).not.toHaveBeenCalled();
+  },
+);
+it.each(['/CODEX:x', '/Codex:review!'])(
+  'refuses reserved invalid %s',
+  async (text) => {
+    await expect(expand(text)).rejects.toThrow('Valid subcommands');
+    expect(discovery).not.toHaveBeenCalled();
+  },
+);
+it('checks abort before malformed namespace refusal', async () => {
+  await expect(
+    expandPiCommand(
+      '/CODEX:review!',
+      root,
+      discovery,
+      skills,
+      AbortSignal.abort(new Error('cancelled')),
+    ),
+  ).rejects.toThrow('cancelled');
 });

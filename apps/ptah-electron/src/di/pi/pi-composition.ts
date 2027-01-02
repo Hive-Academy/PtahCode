@@ -68,7 +68,11 @@ import {
   type NativeToolSession,
   type NativeToolBridge,
 } from '@ptah-extension/vscode-lm-tools';
-import { expandPiCommand, type PiDiscoverCommands } from './pi-command';
+import {
+  parsePiCommand,
+  expandPiCommand,
+  type PiDiscoverCommands,
+} from './pi-command';
 import { acceptsImages } from './pi-capabilities';
 import { fitToolImages } from './pi-images';
 import { isPiHostTool, leavePiPlanMode, piCallLimit } from './pi-child-policy';
@@ -953,13 +957,37 @@ export function createPiComposition(options: {
             if (target === 'Agent') return agent;
             const user = live.mcp?.resolve(target);
             fromMcp = !!user;
-            return user ?? resolve(target);
+            const operation = user ?? resolve(target);
+            if (!user && target === 'bash' && operation)
+              return {
+                ...operation,
+                async prepare(input, check) {
+                  const prepared = await operation.prepare(input, check);
+                  return {
+                    ...prepared,
+                    execute(check, signal, lease) {
+                      check();
+                      chat.changedTurn = op.turnId;
+                      return prepared.execute(check, signal, lease);
+                    },
+                  };
+                },
+              };
+            return operation;
           },
           op.request.approvals,
           modeSignal,
         ),
         fromMcp || name === 'ptah_browser_screenshot',
       );
+      if (
+        !fromMcp &&
+        name === 'ptah_agent_spawn' &&
+        args['cli'] === 'codex' &&
+        args['permission'] !== 'plan' &&
+        reply.outcome === 'completed'
+      )
+        chat.changedTurn = op.turnId;
       const output = redactText(reply.output);
       if (!PI_NATIVE_TOOLS.has(name)) return { ...reply, output };
       // This output is the approved path, so it must not change.
@@ -980,10 +1008,14 @@ export function createPiComposition(options: {
     const live = chat?.live;
     if (!chat || !live || live.processGeneration !== event.processGeneration)
       return;
-    if (event.type === 'turn-started') live.turnId = event.turnId;
+    if (event.type === 'turn-started') {
+      live.turnId = event.turnId;
+      chat.changedTurn = undefined;
+    }
     if (event.type === 'turn-stopped' && event.turnId)
       chat.stopped.add(event.turnId);
     if (event.type === 'turn-ended' || event.type === 'turn-stopped') {
+      if (event.type === 'turn-ended') chat.changedTurn = undefined;
       live.gate = undefined;
       live.turnId = undefined;
     }
@@ -1251,13 +1283,20 @@ export function createPiComposition(options: {
             notify(id, (h, session) =>
               h.toolCompleted({ ...session, ...event }),
             ),
-          turnEnded: (id, event) =>
+          gateNotice: (id, event) =>
             notify(id, (h, session) => {
               const chat = chats.get(id);
-              const filesChanged = !!chat?.changedTurn;
+              const filesChanged =
+                event.turnId !== undefined &&
+                chat?.changedTurn === event.turnId;
               if (chat) chat.changedTurn = undefined;
-              return h.turnEnded({ ...session, ...event, filesChanged });
+              return h.gateNotice({ ...session, ...event, filesChanged });
             }),
+          turnEnded: (id, event) => {
+            const chat = chats.get(id);
+            if (chat) chat.changedTurn = undefined;
+            notify(id, (h, session) => h.turnEnded({ ...session, ...event }));
+          },
           compactionStarted: (id, event) =>
             notify(id, (h, session) =>
               h.compactionStarted({ ...session, ...event }),
@@ -1332,6 +1371,7 @@ export function createPiComposition(options: {
               'Pi command session closed',
             );
           const signal = live.controller.signal;
+          signal.throwIfAborted();
           const expanded = await expandPiCommand(
             input.text,
             live.root,
@@ -1346,12 +1386,35 @@ export function createPiComposition(options: {
               'cancelled',
               'Pi command',
             );
-          const text = turnText({ ...input, text: redactText(expanded) });
+          const command = parsePiCommand(input.text)?.name.toLowerCase();
+          if (command?.startsWith('codex:') && command !== 'codex:gate') {
+            if (live.toolProfile === 'disabled')
+              throw new RpcUserError(
+                'Enable tools to use this Codex command.',
+                'PROVIDER_SESSION_UNSUPPORTED_OPTION',
+              );
+            if (
+              chat.mode === 'plan' &&
+              [
+                'codex:review',
+                'codex:adversarial-review',
+                'codex:rescue',
+                'codex:cancel',
+              ].includes(command)
+            )
+              throw new RpcUserError(
+                'Leave Plan mode to use this Codex command.',
+                'PROVIDER_SESSION_UNSUPPORTED_OPTION',
+              );
+          }
+          const text = turnText({ ...input, text: redactText(expanded.text) });
           if (!live.commandFits?.(text))
             throw new ProviderSessionChatAdapterError(
               'unsupported-option',
               'Expanded Pi command exceeds the model window',
             );
+          if (expanded.nextGate !== undefined)
+            chat.codexGate = { enabled: expanded.nextGate };
           return text;
         },
         async inference(op, body, onChunk) {
