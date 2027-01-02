@@ -1148,9 +1148,11 @@ const MAX_LINEAGE_DEPTH = 64;
 
 /**
  * True when `ancestor` is a proper ancestor of `session` in the lineage
- * (`parentSessionId` chain). Cycle-safe and depth-bounded, so a corrupt chain
- * can never loop. Members of a corrupt cycle are ancestors of each other, so
- * they answer true for one another; a caller outside the cycle gets false.
+ * (`parentSessionId` chain). The whole chain up to its root is walked first, so
+ * the answer is given only for an acyclic, bounded chain: a chain that revisits
+ * a session (a stored cycle) or is longer than the bound answers false. A cycle
+ * that contains the caller therefore never makes one of its own ancestors look
+ * like a descendant.
  */
 function descendsFrom(
   session: string,
@@ -1158,14 +1160,15 @@ function descendsFrom(
   parents: ReadonlyMap<string, string | null>,
 ): boolean {
   const seen = new Set<string>([session]);
+  let found = false;
   let current = parents.get(session) ?? null;
-  for (let depth = 0; current !== null && depth < MAX_LINEAGE_DEPTH; depth++) {
-    if (current === ancestor) return true;
-    if (seen.has(current)) return false;
+  for (let depth = 0; current !== null; depth++) {
+    if (depth >= MAX_LINEAGE_DEPTH || seen.has(current)) return false;
+    if (current === ancestor) found = true;
     seen.add(current);
     current = parents.get(current) ?? null;
   }
-  return false;
+  return found;
 }
 
 // ── Validation helpers (null = valid, string = why not) ─────────────────────

@@ -1483,7 +1483,38 @@ export class PtahAPIBuilder {
    * recorder still decides whether the caller may act on it.
    */
   private resolveNamedSessionId(id: string): string {
-    return this.resolveLiveSession(id)?.sessionId ?? id;
+    return (
+      this.resolveChildSdkSessionId(id) ??
+      this.resolveLiveSession(id)?.sessionId ??
+      id
+    );
+  }
+
+  /**
+   * The SDK id of a child the caller started, by the tab id `ptah_session_start`
+   * returned. Unlike the live-tab lookup this also finds a child that has ended
+   * or whose tab was closed, as long as the spawner's registry still holds it
+   * (the last ended children of this process). The spawner's own owner check
+   * applies: a child of another session is not found. `undefined` otherwise.
+   */
+  private resolveChildSdkSessionId(id: string): string | undefined {
+    const caller = getCallerSessionId();
+    if (!caller) return undefined;
+    try {
+      const status = this.resolveSessionSpawner()?.status({
+        callerSessionId: caller,
+        childSessionId: id,
+      });
+      return status?.ok ? status.children[0]?.sdkSessionId : undefined;
+    } catch (error: unknown) {
+      // degradation-audit: reported - the id is then checked as given, which
+      // the lineage check refuses when it is not an SDK id.
+      this.logger.debug(
+        `[PtahAPIBuilder] Spawner lookup of named session ${id} failed`,
+        error,
+      );
+      return undefined;
+    }
   }
 
   /** Resolve the authenticated caller and retain the host's workspace attribution. */

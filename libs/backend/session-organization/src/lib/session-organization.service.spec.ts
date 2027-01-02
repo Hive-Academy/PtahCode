@@ -1545,6 +1545,63 @@ describe('unlinkTaskForAgent (TASK_2027_066)', () => {
     expect(result).toMatchObject({ ok: false, reason: 'not-permitted' });
   });
 
+  it('refuses to let a caller in a stored parent cycle unlink its own ancestor', async () => {
+    const h = setup();
+    // SESSION <-> CHILD are each other's parent. SESSION's chain loops, so
+    // CHILD must not count as a descendant of SESSION (nor the reverse).
+    h.store.listWorkspace.mockReturnValue(
+      new Map<string, StoredOrganization>([
+        [
+          SESSION,
+          storedOrganization({ sessionId: SESSION, parentSessionId: CHILD }),
+        ],
+        [
+          CHILD,
+          storedOrganization({ sessionId: CHILD, parentSessionId: SESSION }),
+        ],
+      ]),
+    );
+    h.store.listTaskLinks.mockReturnValue([linkOf(SESSION), linkOf(CHILD)]);
+    h.metadata.set(CHILD, { workspaceId: ROOT });
+
+    for (const [caller, target] of [
+      [SESSION, CHILD],
+      [CHILD, SESSION],
+    ]) {
+      const result = await h.service.unlinkTaskForAgent({
+        callerSessionId: caller,
+        taskId: TASK,
+        sessionId: target,
+      });
+      expect(result).toMatchObject({ ok: false, reason: 'not-permitted' });
+    }
+    expect(h.store.unlinkTask).not.toHaveBeenCalled();
+  });
+
+  it('refuses a chain that is deeper than the bound', async () => {
+    const h = setup();
+    const ids = Array.from({ length: 70 }, (_, i) => `d${i}`);
+    h.store.listWorkspace.mockReturnValue(
+      new Map<string, StoredOrganization>(
+        ids.map((id, i) => [
+          id,
+          storedOrganization({
+            sessionId: id,
+            parentSessionId: i === 0 ? null : ids[i - 1],
+          }),
+        ]),
+      ),
+    );
+    h.store.listTaskLinks.mockReturnValue([linkOf(ids[69])]);
+    h.metadata.set(ids[0], { workspaceId: ROOT });
+    const result = await h.service.unlinkTaskForAgent({
+      callerSessionId: ids[0],
+      taskId: TASK,
+      sessionId: ids[69],
+    });
+    expect(result).toMatchObject({ ok: false, reason: 'not-permitted' });
+  });
+
   it('rejects invalid input before any store call', async () => {
     const h = withLineage();
     for (const input of [

@@ -1234,6 +1234,7 @@ function buildTestBuilder(
     ): { worktreePath?: string; branch?: string } | null;
   },
   sessionMetadata?: SessionMetadataReader,
+  container?: { isRegistered: jest.Mock; resolve: jest.Mock },
 ): PtahAPIBuilder {
   return new PtahAPIBuilder(
     {} as unknown as WorkspaceAnalyzerService,
@@ -1284,7 +1285,7 @@ function buildTestBuilder(
     { start: () => undefined } as unknown as DiagnosticsCacheInvalidator,
     surfaceStateService,
     sessionOrganizationRecorder,
-    undefined, // container
+    container as never, // container
     undefined, // laneLimitLookup
     undefined, // taskEndRunReader
     codexPermissionReader,
@@ -2189,6 +2190,109 @@ describe('PtahAPIBuilder.build() — sessionOrganization.linkTask (TASK_2026_580
     expect(result).toEqual(
       expect.objectContaining({ ok: false, error: 'organization-unavailable' }),
     );
+  });
+});
+
+/**
+ * TASK_2027_066: `sessionOrganization.unlinkTask` names a session by the tab id
+ * `ptah_session_start` returned. A child that has ended (no live tab) is found
+ * through the session spawner's registry, which applies its own owner check.
+ */
+describe('PtahAPIBuilder.build() — sessionOrganization.unlinkTask (TASK_2027_066)', () => {
+  const TAB_ID = 'tab-7';
+  const SDK_ID = '5f0c1d2e-sdk-session';
+  const CHILD_TAB = '11111111-1111-4111-8111-111111111111';
+  const CHILD_SDK = '9a8b7c6d-child-sdk';
+  const TASK_ID = 'TASK_2027_066_bc8b';
+
+  function build(status: jest.Mock) {
+    const unlinkTaskForAgent = jest.fn().mockResolvedValue({
+      ok: true,
+      removed: [],
+      absent: [],
+      refused: [],
+    });
+    const recorder = {
+      recordWorktree: jest.fn(),
+      recordLineage: jest.fn(),
+      linkTask: jest.fn(),
+      addPrLink: jest.fn(),
+      recordAgentStartedSession: jest.fn(),
+      unlinkTaskForAgent,
+    };
+    const manager = makeSessionManager();
+    // Only the caller is a live tab; the child's tab is closed.
+    manager.find.mockImplementation((id: string) =>
+      id === TAB_ID ? { realSessionId: SDK_ID } : undefined,
+    );
+    const container = {
+      isRegistered: jest.fn().mockReturnValue(true),
+      resolve: jest.fn().mockReturnValue({ status }),
+    };
+    const api = buildTestBuilder(
+      makeRawWorkspaceProvider(),
+      manager,
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      recorder as unknown as ISessionOrganizationRecorder,
+      makeLogger(),
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      container,
+    ).build();
+    return { api, unlinkTaskForAgent };
+  }
+
+  it('unlinks a closed child by its tab id: the spawner registry supplies the SDK id', async () => {
+    const status = jest.fn().mockReturnValue({
+      ok: true,
+      children: [{ childSessionId: CHILD_TAB, sdkSessionId: CHILD_SDK }],
+    });
+    const { api, unlinkTaskForAgent } = build(status);
+
+    await runWithMcpRequestContext({ callerSessionId: TAB_ID }, () =>
+      api.sessionOrganization.unlinkTask({
+        taskId: TASK_ID,
+        sessionId: CHILD_TAB,
+      }),
+    );
+
+    expect(status).toHaveBeenCalledWith({
+      callerSessionId: TAB_ID,
+      childSessionId: CHILD_TAB,
+    });
+    expect(unlinkTaskForAgent).toHaveBeenCalledWith(
+      expect.objectContaining({
+        callerSessionId: SDK_ID,
+        sessionId: CHILD_SDK,
+        taskId: TASK_ID,
+      }),
+    );
+  });
+
+  it('passes the id through unchanged when the spawner does not own it, or throws', async () => {
+    for (const status of [
+      jest.fn().mockReturnValue({ ok: false, reason: 'not-owned' }),
+      jest.fn().mockImplementation(() => {
+        throw new Error('registry offline');
+      }),
+    ]) {
+      const { api, unlinkTaskForAgent } = build(status);
+      await runWithMcpRequestContext({ callerSessionId: TAB_ID }, () =>
+        api.sessionOrganization.unlinkTask({
+          taskId: TASK_ID,
+          sessionId: CHILD_TAB,
+        }),
+      );
+      expect(unlinkTaskForAgent).toHaveBeenCalledWith(
+        expect.objectContaining({ sessionId: CHILD_TAB }),
+      );
+    }
   });
 });
 

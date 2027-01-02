@@ -100,7 +100,7 @@ export function buildSessionUnlinkTaskTool(): MCPToolDefinition {
         sessionId: {
           type: 'string',
           description:
-            'Session to unlink: yourself or a session you started. Accepts the id ptah_session_start returned or an SDK session id. Omit to unlink the calling session. Cannot be combined with all.',
+            'Session to unlink: yourself or a session you started. Accepts the id ptah_session_start returned (also after the child closed, while this app session still remembers it) or an SDK session id (always works, e.g. from the links of the task). Omit to unlink the calling session. Cannot be combined with all.',
         },
         all: {
           type: 'boolean',
