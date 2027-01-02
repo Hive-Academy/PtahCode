@@ -1278,6 +1278,41 @@ describe('Pi Electron host', () => {
       await until(() => !a.session.isTurnRunning());
     }
   });
+  it('refuses lane commands when the agent tools are absent from the catalog', async () => {
+    const list = jest
+      .spyOn(NativeToolBridge.prototype, 'list')
+      .mockResolvedValue([
+        {
+          name: 'ptah_grep',
+          description: 'test',
+          inputSchema: { type: 'object', properties: {} },
+        },
+      ]);
+    try {
+      const a = await f.open();
+      await a.finish();
+      for (const command of [
+        'review',
+        'adversarial-review',
+        'rescue task',
+        'cancel lane',
+        'status',
+        'result lane',
+        'setup',
+      ]) {
+        await expect(
+          a.session.prompt({ text: '/codex:' + command, userTypedSlash: true }),
+        ).rejects.toThrow('Enable the Agent tools');
+      }
+      const turn = await a.session.prompt({
+        text: '/codex:gate status',
+        userTypedSlash: true,
+      });
+      a.child.send({ ...turn, type: 'settled', status: 'completed' });
+    } finally {
+      list.mockRestore();
+    }
+  });
   it('refuses tool commands when tools are disabled but permits gate control', async () => {
     const key = 'provider.ptah-pi.selection';
     await f.settings.writeGlobal(key, {

@@ -124,3 +124,23 @@ export function expandPiCodexCommand(
       );
   }
 }
+
+/** The native lane tool that a reserved command needs, or undefined for gate. */
+export function piCodexRequiredTool(command: string): string | undefined {
+  switch (command.slice('codex:'.length)) {
+    case 'status':
+      return 'ptah_agent_status';
+    case 'result':
+      return 'ptah_agent_read';
+    case 'cancel':
+      return 'ptah_agent_stop';
+    case 'setup':
+      return 'ptah_agent_list';
+    case 'review':
+    case 'adversarial-review':
+    case 'rescue':
+      return 'ptah_agent_spawn';
+    default:
+      return undefined;
+  }
+}

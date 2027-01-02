@@ -1,4 +1,4 @@
-import type { PiCodexGate } from './pi-codex-commands';
+import { piCodexRequiredTool, type PiCodexGate } from './pi-codex-commands';
 import { createHash, randomUUID } from 'node:crypto';
 import { existsSync, mkdtempSync, realpathSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -1405,6 +1405,23 @@ export function createPiComposition(options: {
             )
               throw new RpcUserError(
                 'Leave Plan mode to use this Codex command.',
+                'PROVIDER_SESSION_UNSUPPORTED_OPTION',
+              );
+            // The catalog omits the lane tools when the agent namespace is disabled.
+            await catalogReady(live);
+            signal.throwIfAborted();
+            if (!current(chat, live))
+              throw new ProviderSessionChatAdapterError(
+                'cancelled',
+                'Pi command',
+              );
+            const requiredTool = piCodexRequiredTool(command);
+            if (
+              requiredTool &&
+              !live.catalog.entries.some((entry) => entry.name === requiredTool)
+            )
+              throw new RpcUserError(
+                'Enable the Agent tools to use this Codex command.',
                 'PROVIDER_SESSION_UNSUPPORTED_OPTION',
               );
           }
