@@ -5,14 +5,14 @@ description: Check the health of the memory store, control the curator triggers,
 
 # Memory Maintenance
 
-The **Maintenance** view of the **Memory** tab shows the health of the memory store and the state of the curator. It also has the **Danger zone**, where you can delete memories by subject.
+The **Health** view of the **Memory** tab shows the health of the memory store and the state of the curator. It lists the memories that a rule held back from agents, so you can restore them. It also has the **Danger zone**, where you can delete memories by subject.
 
 To open it:
 
 1. Open **Thoth → Memory**.
-2. Click the **Maintenance** view tab.
+2. Click the **Health** view tab.
 
-The view has two parts: **Diagnostics** and **Danger zone**.
+The view has three parts: **Diagnostics**, **Quarantined memories** and **Danger zone**.
 
 ## Diagnostics
 
@@ -76,11 +76,22 @@ For the retention and lifecycle settings, see [Memory settings](/memory/settings
 ### Run the curator manually
 
 1. Open a chat session.
-2. In **Thoth → Memory → Maintenance**, click **Run curator now**.
+2. In **Thoth → Memory → Health**, click **Run curator now**.
 
 The curator curates the active session one time. The button is not available when no session is open or when Memory is paused. Click **Refresh** to read the diagnostics again.
 
 Open **How this works** for a short description of the curator. For the full pipeline, see [How memory works](/memory/how-it-works/).
+
+## Quarantined memories
+
+A quarantine rule can hold a memory back. Agents never read a quarantined memory, so it does not appear in search, the list or the graph. The **Quarantined memories** list shows each held memory with its subject, kind, tier, the rule that held it, the date and the first 200 characters of its text.
+
+To bring memories back:
+
+1. Click **Restore** on a row, or tick several rows and click **Restore selected**.
+2. Read the message under the heading. It tells how many memories came back. If fewer than you chose came back, the other rows changed since the list was loaded. In **All workspaces**, a row of a workspace that is not open can fail; the message then says how many could not be restored, and you can try again or open that workspace. If every restore call failed, the list shows an error instead. If the rows had all changed already, the message says that nothing was restored.
+
+The list follows the scope switch of the Memory page. For **This workspace** it shows the open workspace. For **All workspaces** each row names its workspace. Use **Load more** to see further rows and **Reload** to read the list again.
 
 ## Danger zone
 
@@ -101,7 +112,7 @@ To purge memories:
 
 1. Open a workspace.
 2. In the **Memories** view, set the scope to **This workspace**.
-3. Click the **Maintenance** view tab.
+3. Click the **Health** view tab.
 4. In **Purge by subject pattern**, type the pattern.
 5. Select the **Mode**.
 6. Click **Purge**.

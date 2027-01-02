@@ -74,11 +74,14 @@ profile and DB per launch and RPC mocks (`ui.mockRpc`). Resize with CDP
 
 ## Phases
 
-| Phase | State |
-| --- | --- |
-| Step 1 design + report | done |
-| Step 2 PR 1 | in progress (`implementation-plan-pr1.md`) |
-| Step 3 PR 2 grouping | waits for the user's choice |
+| Phase | PR | State | Batches |
+|---|---|---|---|
+| Step 1 design and report | #2205 | merged | - |
+| Step 2, PR 1: room for the graph, tabs, library entry | #2205 | merged | G, N |
+| Step 3, PR 2: grouping | #2214 | merged | - |
+| PR 3a: quarantined memories list | #2245 | in review | - |
+| First-draw speed (branch feat/memory-page-ux-4) | - | in progress | - |
+| PR 3: whole-store view | - | not started | - |
 
 ## Parent decisions (2026-12-28, after Step 1)
 
@@ -160,9 +163,37 @@ groups. Result: check passes; use it in PR 2, loaded lazily with the Sigma chunk
 - After round 4: one codex review of the round 4 diff and one visual check at the final head
   after the merge of main. New minor findings go to PR 2; only a new major reopens PR 1.
 
+## PR 3a (quarantined rows, 2026-12-31)
+
+- PR 1 (#2205) and PR 2 (#2214) are on main. PR 3a adds the quarantine review list to the Memory
+  Health tab (`memory-quarantine-panel`, `memory-quarantine-state.service`) on the existing
+  `memory:listQuarantined` and `memory:restoreQuarantined` calls. It follows the scope switch; in
+  the all-workspaces scope each row restores into its own workspace, one call per workspace, and a
+  failed call does not stop the others.
+- Reviews: two rounds by a fresh-context Claude subagent (aborted multi-workspace restore, state
+  and focus gaps, stale message after a scope switch: fixed). Then one whole-diff review each by
+  a Claude CLI lane, a Claude subagent and a Codex CLI lane on head b854d139e8 (REQUEST CHANGES,
+  no blocker). Fixed in one round: a late restore re-read replaced the pending read of a new
+  scope (the list stayed on "loading"); the re-read now reads the loaded range from offset zero in
+  requests of at most 500 rows, reconciles ticks once, and restarts from zero when the total
+  changes or a page repeats any row or brings none (a third review round fixed the partial
+  repeat, focus after Restore selected, a stale load failure, and Load more during a re-read); a purge re-reads in place and only when it deleted rows; focus
+  goes to the nearest remaining row and is not touched after the panel is gone; the clicked
+  buttons stay focusable while busy; the restore call has a 30 s limit; messages separate rows
+  that failed from rows that changed. Not changed: the full workspace path is only in a tooltip,
+  and a row checkbox label does not name the kind or date (minor, a later pass). Known limit: a
+  restore that ends after a scope switch re-reads the new scope once, silently; a purge that ends
+  while a load runs does the same. No message names the old restore.
+- Visual check (Electron, `memory-quarantine.shot.ts`, invented data): dark and light at 1920x1080
+  and 390x844, list with Load more, ticked, restored and empty states. The shot asserts the
+  restore call (one workspace, the ticked ids), that the restored rows leave the list, that Tab
+  and Space tick a row, no text below 14 px and no horizontal overflow at 390 px. The run logs two
+  console errors from calls that the harness does not mock (a session list and a model load);
+  they do not come from this panel.
+
 ## Acceptance points for a later PR (whole store, PR 3)
 
-- The user can see and restore quarantined memory rows. The backend has
+- (Done in PR 3a.) The user can see and restore quarantined memory rows. The backend has
   `memory:listQuarantined` and `memory:restoreQuarantined`, but the Memory page shows only counts
   (Health tab, storage panel) and no list of the rows or a restore control. Until this holds,
   `TASK_2026_577_cbfb` (reversible merge job) cannot ship: the rows that it merges away would

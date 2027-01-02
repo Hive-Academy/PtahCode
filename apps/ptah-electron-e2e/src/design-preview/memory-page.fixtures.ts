@@ -370,3 +370,194 @@ export function makeTimelineRows(
     bm25Only: false,
   };
 }
+
+/** Shell and Memory page RPC mocks shared by the Memory page shots. */
+export function makeMemoryPageMocks(
+  corpusSize: number,
+): Record<string, unknown> {
+  const CORPUS_SIZE = corpusSize;
+  const corpus = makeMemoryCorpus(CORPUS_SIZE);
+  const triggers = {
+    idleMs: 300_000,
+    turnThreshold: 8,
+    bootScan: true,
+    userPromptSubmit: {
+      enabled: true,
+      cueList: ['remember'],
+      minPromptLength: 12,
+    },
+    postToolUse: { enabled: true },
+    turnComplete: { enabled: true },
+    episode: { enabled: false },
+    sessionEnd: { enabled: true },
+    maxCuratesPerHour: 12,
+  };
+  return {
+    // Shell services outside the Memory page. Without a mock, the e2e driver
+    // answers with one generic object, which lacks the required fields of
+    // these contracts and makes the renderer log errors.
+    'update:get-state': { state: { state: 'idle' } },
+    'agent:listMessageReceipts': { receipts: [] },
+    'agent:listParentDeliveries': { deliveries: [] },
+    'session:list': { sessions: [], total: 0, hasMore: false },
+    'config:models-list': { models: [], workspacePath: MEMORY_WORKSPACE },
+    'space:listConnections': { connections: [] },
+    'workspace:getInfo': {
+      folders: [MEMORY_WORKSPACE],
+      root: MEMORY_WORKSPACE,
+      activeFolder: MEMORY_WORKSPACE,
+      name: 'ptah-e2e-ws',
+    },
+    'memory:stats': makeMemoryStats(CORPUS_SIZE),
+    'memory:list': makeMemoryList(corpus),
+    'memory:search': { hits: [], bm25Only: false },
+    'memory:get': { memory: null, chunks: [] },
+    'memory:graph': makeMemoryGraph(corpus, 150),
+    'mem:searchIndex': makeTimelineRows(corpus),
+    'mem:timeline': { rows: makeTimelineRows(corpus, 11).rows, anchorIndex: 5 },
+    'memory:searchSymbols': {
+      items: [
+        ['src/billing/invoice.ts', 'function', 'computeInvoiceTotal'],
+        ['src/auth/session.ts', 'class', 'SessionStore'],
+        ['src/search/ranker.ts', 'function', 'rankResults'],
+        ['src/release/bump.ts', 'function', 'bumpVersion'],
+        ['src/design/tokens.ts', 'variable', 'colorTokens'],
+      ].map(([filePath, kind, symbolName], index) => ({
+        id: `sym-${index}`,
+        workspaceRoot: MEMORY_WORKSPACE,
+        filePath,
+        kind,
+        symbolName,
+        subject: `${filePath}#${symbolName}`,
+        tokenCount: 120 + index * 40,
+        updatedAt: MEMORY_NOW - index * 3_600_000,
+      })),
+      total: 67_489,
+    },
+    'indexing:getStatus': {
+      status: {
+        state: 'indexed',
+        running: null,
+        lastRun: null,
+        workspaceFingerprint: 'fp-demo',
+        gitHeadSha: 'abc1234',
+        currentGitHeadSha: 'abc1234',
+        lastIndexedAt: MEMORY_NOW - 2 * 3_600_000,
+        symbolsEnabled: true,
+        memoryEnabled: true,
+        symbolsCursor: null,
+        disclosureAcknowledgedAt: MEMORY_NOW - 30 * 86_400_000,
+        lastDismissedStaleSha: null,
+        errorMessage: null,
+        codeSymbolCount: 67_489,
+        memoryChunkCount: 3_120,
+        fileCount: 1_842,
+        vec: { ok: true },
+        embedder: { ready: true },
+      },
+    },
+    'memory:getTriggers': { triggers, enabled: true },
+    // The Health tab lists quarantined rows; a shot that needs rows overrides this.
+    'memory:listQuarantined': { items: [], total: 0 },
+    'memory:diagnostics': {
+      lastRunAt: MEMORY_NOW - 3 * 3_600_000,
+      lastRunStats: { outcome: 'ran', inserted: 4, merged: 2 },
+      recentEvents: [
+        { kind: 'curator-run', timestamp: MEMORY_NOW - 3 * 3_600_000 },
+        { kind: 'idle-trigger', timestamp: MEMORY_NOW - 3 * 3_600_000 - 1_000 },
+      ],
+      dbHealth: {
+        memories: CORPUS_SIZE,
+        memory_chunks: 3_120,
+        memory_chunks_vec: 3_120,
+        memory_chunks_fts: 3_120,
+        code_symbols: 67_489,
+        code_symbols_vec: 67_489,
+        coherent: true,
+        mismatches: [],
+      },
+      storage: {
+        dbBytes: 412_000_000,
+        reclaimableBytes: 3_000_000,
+        autoVacuumIncremental: true,
+        observations: {
+          pendingRows: 0,
+          pendingBytes: 0,
+          oldestPendingAt: null,
+          pendingSessions: 0,
+          stuckEligibleRows: 0,
+          processedRows: 1_200,
+          processedBytesEstimate: 900_000,
+          measuredAt: MEMORY_NOW - 86_400_000,
+          quarantineLedgerRows: 0,
+          bootScanFailuresPending: 0,
+          bootScanFailuresGivenUp: 0,
+        },
+        retention: {
+          healthVerdict: 'healthy',
+          enabled: true,
+          processedDays: 14,
+          stuckDays: 7,
+          lastRun: null,
+          lastCompletedAt: MEMORY_NOW - 86_400_000,
+          nextDueAt: MEMORY_NOW + 86_400_000,
+          lastSkippedAt: null,
+          lastSkipReason: null,
+        },
+        memoryLifecycle: {
+          enabled: false,
+          archiveAfterDays: 90,
+          deleteAfterDays: 365,
+          maxPerWorkspace: 5_000,
+          lastNote: null,
+          preview: null,
+        },
+      },
+      triggers,
+    },
+    'corpus:list': {
+      corpora: [
+        ['billing decisions', 84],
+        ['auth incidents', 31],
+        ['release checklist', 22],
+      ].map(([name, count], index) => ({
+        id: `corpus-${index}`,
+        name,
+        count,
+        builtAt: MEMORY_NOW - (index + 2) * 86_400_000,
+        rebuiltAt: null,
+        workspaceRoot: MEMORY_WORKSPACE,
+      })),
+    },
+    'corpus:suggest': { suggestions: [] },
+    'knowledge:listBases': {
+      bases: [
+        {
+          id: 'base-demo',
+          name: 'Product handbook',
+          description: 'Invented handbook for the capture.',
+          sourceCount: 0,
+          documentCount: 0,
+          chunkCount: 0,
+          conceptCount: 0,
+          lastPreparedAt: null,
+          createdAt: MEMORY_NOW - 10 * 86_400_000,
+        },
+      ],
+    },
+    'knowledge:listSources': { sources: [] },
+    'knowledge:getBinding': {
+      baseId: 'base-demo',
+      enabled: false,
+      disclosureAckAt: null,
+      decisionBranch: null,
+    },
+    'knowledge:listDecisionStates': { areas: [], states: [] },
+    'knowledge:coverage': {
+      rows: [],
+      documentOnlyCount: 0,
+      codeOnlyCount: 0,
+      bothCount: 0,
+    },
+  };
+}

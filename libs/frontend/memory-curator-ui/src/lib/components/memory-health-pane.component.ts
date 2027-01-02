@@ -9,6 +9,8 @@ import { AppStateManager } from '@ptah-extension/core';
 import { PtahButtonDirective } from '@ptah-extension/ui';
 import { MemoryStateService } from '../services/memory-state.service';
 import { MemoryRpcService } from '../services/memory-rpc.service';
+import { MemoryQuarantineStateService } from '../services/memory-quarantine-state.service';
+import { MemoryQuarantinePanelComponent } from './memory-quarantine-panel.component';
 import { MemoryDiagnosticsAccordionComponent } from './diagnostics/memory-diagnostics-accordion.component';
 import {
   MemoryDangerZoneComponent,
@@ -23,6 +25,7 @@ import { PURGE_FAILED_MESSAGE } from './memory-curator-tab.component';
   imports: [
     PtahButtonDirective,
     MemoryDiagnosticsAccordionComponent,
+    MemoryQuarantinePanelComponent,
     MemoryDangerZoneComponent,
   ],
   template: `
@@ -43,6 +46,7 @@ import { PURGE_FAILED_MESSAGE } from './memory-curator-tab.component';
         <h2 class="text-sm font-medium text-base-content-muted">Diagnostics</h2>
         <ptah-memory-diagnostics-accordion />
       </section>
+      <ptah-memory-quarantine-panel />
       <ptah-memory-danger-zone
         [purging]="purging()"
         [error]="purgeError()"
@@ -59,6 +63,7 @@ import { PURGE_FAILED_MESSAGE } from './memory-curator-tab.component';
 export class MemoryHealthPaneComponent {
   protected readonly state = inject(MemoryStateService);
   private readonly rpc = inject(MemoryRpcService);
+  private readonly quarantine = inject(MemoryQuarantineStateService);
   private readonly appState = inject(AppStateManager);
   private readonly dangerZone = viewChild(MemoryDangerZoneComponent);
   protected readonly hasWorkspace = computed(() =>
@@ -103,6 +108,10 @@ export class MemoryHealthPaneComponent {
       });
       await this.state.refresh();
       await this.state.loadStats();
+      // A purge that deleted rows can delete quarantined ones; the review list
+      // must not keep them. It re-reads in place, so ticks and the result of a
+      // running restore stay.
+      if (result.deleted > 0) void this.quarantine.reread();
     } catch (error: unknown) {
       console.warn('[memory-tab] purgeBySubjectPattern failed', error);
       this.state.patchPurge({ error: PURGE_FAILED_MESSAGE });
