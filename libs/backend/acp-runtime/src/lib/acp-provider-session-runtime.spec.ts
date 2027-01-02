@@ -31,6 +31,7 @@ import {
 import {
   AcpProviderSessionError,
   createAcpProviderSessionRuntime,
+  type AcpProviderSessionRuntimeDeps,
 } from './acp-provider-session-runtime';
 import * as eventHub from './acp-event-hub';
 import { acpInstructionsPrefix } from './acp-session-runtime';
@@ -122,6 +123,7 @@ function harness(
   agentOptions: FakeAcpAgentOptions = {},
   script?: (agent: FakeAcpAgent) => void,
   profiles: readonly AcpVendorProfile[] = [antigravityAcpProfile, plainProfile],
+  onPromptError?: AcpProviderSessionRuntimeDeps['onPromptError'],
 ): Harness {
   const agent = createFakeAcpAgent({
     sessionId: SESSION_ID,
@@ -139,6 +141,7 @@ function harness(
     logger: createMockLogger(),
     profiles,
     transportFactory: () => transport,
+    ...(onPromptError && { onPromptError }),
   });
   return {
     agent,
@@ -2467,3 +2470,34 @@ it('B4a bounds a shared cancel operation when every prompt reply hangs', async (
   expect(h.events.filter((event) => event.type === 'terminal')).toHaveLength(1);
   await h.session.close();
 }, 15000);
+
+describe('createAcpProviderSessionRuntime: prompt error observer', () => {
+  it('names the launch and the current model of the failed session', async () => {
+    const onPromptError = jest.fn();
+    const baseEnv = { PATH: '/bin', HOME: '/home/u' };
+    const { open } = harness(
+      AGY_SESSION_REPLY,
+      (agent) => {
+        agent.handle('session/prompt', () => ({
+          error: { code: -32603, message: 'RESOURCE_EXHAUSTED' },
+        }));
+      },
+      [antigravityAcpProfile],
+      onPromptError,
+    );
+    const session = await open({ baseEnv, model: 'claude-sonnet' });
+    await untilTerminal(session, () => session.prompt({ text: 'hi' }));
+
+    expect(onPromptError).toHaveBeenCalledWith(
+      {
+        profile: 'antigravity',
+        runId: 'chat-1',
+        credentialKind: undefined,
+        baseEnv,
+        // The agent's own report outranks the model the chat was opened with.
+        model: 'gemini-4-hydrogen',
+      },
+      expect.objectContaining({ message: 'RESOURCE_EXHAUSTED' }),
+    );
+  });
+});

@@ -655,3 +655,63 @@ describe('SessionListRowComponent — session account (U6)', () => {
     expect(accountText(el)).toBe('Removed account');
   });
 });
+
+// TASK_2027_045: rows did not say which provider ran the session.
+describe('SessionListRowComponent — provider badge', () => {
+  function render(session: ChatSessionSummary): HTMLElement {
+    TestBed.resetTestingModule();
+    TestBed.configureTestingModule({
+      imports: [RowHostComponent],
+      providers: [
+        {
+          provide: ProviderAccountsStateService,
+          useValue: {
+            state: () => signal({ status: 'idle', snapshot: null }),
+            open: () => Promise.resolve(),
+          },
+        },
+      ],
+    });
+    const fixture = TestBed.createComponent(RowHostComponent);
+    fixture.componentInstance.session.set(session);
+    fixture.detectChanges();
+    return fixture.nativeElement as HTMLElement;
+  }
+
+  it.each([
+    ['claude-cli', 'Claude (subscription)'],
+    ['anthropic', 'Claude (API)'],
+    ['openai-codex', 'Codex (subscription)'],
+    ['codex-api', 'Codex (API)'],
+    ['antigravity-cli', 'Antigravity (subscription)'],
+  ])('shows the %s mark with its name', (providerId, name) => {
+    const el = render(summary({ providerId }));
+    const badge = el.querySelector('[data-testid="session-row-provider"]');
+    expect(badge).not.toBeNull();
+    expect(badge?.getAttribute('title')).toBe(name);
+    expect(badge?.textContent).toContain(name);
+    expect(badge?.querySelector('ptah-provider-mark')).not.toBeNull();
+  });
+
+  it('draws the vendor art, not the generic glyph, for an API-key connection', () => {
+    const paths = (providerId: string) =>
+      [
+        ...render(summary({ providerId })).querySelectorAll(
+          '[data-testid="session-row-provider"] path',
+        ),
+      ].map((path) => path.getAttribute('d'));
+    expect(paths('openai-codex').length).toBeGreaterThan(0);
+    expect(paths('codex-api')).toEqual(paths('openai-codex'));
+  });
+
+  it('shows no badge when the provider is unknown', () => {
+    expect(
+      render(summary({})).querySelector('[data-testid="session-row-provider"]'),
+    ).toBeNull();
+    expect(
+      render(summary({ providerId: 'openrouter' })).querySelector(
+        '[data-testid="session-row-provider"]',
+      ),
+    ).toBeNull();
+  });
+});

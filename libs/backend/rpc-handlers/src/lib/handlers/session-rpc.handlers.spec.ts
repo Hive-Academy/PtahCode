@@ -931,6 +931,53 @@ describe('SessionRpcHandlers', () => {
       expect(wire).not.toContain('o'.repeat(32));
     });
 
+    // TASK_2027_045: the list named no provider for a native row without a
+    // root providerId, so the rows could not be told apart.
+    it('reports the provider of each row, from the native binding when the row has no providerId', async () => {
+      const h = makeHarness();
+      const claudeId = uuidForRow(60);
+      const codexId = uuidForRow(61);
+      const agyId = uuidForRow(62);
+      const legacyId = uuidForRow(63);
+      h.metadataStore.getForWorkspace.mockResolvedValue([
+        { ...makeMetadata({ sessionId: claudeId }), providerId: 'claude-cli' },
+        {
+          ...makeMetadata({ sessionId: codexId }),
+          codexExecution: {
+            version: 1,
+            sessionId: SessionId.from(codexId),
+            runtime: 'codex-app-server',
+            providerId: 'openai-codex',
+            workspaceId: WORKSPACE,
+            codex: { normalizedHome: '/home/codex' },
+          },
+        },
+        {
+          ...makeMetadata({ sessionId: agyId }),
+          providerSessionExecution: {
+            version: 1,
+            sessionId: SessionId.from(agyId),
+            runtime: 'provider-session',
+            providerId: 'antigravity-cli',
+            workspaceId: WORKSPACE,
+            providerSession: { profile: 'antigravity' },
+          },
+        },
+        makeMetadata({ sessionId: legacyId }),
+      ] as SessionMetadata[]);
+      h.handlers.register();
+
+      const page = await call<{
+        sessions: Array<{ id: string; providerId?: string }>;
+      }>(h, 'session:list', { workspacePath: WORKSPACE });
+      const rows = new Map(page.sessions.map((row) => [row.id, row]));
+
+      expect(rows.get(claudeId)).toMatchObject({ providerId: 'claude-cli' });
+      expect(rows.get(codexId)).toMatchObject({ providerId: 'openai-codex' });
+      expect(rows.get(agyId)).toMatchObject({ providerId: 'antigravity-cli' });
+      expect(rows.get(legacyId)).not.toHaveProperty('providerId');
+    });
+
     it('uses default limit=10 / offset=0 when params omit them', async () => {
       const h = makeHarness();
       h.metadataStore.getForWorkspace.mockResolvedValue([
@@ -1239,10 +1286,43 @@ describe('SessionRpcHandlers', () => {
         expect(mockReaddir).toHaveBeenCalledWith(workspaceSessionsDir);
       });
 
-      it('falls back to the workspace transcript directory when a child worktree was deleted', async () => {
+      it('indexes a child transcript under its recorded worktree after the worktree was removed', async () => {
+        // The JSONL stays in the escaped worktree directory when the folder
+        // is gone, so the row is not "transcript expired".
         const h = makeHarness({
           workspaceFolders: [WORKSPACE, '/child-root'],
         });
+        const childId = uuidForRow(34);
+        const worktreePath = '/child-root/deleted-child';
+        const escapedWorktreeDir = worktreePath.replace(/[:\\/]/g, '-');
+        const childSessionsDir = path.join(PROJECTS_DIR, escapedWorktreeDir);
+        h.metadataStore.getForWorkspace.mockResolvedValue([
+          makeMetadata({
+            sessionId: childId,
+            workingDirectory: worktreePath,
+          }),
+        ]);
+        mockAccess.mockResolvedValue(undefined);
+        mockReaddir.mockImplementation((async (target: unknown) => {
+          const directory = String(target);
+          if (directory === PROJECTS_DIR) {
+            return [ESCAPED_WORKSPACE_DIR, escapedWorktreeDir];
+          }
+          if (directory === childSessionsDir) return [`${childId}.jsonl`];
+          return [];
+        }) as unknown as typeof fs.readdir);
+        h.handlers.register();
+
+        const result = await call<{
+          sessions: Array<{ id: string; hasTranscript?: boolean }>;
+        }>(h, 'session:list', { workspacePath: WORKSPACE });
+
+        expect(result.sessions[0].hasTranscript).toBe(true);
+        expect(mockReaddir).toHaveBeenCalledWith(childSessionsDir);
+      });
+
+      it('falls back to the workspace transcript directory when a removed worktree is outside the open folders', async () => {
+        const h = makeHarness({ workspaceFolders: [WORKSPACE] });
         const childId = uuidForRow(34);
         const worktreePath = '/child-root/deleted-child';
         const escapedWorktreeDir = worktreePath.replace(/[:\\/]/g, '-');
@@ -1274,7 +1354,6 @@ describe('SessionRpcHandlers', () => {
         }>(h, 'session:list', { workspacePath: WORKSPACE });
 
         expect(result.sessions[0].hasTranscript).toBe(false);
-        expect(h.fileSystem.exists).toHaveBeenCalledWith(worktreePath);
         expect(mockReaddir).not.toHaveBeenCalledWith(childSessionsDir);
         expect(mockReaddir).toHaveBeenCalledWith(workspaceSessionsDir);
       });

@@ -100,6 +100,9 @@ export const PROVIDER_BRAND_SLUGS: Readonly<Record<string, string>> = {
   xai: 'xai',
   openai: 'openai',
   'openai-codex': 'codex',
+  // The native API-key connections bill a key, but are the same vendor.
+  'codex-api': 'codex',
+  'gemini-api': 'antigravity-google',
   'github-copilot': 'github-copilot',
   'copilot-cli': 'github-copilot',
 };
