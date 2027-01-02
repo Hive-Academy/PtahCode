@@ -1051,7 +1051,11 @@ export class SessionControl {
     // effort must not reach the flag layer again: a repeat would lower a local
     // session that started with `max` to `xhigh`.
     // `undefined` always goes through: it is an explicit clear.
-    if (effort !== undefined && session.currentEffort === effort) {
+    if (
+      !session.remoteQuery &&
+      effort !== undefined &&
+      session.currentEffort === effort
+    ) {
       return;
     }
 

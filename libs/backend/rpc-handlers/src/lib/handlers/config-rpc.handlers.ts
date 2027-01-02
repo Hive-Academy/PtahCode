@@ -71,6 +71,7 @@ import {
   getModelPricingDescription,
   getPricingMap,
   getProviderSessionProfile,
+  providerRuntimeFor,
   normalizeAuthMethod,
   isDirectAnthropic,
   type AuthEnv,
@@ -242,7 +243,7 @@ export class ConfigRpcHandlers {
   async workerTurnCatalog(workspacePath: string): Promise<WorkerTurnCatalog> {
     const { providerId, savedModel, resolutionEnv } =
       this.captureModelsListScope(workspacePath);
-    if (getProviderSessionProfile(providerId))
+    if (providerRuntimeFor(providerId) !== 'claude-sdk')
       throw new RpcUserError(
         'Remote chat does not support the provider of this workspace.',
         'PROVIDER_SESSION_UNSUPPORTED_OPTION',

@@ -44,7 +44,7 @@ import {
   PLATFORM_TOKENS,
   isFileBasedSettingKey,
   ContentDownloadService,
-    resolvePtahHomeDir,
+  resolvePtahHomeDir,
   migrateAgentBudgetSettings,
   migrateSessionBudgetMeasure,
 } from '@ptah-extension/platform-core';
@@ -90,7 +90,6 @@ import {
   initializePluginMarketplace,
 } from '@ptah-extension/plugin-marketplace';
 import {
-  registerSdkServices,
   SDK_TOKENS,
   type SdkCliAgentOwnerLookup,
   type SdkSessionLivenessLookup,
@@ -121,13 +120,36 @@ import {
   shutdownHostRuntime,
   trackPlanUsageForShutdown,
 } from './bootstrap/shutdown-host-runtime.js';
-import { CodexAccountRefService, registerAuthProvidersServices } from '@ptah-extension/auth-providers';
-import { registerUsageAnalytics, UsageReconciliationService, RepositoryIdentityBackfillService, USAGE_RECONCILIATION_TOKENS, REPOSITORY_IDENTITY_BACKFILL_TOKENS, type ReconciliationSources, type UsageRepositoryIdentityResolver } from '@ptah-extension/usage-analytics';
-import { ClaudeJsonlUsageCollector, ClaudeUsageSourceRegistry } from '@ptah-extension/agent-sdk';
-import { CodexRolloutUsageCollector, listCodexFiles } from '@ptah-extension/cli-agent-runtime';
+import {
+  CodexAccountRefService,
+  registerAuthProvidersServices,
+} from '@ptah-extension/auth-providers';
+import {
+  registerUsageAnalytics,
+  UsageReconciliationService,
+  RepositoryIdentityBackfillService,
+  USAGE_RECONCILIATION_TOKENS,
+  REPOSITORY_IDENTITY_BACKFILL_TOKENS,
+  type ReconciliationSources,
+  type UsageRepositoryIdentityResolver,
+} from '@ptah-extension/usage-analytics';
+import {
+  ClaudeJsonlUsageCollector,
+  ClaudeUsageSourceRegistry,
+} from '@ptah-extension/agent-sdk';
+import {
+  CodexRolloutUsageCollector,
+  listCodexFiles,
+} from '@ptah-extension/cli-agent-runtime';
 import { SqliteUsageCursorRepository } from '@ptah-extension/persistence-sqlite';
-import { AUTH_PROVIDERS_TOKENS, type ClaudeUsageProfileRoots } from '@ptah-extension/auth-providers-tokens';
-import { RepositoryIdentityResolver, ReadOnlyGit } from '@ptah-extension/task-end-hook';
+import {
+  AUTH_PROVIDERS_TOKENS,
+  type ClaudeUsageProfileRoots,
+} from '@ptah-extension/auth-providers-tokens';
+import {
+  RepositoryIdentityResolver,
+  ReadOnlyGit,
+} from '@ptah-extension/task-end-hook';
 import { createCliGitReadRunner } from './usage/cli-git-read-runner';
 import {
   registerCliAgentRuntimeServices,
@@ -135,7 +157,11 @@ import {
   createContainerHarnessCliDetector,
 } from '@ptah-extension/cli-agent-runtime';
 import { registerCliCodexLaneFactory } from './codex-lane-runtime-composition';
-import { registerLaneRoutingServices, LANE_ROUTING_TOKENS, PhaseDefinitionFileReader } from '@ptah-extension/lane-routing';
+import {
+  registerLaneRoutingServices,
+  LANE_ROUTING_TOKENS,
+  PhaseDefinitionFileReader,
+} from '@ptah-extension/lane-routing';
 import { startCliLaneOutcomes, wireLaneOutcomes } from './lane-outcomes-wiring';
 import {
   registerAgentGenerationServices,
@@ -190,6 +216,7 @@ import { createCliRpcHostProfile } from './rpc/cli-host-profile';
 import { registerThothLibraries } from './thoth/register-thoth-libraries';
 import { createCliAccountDatabaseOpener } from './cli-account-database';
 import { registerBotsComposition } from './register-bots-composition';
+import { registerCliSdkServices } from './cli-sdk-services';
 
 /**
  * Options for bootstrapping the CLI DI container.
@@ -333,13 +360,20 @@ export function attachCliHostAttention(
   }
 }
 
-export function createCliReconciliationSources(c: DependencyContainer): ReconciliationSources {
+export function createCliReconciliationSources(
+  c: DependencyContainer,
+): ReconciliationSources {
   // The ownership of a Codex home lives in the main database, which the default
   // engine tier leaves closed. Without this the listing degrades to partial on
   // every pass of a host that never launched a Codex lane.
   const openAccountDatabase = createCliAccountDatabaseOpener(c);
   return {
-    listClaudeRoots: () => new ClaudeUsageSourceRegistry(c.resolve<ClaudeUsageProfileRoots>(AUTH_PROVIDERS_TOKENS.SDK_CLAUDE_USAGE_PROFILE_ROOTS)).listRoots(),
+    listClaudeRoots: () =>
+      new ClaudeUsageSourceRegistry(
+        c.resolve<ClaudeUsageProfileRoots>(
+          AUTH_PROVIDERS_TOKENS.SDK_CLAUDE_USAGE_PROFILE_ROOTS,
+        ),
+      ).listRoots(),
     listCodexRoots: async () => {
       try {
         await openAccountDatabase();
@@ -352,7 +386,10 @@ export function createCliReconciliationSources(c: DependencyContainer): Reconcil
     },
     listClaudeFiles: listCliClaudeProjectFiles,
     listCodexFiles,
-    realpath: (file) => c.resolve<IFileSystemProvider>(PLATFORM_TOKENS.FILE_SYSTEM_PROVIDER).realpath(file),
+    realpath: (file) =>
+      c
+        .resolve<IFileSystemProvider>(PLATFORM_TOKENS.FILE_SYSTEM_PROVIDER)
+        .realpath(file),
   };
 }
 
@@ -449,7 +486,8 @@ export class CliDIContainer {
   static async disposeHostRuntime(): Promise<void> {
     const container = CliDIContainer._container;
     CliDIContainer._container = undefined;
-    if (container?.isRegistered(UsageReconciliationService)) container.resolve(UsageReconciliationService).stop();
+    if (container?.isRegistered(UsageReconciliationService))
+      container.resolve(UsageReconciliationService).stop();
     CliDIContainer._attentionRegistration?.dispose();
     CliDIContainer._attentionRegistration = undefined;
     await shutdownHostRuntime(container);
@@ -482,7 +520,8 @@ export class CliDIContainer {
         warn: (message) => budgetMigrationWarnings.push(message),
       });
     } catch (error: unknown) {
-      budgetMigrationError = error instanceof Error ? error : new Error(String(error));
+      budgetMigrationError =
+        error instanceof Error ? error : new Error(String(error));
     }
     let measureMigrationError: Error | undefined;
     try {
@@ -490,7 +529,8 @@ export class CliDIContainer {
         warn: (message) => budgetMigrationWarnings.push(message),
       });
     } catch (error: unknown) {
-      measureMigrationError = error instanceof Error ? error : new Error(String(error));
+      measureMigrationError =
+        error instanceof Error ? error : new Error(String(error));
     }
 
     const platformOptions: CliPlatformOptions = {
@@ -549,8 +589,16 @@ export class CliDIContainer {
     const logger = loggerAdapter as unknown as Logger;
     container.register(TOKENS.LOGGER, { useValue: logger });
     for (const message of budgetMigrationWarnings) logger.warn(message);
-    if (budgetMigrationError) logger.error('[CLI DI] Agent budget settings migration failed', budgetMigrationError);
-    if (measureMigrationError) logger.error('[CLI DI] Session budget measure migration failed', measureMigrationError);
+    if (budgetMigrationError)
+      logger.error(
+        '[CLI DI] Agent budget settings migration failed',
+        budgetMigrationError,
+      );
+    if (measureMigrationError)
+      logger.error(
+        '[CLI DI] Session budget measure migration failed',
+        measureMigrationError,
+      );
 
     logger.info('[CLI DI] Starting service registration...');
     registerVsCodeCorePlatformAgnostic(container, logger, {
@@ -768,58 +816,112 @@ export class CliDIContainer {
     trackPlanUsageForShutdown(container);
     registerUsageAnalytics(container);
     container.register(USAGE_RECONCILIATION_TOKENS.CLAUDE_COLLECTOR, {
-      useFactory: (c) => new ClaudeJsonlUsageCollector(c.resolve<IFileSystemProvider>(PLATFORM_TOKENS.FILE_SYSTEM_PROVIDER)),
+      useFactory: (c) =>
+        new ClaudeJsonlUsageCollector(
+          c.resolve<IFileSystemProvider>(PLATFORM_TOKENS.FILE_SYSTEM_PROVIDER),
+        ),
     });
     container.register(USAGE_RECONCILIATION_TOKENS.CODEX_COLLECTOR, {
-      useFactory: (c) => new CodexRolloutUsageCollector(c.resolve<IFileSystemProvider>(PLATFORM_TOKENS.FILE_SYSTEM_PROVIDER)),
+      useFactory: (c) =>
+        new CodexRolloutUsageCollector(
+          c.resolve<IFileSystemProvider>(PLATFORM_TOKENS.FILE_SYSTEM_PROVIDER),
+        ),
     });
-    container.register(USAGE_RECONCILIATION_TOKENS.CURSOR_STORE, { useToken: SqliteUsageCursorRepository });
-    container.register<ReconciliationSources>(USAGE_RECONCILIATION_TOKENS.SOURCES, {
-      useFactory: createCliReconciliationSources,
+    container.register(USAGE_RECONCILIATION_TOKENS.CURSOR_STORE, {
+      useToken: SqliteUsageCursorRepository,
     });
-    container.register(PLATFORM_TOKENS.USAGE_RECONCILIATION_TRIGGER, { useToken: UsageReconciliationService });
-    container.register(USAGE_RECONCILIATION_TOKENS.REFRESH, { useToken: UsageReconciliationService });
-    container.registerSingleton(RepositoryIdentityBackfillService);
-    container.register<UsageRepositoryIdentityResolver>(REPOSITORY_IDENTITY_BACKFILL_TOKENS.resolver, {
-      useFactory: (c) => {
-        const runner = createCliGitReadRunner(c.resolve<IProcessSpawner>(SDK_TOKENS.SDK_PROCESS_SPAWNER));
-        const resolver = new RepositoryIdentityResolver(
-          new ReadOnlyGit(runner),
-          (file) => c.resolve<IFileSystemProvider>(PLATFORM_TOKENS.FILE_SYSTEM_PROVIDER).realpath(file),
-        );
-        return { resolve: async (file) => {
-          try {
-            const result = await resolver.resolve(file);
-            if (result.kind === 'ok') return { repositoryId: result.identity.repoId, worktreePath: file };
-            // Only a rejected git runner (timeout, spawn failure) can be transient,
-            // and only when the path still exists: a deleted worktree also rejects.
-            // Each other code is a definitive answer, so the row gets its retry mark.
-            if (result.error === 'common-dir-git-failed') {
-              let exists = true;
-              try {
-                await c.resolve<IFileSystemProvider>(PLATFORM_TOKENS.FILE_SYSTEM_PROVIDER).realpath(file);
-              } catch (error: unknown) {
-                if (!(error instanceof Error && 'code' in error && (error.code === 'ENOENT' || error.code === 'ENOTDIR'))) throw error;
-                exists = false;
-              }
-              if (exists) throw new Error(`Repository identity backfill probe failed: ${result.error}`);
-            }
-            logger.debug('Repository identity backfill could not resolve path');
-            return null;
-          } catch (error: unknown) {
-            const failure = error instanceof Error ? error : new Error(String(error));
-            logger.warn('Repository identity backfill probe failed', failure);
-            throw failure;
-          }
-        } };
+    container.register<ReconciliationSources>(
+      USAGE_RECONCILIATION_TOKENS.SOURCES,
+      {
+        useFactory: createCliReconciliationSources,
       },
+    );
+    container.register(PLATFORM_TOKENS.USAGE_RECONCILIATION_TRIGGER, {
+      useToken: UsageReconciliationService,
     });
+    container.register(USAGE_RECONCILIATION_TOKENS.REFRESH, {
+      useToken: UsageReconciliationService,
+    });
+    container.registerSingleton(RepositoryIdentityBackfillService);
+    container.register<UsageRepositoryIdentityResolver>(
+      REPOSITORY_IDENTITY_BACKFILL_TOKENS.resolver,
+      {
+        useFactory: (c) => {
+          const runner = createCliGitReadRunner(
+            c.resolve<IProcessSpawner>(SDK_TOKENS.SDK_PROCESS_SPAWNER),
+          );
+          const resolver = new RepositoryIdentityResolver(
+            new ReadOnlyGit(runner),
+            (file) =>
+              c
+                .resolve<IFileSystemProvider>(
+                  PLATFORM_TOKENS.FILE_SYSTEM_PROVIDER,
+                )
+                .realpath(file),
+          );
+          return {
+            resolve: async (file) => {
+              try {
+                const result = await resolver.resolve(file);
+                if (result.kind === 'ok')
+                  return {
+                    repositoryId: result.identity.repoId,
+                    worktreePath: file,
+                  };
+                // Only a rejected git runner (timeout, spawn failure) can be transient,
+                // and only when the path still exists: a deleted worktree also rejects.
+                // Each other code is a definitive answer, so the row gets its retry mark.
+                if (result.error === 'common-dir-git-failed') {
+                  let exists = true;
+                  try {
+                    await c
+                      .resolve<IFileSystemProvider>(
+                        PLATFORM_TOKENS.FILE_SYSTEM_PROVIDER,
+                      )
+                      .realpath(file);
+                  } catch (error: unknown) {
+                    if (!(
+                      error instanceof Error &&
+                      'code' in error &&
+                      (error.code === 'ENOENT' || error.code === 'ENOTDIR')
+                    ))
+                      throw error;
+                    exists = false;
+                  }
+                  if (exists)
+                    throw new Error(
+                      `Repository identity backfill probe failed: ${result.error}`,
+                    );
+                }
+                logger.debug(
+                  'Repository identity backfill could not resolve path',
+                );
+                return null;
+              } catch (error: unknown) {
+                const failure =
+                  error instanceof Error ? error : new Error(String(error));
+                logger.warn(
+                  'Repository identity backfill probe failed',
+                  failure,
+                );
+                throw failure;
+              }
+            },
+          };
+        },
+      },
+    );
     // MUST precede registerSdkServices: PluginLoaderService injects the
     // external consent store as its allowlist source.
     registerPluginMarketplaceServices(container, logger);
     // Must be bound BEFORE registerSdkServices' capper is first resolved.
     registerCodeOutliner(container);
-    registerSdkServices(container, logger);
+    registerCliSdkServices(
+      container,
+      logger,
+      appPath,
+      container.resolve<IWorkspaceProvider>(PLATFORM_TOKENS.WORKSPACE_PROVIDER),
+    );
     CliDIContainer._attentionRegistration?.dispose();
     CliDIContainer._attentionRegistration = attachCliHostAttention(
       () =>
@@ -888,27 +990,45 @@ export class CliDIContainer {
     // AgentRpcHandlers injects DECISION_MODEL_CONFIG.
     container.register(LANE_ROUTING_TOKENS.PHASE_DEFINITION_READER, {
       useFactory: (c) => {
-        const userSkillsRoot = path.join(resolvePtahHomeDir(), 'user', 'skills');
-        const pluginsRoot = c.resolve<ContentDownloadService>(PLATFORM_TOKENS.CONTENT_DOWNLOAD).getPluginsPath();
-        const workspaceRoot = () => resolveHarnessWorkspaceRoot(
-          c.resolve<IWorkspaceProvider>(PLATFORM_TOKENS.WORKSPACE_PROVIDER).getWorkspaceRoot() ?? process.cwd(),
+        const userSkillsRoot = path.join(
+          resolvePtahHomeDir(),
+          'user',
+          'skills',
         );
+        const pluginsRoot = c
+          .resolve<ContentDownloadService>(PLATFORM_TOKENS.CONTENT_DOWNLOAD)
+          .getPluginsPath();
+        const workspaceRoot = () =>
+          resolveHarnessWorkspaceRoot(
+            c
+              .resolve<IWorkspaceProvider>(PLATFORM_TOKENS.WORKSPACE_PROVIDER)
+              .getWorkspaceRoot() ?? process.cwd(),
+          );
         const sources = createOrchestrationPhaseSources({
           resolveWorkspaceRoot: workspaceRoot,
           userSkillsRoot,
           pluginsRoot,
-          sourceResolver: c.resolve<IHarnessSourceResolver>(HARNESS_SYNC_TOKENS.SOURCE_RESOLVER),
-          skillSyncGate: c.resolve<SkillSyncGate>(HARNESS_SYNC_TOKENS.SKILL_SYNC_GATE),
-          manifestStore: c.resolve<ManagedManifestStore>(HARNESS_SYNC_TOKENS.MANIFEST_STORE),
+          sourceResolver: c.resolve<IHarnessSourceResolver>(
+            HARNESS_SYNC_TOKENS.SOURCE_RESOLVER,
+          ),
+          skillSyncGate: c.resolve<SkillSyncGate>(
+            HARNESS_SYNC_TOKENS.SKILL_SYNC_GATE,
+          ),
+          manifestStore: c.resolve<ManagedManifestStore>(
+            HARNESS_SYNC_TOKENS.MANIFEST_STORE,
+          ),
         });
         return new PhaseDefinitionFileReader(
           c.resolve<IFileSystemProvider>(PLATFORM_TOKENS.FILE_SYSTEM_PROVIDER),
           userSkillsRoot,
           pluginsRoot,
           sources.isCloneActive,
-          () => c.resolve<IWorkspaceProvider>(PLATFORM_TOKENS.WORKSPACE_PROVIDER).getWorkspaceRoot() == null
-            ? undefined
-            : sources.workspaceSkillsRoot(),
+          () =>
+            c
+              .resolve<IWorkspaceProvider>(PLATFORM_TOKENS.WORKSPACE_PROVIDER)
+              .getWorkspaceRoot() == null
+              ? undefined
+              : sources.workspaceSkillsRoot(),
           sources.isWorkspaceOwned,
         );
       },
@@ -919,16 +1039,26 @@ export class CliDIContainer {
     registerCliAgentRuntimeServices(container, logger);
     let permissionOwnerManager: AgentProcessManager | undefined;
     const permissionOwnerLookup: SdkCliAgentOwnerLookup = {
-      findAgentInfo: (agentId) => permissionOwnerManager?.findAgentInfo(agentId),
+      findAgentInfo: (agentId) =>
+        permissionOwnerManager?.findAgentInfo(agentId),
     };
-    container.registerInstance(SDK_TOKENS.SDK_CLI_AGENT_OWNER_LOOKUP, permissionOwnerLookup);
-    container.afterResolution(TOKENS.AGENT_PROCESS_MANAGER, (_token, resolved) => {
-      if (resolved instanceof AgentProcessManager) permissionOwnerManager = resolved;
-    });
+    container.registerInstance(
+      SDK_TOKENS.SDK_CLI_AGENT_OWNER_LOOKUP,
+      permissionOwnerLookup,
+    );
+    container.afterResolution(
+      TOKENS.AGENT_PROCESS_MANAGER,
+      (_token, resolved) => {
+        if (resolved instanceof AgentProcessManager)
+          permissionOwnerManager = resolved;
+      },
+    );
     const sessionLiveness: SdkSessionLivenessLookup = {
       isSessionLive: (routingId: string): boolean => {
         try {
-          const adapter = container.resolve<IAgentAdapter>(TOKENS.AGENT_ADAPTER);
+          const adapter = container.resolve<IAgentAdapter>(
+            TOKENS.AGENT_ADAPTER,
+          );
           return adapter.isSessionActive(SessionId.from(routingId));
         } catch {
           // degradation-audit: optional-capability - the adapter is bound later in
@@ -938,7 +1068,10 @@ export class CliDIContainer {
         }
       },
     };
-    container.registerInstance(SDK_TOKENS.SDK_SESSION_LIVENESS_LOOKUP, sessionLiveness);
+    container.registerInstance(
+      SDK_TOKENS.SDK_SESSION_LIVENESS_LOOKUP,
+      sessionLiveness,
+    );
 
     wireAgentAdapterAliases(container);
 

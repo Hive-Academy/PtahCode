@@ -3138,6 +3138,25 @@ describe('worker turn catalog and defaults', () => {
     expect(catalog.defaultModel).toBeNull();
   });
 
+  it.each(['openai-codex', 'codex-api'])(
+    'refuses the active %s workspace before querying SDK models',
+    async (providerId) => {
+      const h = await catalogHarness('default', {
+        scopeResolver: await scopedResolver(WORKSPACE, {
+          authMethod: 'thirdParty',
+          anthropicProviderId: providerId,
+        }),
+      });
+      h.providerModels.resolveActiveProviderId.mockReturnValue(providerId);
+      await expect(
+        h.handlers.workerTurnCatalog(WORKSPACE),
+      ).rejects.toMatchObject({
+        errorCode: 'PROVIDER_SESSION_UNSUPPORTED_OPTION',
+      });
+      expect(h.sdkAdapter.getSupportedModels).not.toHaveBeenCalled();
+    },
+  );
+
   it('refuses a workspace whose provider is not the active one', async () => {
     const h = await catalogHarness();
     h.providerModels.resolveActiveProviderId.mockReturnValue('anthropic');

@@ -323,6 +323,37 @@ describe('permission level of a remote session without an answer in time', () =>
 });
 
 describe('effort of a session', () => {
+  it.each(['high', 'max'] as const)(
+    'proves remote effort %s even when the record already contains it',
+    async (effort) => {
+      const h = withRecord(true);
+      h.rec.currentEffort = effort;
+      await h.control.setSessionEffort(TAB, effort);
+      expect(h.query.applyFlagSettings).toHaveBeenCalledWith({
+        effortLevel: effort,
+      });
+      expect(h.query.getSettings).toHaveBeenCalled();
+      expect(h.rec.currentEffort).toBe(effort);
+    },
+  );
+
+  it('rejects a same-effort remote update when the runtime does not apply it', async () => {
+    const h = withRecord(true);
+    h.rec.currentEffort = 'max';
+    h.query.getSettings.mockResolvedValue({ applied: { effort: 'high' } });
+    await expect(h.control.setSessionEffort(TAB, 'max')).rejects.toThrow(
+      'high applies',
+    );
+  });
+
+  it('keeps an unchanged local max out of the flag layer', async () => {
+    const h = withRecord(false);
+    h.rec.currentEffort = 'max';
+    await h.control.setSessionEffort(TAB, 'max');
+    expect(h.query.applyFlagSettings).not.toHaveBeenCalled();
+    expect(h.query.getSettings).not.toHaveBeenCalled();
+  });
+
   it('sends max unchanged and proves it for a remote session', async () => {
     const h = withRecord(true);
     await h.control.setSessionEffort(TAB, 'max');
