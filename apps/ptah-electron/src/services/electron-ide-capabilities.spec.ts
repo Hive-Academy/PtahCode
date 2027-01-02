@@ -1004,34 +1004,36 @@ describe('ElectronIDECapabilities', () => {
           ).toEqual([]);
         });
 
-        /** A reader that holds the `Widget` row under `indexedRoot` only. */
-        function readerIndexedUnder(indexedRoot: string): Reader {
+        /**
+         * A reader that holds a `Widget` row under each of `indexedRoots`
+         * only, naming `widget.ts` directly under the queried root.
+         */
+        function readerIndexedUnder(...indexedRoots: string[]): Reader {
           return {
             searchSymbols: jest.fn(
               async (_query: string, _topK: number, lookupRoot: string) => ({
                 bm25Only: false,
-                hits:
-                  lookupRoot === indexedRoot
-                    ? [
-                        {
-                          id: '1',
-                          workspaceRoot: indexedRoot,
-                          filePath: `${indexedRoot}/widget.ts`,
-                          kind: 'class',
-                          symbolName: 'Widget',
-                          subject: `code:class:${indexedRoot}/widget.ts:Widget`,
-                          text: 'class Widget in widget.ts:1-6',
-                          tokenCount: 10,
-                          score: 0.9,
-                        },
-                      ]
-                    : [],
+                hits: indexedRoots.includes(lookupRoot)
+                  ? [
+                      {
+                        id: '1',
+                        workspaceRoot: lookupRoot,
+                        filePath: `${lookupRoot}/widget.ts`,
+                        kind: 'class',
+                        symbolName: 'Widget',
+                        subject: `code:class:${lookupRoot}/widget.ts:Widget`,
+                        text: 'class Widget in widget.ts:1-6',
+                        tokenCount: 10,
+                        score: 0.9,
+                      },
+                    ]
+                  : [],
               }),
             ),
           };
         }
 
-        function buildHover(
+        function buildWithSessionRoot(
           reader: Reader,
           callerRoot: string,
           folders: string[],
@@ -1052,7 +1054,7 @@ describe('ElectronIDECapabilities', () => {
           const caller = await checkout(`${tmp}/wt-parent`);
           const openFolder = `${caller}/src`;
           const reader = readerIndexedUnder(openFolder);
-          const cap = buildHover(reader, caller, [root, openFolder]);
+          const cap = buildWithSessionRoot(reader, caller, [root, openFolder]);
 
           expect(
             await cap.lsp.getHover(`${openFolder}/consumer.ts`, 2, 21),
@@ -1069,7 +1071,7 @@ describe('ElectronIDECapabilities', () => {
           const caller = await checkout(`${tmp}/wt-parent-def`);
           const openFolder = `${caller}/src`;
           const reader = readerIndexedUnder(openFolder);
-          const cap = buildHover(reader, caller, [root, openFolder]);
+          const cap = buildWithSessionRoot(reader, caller, [root, openFolder]);
           const lookup = cap.lsp.getDefinitionReport;
           if (!lookup) throw new Error('getDefinitionReport is missing');
 
@@ -1098,10 +1100,34 @@ describe('ElectronIDECapabilities', () => {
           );
         });
 
+        it('stops at the caller root index when it answers the definition', async () => {
+          const caller = await checkout(`${tmp}/wt-parent-first`);
+          const openFolder = `${caller}/src`;
+          const reader = readerIndexedUnder(caller, openFolder);
+          const cap = buildWithSessionRoot(reader, caller, [root, openFolder]);
+          const lookup = cap.lsp.getDefinitionReport;
+          if (!lookup) throw new Error('getDefinitionReport is missing');
+
+          // The caller-root row names `${caller}/widget.ts`; the open-folder
+          // row would name `${openFolder}/widget.ts`.
+          expect(await lookup(`${openFolder}/consumer.ts`, 2, 21)).toEqual(
+            expect.objectContaining({
+              mechanism: 'symbol-index',
+              locations: [{ file: `${caller}/widget.ts`, line: 1, column: 0 }],
+            }),
+          );
+          expect(reader.searchSymbols).toHaveBeenCalledTimes(1);
+          expect(reader.searchSymbols).toHaveBeenCalledWith(
+            'Widget',
+            expect.any(Number),
+            caller,
+          );
+        });
+
         it('does not query the host folder index for a definition in a nested caller checkout', async () => {
           const nested = await checkout(`${root}/wt-def`);
           const reader = readerIndexedUnder(root);
-          const cap = buildHover(reader, nested, [root]);
+          const cap = buildWithSessionRoot(reader, nested, [root]);
 
           await cap.lsp.getDefinition(`${nested}/src/consumer.ts`, 2, 21);
 
@@ -1116,7 +1142,7 @@ describe('ElectronIDECapabilities', () => {
         it('does not answer hover from the host folder for a nested caller checkout', async () => {
           const nested = await checkout(`${root}/wt-hover`);
           const reader = readerIndexedUnder(root);
-          const cap = buildHover(reader, nested, [root]);
+          const cap = buildWithSessionRoot(reader, nested, [root]);
 
           expect(
             await cap.lsp.getHover(`${nested}/src/consumer.ts`, 2, 21),

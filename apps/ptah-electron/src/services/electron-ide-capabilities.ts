@@ -1629,11 +1629,6 @@ function extensionOfPath(filePath: string): string {
 }
 
 /**
- * The report for a lookup that ran: the registry language of the queried
- * file, whether `mechanism` covers it, and `text-scan` disclosed as the
- * approximation of a name scan that no graph narrowed.
- */
-/**
  * The roots the symbol index is asked for a cursor, in order. The index is
  * keyed by the exact root. A caller root that holds the open folder may not
  * be indexed itself, so the open folder is asked next; its rows describe the
@@ -1649,6 +1644,11 @@ function indexRootsOf(cursor: {
     : [cursor.lookupRoot];
 }
 
+/**
+ * The report for a lookup that ran: the registry language of the queried
+ * file, whether `mechanism` covers it, and `text-scan` disclosed as the
+ * approximation of a name scan that no graph narrowed.
+ */
 function lspReport(
   cursorPath: string,
   locations: Location[],
