@@ -23,6 +23,10 @@ import { QUEUED_STREAMING_STATE } from '@ptah-extension/chat-streaming';
 import { CaptureError, PcmCapture } from '@ptah-extension/live-voice';
 import { ChatStore } from '../chat.store';
 import { ComposerDraftStore } from '../composer-draft.store';
+import {
+  REMOTE_DEVICE_TOKEN_STORAGE_KEY,
+  RemoteDraftStorage,
+} from '../remote-draft-storage';
 import { SessionFolderUnavailableStore } from '../message-sender.service';
 import {
   type ChatVoiceComposer,
@@ -360,6 +364,554 @@ describe('ChatVoiceRegistry', () => {
     expect(session?.store.draft().text).toBe('keep');
     expect(drafts.get('a')?.text).toBe('keep');
   });
+
+  it('keeps the draft of a paired browser marked while its send is in flight', async () => {
+    window.localStorage.setItem(REMOTE_DEVICE_TOKEN_STORAGE_KEY, 'test-token');
+    // Not `pagehide`: that also ends live voice.
+    jest.spyOn(document, 'visibilityState', 'get').mockReturnValue('hidden');
+    const stored = () => {
+      document.dispatchEvent(new Event('visibilitychange'));
+      return new RemoteDraftStorage().read('a');
+    };
+    try {
+      const { registry, chat, drafts } = setup({ isRemoteClient: true });
+      drafts.save('a', { text: 'keep', files: [], images: [] });
+      await registry.turnOn('a', () => 'keep');
+      expect(stored()).toBe('keep');
+      let duringSend: string | undefined = 'not sent';
+      chat.sendOrQueueMessage.mockImplementationOnce(async () => {
+        duringSend = stored();
+        return { success: false, keepDraft: true };
+      });
+      expect(await registry.activeFor('a')?.loop.finishDraft()).toBe('failed');
+      expect(duringSend).toBe('keep');
+      expect(stored()).toBe('keep');
+    } finally {
+      window.localStorage.clear();
+    }
+  });
+
+  describe('what a paired browser keeps of a voice send', () => {
+    beforeEach(() => {
+      window.localStorage.setItem(REMOTE_DEVICE_TOKEN_STORAGE_KEY, 'test');
+      // Not `pagehide`: that also ends live voice.
+      jest.spyOn(document, 'visibilityState', 'get').mockReturnValue('hidden');
+    });
+    afterEach(() => window.localStorage.clear());
+
+    /** What a reload would restore if the browser discarded the page now. */
+    const stored = () => {
+      document.dispatchEvent(new Event('visibilitychange'));
+      return new RemoteDraftStorage().read('a');
+    };
+
+    /** The composer left the tab with `use`; the voice draft is `use main`. */
+    async function sending() {
+      const harness = setup({ isRemoteClient: true });
+      const { registry, chat, drafts } = harness;
+      const files = [{ path: '/ws/a.ts', name: 'a.ts' } as never];
+      drafts.save('a', { text: 'use', files, images: [] });
+      await registry.turnOn('a', () => 'use main');
+      expect(stored()).toBe('use');
+      let settle: (outcome: object | Error) => void = () => undefined;
+      chat.sendOrQueueMessage.mockReturnValueOnce(
+        new Promise((resolve, reject) => {
+          settle = (outcome) =>
+            outcome instanceof Error ? reject(outcome) : resolve(outcome);
+        }),
+      );
+      const session = registry.activeFor('a');
+      if (!session) throw new Error('live voice is off');
+      return {
+        ...harness,
+        files,
+        session,
+        finish: () => session.loop.finishDraft(),
+        settle: (outcome: object | Error) => settle(outcome),
+      };
+    }
+
+    function expectMarkReleased(drafts: ComposerDraftStore): void {
+      drafts.save('a', { text: 'next', files: [], images: [] });
+      expect(stored()).toBe('next');
+    }
+
+    it('the text marked during a send without a composer, and nothing after it', async () => {
+      const { drafts, finish, settle } = await sending();
+      const sent = finish();
+      await flush();
+      expect(stored()).toBe('use main');
+      settle({ success: true });
+      expect(await sent).toBe('sent');
+      expect(stored()).toBeUndefined();
+      expectMarkReleased(drafts);
+    });
+
+    it('marks a voice-only send with no prior draft until acceptance', async () => {
+      const { registry, rpc, chat, drafts } = setup({ isRemoteClient: true });
+      await registry.turnOn('a', () => '');
+      const session = registry.activeFor('a');
+      if (!session) throw new Error('live voice is off');
+      await speakClip(session);
+      rpc.transcriptions[0]('use main');
+      await flush();
+      expect(drafts.get('a')).toBeUndefined();
+      let settle: (outcome: object) => void = () => undefined;
+      chat.sendOrQueueMessage.mockReturnValueOnce(
+        new Promise((resolve) => (settle = resolve)),
+      );
+      const sent = session.loop.finishDraft();
+      await flush();
+      expect(new RemoteDraftStorage().readDraft('a')).toMatchObject({
+        text: 'use main',
+        sending: true,
+      });
+      settle({ success: true });
+      expect(await sent).toBe('sent');
+      expect(stored()).toBeUndefined();
+    });
+
+    it('nothing when a composer showed the text for a moment during the send', async () => {
+      const { drafts, finish, settle } = await sending();
+      const sent = finish();
+      await flush();
+      // The user came back and left again: the composer saved the voice draft.
+      drafts.save('a', { text: 'use main', files: [], images: [] });
+      settle({ success: true });
+      expect(await sent).toBe('sent');
+      expect(drafts.get('a')).toBeUndefined();
+      expect(stored()).toBeUndefined();
+      expectMarkReleased(drafts);
+    });
+
+    describe('when the draft is saved again during an accepted send', () => {
+      /** The draft that a new page load restores from the same storage. */
+      const reloaded = () => {
+        document.dispatchEvent(new Event('visibilitychange'));
+        return TestBed.runInInjectionContext(
+          () => new ComposerDraftStore(),
+        ).restoreFor('a');
+      };
+      const file = (path: string) => ({ path, name: path }) as never;
+
+      it.each([
+        [
+          'nothing of an unchanged draft',
+          null,
+          undefined,
+          undefined,
+          'use main',
+        ],
+        [
+          'nothing of the same text with new lists of the same files',
+          { text: 'use main', files: [file('/ws/a.ts')], images: [] },
+          undefined,
+          undefined,
+          'use main',
+        ],
+        [
+          'only the file added during the send',
+          {
+            text: 'use main',
+            files: [file('/ws/a.ts'), file('/ws/b.ts')],
+            images: [],
+          },
+          { text: '', files: [file('/ws/b.ts')], images: [] },
+          undefined,
+          'use main',
+        ],
+        [
+          'a newer text',
+          { text: 'newer', files: [], images: [] },
+          { text: 'newer', files: [], images: [] },
+          'newer',
+          'newer',
+        ],
+      ])('%s', async (_name, saved, kept, keptText, duringText) => {
+        const { drafts, finish, settle } = await sending();
+        const sent = finish();
+        await flush();
+        if (saved) drafts.save('a', saved);
+        // A newer text is stored at once, also while the send runs; the text
+        // that is being sent is stored with its mark.
+        expect(reloaded()?.text).toBe(duringText);
+        settle({ success: true });
+        expect(await sent).toBe('sent');
+        expect(drafts.get('a')).toEqual(kept);
+        expect(reloaded()?.text).toBe(keptText);
+        expectMarkReleased(drafts);
+      });
+
+      it('a newer text when the composer that sent left meanwhile', async () => {
+        const { registry, drafts, finish } = await sending();
+        const unbind = registry.bindComposer('a', {
+          // Like the real composer, it settles its own send.
+          send: async (text) => {
+            const revision = drafts.revisionOf('a');
+            drafts.beginSend('a', [text]);
+            unbind();
+            drafts.save('a', { text: 'newer', files: [], images: [] });
+            drafts.settleSend('a', { text, files: [], images: [] }, revision);
+            drafts.endSend('a', [text]);
+            return true;
+          },
+          takeDraft: jest.fn(),
+          reportLostWords: jest.fn(),
+          dropAttachments: jest.fn(),
+        });
+        expect(await finish()).toBe('sent');
+        expect(drafts.get('a')?.text).toBe('newer');
+        expect(reloaded()?.text).toBe('newer');
+      });
+
+      it.each([
+        ['after the send', false],
+        ['during the send', true],
+      ])(
+        'a newer text when live voice is turned off %s',
+        async (_name, during) => {
+          const { registry, drafts, finish, settle } = await sending();
+          const sent = finish();
+          await flush();
+          drafts.save('a', { text: 'newer', files: [], images: [] });
+          if (during) await registry.turnOff();
+          settle({ success: true });
+          await sent;
+          await flush();
+          if (!during) await registry.turnOff();
+          expect(registry.sessionFor('a')).toBeNull();
+          expect(drafts.get('a')?.text).toBe('newer');
+          expect(reloaded()?.text).toBe('newer');
+        },
+      );
+
+      it('nothing of a newer text that a composer took over and the user cancelled', async () => {
+        const { registry, drafts, session, finish, settle } = await sending();
+        const sent = finish();
+        await flush();
+        drafts.save('a', { text: 'newer', files: [], images: [] });
+        settle({ success: true });
+        await sent;
+        const unbind = registry.bindComposer('a', {
+          send: jest.fn(),
+          takeDraft: jest.fn(),
+          reportLostWords: jest.fn(),
+          dropAttachments: jest.fn(),
+        });
+        session.loop.editDraft('newer', { restored: true });
+        session.loop.cancelDraft();
+        unbind();
+        await registry.turnOff();
+        expect(drafts.get('a')).toBeUndefined();
+        expect(reloaded()).toBeUndefined();
+      });
+
+      it.each([
+        ['an unchanged draft', undefined],
+        ['a newer text', 'newer'],
+      ])('nothing on the desktop: %s', async (_name, newer) => {
+        const { registry, chat, drafts } = setup();
+        drafts.save('a', { text: 'use', files: [], images: [] });
+        await registry.turnOn('a', () => 'use');
+        chat.sendOrQueueMessage.mockImplementationOnce(async () => {
+          if (newer) drafts.save('a', { text: newer, files: [], images: [] });
+          return { success: true };
+        });
+        expect(await registry.activeFor('a')?.loop.finishDraft()).toBe('sent');
+        expect(drafts.get('a')?.text).toBe(newer);
+        expect(reloaded()).toBeUndefined();
+        expect(Object.keys(window.localStorage)).toEqual([
+          REMOTE_DEVICE_TOKEN_STORAGE_KEY,
+        ]);
+      });
+    });
+
+    it.each([
+      ['a kept draft', { success: false, keepDraft: true }],
+      ['an error', new Error('offline')],
+    ])('the whole text again after %s', async (_name, outcome) => {
+      const { drafts, finish, settle } = await sending();
+      const sent = finish();
+      await flush();
+      expect(stored()).toBe('use main');
+      settle(outcome);
+      expect(await sent).toBe('failed');
+      // Read at once, as a hidden page is: no timer has run.
+      expect(stored()).toBe('use main');
+      expectMarkReleased(drafts);
+    });
+
+    it('the whole text when the send is refused before it starts', async () => {
+      const { held, finish } = await sending();
+      held.set('a');
+      expect(await finish()).toBe('failed');
+      expect(stored()).toBe('use main');
+    });
+
+    it('the stored text, not the failed words, when they do not build on it', async () => {
+      const harness = setup({ isRemoteClient: true });
+      const { registry, chat, drafts } = harness;
+      drafts.save('a', { text: 'other note', files: [], images: [] });
+      await registry.turnOn('a', () => 'use main');
+      chat.sendOrQueueMessage.mockRejectedValueOnce(new Error('offline'));
+      expect(await registry.activeFor('a')?.loop.finishDraft()).toBe('failed');
+      expect(stored()).toBe('other note');
+    });
+
+    it('the stored text that the sent words do not build on, during and after an accepted send', async () => {
+      const harness = setup({ isRemoteClient: true });
+      const { registry, chat, drafts } = harness;
+      drafts.save('a', { text: 'other note', files: [], images: [] });
+      await registry.turnOn('a', () => 'use main');
+      let settle: (outcome: object) => void = () => undefined;
+      chat.sendOrQueueMessage.mockReturnValueOnce(
+        new Promise((resolve) => (settle = resolve)),
+      );
+      const sent = registry.activeFor('a')?.loop.finishDraft();
+      await flush();
+      expect(stored()).toBe('other note');
+      settle({ success: true });
+      expect(await sent).toBe('sent');
+      expect(drafts.get('a')?.text).toBe('other note');
+      expect(stored()).toBe('other note');
+      // The voice draft that is left empty does not erase it either.
+      await registry.turnOff();
+      expect(drafts.get('a')?.text).toBe('other note');
+      expect(stored()).toBe('other note');
+    });
+
+    it('the attachments go out with the words, and the other note stays without them', async () => {
+      const { registry, chat, drafts } = setup({ isRemoteClient: true });
+      const file = { path: '/ws/a.ts', name: 'a.ts' } as never;
+      drafts.save('a', { text: 'other note', files: [file], images: [] });
+      await registry.turnOn('a', () => 'use main');
+      expect(await registry.activeFor('a')?.loop.finishDraft()).toBe('sent');
+      expect(chat.sendOrQueueMessage.mock.calls[0][1].files).toHaveLength(1);
+      expect(drafts.get('a')).toEqual({
+        text: 'other note',
+        files: [],
+        images: [],
+      });
+      expect(stored()).toBe('other note');
+    });
+
+    it('a stored text that only starts like the words is still another text', async () => {
+      const { registry, drafts } = setup({ isRemoteClient: true });
+      drafts.save('a', { text: 'use', files: [], images: [] });
+      await registry.turnOn('a', () => 'user guide');
+      expect(await registry.activeFor('a')?.loop.finishDraft()).toBe('sent');
+      expect(drafts.get('a')?.text).toBe('use');
+      expect(stored()).toBe('use');
+    });
+
+    it('a stored text in a script without spaces that the words continue goes with them', async () => {
+      const { registry, drafts } = setup({ isRemoteClient: true });
+      drafts.save('a', { text: '你好', files: [], images: [] });
+      await registry.turnOn('a', () => '你好世界');
+      expect(await registry.activeFor('a')?.loop.finishDraft()).toBe('sent');
+      expect(drafts.get('a')).toBeUndefined();
+      expect(stored()).toBeUndefined();
+    });
+
+    it('a newer edit, not the failed words, when the user typed during the send', async () => {
+      const { drafts, finish, settle } = await sending();
+      const sent = finish();
+      await flush();
+      drafts.save('a', { text: 'newer', files: [], images: [] });
+      settle({ success: false, keepDraft: true });
+      expect(await sent).toBe('failed');
+      expect(stored()).toBe('newer');
+    });
+
+    it('nothing of the failed words when the tab closed during the send', async () => {
+      const { tabs, finish, settle } = await sending();
+      const sent = finish();
+      await flush();
+      tabs.tabs.update((all) => all.filter((tab) => tab.id !== 'a'));
+      tabs.close('a');
+      await flush();
+      settle(new Error('offline'));
+      expect(await sent).toBe('failed');
+      expect(stored()).toBeUndefined();
+    });
+
+    it.each([
+      ['nothing when the send succeeds', { success: true }, undefined],
+      ['the whole text when it fails', new Error('offline'), 'use main'],
+    ])(
+      'after live voice is turned off during the send: %s',
+      async (_name, outcome, kept) => {
+        const { registry, drafts, finish, settle } = await sending();
+        void finish();
+        await flush();
+        await registry.turnOff();
+        await flush();
+        expect(stored()).toBe('use main');
+        settle(outcome);
+        await flush();
+        expect(registry.sessionFor('a')).toBeNull();
+        expect(drafts.get('a')?.text).toBe(kept);
+        expect(stored()).toBe(kept);
+        expectMarkReleased(drafts);
+      },
+    );
+
+    it('nothing after the tab closes during the send', async () => {
+      const { tabs, drafts, finish, settle } = await sending();
+      void finish();
+      await flush();
+      tabs.close('a');
+      await flush();
+      settle({ success: true });
+      await flush();
+      expect(drafts.get('a')).toBeUndefined();
+      expect(stored()).toBeUndefined();
+      expectMarkReleased(drafts);
+    });
+
+    describe('with a composer on screen, before it renders', () => {
+      const read = () => new RemoteDraftStorage().read('a');
+
+      /** Voice text `use`, stored, with a composer that shows the tab. */
+      async function shown(onSend?: (drafts: ComposerDraftStore) => void) {
+        const harness = setup({ isRemoteClient: true });
+        const { registry, drafts, rpc } = harness;
+        const files = [{ path: '/ws/a.ts', name: 'a.ts' } as never];
+        registry.bindComposer('a', {
+          send: async () => {
+            onSend?.(drafts);
+            return true;
+          },
+          takeDraft: jest.fn(),
+          reportLostWords: jest.fn(),
+          dropAttachments: jest.fn(),
+        });
+        await registry.turnOn('a', () => '');
+        const session = registry.activeFor('a');
+        if (!session) throw new Error('live voice is off');
+        await speakClip(session);
+        rpc.transcriptions[0]('use');
+        await flush();
+        drafts.save('a', { text: 'use', files, images: [] });
+        expect(stored()).toBe('use');
+        // An unchanged save, so that a timer waits when the text goes out.
+        drafts.save('a', { text: 'use', files, images: [] });
+        return { ...harness, session, files };
+      }
+      const question = {
+        id: 'q1',
+        tabId: 'a',
+        questions: [{ question: 'Which branch?', options: [] }],
+      };
+
+      it.each([
+        ['an accepted answer', 'answered'],
+        ['a send', 'sent'],
+      ])('nothing after %s', async (_name, result) => {
+        const { questions, session, drafts, files } = await shown();
+        if (result === 'answered') questions.set([question]);
+        expect(await session.loop.finishDraft()).toBe(result);
+        expect(read()).toBeUndefined();
+        window.dispatchEvent(new Event('pagehide'));
+        expect(read()).toBeUndefined();
+        expect(drafts.get('a')?.files).toBe(files);
+      });
+
+      it('nothing already when the answer call returns', async () => {
+        const { questions, session, chat } = await shown();
+        questions.set([question]);
+        let afterAnswer: string | undefined = 'not read';
+        chat.handleQuestionResponse.mockImplementationOnce(() => {
+          queueMicrotask(() => (afterAnswer = read()));
+        });
+        await session.loop.finishDraft();
+        expect(afterAnswer).toBeUndefined();
+      });
+
+      it.each([
+        ['a newer edit', 'newer', 'newer'],
+        ['a newer edit that starts like the sent words', 'us', 'us'],
+        ['nothing of the sent words that the composer saves', 'use', undefined],
+      ])('%s', async (_name, text, kept) => {
+        const duringSend = (drafts: ComposerDraftStore) => {
+          drafts.beginSend('a', ['use']);
+          drafts.save('a', { text, files: [], images: [] });
+          drafts.endSend('a', ['use']);
+        };
+        const { session } = await shown(duringSend);
+        expect(await session.loop.finishDraft()).toBe('sent');
+        expect(read()).toBe(kept);
+        window.dispatchEvent(new Event('pagehide'));
+        expect(read()).toBe(kept);
+      });
+    });
+
+    it('keeps an unrelated note and attachments after a spoken answer without a composer', async () => {
+      const { registry, questions, rpc, session, drafts, files } =
+        await sending();
+      questions.set([
+        {
+          id: 'q1',
+          tabId: 'a',
+          questions: [{ question: 'Which branch?', options: [] }],
+        },
+      ]);
+      await speakClip(session);
+      rpc.transcriptions[0]('please');
+      await flush();
+      const note = { text: 'other note', files, images: [] };
+      drafts.save('a', note);
+      expect(stored()).toBe(note.text);
+      expect(await session.loop.finishDraft()).toBe('answered');
+      expect(drafts.get('a')).toEqual(note);
+      expect(new RemoteDraftStorage().read('a')).toBe(note.text);
+      await registry.turnOff();
+      expect(drafts.get('a')).toEqual(note);
+      expect(stored()).toBe(note.text);
+    });
+
+    it('no text, but the attachments in memory, after a spoken answer', async () => {
+      const harness = await sending();
+      const { registry, questions, rpc, session, drafts, files } = harness;
+      questions.set([
+        {
+          id: 'q1',
+          tabId: 'a',
+          questions: [{ question: 'Which branch?', options: [] }],
+        },
+      ]);
+      await speakClip(session);
+      rpc.transcriptions[0]('please');
+      await flush();
+      expect(await harness.finish()).toBe('answered');
+      // Read directly: the text must be gone without a later flush.
+      expect(new RemoteDraftStorage().read('a')).toBeUndefined();
+      expect(harness.chat.sendOrQueueMessage).not.toHaveBeenCalled();
+      expect(stored()).toBeUndefined();
+      expect(drafts.get('a')).toEqual({ text: '', files, images: [] });
+      await registry.turnOff();
+      await flush();
+      expect(stored()).toBeUndefined();
+      expectMarkReleased(drafts);
+    });
+  });
+
+  it.each(['tap', 'hands-free'] as const)(
+    'hands no sent text back as a draft when voice ends after a send in %s',
+    async (micMode) => {
+      const { registry, drafts } = setup({ micMode });
+      drafts.save('a', { text: 'typed', files: [], images: [] });
+      await registry.turnOn('a', () => 'typed');
+      const session = registry.activeFor('a');
+      expect(await session?.loop.finishDraft()).toBe('sent');
+      if (micMode === 'hands-free')
+        expect(session?.textBeforeCapture()).toBe('');
+      session?.loop.undoCancel();
+      await registry.turnOff();
+      await flush();
+      expect(drafts.get('a')).toBeUndefined();
+    },
+  );
 
   describe('a request that waits for the user', () => {
     async function dictate(
@@ -1278,6 +1830,46 @@ describe('ChatVoiceRegistry', () => {
         .draft()
         .segments.filter((segment) => segment.kind === 'clip');
       session.loop.removeClip(clip.id);
+      expect(await registry.setMicMode('tap')).toBe(true);
+    });
+
+    it('allows switching after cancelling a stalled hands-free clip', async () => {
+      const { registry, session } = await listening('hands-free');
+      const loop = session.loop;
+      jest
+        .spyOn(loop['vad'], 'processFrame')
+        .mockReturnValueOnce('start')
+        .mockReturnValueOnce('end');
+      loop['onFrame'](new Float32Array(128).fill(0.1), 20);
+      loop['onFrame'](new Float32Array(128), 40);
+      expect(await registry.setMicMode('tap')).toBe(false);
+      loop.cancelDraft();
+      expect(await registry.setMicMode('tap')).toBe(true);
+    });
+
+    it('refuses a mode change while the user still speaks in hands-free', async () => {
+      const { registry, session, appState } = await listening('hands-free');
+      const loop = session.loop as unknown as {
+        onFrame(samples: Float32Array, timeMs: number): void;
+      };
+      const now = performance.now();
+      for (let ms = 1_000; ms > 0; ms -= 20)
+        loop.onFrame(new Float32Array(128).fill(0.1), now - ms);
+      // Nothing in the draft shows this speech yet.
+      expect(session.isSettling).toBe(false);
+      expect(session.lostWords).toBe(false);
+
+      expect(await registry.setMicMode('tap')).toBe(false);
+      expect(session.store.micMode()).toBe('hands-free');
+      expect(session.store.captureOpen()).toBe(true);
+      expect(session.loop.hasUnfinishedSpeech).toBe(true);
+      expect(session.store.toast()).toEqual({
+        message: 'Finish or cancel to change the mode.',
+        tone: 'info',
+      });
+      expect(appState.setChatMicMode).not.toHaveBeenCalled();
+
+      session.loop.cancelDraft();
       expect(await registry.setMicMode('tap')).toBe(true);
     });
 

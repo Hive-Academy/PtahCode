@@ -187,12 +187,15 @@ describe('ChatInputComponent streaming fold', () => {
           provide: ComposerDraftStore,
           useValue: {
             get: (id: string) => draft.get(id),
+            restoreFor: (id: string) => draft.get(id),
+            revisionOf: () => 0,
             save: (
               id: string,
               value: { text: string; files: never[]; images: never[] },
             ) => draft.set(id, value),
             clear: (id: string) => draft.delete(id),
             registerLiveComposer: () => () => undefined,
+            notKept: () => new Set<string>(),
           },
         },
         { provide: COMPOSER_TRIGGER_CACHE_ENABLED, useValue: false },
