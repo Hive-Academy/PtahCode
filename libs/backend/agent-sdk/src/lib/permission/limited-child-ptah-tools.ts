@@ -26,6 +26,7 @@ export const LIMITED_CHILD_FREE_PTAH_TOOLS: ReadonlySet<string> = new Set([
     'ptah_task_create',
     'ptah_task_update',
     'ptah_session_link_task',
+    'ptah_session_unlink_task',
     'ptah_run_check',
     'ptah_run_check_wait',
   ].map((name) => `mcp__ptah__${name}`),

@@ -1,7 +1,9 @@
 /**
  * Session-organization namespace builder (TASK_2026_580, D12).
  *
- * Lets an agent link the session it runs in to a `.ptah/specs/` task folder.
+ * Lets an agent link the session it runs in to a `.ptah/specs/` task folder,
+ * and remove such a link (TASK_2027_066): its own, or that of a session it
+ * started.
  * The link is a per-user organization fact held by the session-organization
  * store; it never touches `task.md`.
  *
@@ -28,6 +30,10 @@
 
 import { z } from 'zod';
 import { TaskIdRefSchema } from '@ptah-extension/shared/schemas';
+import type {
+  AgentTaskUnlinkFailure,
+  AgentTaskUnlinkResult,
+} from '@ptah-extension/platform-core';
 import {
   SESSION_TASK_LINK_ROLES,
   type SessionTaskLinkRole,
@@ -48,6 +54,17 @@ export interface SessionTaskLinkRecorderLike {
     role: SessionTaskLinkRole;
     source: SessionTaskLinkSource;
   }): void;
+  /**
+   * Agent unlink. Absent on a recorder that predates it. The recorder decides
+   * who may unlink whom and returns a result; it never throws.
+   */
+  unlinkTaskForAgent?(input: {
+    callerSessionId: string;
+    workspaceRootHint?: string;
+    taskId: string;
+    sessionId?: string;
+    all?: boolean;
+  }): Promise<AgentTaskUnlinkResult>;
 }
 
 export interface SessionOrganizationNamespaceDependencies {
@@ -70,6 +87,47 @@ export const SessionLinkTaskArgsSchema = z
     role: z.enum(SESSION_TASK_LINK_ROLES).optional(),
   })
   .strict();
+
+/**
+ * `ptah_session_unlink_task` arguments. With neither `sessionId` nor `all` the
+ * caller unlinks itself. `sessionId` and `all` are mutually exclusive.
+ */
+export const SessionUnlinkTaskArgsSchema = z
+  .object({
+    taskId: TaskIdRefSchema,
+    // An SDK session id: one short line, never a path.
+    sessionId: z
+      .string()
+      .min(1)
+      .max(256)
+      .regex(/^[^\r\n]+$/)
+      .optional(),
+    all: z.boolean().optional(),
+  })
+  .strict()
+  .refine((args) => !(args.all === true && args.sessionId !== undefined), {
+    message: 'sessionId and all cannot be combined',
+  });
+
+export type SessionUnlinkTaskErrorCode =
+  | 'invalid-args'
+  | 'organization-unavailable'
+  | 'unattributed-caller'
+  | Exclude<
+      AgentTaskUnlinkFailure,
+      'invalid-input' | 'organization-unavailable'
+    >
+  | 'unlink-failed';
+
+export type SessionUnlinkTaskResult =
+  | {
+      ok: true;
+      taskId: string;
+      removed: string[];
+      absent: string[];
+      refused: string[];
+    }
+  | { ok: false; error: SessionUnlinkTaskErrorCode; message: string };
 
 export type SessionLinkTaskErrorCode =
   | 'invalid-args'
@@ -95,6 +153,14 @@ export interface SessionOrganizationNamespace {
    * it cannot apply.
    */
   linkTask(args: unknown): SessionLinkTaskResult;
+
+  /**
+   * Remove a task link. The caller may unlink itself, or a session it started
+   * (a descendant in the lineage), from the one task named. `all` unlinks every
+   * session of that task the caller may unlink and reports the rest as refused.
+   * It never touches another task.
+   */
+  unlinkTask(args: unknown): Promise<SessionUnlinkTaskResult>;
 }
 
 const DEFAULT_LINK_ROLE: SessionTaskLinkRole = 'primary';
@@ -158,6 +224,73 @@ export function buildSessionOrganizationNamespace(
         };
       }
       return { ok: true, sessionId, taskId, role };
+    },
+
+    async unlinkTask(args: unknown): Promise<SessionUnlinkTaskResult> {
+      const parsed = SessionUnlinkTaskArgsSchema.safeParse(args ?? {});
+      if (!parsed.success) {
+        return {
+          ok: false,
+          error: 'invalid-args',
+          message: formatZodError(parsed.error),
+        };
+      }
+
+      const recorder = deps.getRecorder();
+      if (!recorder?.unlinkTaskForAgent) {
+        return {
+          ok: false,
+          error: 'organization-unavailable',
+          message: 'Session organization is not available on this host.',
+        };
+      }
+
+      const callerSessionId = deps.resolveCallerSessionId();
+      if (!callerSessionId) {
+        return {
+          ok: false,
+          error: 'unattributed-caller',
+          message:
+            'The calling session has no SDK session id yet, so the call cannot be attributed. Retry after the session has started.',
+        };
+      }
+
+      const { taskId, sessionId, all } = parsed.data;
+      try {
+        const workspaceRootHint = deps.getWorkspaceRootHint();
+        const result = await recorder.unlinkTaskForAgent({
+          callerSessionId,
+          ...(workspaceRootHint ? { workspaceRootHint } : {}),
+          taskId,
+          ...(sessionId !== undefined ? { sessionId } : {}),
+          ...(all === true ? { all } : {}),
+        });
+        if (!result.ok) {
+          return {
+            ok: false,
+            error:
+              result.reason === 'invalid-input'
+                ? 'invalid-args'
+                : result.reason === 'failed'
+                  ? 'unlink-failed'
+                  : result.reason,
+            message: result.message,
+          };
+        }
+        return {
+          ok: true,
+          taskId,
+          removed: result.removed,
+          absent: result.absent,
+          refused: result.refused,
+        };
+      } catch (error: unknown) {
+        return {
+          ok: false,
+          error: 'unlink-failed',
+          message: error instanceof Error ? error.message : String(error),
+        };
+      }
     },
   };
 }

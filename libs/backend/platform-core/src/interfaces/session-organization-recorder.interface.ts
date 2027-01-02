@@ -22,9 +22,54 @@ import type {
   SessionTaskLinkSource,
 } from '@ptah-extension/shared';
 
+/** Input of `unlinkTaskForAgent`. `callerSessionId` is an SDK session id. */
+export interface AgentTaskUnlinkInput {
+  /** The session that issued the call. The host resolves it, never the agent. */
+  callerSessionId: string;
+  workspaceRootHint?: string;
+  taskId: string;
+  /** Unlink this session (the caller itself or one of its descendants). */
+  sessionId?: string;
+  /** Unlink every session linked to the task that the caller may unlink. */
+  all?: boolean;
+}
+
+export type AgentTaskUnlinkFailure =
+  | 'invalid-input'
+  | 'organization-unavailable'
+  | 'caller-not-found'
+  | 'not-permitted'
+  | 'failed';
+
+export type AgentTaskUnlinkResult =
+  | {
+      ok: true;
+      /** Sessions whose link to the task was removed. */
+      removed: string[];
+      /** Targeted sessions that had no link to the task. Nothing changed. */
+      absent: string[];
+      /** Linked sessions the caller may not unlink (`all` only). Left linked. */
+      refused: string[];
+    }
+  | { ok: false; reason: AgentTaskUnlinkFailure; message: string };
+
 export interface ISessionOrganizationRecorder {
+  /**
+   * Remove task links on behalf of an agent caller. Unlike the methods below it
+   * returns a result, because the agent needs to know what was removed or
+   * refused; it never throws. A caller may unlink only itself or a session that
+   * descends from it (lineage `parentSessionId` chain), and only in its own
+   * workspace partition. Each removal also suppresses the pair, so the
+   * automatic link rules do not add it again.
+   */
+  unlinkTaskForAgent?(
+    input: AgentTaskUnlinkInput,
+  ): Promise<AgentTaskUnlinkResult>;
+
   /** Clear links to a worktree after Git confirms its removal. */
-  clearRemovedWorktree?(worktreePath: string): { cleared: number } | { error: Error };
+  clearRemovedWorktree?(
+    worktreePath: string,
+  ): { cleared: number } | { error: Error };
   /** Record the git worktree (and branch, when known) a session runs in. */
   recordWorktree(input: {
     sessionId: string;

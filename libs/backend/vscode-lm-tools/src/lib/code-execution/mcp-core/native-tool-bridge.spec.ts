@@ -658,6 +658,7 @@ describe('native Ptah bridge', () => {
       'ptah_session_handoff',
       'ptah_session_handoff_ack',
       'ptah_session_link_task',
+      'ptah_session_unlink_task',
     ]) {
       expect(nativeToolKind(name)).toBeUndefined();
       expect(names).not.toContain(name);

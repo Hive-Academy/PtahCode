@@ -230,7 +230,7 @@ function resolveArgs(
 /**
  * One driver per tool this dispatcher recognises (`protocol-dispatcher.ts`
  * `handleIndividualTool`/`dispatchToolsCall`), 55 entries — the r1
- * review's live probe plus `ptah_session_link_task` (57 HTTP tools with IDE capabilities minus
+ * review's live probe plus `ptah_session_link_task` and `ptah_session_unlink_task` (57 HTTP tools with IDE capabilities minus
  * `execute_code` and `approval_prompt`, which are driven separately below).
  *
  * - Most namespace calls go straight through `JSON.stringify` — any large
@@ -1037,6 +1037,22 @@ const TOOL_DRIVERS: Readonly<Record<string, ToolDriver>> = {
           sessionId: 'sdk-session-1',
           taskId: `${marker}-${filler(280000, 'k')}`,
           role: 'primary',
+        }),
+      };
+    },
+  },
+  ptah_session_unlink_task: {
+    // Same shape as the link tool: a fixed line around the echoed ids, so an
+    // oversized removed id is the only way past the budget.
+    args: { taskId: 'TASK_1' },
+    mock: (api, marker) => {
+      api.sessionOrganization = {
+        unlinkTask: async () => ({
+          ok: true,
+          taskId: 'TASK_1',
+          removed: [`${marker}-${filler(280000, 'k')}`],
+          absent: [],
+          refused: [],
         }),
       };
     },
@@ -2181,7 +2197,8 @@ describe('coverage matrix — served tools across host, caller and transport (de
     // +1: ptah_session_close (TASK_2026_2529_f5c5, P6).
     // +1: ptah_knowledge_search (TASK_2026_2577).
     // +1: ptah_project_state_update (TASK_2026_2581).
-    expect(namesPerCaller[0]).toHaveLength(84);
+    // +1: ptah_session_unlink_task (TASK_2027_066).
+    expect(namesPerCaller[0]).toHaveLength(85);
     expect(namesPerCaller[0]).toContain('ptah_artifact_publish');
   });
 
@@ -2213,7 +2230,7 @@ describe('coverage matrix — served tools across host, caller and transport (de
     // ptah_read_symbol and ptah_grep; TASK_2026_2529_f5c5: +1, ptah_session_close;
     // TASK_2026_2577: +1, ptah_knowledge_search;
     // TASK_2026_2581: +1, ptah_project_state_update.
-    expect(namesPerCaller[0]).toHaveLength(81);
+    expect(namesPerCaller[0]).toHaveLength(82);
     expect(namesPerCaller[0]).toContain('ptah_artifact_publish');
     for (const ideOnly of [
       'ptah_lsp_references',
@@ -2260,7 +2277,8 @@ describe('coverage matrix — served tools across host, caller and transport (de
         // TASK_2026_2529_f5c5: +1, ptah_session_close.
         // TASK_2026_2577: +1, ptah_knowledge_search (listed for apps too: a
         // prepared base is the user's own content, not a coding capability).
-        expect(apps).toHaveLength(hasIDECapabilities ? 87 : 84);
+        // TASK_2027_066: +1, ptah_session_unlink_task.
+        expect(apps).toHaveLength(hasIDECapabilities ? 88 : 85);
         expect(apps.filter((name) => !APPS_ONLY_TOOL_NAMES.has(name))).toEqual(
           coding,
         );
@@ -2513,7 +2531,7 @@ describe('MCP dispatcher contract sweep (TASK_2026_559 Batch 21, Task 21.1)', ()
   );
 
   it(
-    'HTTP, NO IDE capabilities, anonymous caller: every one of the 53 non-IDE-gated, non-control tools ' +
+    'HTTP, NO IDE capabilities, anonymous caller: every one of the 54 non-IDE-gated, non-control tools ' +
       'passes the same full contract (r2 Blocking 1 — the host variant was previously only ' +
       'counted, never executed)',
     async () => {
@@ -2697,6 +2715,8 @@ describe('MCP dispatcher contract sweep (TASK_2026_559 Batch 21, Task 21.1)', ()
       ptah_agent_read: 553,
       // TASK_2026_580: measured 522 chars (2026-10-01).
       ptah_session_link_task: 585,
+      // TASK_2027_066: measured 545 chars; ceil(len * 1.1) + 10.
+      ptah_session_unlink_task: 610,
       // Pre-24b budget restored (Batch 24c fix round, review r1 on ruling
       // R2): measured 524 chars (2026-09-27) with every required item kept
       // (asserted item by item in tool-description.builder.spec.ts).

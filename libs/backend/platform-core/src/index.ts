@@ -138,7 +138,12 @@ export type {
   MemoryWriteRequest,
   MemoryWriteResult,
 } from './interfaces/memory-writer.interface';
-export type { ISessionOrganizationRecorder } from './interfaces/session-organization-recorder.interface';
+export type {
+  AgentTaskUnlinkFailure,
+  AgentTaskUnlinkInput,
+  AgentTaskUnlinkResult,
+  ISessionOrganizationRecorder,
+} from './interfaces/session-organization-recorder.interface';
 export type { IHarnessProposalStore } from './interfaces/harness-proposal-store.interface';
 export type {
   ISessionBlobStore,

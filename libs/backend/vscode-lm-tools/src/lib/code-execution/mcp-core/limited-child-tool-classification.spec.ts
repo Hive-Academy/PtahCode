@@ -22,6 +22,7 @@ const workflowTools = new Set([
   'ptah_task_create',
   'ptah_task_update',
   'ptah_session_link_task',
+  'ptah_session_unlink_task',
   'ptah_run_check',
   'ptah_run_check_wait',
 ]);
