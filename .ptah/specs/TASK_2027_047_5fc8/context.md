@@ -73,7 +73,7 @@ suggested seven phases. The code needs ten, for these reasons:
 
 | Phase | PR | State | Batches |
 |---|---|---|---|
-| P1 custom ACP agent runtime, always-ask, prompt isolation, privacy gates (TASK_2027_077_ffaa) | - | in progress | 0 of 4 |
+| P1 custom ACP agent runtime, always-ask, prompt isolation, privacy gates (TASK_2027_077_ffaa) | #2299 | in review | 0 of 4 |
 | P2 custom ACP agent settings entry and RPC | - | not started | - |
 | P3 Space names its custom agent in Open chat | - | not started | - |
 | P4 Spaces on paired remote devices (TASK_2027_064_2f75) | - | in progress | - |

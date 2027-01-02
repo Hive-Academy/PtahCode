@@ -1,6 +1,6 @@
 ---
 id: TASK_2027_077_ffaa
-status: backlog
+status: in_review
 type: FEATURE
 title: "Custom ACP agent runtime, always-ask, prompt isolation and privacy gates (P1 of #2287)"
 depends_on: []
