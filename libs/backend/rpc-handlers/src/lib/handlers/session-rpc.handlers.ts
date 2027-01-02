@@ -872,10 +872,15 @@ export class SessionRpcHandlers {
         );
         // The first turn may still be writing its initial transcript.
         const awaitingTranscript = !hasTranscript && livePhase === 'generating';
+        const nativeBinding = storedNativeBinding(s);
+        const providerId = s.providerId || nativeBinding?.providerId;
         return [
           {
             id,
-            ...(s.providerId ? { providerId: s.providerId } : {}),
+            ...(providerId ? { providerId } : {}),
+            ...(nativeBinding && nativeBinding.runtime !== 'claude-sdk'
+              ? { runtime: nativeBinding.runtime }
+              : {}),
             name: s.name,
             lastActivityAt: s.lastActiveAt,
             createdAt: s.createdAt,

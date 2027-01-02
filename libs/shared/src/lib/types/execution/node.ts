@@ -8,6 +8,7 @@
 
 import type { SessionId } from '../branded.types';
 import type { SessionOrganizationSummary } from '../session-organization.types';
+import type { SessionRuntimeKind } from '../session-runtime.types';
 import type { SessionTurnPhase } from './stream-background';
 
 /**
@@ -223,8 +224,16 @@ export interface ExecutionNode {
 export interface ChatSessionSummary {
   /** Session identifier */
   readonly id: SessionId;
-  /** Stored canonical provider of the latest root turn, when known. */
+  /**
+   * Stored canonical provider of the latest root turn, else the provider of
+   * the native runtime binding; absent when neither is known.
+   */
   readonly providerId?: string;
+  /**
+   * Native runtime of the session (Codex app-server or a provider session).
+   * Absent for a Claude SDK or legacy session.
+   */
+  readonly runtime?: Exclude<SessionRuntimeKind, 'claude-sdk'>;
   /** Session display name */
   readonly name: string;
   /** Number of messages in session */

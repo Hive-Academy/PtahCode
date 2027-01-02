@@ -32,12 +32,13 @@ import {
 } from '@angular/core';
 import { ProviderAccountsStateService } from '@ptah-extension/core';
 import { NgClass } from '@angular/common';
-import { PtahInputDirective } from '@ptah-extension/ui';
+import { PtahInputDirective, ProviderMarkComponent } from '@ptah-extension/ui';
 import { LucideAngularModule, Pencil, Tag, Trash2 } from 'lucide-angular';
 import type { SessionVoice } from '@ptah-extension/chat-state';
 import type { WorkflowKind } from '@ptah-extension/chat-types';
 import { SessionVoiceMarkComponent } from '@ptah-extension/chat-ui';
 import {
+  connectionDisplayName,
   isClaudeConnectionProviderId,
   type ChatSessionSummary,
 } from '@ptah-extension/shared';
@@ -140,6 +141,7 @@ export const SESSION_LIST_ROW_STYLES = `
     SessionLivePhaseIndicatorComponent,
     SessionOrganizationChipsComponent,
     SessionVoiceMarkComponent,
+    ProviderMarkComponent,
   ],
   changeDetection: ChangeDetectionStrategy.OnPush,
   host: {
@@ -240,6 +242,20 @@ export const SESSION_LIST_ROW_STYLES = `
             [ngClass]="organizationAvailable() ? 'pr-[92px]' : 'pr-[56px]'"
             data-testid="session-row-meta"
           >
+            <!-- The provider that ran the session; nothing when unknown. -->
+            @if (providerName(); as name) {
+              <span
+                class="flex shrink-0 items-center"
+                [title]="name"
+                data-testid="session-row-provider"
+              >
+                <ptah-provider-mark
+                  [providerId]="session().providerId ?? ''"
+                  size="sm"
+                />
+                <span class="sr-only">{{ name }}</span>
+              </span>
+            }
             <span>{{ relativeTime() }}</span>
             @if (session().messageCount > 0) {
               <span>{{ session().messageCount }} msgs</span>
@@ -396,6 +412,14 @@ export class SessionListRowComponent {
   protected readonly expired = computed(
     () => this.session().hasTranscript === false,
   );
+  /**
+   * The display name of the session's provider connection (Claude, Codex or
+   * Antigravity, subscription or API), or `null` when it is not known.
+   */
+  protected readonly providerName = computed(() => {
+    const { providerId } = this.session();
+    return providerId ? (connectionDisplayName(providerId) ?? null) : null;
+  });
   /** The open-in-a-tab marker only applies when the row is not current. */
   protected readonly openInTabOnly = computed(
     () => this.isOpenInTab() && !this.isCurrent(),
