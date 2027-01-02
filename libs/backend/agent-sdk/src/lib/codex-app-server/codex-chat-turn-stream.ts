@@ -321,7 +321,7 @@ export async function* streamCodexChatTurn(
     admitted = true;
     deps.admission?.accepted();
     const turn = { ...session.context.identity, turnId: receipt.turnId };
-    const callbacks = deps.callbacks(session.id, turn);
+    const callbacks = deps.callbacks(session.id, turn, billingMode);
     finishCompaction = () => {
       if (!compactionActive) return;
       compactionActive = false;

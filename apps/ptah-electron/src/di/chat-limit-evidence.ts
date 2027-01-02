@@ -15,6 +15,7 @@ import {
   laneLimitEvidence,
 } from '@ptah-extension/cli-agent-runtime';
 import type { CodexExecutionProfile } from '@ptah-extension/codex-runtime';
+import { resolveCodexBillingOwner } from '@ptah-extension/rpc-handlers';
 import { RECENT_FAILURE_RETRY_MS } from '@ptah-extension/shared';
 import type { Logger } from '@ptah-extension/vscode-core';
 
@@ -34,15 +35,35 @@ const ownersOf = (container: DependencyContainer) =>
     AUTH_PROVIDERS_TOKENS.PROVIDER_OWNER_RESOLVER,
   );
 
+/** When the owner's mark for the same models ends, while it still holds. */
+function heldUntil(
+  ledger: PlanLimitLedgerService,
+  ownerKey: string,
+  modelScope: string | undefined,
+  now: number,
+): number | undefined {
+  return ledger
+    .snapshotFor(ownerKey)
+    ?.ownerEvidence.find(
+      (mark) => mark.modelScope === modelScope && (mark.resetsAt ?? 0) > now,
+    )?.resetsAt;
+}
+
 export interface CodexChatLimitEvidenceDeps {
   readonly container: DependencyContainer;
-  readonly logger: Pick<Logger, 'error'>;
+  readonly logger: Pick<Logger, 'error' | 'warn'>;
   /** The session's profile at the start of the turn. */
   readonly profile:
     Pick<CodexExecutionProfile, 'normalizedHome' | 'providerId'> | undefined;
+  /** The payer the turn was dispatched under; absent outside a turn. */
+  readonly billingMode:
+    Parameters<typeof resolveCodexBillingOwner>[2] | undefined;
 }
 
-/** Files a Codex limit error under the account home that ran the turn. */
+/**
+ * Files a Codex limit error under the account that paid for the turn. Without
+ * a known payer, nothing is marked.
+ */
 export function withCodexChatLimitEvidence(
   callbacks: CodexChatEventCallbacks,
   deps: CodexChatLimitEvidenceDeps,
@@ -50,9 +71,9 @@ export function withCodexChatLimitEvidence(
   return {
     ...callbacks,
     result: (result) => {
-      if (result.limitReached && deps.profile) {
+      if (result.limitReached) {
         try {
-          recordCodexLimit(deps.container, deps.profile, result.limitReached);
+          recordCodexLimit(deps, result.limitReached);
         } catch (error: unknown) {
           // degradation-audit: reported - the turn still settles; only the limit mark is lost.
           deps.logger.error(
@@ -67,27 +88,24 @@ export function withCodexChatLimitEvidence(
 }
 
 function recordCodexLimit(
-  container: DependencyContainer,
-  profile: NonNullable<CodexChatLimitEvidenceDeps['profile']>,
+  { container, logger, profile, billingMode }: CodexChatLimitEvidenceDeps,
   limit: CodexLimit,
 ): void {
-  const owners = ownersOf(container);
-  const owner =
-    profile.providerId === 'codex-api'
-      ? owners.ownerForCodexApiHome(profile.normalizedHome)
-      : owners.ownerForCodexHome(profile.normalizedHome);
+  if (!profile || !billingMode) return;
+  const { owner } = resolveCodexBillingOwner(
+    profile.normalizedHome,
+    profile.providerId,
+    billingMode,
+    ownersOf(container),
+    logger,
+  );
+  if (!owner) return;
   const ledger = ledgerOf(container);
   const observedAt = Date.now();
   const known = limit.resetsAt !== undefined && limit.resetsAt > observedAt;
   // No chat success clears a mark without a reset, so the wait is estimated.
   // An estimate never replaces a mark that still holds.
-  if (
-    !known &&
-    ledger
-      .snapshotFor(owner.key)
-      ?.ownerEvidence.some((mark) => (mark.resetsAt ?? 0) > observedAt)
-  )
-    return;
+  if (!known && heldUntil(ledger, owner.key, undefined, observedAt)) return;
   ledger.recordOwnerEvidence(owner, {
     observedAt,
     source: 'error-derived',
@@ -131,6 +149,14 @@ export function recordAntigravityPromptLimit(
     ledger.snapshotFor(owner.key)?.windows,
   );
   // Without a known pool the mark would block every model of the account.
-  if (mark.kind === 'owner' && mark.evidence.modelScope)
-    ledger.recordOwnerEvidence(owner, mark.evidence);
+  if (mark.kind !== 'owner' || !mark.evidence.modelScope) return;
+  // An error without its own reset never replaces a held mark with an estimate
+  // or an earlier end.
+  const { modelScope, resetsAt = 0, resetSource } = mark.evidence;
+  const held =
+    limit.resetsAt === undefined
+      ? heldUntil(ledger, owner.key, modelScope, observedAt)
+      : undefined;
+  if (held && (resetSource === 'estimated' || held >= resetsAt)) return;
+  ledger.recordOwnerEvidence(owner, mark.evidence);
 }

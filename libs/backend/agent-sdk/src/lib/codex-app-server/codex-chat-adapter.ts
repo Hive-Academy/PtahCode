@@ -218,10 +218,12 @@ export interface CodexChatAdapterPorts {
   /**
    * `turn` is the native App Server turn (turn/start receipt) the callbacks belong to.
    * It is undefined only for session-level errors raised outside a turn.
+   * `billingMode` is the payer the turn was dispatched under; absent outside a turn.
    */
   callbacks(
     sessionId: SessionId,
     turn: CodexChatTurnIdentity | undefined,
+    billingMode?: 'subscription' | 'api-key' | 'unknown',
   ): CodexChatEventCallbacks;
   /**
    * Optional host observer. `opened` stages the native session before metadata persistence
@@ -1562,7 +1564,8 @@ export class CodexChatAdapter implements NativeChatAdapter {
           ),
         completedTurn: (id) =>
           this.ports.metadata.completedTurn?.(id) ?? Promise.resolve(),
-        callbacks: (id, turn) => this.ports.callbacks(id, turn),
+        callbacks: (id, turn, billingMode) =>
+          this.ports.callbacks(id, turn, billingMode),
         stats: (result) => this.stats?.(result),
         persistUsage: (id, checkpoint, duration) => {
           // An unreadable checkpoint may contain threads absent from this owner.

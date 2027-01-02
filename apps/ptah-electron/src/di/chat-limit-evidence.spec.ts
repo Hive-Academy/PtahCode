@@ -47,11 +47,18 @@ function setup() {
   const owners = {
     ownerForCodexHome: jest.fn((home: string) => owner('openai-codex', home)),
     ownerForCodexApiHome: jest.fn((home: string) => owner('codex-api', home)),
+    codexApiSpendOwnerKey: jest.fn((home: string) => home),
     ownerForAntigravityAcpLaunch: jest.fn(() => owner('antigravity', 'store')),
   };
   scope.registerInstance(AUTH_PROVIDERS_TOKENS.PLAN_LIMIT_LEDGER, ledger);
   scope.registerInstance(AUTH_PROVIDERS_TOKENS.PROVIDER_OWNER_RESOLVER, owners);
-  return { scope, marks, ledger, owners, logger: { error: jest.fn() } };
+  return {
+    scope,
+    marks,
+    ledger,
+    owners,
+    logger: { error: jest.fn(), warn: jest.fn() },
+  };
 }
 
 beforeEach(() => {
@@ -65,6 +72,7 @@ describe('withCodexChatLimitEvidence', () => {
   function callbacks(
     h: ReturnType<typeof setup>,
     profile?: CodexChatLimitEvidenceDeps['profile'],
+    billingMode: CodexChatLimitEvidenceDeps['billingMode'] = 'subscription',
   ) {
     const result = jest.fn();
     const base = { result } as Partial<CodexChatEventCallbacks>;
@@ -74,6 +82,7 @@ describe('withCodexChatLimitEvidence', () => {
         container: h.scope,
         logger: h.logger,
         profile,
+        billingMode,
       }),
     };
   }
@@ -111,13 +120,42 @@ describe('withCodexChatLimitEvidence', () => {
 
   it('files an API key chat under the API owner, not the subscription', async () => {
     const h = setup();
-    const { wrapped } = callbacks(h, {
-      normalizedHome: '/codex/a',
-      providerId: 'codex-api',
-    });
+    const { wrapped } = callbacks(
+      h,
+      { normalizedHome: '/codex/a', providerId: 'codex-api' },
+      'api-key',
+    );
     await wrapped.result(limited(NOW + 60_000));
     expect([...h.marks.keys()]).toEqual([owner('codex-api', '/codex/a').key]);
   });
+
+  it.each([
+    ['openai-codex', 'api-key'],
+    ['openai-codex', 'unknown'],
+    ['openai-codex', undefined],
+    ['codex-api', 'subscription'],
+    ['codex-api', 'unknown'],
+  ] as const)(
+    'marks no account for a %s turn billed as %s',
+    async (providerId, billingMode) => {
+      const h = setup();
+      const result = jest.fn();
+      const wrapped = withCodexChatLimitEvidence(
+        {
+          result,
+        } as Partial<CodexChatEventCallbacks> as CodexChatEventCallbacks,
+        {
+          container: h.scope,
+          logger: h.logger,
+          profile: { normalizedHome: '/codex/a', providerId },
+          billingMode,
+        },
+      );
+      await wrapped.result(limited(NOW + 60_000));
+      expect(h.ledger.recordOwnerEvidence).not.toHaveBeenCalled();
+      expect(result).toHaveBeenCalledTimes(1);
+    },
+  );
 
   it('bounds a limit without a reset and never shortens a known one', async () => {
     const h = setup();
@@ -186,6 +224,45 @@ describe('recordAntigravityPromptLimit', () => {
         },
       ],
     ]);
+  });
+
+  const NO_RESET: AcpPromptError = {
+    code: -32603,
+    message: 'Error 429 RESOURCE_EXHAUSTED: quota exceeded.',
+  };
+
+  it('bounds an error without a reset and never shortens a known one', () => {
+    const h = setup();
+    const key = owner('antigravity', 'store').key;
+    recordAntigravityPromptLimit(h.scope, session, NO_RESET);
+    expect(h.marks.get(key)).toMatchObject({
+      resetsAt: NOW + RECENT_FAILURE_RETRY_MS,
+      resetSource: 'estimated',
+    });
+
+    recordAntigravityPromptLimit(h.scope, session, QUOTA);
+    jest.setSystemTime(NOW + 60_000);
+    recordAntigravityPromptLimit(h.scope, session, NO_RESET);
+    expect(h.marks.get(key)).toMatchObject({
+      resetsAt: NOW + 7_200_000,
+      resetSource: 'error-derived',
+    });
+
+    // Once the known reset passed, a new error counts again.
+    jest.setSystemTime(NOW + 7_200_001);
+    recordAntigravityPromptLimit(h.scope, session, NO_RESET);
+    expect(h.marks.get(key)?.resetSource).toBe('estimated');
+  });
+
+  it('marks a pool although another pool of the account is limited', () => {
+    const h = setup();
+    recordAntigravityPromptLimit(h.scope, session, QUOTA);
+    recordAntigravityPromptLimit(
+      h.scope,
+      { ...session, model: 'claude-sonnet' },
+      NO_RESET,
+    );
+    expect(h.ledger.recordOwnerEvidence).toHaveBeenCalledTimes(2);
   });
 
   it('reads the quota wording from the error detail', () => {

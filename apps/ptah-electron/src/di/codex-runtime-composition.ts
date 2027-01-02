@@ -1165,7 +1165,7 @@ function createElectronCodexAdapterPorts(
         ? store.read(row.codexThread.contextId)
         : undefined;
     },
-    callbacks: (id, turn) =>
+    callbacks: (id, turn, billingMode) =>
       withCodexChatLimitEvidence(
         createCodexChatEventCallbacks({
           sessionId: id,
@@ -1177,7 +1177,12 @@ function createElectronCodexAdapterPorts(
             CHAT_TOKENS.STREAM_DELIVERY_COORDINATOR,
           ),
         }),
-        { container, logger, profile: profiles.get(id)?.profile },
+        {
+          container,
+          logger,
+          profile: profiles.get(id)?.profile,
+          billingMode,
+        },
       ),
   });
   const limitedProfile = withCodexChatThreadLimits(ports.profile, {
