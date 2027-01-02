@@ -945,7 +945,10 @@ function hostnameOf(baseUrl: string | null, fallback: string): string {
                             <ptah-local-provider-health
                               class="mb-3"
                               [providerId]="healthId"
-                              [showSetup]="true"
+                              [wizard]="true"
+                              [keyField]="
+                                !existingCredentialPresent() || replacingKey()
+                              "
                             />
                           }
                           <p class="text-xs">

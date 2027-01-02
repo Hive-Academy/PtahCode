@@ -345,6 +345,10 @@ describe('ProviderSetupWizardComponent', () => {
       expect(
         credential?.querySelector('[data-testid="local-health-setup"]'),
       ).not.toBeNull();
+      // The check reads only the saved key, so the wizard offers no "Check again".
+      expect(
+        credential?.querySelector('[data-testid="local-health-check"]'),
+      ).toBeNull();
     });
 
     it('keeps step direction and panel wrappers for Continue, Back, and a direct jump', () => {

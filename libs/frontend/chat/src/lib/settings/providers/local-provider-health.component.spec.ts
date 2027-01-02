@@ -12,6 +12,7 @@ import type {
 import {
   LocalProviderHealthComponent,
   localHealthMessage,
+  shownHealthModels,
 } from './local-provider-health.component';
 
 const ADDRESS = 'http://127.0.0.1:8888';
@@ -31,7 +32,8 @@ function health(
 
 async function mount(
   first: ReturnType<typeof rpcSuccess> | Error,
-  showSetup = false,
+  wizard = false,
+  keyField = true,
 ) {
   const rpc = createMockRpcService();
   if (first instanceof Error) rpc.call.mockRejectedValueOnce(first);
@@ -43,7 +45,8 @@ async function mount(
   });
   const fixture = TestBed.createComponent(LocalProviderHealthComponent);
   fixture.componentRef.setInput('providerId', 'unsloth-studio');
-  fixture.componentRef.setInput('showSetup', showSetup);
+  fixture.componentRef.setInput('wizard', wizard);
+  fixture.componentRef.setInput('keyField', keyField);
   const root: HTMLElement = fixture.nativeElement;
   const settle = async () => {
     fixture.detectChanges();
@@ -82,12 +85,29 @@ describe('LocalProviderHealthComponent', () => {
     expect(root.querySelector('[data-testid="local-health-setup"]')).toBeNull();
   });
 
-  it('shows the setup steps and checks again on demand', async () => {
+  it('shows wizard setup steps without a "Check again" for the typed key', async () => {
+    const { root, text } = await mount(rpcSuccess(health('missing-key')), true);
+    expect(text('local-health-setup')).toContain(ADDRESS);
+    expect(text('local-health-setup')).toContain('API key field');
+    expect(text('local-health-setup')).not.toContain('change the address');
+    expect(text('local-health-message')).toContain(
+      'You can check the server after you finish setup.',
+    );
+    expect(text('local-health-message')).not.toContain('check again');
+    expect(root.querySelector('[data-testid="local-health-check"]')).toBeNull();
+  });
+
+  it('points to Replace key when the wizard shows no key field', async () => {
+    const { text } = await mount(rpcSuccess(health('bad-key')), true, false);
+    expect(text('local-health-setup')).toContain('choose Replace key');
+    expect(text('local-health-setup')).not.toContain('paste it');
+    expect(text('local-health-message')).toContain('Choose Replace key');
+  });
+
+  it('checks again on demand outside the wizard', async () => {
     const { rpc, root, settle, text } = await mount(
       rpcSuccess(health('unreachable')),
-      true,
     );
-    expect(text('local-health-setup')).toContain(ADDRESS);
     expect(text('local-health-badge')).toBe('Not running');
     rpc.call.mockResolvedValueOnce(rpcSuccess(health('no-model')));
     root
@@ -114,6 +134,23 @@ describe('LocalProviderHealthComponent', () => {
     },
   );
 
+  it('does not count a model without a loaded flag as loaded', () => {
+    const mixed = health('ready', {
+      models: [
+        { id: 'a', loaded: true },
+        { id: 'b' },
+        { id: 'c', loaded: false },
+      ],
+    });
+    expect(shownHealthModels(mixed)).toEqual(['a']);
+    expect(localHealthMessage(mixed, 'Unsloth')).toContain('1 model loaded');
+    const plain = health('ready', { models: [{ id: 'a' }, { id: 'b' }] });
+    expect(shownHealthModels(plain)).toEqual(['a', 'b']);
+    expect(localHealthMessage(plain, 'Unsloth')).toBe(
+      `Unsloth is running at ${ADDRESS} and lists 2 models.`,
+    );
+  });
+
   it('has one sentence with an action for every state', () => {
     const states: LocalProviderHealthState[] = [
       'ready',
@@ -122,6 +159,8 @@ describe('LocalProviderHealthComponent', () => {
       'bad-key',
       'unreachable',
       'unavailable',
+      'check-failed',
+      'models-unrecognised',
     ];
     const lines = states.map((state) =>
       localHealthMessage(health(state), 'Unsloth'),
@@ -134,8 +173,13 @@ describe('LocalProviderHealthComponent', () => {
       ),
     ).toContain('not on this computer');
     expect(lines[1]).toContain('Load a model');
+    expect(lines[2]).toContain('no API key is saved for Unsloth');
     expect(lines[2]).toContain('save it in Ptah');
-    expect(lines[3]).toContain('replace the saved key');
+    expect(lines[3]).toContain('save it in Ptah');
     expect(lines[4]).toContain('Start Unsloth');
+    expect(lines[6]).not.toContain('Something answered');
+    expect(lines[6]).toContain('could not use the saved key');
+    expect(lines[7]).toContain('cannot read the names');
+    for (const line of lines) expect(line).not.toMatch(/change the address/i);
   });
 });
