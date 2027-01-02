@@ -878,9 +878,6 @@ export class SessionRpcHandlers {
           {
             id,
             ...(providerId ? { providerId } : {}),
-            ...(nativeBinding && nativeBinding.runtime !== 'claude-sdk'
-              ? { runtime: nativeBinding.runtime }
-              : {}),
             name: s.name,
             lastActivityAt: s.lastActiveAt,
             createdAt: s.createdAt,

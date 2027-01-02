@@ -933,7 +933,7 @@ describe('SessionRpcHandlers', () => {
 
     // TASK_2027_045: the list named no provider for a native row without a
     // root providerId, so the rows could not be told apart.
-    it('reports the provider and runtime of each row, from the native binding when the row has no providerId', async () => {
+    it('reports the provider of each row, from the native binding when the row has no providerId', async () => {
       const h = makeHarness();
       const claudeId = uuidForRow(60);
       const codexId = uuidForRow(61);
@@ -968,22 +968,14 @@ describe('SessionRpcHandlers', () => {
       h.handlers.register();
 
       const page = await call<{
-        sessions: Array<{ id: string; providerId?: string; runtime?: string }>;
+        sessions: Array<{ id: string; providerId?: string }>;
       }>(h, 'session:list', { workspacePath: WORKSPACE });
       const rows = new Map(page.sessions.map((row) => [row.id, row]));
 
       expect(rows.get(claudeId)).toMatchObject({ providerId: 'claude-cli' });
-      expect(rows.get(claudeId)).not.toHaveProperty('runtime');
-      expect(rows.get(codexId)).toMatchObject({
-        providerId: 'openai-codex',
-        runtime: 'codex-app-server',
-      });
-      expect(rows.get(agyId)).toMatchObject({
-        providerId: 'antigravity-cli',
-        runtime: 'provider-session',
-      });
+      expect(rows.get(codexId)).toMatchObject({ providerId: 'openai-codex' });
+      expect(rows.get(agyId)).toMatchObject({ providerId: 'antigravity-cli' });
       expect(rows.get(legacyId)).not.toHaveProperty('providerId');
-      expect(rows.get(legacyId)).not.toHaveProperty('runtime');
     });
 
     it('uses default limit=10 / offset=0 when params omit them', async () => {
