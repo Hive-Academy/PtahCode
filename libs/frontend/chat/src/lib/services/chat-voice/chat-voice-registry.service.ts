@@ -851,7 +851,7 @@ export class ChatVoiceRegistry {
       // After a rollover an edit is in the new tab, with the same attachments.
       const shownTabId = this.replacementOf(tab)?.id ?? tabId;
       if (stored && (!builds || shownTabId !== tabId))
-        this.dropSentAttachments(shownTabId, stored);
+        this.drafts.dropStoredAttachments(shownTabId, stored);
       // The user can have come back to the tab while the send ran.
       if (stored)
         for (const composer of this.composers.get(shownTabId) ?? [])
@@ -871,24 +871,6 @@ export class ChatVoiceRegistry {
       }
       this.drafts.endSend(tabId, marks);
     }
-  }
-
-  /** Takes the attachments of `sent` out of the draft of a tab; its text stays. */
-  private dropSentAttachments(tabId: string, sent: ComposerDraft): void {
-    const current = this.drafts.get(tabId);
-    if (!current) return;
-    const files = current.files.filter(
-      (file) => !sent.files.some((other) => other.path === file.path),
-    );
-    const images = current.images.filter(
-      (image) => !sent.images.some((other) => other.id === image.id),
-    );
-    if (
-      files.length === current.files.length &&
-      images.length === current.images.length
-    )
-      return;
-    this.drafts.save(tabId, { text: current.text, files, images });
   }
 
   /**

@@ -51,6 +51,8 @@ export interface LiveComposer {
   read(tabId: string): ComposerDraft | null;
   /** `submitted` was accepted for `tabId`: drops what `draftLeftAfterSend` drops. */
   dropSent(tabId: string, submitted: ComposerDraft): void;
+  /** The attachments of `sent` went out for `tabId`; its text stays. */
+  dropAttachments(tabId: string, sent: ComposerDraft): void;
   /** Saves an edit that its save effect has not seen yet; else does nothing. */
   saveEdit(): void;
 }
@@ -236,6 +238,36 @@ export class ComposerDraftStore {
     if (left === current) return;
     if (left) this.save(tabId, left);
     else this.clear(tabId);
+  }
+
+  /**
+   * `submitted` was accepted, but a rollover moved its draft to `tabId` after
+   * an edit during the send. The edit stays; what went out with the message
+   * does not go out again.
+   */
+  settleMovedSend(tabId: string, submitted: ComposerDraft): void {
+    this.settleSend(tabId, submitted, null);
+    for (const composer of this.liveComposers)
+      composer.dropAttachments(tabId, submitted);
+    this.dropStoredAttachments(tabId, submitted);
+  }
+
+  /** Takes the attachments of `sent` out of the draft in memory; its text stays. */
+  dropStoredAttachments(tabId: string, sent: ComposerDraft): void {
+    const current = this.get(tabId);
+    if (!current) return;
+    const files = current.files.filter(
+      (file) => !sent.files.some((other) => other.path === file.path),
+    );
+    const images = current.images.filter(
+      (image) => !sent.images.some((other) => other.id === image.id),
+    );
+    if (
+      files.length === current.files.length &&
+      images.length === current.images.length
+    )
+      return;
+    this.save(tabId, { text: current.text, files, images });
   }
 
   /**

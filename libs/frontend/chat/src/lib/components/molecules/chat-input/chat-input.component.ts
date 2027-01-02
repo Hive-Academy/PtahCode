@@ -31,7 +31,7 @@ import {
   Play,
   RefreshCw,
 } from 'lucide-angular';
-import type { BotTabBinding } from '@ptah-extension/chat-types';
+import type { BotTabBinding, TabState } from '@ptah-extension/chat-types';
 import type { EffortLevel } from '@ptah-extension/shared';
 import { ChatStore } from '../../../services/chat.store';
 import {
@@ -1644,18 +1644,7 @@ export class ChatInputComponent implements OnInit, OnDestroy {
           this.showComposerError(
             'Some of your speech could not be transcribed. Say it again or type it.',
           ),
-        dropAttachments: (sent) => {
-          const paths = new Set(sent.files.map((file) => file.path));
-          const ids = new Set(sent.images.map((image) => image.id));
-          const files = this._selectedFiles();
-          const images = this._pastedImages();
-          // Not `restore()`: that aborts an upload that still runs. A new list
-          // without a change would only save the draft again.
-          if (files.some((file) => paths.has(file.path)))
-            this._selectedFiles.set(files.filter((f) => !paths.has(f.path)));
-          if (images.some((image) => ids.has(image.id)))
-            this._pastedImages.set(images.filter((i) => !ids.has(i.id)));
-        },
+        dropAttachments: (sent) => this.dropAttachments(sent),
       };
       onCleanup(this.voice.bindComposer(tabId, composer));
     });
@@ -2269,6 +2258,12 @@ export class ChatInputComponent implements OnInit, OnDestroy {
       if (this.draftTabId === sendingTabId) this.dropSentDraft(submitted);
       if (sendingTabId)
         this.draftStore.settleSend(sendingTabId, submitted, revision);
+      // A rollover moved an edited draft to the new tab, with what was sent.
+      if (sendingBot && sendingTabId && outcome?.success !== false) {
+        const replacement = this.replacementOf(sendingBot, sendingTabId);
+        if (replacement)
+          this.draftStore.settleMovedSend(replacement.id, submitted);
+      }
       // The emptied `[value]` binding plus `field-sizing: content` shrink the
       // textarea back to its resting height — no manual height reset.
       // Phone: the tray closes after a send that went through, so the next
@@ -2309,12 +2304,17 @@ export class ChatInputComponent implements OnInit, OnDestroy {
     sentFromTabId: string,
     draft: ComposerDraft,
   ): void {
-    if (this.tabManager.findTabByIdAcrossWorkspaces(sentFromTabId)) return;
     if (draft.text.trim() === BOT_ROLLOVER_COMMAND) return;
-    const tab = this.tabManager.findBotTabByConversation(bot.conversationId);
+    const tab = this.replacementOf(bot, sentFromTabId);
     if (!tab) return;
     this.composerRestore.restore(tab.id, [draft.text]);
     this.composerRestore.restoreAttachments(tab.id, draft.files, draft.images);
+  }
+
+  /** The tab that took over the conversation of a closed bot tab. */
+  private replacementOf(bot: BotTabBinding, tabId: string): TabState | null {
+    if (this.tabManager.findTabByIdAcrossWorkspaces(tabId)) return null;
+    return this.tabManager.findBotTabByConversation(bot.conversationId);
   }
 
   /**
@@ -2394,6 +2394,9 @@ export class ChatInputComponent implements OnInit, OnDestroy {
       read: (tabId) => this.liveDraftFor(tabId),
       dropSent: (tabId, submitted) => {
         if (tabId === this.draftTabId) this.dropSentDraft(submitted);
+      },
+      dropAttachments: (tabId, sent) => {
+        if (tabId === this.draftTabId) this.dropAttachments(sent);
       },
       saveEdit: () => this.saveDraft(),
     });
@@ -2562,6 +2565,20 @@ ${current}`
         images: this._pastedImages(),
       };
     this.composerInput.resetTriggers();
+  }
+
+  /** Takes the attachments of `sent` out of the local fields; the text stays. */
+  private dropAttachments(sent: Pick<ComposerDraft, 'files' | 'images'>): void {
+    const paths = new Set(sent.files.map((file) => file.path));
+    const ids = new Set(sent.images.map((image) => image.id));
+    const files = this._selectedFiles();
+    const images = this._pastedImages();
+    // Not `restore()`: that aborts an upload that still runs. A new list
+    // without a change would only save the draft again.
+    if (files.some((file) => paths.has(file.path)))
+      this._selectedFiles.set(files.filter((f) => !paths.has(f.path)));
+    if (images.some((image) => ids.has(image.id)))
+      this._pastedImages.set(images.filter((i) => !ids.has(i.id)));
   }
 
   /** The same text and the same file and image lists (by reference). */

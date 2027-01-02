@@ -30,6 +30,7 @@ const draft = (text: string): ComposerDraft => ({
 const showing = (shown: ComposerDraft): LiveComposer => ({
   read: () => shown,
   dropSent: () => undefined,
+  dropAttachments: () => undefined,
   saveEdit: () => undefined,
 });
 

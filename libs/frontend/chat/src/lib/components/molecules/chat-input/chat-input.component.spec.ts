@@ -2115,6 +2115,58 @@ describe('ChatInputComponent', () => {
     });
 
     it.each([
+      // The edit keeps its text; the sent text does not come back.
+      ['newer words', 'newer words'],
+      ['hello', ''],
+    ])(
+      'does not keep sent attachments with the draft "%s" that a rollover moved',
+      async (edited, left) => {
+        const drafts = TestBed.inject(ComposerDraftStore);
+        const fields = component as unknown as {
+          _selectedFiles: ReturnType<typeof signal<Array<{ path: string }>>>;
+          _pastedImages: ReturnType<typeof signal<Array<{ id: string }>>>;
+        };
+        let resolve: (value: unknown) => void = () => undefined;
+        mockChatStore.sendOrQueueMessage.mockReturnValueOnce(
+          new Promise((done) => (resolve = done)),
+        );
+        type('hello');
+        fields._selectedFiles.set([{ path: '/ws/a.ts' }]);
+        fields._pastedImages.set([{ id: 'img-1' }]);
+        TestBed.tick();
+        const sending = component.handleSend();
+
+        type(edited);
+        fields._selectedFiles.update((all) => [...all, { path: '/ws/b.ts' }]);
+        fields._pastedImages.update((all) => [...all, { id: 'img-2' }]);
+        const moved = drafts.draftForClose('tab-bot');
+        if (!moved) throw new Error('no draft to move');
+        // What `BotTabSyncService` does with a draft that is not the sent one.
+        expect(
+          TestBed.inject(BotTabStateStore).isSubmitting('tab-bot', moved),
+        ).toBe(false);
+        tabsSignal.set([{ id: 'tab-next', status: 'loaded', bot: BOT }]);
+        drafts.save('tab-next', moved);
+        activeTabIdSignal.set('tab-next');
+        TestBed.tick();
+        expect(fields._selectedFiles()).toHaveLength(2);
+
+        resolve({ success: true });
+        await sending;
+        TestBed.tick();
+
+        expect(component.currentMessage()).toBe(left);
+        expect(fields._selectedFiles()).toEqual([{ path: '/ws/b.ts' }]);
+        expect(fields._pastedImages()).toEqual([{ id: 'img-2' }]);
+        expect(drafts.get('tab-next')).toEqual({
+          text: left,
+          files: [{ path: '/ws/b.ts' }],
+          images: [{ id: 'img-2' }],
+        });
+      },
+    );
+
+    it.each([
       ['disabled', 'This bot is disabled. Enable it on the Bots page.'],
       ['archived', 'This bot is archived. Restore it on the Bots page.'],
       ['deleted', 'This bot was deleted. It takes no more messages.'],
