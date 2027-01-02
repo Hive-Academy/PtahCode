@@ -1,4 +1,4 @@
-# Light theme contrast of memory index progress bars
+# Increase memory index bar contrast in the light theme
 
 ## Goal
 
@@ -6,12 +6,12 @@ Raise the contrast of the progress bars in libs/frontend/chat/src/lib/settings/m
 
 ## Source
 
-Goal register session, 2 January 2027 (registered in PR #2292). Found in the visual check of TASK_2027_050_0d07; the defect predates that task.
+Goal register session, 2 Jan 2027 (registered in PR #2292). Found in the visual check of TASK_2027_050_0d07; the defect predates that task.
 
 ## Acceptance
 
 - In the light theme the bar reaches at least 3:1 where WCAG 1.4.11 applies.
-- The dark theme does not regress.
+- At the same progress value, measure fill against track and background in the dark theme before and after the change. Neither ratio decreases.
 - Visual check in both themes; pull request CI passes.
 
 ## Next step

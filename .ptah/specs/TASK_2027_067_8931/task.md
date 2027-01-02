@@ -4,9 +4,11 @@ status: backlog
 type: BUGFIX
 title: Fix Codex chat adapter refusal message handling
 depends_on: []
-created: "2027-01-02T10:34:11.756Z"
-updated: "2027-01-02T10:34:11.756Z"
-description: "Follow-up #2252: codex-chat-adapter refusal rewrap, auto steer, continue() without messageId"
+created: '2027-01-02T10:34:11.756Z'
+updated: '2027-01-02T11:30:40.589Z'
+description: >-
+  Follow-up #2252: codex-chat-adapter refusal rewrap, auto steer, continue()
+  without messageId
 estimate: S
 labels:
   - codex-adapter

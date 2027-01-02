@@ -1,10 +1,10 @@
-# Lane pins ignored by ptah_agent_spawn
+# Honor or reject explicit lane pins in ptah_agent_spawn
 
 ## Goal
 
 An explicit lane pin must be honored or refused with a clear error. The router must never send a run to a lane that is at its limit.
 
-Evidence (2 January 2027):
+Evidence (2 Jan 2027):
 
 - The front desk pinned grok with a pinReason. The host returned the routing warning pin-not-user-named and started Codex.
 - The front desk pinned codex with a pinReason. The run went to the Ollama "llama code" lane.
@@ -14,7 +14,7 @@ Note: the spawn tool states that only the user can name a lane in their latest m
 
 ## Source
 
-Goal register session, 2 January 2027 (registered in PR #2292). Replaces the earlier hand-made folder TASK_2027_060_lane_pins. Related: TASK_2027_052_cb3e (child sessions and the workspace provider).
+Goal register session, 2 Jan 2027 (registered in PR #2292). Related: TASK_2027_052_cb3e (child sessions and the workspace provider) and TASK_2027_002_cec9 rule R14 (a dropped pin must be reported as a warning in the spawn reply).
 
 ## Acceptance
 

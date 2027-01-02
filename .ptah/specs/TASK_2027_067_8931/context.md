@@ -1,12 +1,12 @@
-# Codex chat adapter refusal handling
+# Preserve Codex refusal reasons
 
 ## Goal
 
-Follow-up to the desktop control work. Fix how the Codex chat adapter rewraps a refusal, including the automatic steer case and continue() without a messageId. A related report: the steer catch in the agent message router hides the refusal reason.
+Keep the refusal reason on the Codex steer and continue paths and the message router. Fix how the Codex chat adapter rewraps a refusal, including the automatic steer case and continue() without a messageId. A related report: the steer catch in the agent message router hides the refusal reason.
 
 ## Source
 
-Goal register session, 2 January 2027 (registered in PR #2292). Follow-up from PR #2252 (TASK_2026_2507_79f0). Reported by review; not re-verified when this file was written.
+Goal register session, 2 Jan 2027 (registered in PR #2292). Follow-up from PR #2252 (TASK_2026_2507_79f0). Related to TASK_2027_036_4bc7. Reported by review; not re-verified when this file was written.
 
 ## Acceptance
 

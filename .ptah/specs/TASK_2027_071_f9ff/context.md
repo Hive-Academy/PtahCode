@@ -1,4 +1,4 @@
-# Follow-ups from remote machines PR #2270
+# Fix remote chat and tab restore issues from PR #2270
 
 ## Goal
 
@@ -11,14 +11,14 @@ Fix the open follow-ups:
 
 ## Source
 
-Goal register session, 2 January 2027 (registered in PR #2292). Review follow-ups of PR #2270 (TASK_2026_2270_18ad). Line numbers are from that branch and may have moved.
+Goal register session, 2 Jan 2027 (registered in PR #2292). Review follow-ups of PR #2270 (TASK_2027_028_1095). Items 2 and 3 may already be closed by #2270; check before starting. Line numbers are from that branch and may have moved.
 
 ## Acceptance
 
 - The remote client shows the refusal reason.
 - An explicit peer attach is not fenced by another view's gap.
 - Restored tabs have unique ids after storage failures.
-- A run refused before spawn ends in a defined state.
+- After a pre-spawn refusal, the client shows the refusal reason, the run is no longer pending or running, and no process starts.
 - Tests cover each item; pull request CI passes.
 
 ## Next step

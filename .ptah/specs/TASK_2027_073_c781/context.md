@@ -1,4 +1,4 @@
-# Delegation caller-end disposer is discarded
+# Call the delegation disposer on shutdown
 
 ## Goal
 
@@ -6,7 +6,7 @@ libs/backend/rpc-handlers/src/lib/bots/register-bot-adapters.ts calls stopDelega
 
 ## Source
 
-Goal register session, 2 January 2027 (registered in PR #2292). Review follow-up of PR #2274.
+Goal register session, 2 Jan 2027 (registered in PR #2292). Review follow-up of PR #2274.
 
 ## Acceptance
 

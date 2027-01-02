@@ -1,12 +1,12 @@
-# Codex bot lanes and provider-backed main chats
+# Enable Codex bot lanes and provider-backed main chats
 
 ## Goal
 
-Let bots run as Codex lanes, and let main chats run on a configured provider (goals G27-3 and G27-5).
+Let bots run as Codex lanes, and let main chats run on a configured provider.
 
 ## Source
 
-Goal register session, 2 January 2027 (registered in PR #2292). User decision U5 (approved). Related to the bots-as-lanes work (PR #2274, merged).
+Goal register session, 2 Jan 2027 (registered in PR #2292). The user approved Codex bot lanes and provider-backed main chats on 2 Jan 2027. Related to the bots-as-lanes work (PR #2274, merged).
 
 ## Acceptance
 

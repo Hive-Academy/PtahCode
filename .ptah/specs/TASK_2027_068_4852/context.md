@@ -1,4 +1,4 @@
-# Live model picker for Pi with Unsloth
+# Add a live Unsloth model picker to Pi
 
 ## Goal
 
@@ -6,7 +6,7 @@ Provide a live model selection interface for the Unsloth provider.
 
 ## Source
 
-Goal register session, 2 January 2027 (registered in PR #2292). Known follow-up of Pi phase 1, TASK_2027_049_93ca, PR #2291 (merged). Program: TASK_2027_048_92ed.
+Goal register session, 2 Jan 2027 (registered in PR #2292). Known follow-up of Pi phase 1, TASK_2027_049_93ca, PR #2291 (merged). Program: TASK_2027_048_92ed.
 
 ## Acceptance
 
