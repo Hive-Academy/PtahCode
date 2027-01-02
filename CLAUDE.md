@@ -145,14 +145,14 @@ main agent, every subagent and every CLI lane. Repeat them in any task prompt yo
   main checkout as its working directory.
   1. In the main checkout run `git fetch --prune origin` and `git merge --ff-only origin/main`
      first: the learning step waits until the task folder is in the main checkout. Then wait
-     until `ptah_task_close_out_status { runId }` shows the `learning` outcome as `succeeded`
-     or `skipped`. While it is `running`, wait. If it is `failed` or `blocked`, or stays
-     `pending` after the fast-forward, call `ptah_task_close_out` once more (with `branch` and
-     `prNumber` if the task has no session link), then read the status again once neither
-     `memory` nor `learning` is `running`. If `learning` is still not `succeeded` or `skipped`,
-     skip the whole cleanup and report its state and `reason`. The status does not show the
-     attempt count, so do not infer from it that retries are used up. Removal while the step
-     runs can delete files that it reads.
+     reading `ptah_task_close_out_status { runId }` until the `learning` outcome is `succeeded`
+     or `skipped`. While it is `running`, wait. If it is `failed`, `blocked` or `pending` after
+     the fast-forward, call `ptah_task_close_out` once (with `branch` and `prNumber` if the task
+     has no session link), then read the status again once neither `memory` nor `learning` is
+     `running`. Wait at most 30 minutes in total. If `learning` is then still not `succeeded`
+     or `skipped`, skip the whole cleanup and report its state and `reason`, and the `memory`
+     state. The status does not show the attempt count, so do not infer from it that retries
+     are used up. Removal while the learning step runs can delete files that it reads.
   2. Skip the whole cleanup and report it if the worktree has uncommitted changes or a live
      session other than the one doing the cleanup, if the task PR is still open, or if another
      PR from the same branch, or one that targets it as its base, is open.
