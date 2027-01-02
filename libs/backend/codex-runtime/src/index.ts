@@ -56,6 +56,10 @@ export type {
 } from './lib/codex-home-auth-reader';
 export { CODEX_RUNTIME_TOKENS } from './lib/di/tokens';
 export { CodexRuntime, type CodexOpenOptions } from './lib/codex-runtime';
+export {
+  CODEX_DEFAULT_AUTO_COMPACT_TOKENS,
+  type CodexThreadLimits,
+} from './lib/codex-thread-limits';
 export { CodexActiveSkillCatalog } from './lib/codex-active-skill-catalog';
 export { ownCodexContext } from './lib/owned-codex-context';
 export { CodexContextStateError } from './lib/codex-context-state-error';

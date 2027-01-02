@@ -682,6 +682,23 @@ describe('CodexChatAdapter', () => {
     await h.adapter.closeSession(id);
   });
 
+  it('passes the prepared thread limits to the native open', async () => {
+    const h = setup();
+    const threadLimits = { autoCompactTokens: 127_500, nativeSubagents: false };
+    jest
+      .spyOn(h.ports, 'profile')
+      .mockResolvedValue({ profile, resume: identity, threadLimits });
+    await h.adapter.resumeSession(id, { tabId });
+    expect(h.open).toHaveBeenCalledWith(
+      profile,
+      expect.objectContaining({ threadId: id }),
+      undefined,
+      undefined,
+      { preserveTurnSettings: false, threadLimits },
+    );
+    await h.adapter.closeSession(id);
+  });
+
   it('admits a resume before opening the native context', async () => {
     const h = setup();
     const order: string[] = [];
@@ -1507,6 +1524,7 @@ describe('CodexChatAdapter', () => {
       profile: apiProfile,
       apiLaunch,
       resume: apiIdentity,
+      threadLimits: { autoCompactTokens: 127_500 },
     }));
     h.ports.resolveBilling = jest.fn(async () => ({
       billingMode: 'api-key' as const,
@@ -1526,7 +1544,10 @@ describe('CodexChatAdapter', () => {
       apiIdentity,
       undefined,
       apiLaunch.selection,
-      expect.objectContaining({ apiCredential: apiLaunch.apiCredential }),
+      expect.objectContaining({
+        apiCredential: apiLaunch.apiCredential,
+        threadLimits: { autoCompactTokens: 127_500 },
+      }),
     );
     expect(apiLaunch.apiCredential.materializeEnv).not.toHaveBeenCalled();
     expect(persistUsage).toHaveBeenCalledWith(

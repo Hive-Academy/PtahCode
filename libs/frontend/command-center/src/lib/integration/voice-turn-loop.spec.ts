@@ -1,5 +1,9 @@
 import { TestBed } from '@angular/core/testing';
-import { CAPTION_ANNOUNCE_DEBOUNCE_MS } from '@ptah-extension/live-voice';
+import { VoiceOwnerService } from '@ptah-extension/chat-state';
+import {
+  CAPTION_ANNOUNCE_DEBOUNCE_MS,
+  PcmCapture,
+} from '@ptah-extension/live-voice';
 import {
   createHarness,
   LOCAL_PROVIDER_CONFIG_ANSWER,
@@ -99,6 +103,67 @@ describe('Command Center voice loop integration', () => {
     expect(sender.send.mock.calls[0]?.[0]).toBe('Check the build.');
     expect(rpc.call).not.toHaveBeenCalledWith('chat:abort', expect.anything());
     fixture.destroy();
+  });
+
+  it('sends the full spoken format with a push-to-talk turn that creates its tab', async () => {
+    jest.spyOn(PcmCapture.prototype, 'start').mockResolvedValue(undefined);
+    jest.spyOn(PcmCapture.prototype, 'stop').mockResolvedValue(undefined);
+    try {
+      const { fixture, rpc, tabs, tabService } = createHarness({
+        realSender: true,
+      });
+      const [template] = tabs();
+      tabs.set([]);
+      tabService.createCommandCenterTab.mockImplementation(() => {
+        tabs.set([
+          { ...template, id: 'new-center', claudeSessionId: '', messages: [] },
+        ]);
+        return 'new-center';
+      });
+      const page = fixture.componentInstance.page;
+      const owner = TestBed.inject(VoiceOwnerService);
+      transcribeAs(rpc, 'Check the tests');
+      const answer = rpc.call.getMockImplementation();
+      let ownerAtStart: ReturnType<typeof owner.owner> | undefined;
+      rpc.call.mockImplementation(async (method, params) => {
+        if (method === 'chat:start') {
+          ownerAtStart = owner.owner();
+          return { success: true, data: { success: true } };
+        }
+        return answer?.(method, params) ?? { success: true, data: null };
+      });
+      await page.open();
+      await page.voice.setMicMode('ptt');
+
+      expect(await page.voice.startPtt()).toBe(true);
+      TestBed.tick();
+      expect(page.store.markedTabId()).toBeNull();
+      expect(owner.presence()).toMatchObject({ ownerTabId: '', muted: false });
+      await page.voice['onClip'](clip);
+      expect(await page.voice.finishDraft()).toBe('sent');
+
+      const starts = rpc.call.mock.calls.filter(
+        ([method]) => method === 'chat:start',
+      );
+      expect(starts).toHaveLength(1);
+      expect(starts[0][1]).toMatchObject({
+        tabId: 'new-center',
+        // Start and end of the full format; the short reminder has neither.
+        prompt: expect.stringMatching(
+          /^Check the tests\n\n<system-reminder>\nWrite invisible spoken blocks .*Put the full written reply outside the blocks\.\n<\/system-reminder>$/,
+        ),
+      });
+      // The claim got its tab only after the prompt left.
+      expect(ownerAtStart).toMatchObject({
+        surface: 'command-center',
+        tabId: '',
+      });
+      TestBed.tick();
+      expect(owner.isActive('new-center')).toBe(true);
+      fixture.destroy();
+    } finally {
+      jest.restoreAllMocks();
+    }
   });
 
   it('speaks bounded prose at a turn boundary while keeping the full reply visible', async () => {

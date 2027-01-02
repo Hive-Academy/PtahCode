@@ -17,16 +17,21 @@ agent, every subagent and every CLI lane. Repeat them in any task prompt you han
     `npm run verify -- -t typecheck-templates -p ptah-extension-webview` (`ngc --noEmit`, about
     90 s and 2 GB). It also checks the templates of each lib that the renderer imports. It is not in
     the default target list.
-- `npm run verify` takes a slot of a machine-wide FIFO counting lock first, so at most 2 heavy
-  checks run at a time across all sessions, lanes and worktrees. Another check starts only while
-  at least 5 GB of memory is free and the newest check has run for 30 s. A check on an empty lock
-  always starts. While it waits it prints why (`waiting for a slot` / `waiting for memory`). Do
-  not message other sessions about a "slot". `node scripts/verify.mjs --status` shows the slot
-  holders, the queue and the free memory. A slot whose process is dead or older than 120 minutes
-  is taken over automatically.
-  - `PTAH_VERIFY_SLOTS` (default 2) sets the slot count; do not set it in a session, because a
-    waiter that wants one slot holds back the queue until the lock is empty. Tune per shell:
-    `PTAH_VERIFY_MIN_FREE_GB` (default 5), `PTAH_VERIFY_SETTLE_SEC` (default 30).
+- `npm run verify` takes a machine-wide FIFO heavy slot (default and maximum 3).
+  `--exec --light` opts exact focused commands below into a separate `light/` FIFO
+  with 2 slots and no settle delay. All other commands remain heavy, including unknown
+  arguments. `--light` requires `--exec`; it cannot be used with `--status` or `--check-token`.
+  Both pools default to a 12 GiB free-memory floor, reserving 4 GiB per heavy holder and
+  2 GiB per light holder younger than 30 s, plus startup reserves for vacant opposite-pool
+  slots that could start concurrently. Under pressure, the oldest overdue ticket across
+  both pools that its own pool can start (only memory holds it) pauses newer opposite
+  starts using its recorded floor (the caller's floor for legacy tickets). An empty lock
+  can still start a check.
+  `node scripts/verify.mjs --status` shows both pools, queues and free memory;
+  `--check-token` recognizes heavy holders only. Dead or 120-minute-old slots are reclaimed.
+  Do not message other sessions about a "slot". `PTAH_VERIFY_SLOTS` caps heavy concurrency
+  at 3; `PTAH_VERIFY_MIN_FREE_GB` defaults to 12. Heavy settle is off by default;
+  an explicit `PTAH_VERIFY_SETTLE_SEC` applies only to heavy checks.
 - `npm run verify` runs lint/typecheck with 2 Nx tasks (override with
   `PTAH_VERIFY_LINT_PARALLEL`) before tests with 1 Nx task and 2 Jest workers
   (`jest.preset.js`). Both phases run and report failures. Do not raise the test caps or
@@ -70,15 +75,17 @@ runs every suite, so do not run the full test target after each edit.
 - Before a push, also run `npm run preflight` on the committed tree (fast CI guards and whole-tree
   guard specs, about 60 s). The pre-push hook then runs only the fast guards (about 10 s) and
   runs the whole-tree specs itself when no pass is recorded for that HEAD.
-- CLI lanes do not run `npm run verify` or `nx`. Use the project’s
-  `jest.config.ts` or `jest.config.cjs` for focused tests:
-  `node scripts/verify.mjs --exec --task <name> -- npx jest --config <config> --runInBand --coverage=false --runTestsByPath <specs>`.
-  Run `npx tsc --noEmit --project <tsconfig>` and `npx eslint <changed files>` directly. The coordinating
-  agent runs the inner loop, pushes, and reads the CI results. Write this rule in each lane
-  brief.
-- Jest transpiles backend and frontend specs without type checking. Only backend, shared
-  and Electron projects have `typecheck-spec` in CI. Locally, run
-  `npx tsc --noEmit --project <project>/tsconfig.spec.json`.
+- CLI lanes do not run `npm run verify` or `nx`. Focused checks may opt in with `node scripts/verify.mjs --exec --light --task <name> -- <command>`.
+- Run focused Jest with `npx jest --config <project>/jest.config.ts --runInBand --coverage=false --runTestsByPath <1-4 spec/test files>`.
+  Config alternatives are `jest.config.cjs` and `jest.config.cts`. Light Jest requires `--runInBand`.
+- Check library source with `npx tsc --noEmit --project <project>/tsconfig.lib.json`.
+- Check app source, including Electron, with `npx tsc --noEmit --project <project>/tsconfig.app.json`.
+- Check specs separately with `npx tsc --noEmit --project <project>/tsconfig.spec.json`. All tsc commands also accept `-p`.
+  Jest transpiles backend/frontend specs without type checking. Backend, shared and Electron projects require the spec check locally and have `typecheck-spec` in CI.
+- Run focused lint with `npx eslint <1-8 source files>`.
+- Name existing files only. Do not use directories, traversal, globs, shell syntax, watch or extra options.
+- Jest and tsc configs must be in project subdirectories. Root configs (including `./`) and nonmatching commands stay heavy.
+- Avoid plain tsc on solution-only `tsconfig.json`. The coordinator runs the inner loop, pushes and reads CI. Repeat these rules in lane briefs.
 - A pull request is ready for review only when its CI checks pass. Report a failed, pending or
   unavailable CI check. Do not report it as a pass.
 - Do not start a check of a project while a lane edits files of that project.
@@ -185,15 +192,17 @@ main agent, every subagent and every CLI lane. Repeat them in any task prompt yo
   list (do not copy an example phase table into `context.md`; link to the skill). A phase table
   means `in_progress` until every row is `merged`, `cancelled` or
   `dropped`, whatever the number of PRs. A changed `task.md` that says `in_review` fails the PR
-  check while a row is open or a phase table is not in that form. The task board and close-out
-  read a merged PR as the end of the task, so until they know phases (a follow-up) use this
-  procedure: the program task has no PR branch of its own, and the user removes its session link
-  before any PR from a linked branch merges (the skill's `references/task-tracking.md` says why);
-  each PR is delivered by its own child task (`parent:` the program task), which links to the
-  program table and does not copy it; a commit subject or PR title cites the child task ID,
-  never the program ID (the board reads a cited ID in an implementation subject or PR title as
-  the end of that task); the session that merges a PR marks its row `merged` in the next change
-  to the program task. After
+  check while a row is open or a phase table is not in that form. An installed app that contains
+  the phase hold holds the task back in the reconcile scan and refuses it in
+  `ptah_task_close_out` while a row is open or the table is unreadable; an older installed app
+  does not, and the task board still reads a merged PR as the end of the task. So follow this
+  procedure in every case: the program task has no PR branch of its own, and the user
+  removes its session link before any PR from a linked branch merges (the skill's
+  `references/task-tracking.md` says why); each PR is delivered by its own child task
+  (`parent:` the program task), which links to the program table and does not copy it; a commit
+  subject or PR title cites the child task ID, never the program ID (the board reads a cited ID
+  in an implementation subject or PR title as the end of that task); the session that merges a
+  PR marks its row `merged` in the next change to the program task. After
   the last phase PR merges, a small bookkeeping docs PR (subject `docs(task-specs): ...`, not a
   phase row) marks the last row and sets the program task to `in_review`. After that PR merges,
   update local `main` and call `ptah_task_close_out { taskId, workspaceRoot, branch, prNumber }`

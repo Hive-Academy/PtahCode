@@ -20,6 +20,7 @@
 const fs = require('fs');
 const path = require('path');
 const crypto = require('crypto');
+const { createIgnoredPredicate } = require('./git-ignored.cjs');
 
 const REPO_ROOT = path.resolve(__dirname, '..');
 const PLUGINS_BASE_PATH = 'plugins';
@@ -99,9 +100,10 @@ function isDenied(relativePath) {
  * Returns sorted array of forward-slash relative paths.
  *
  * `deny` is an optional predicate over the relative path. It is passed for the
- * plugin tree and omitted for the template tree.
+ * plugin tree and omitted for the template tree. `isIgnored` takes a path
+ * relative to the repo root and leaves out what git ignores.
  */
-function walkDir(dir, baseDir, deny) {
+function walkDir(dir, baseDir, deny, isIgnored = () => false) {
   const results = [];
 
   if (!fs.existsSync(dir)) {
@@ -113,9 +115,11 @@ function walkDir(dir, baseDir, deny) {
 
   for (const entry of entries) {
     const fullPath = path.join(dir, entry.name);
+    // Git-ignored files (.DS_Store, Thumbs.db) are not in a clean checkout.
+    if (isIgnored(path.relative(REPO_ROOT, fullPath))) continue;
 
     if (entry.isDirectory()) {
-      results.push(...walkDir(fullPath, baseDir, deny));
+      results.push(...walkDir(fullPath, baseDir, deny, isIgnored));
     } else if (entry.isFile()) {
       // Use forward slashes for cross-platform consistency in the manifest
       const relativePath = path.relative(baseDir, fullPath).replace(/\\/g, '/');
@@ -135,8 +139,17 @@ function buildManifest() {
   const pluginsDir = path.join(REPO_ROOT, PLUGINS_BASE_PATH);
   const templatesDir = path.join(REPO_ROOT, TEMPLATES_BASE_PATH);
 
-  const pluginFiles = walkDir(pluginsDir, pluginsDir, isDenied);
-  const templateFiles = walkDir(templatesDir, templatesDir);
+  const isIgnored = createIgnoredPredicate(REPO_ROOT, [
+    PLUGINS_BASE_PATH,
+    TEMPLATES_BASE_PATH,
+  ]);
+  const pluginFiles = walkDir(pluginsDir, pluginsDir, isDenied, isIgnored);
+  const templateFiles = walkDir(
+    templatesDir,
+    templatesDir,
+    undefined,
+    isIgnored,
+  );
 
   // Compute a single content hash across all files (both plugins and templates)
   const allFiles = [
@@ -154,8 +167,7 @@ function buildManifest() {
     version: '1.0.0',
     contentHash: `sha256:${hash.digest('hex')}`,
     generatedAt: new Date().toISOString(),
-    baseUrl:
-      'https://raw.githubusercontent.com/Hive-Academy/PtahCode/main',
+    baseUrl: 'https://raw.githubusercontent.com/Hive-Academy/PtahCode/main',
     plugins: {
       basePath: PLUGINS_BASE_PATH,
       files: pluginFiles,

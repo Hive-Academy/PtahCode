@@ -91,6 +91,7 @@ import {
   type CodexBackgroundRunnerPorts,
 } from '@ptah-extension/cli-agent-runtime';
 import { electronCodexAccountHome } from './codex-account-probe-composition';
+import { withCodexChatThreadLimits } from './codex-chat-thread-limits';
 import { createElectronBackgroundMcpAttachmentFactory } from './background-mcp-attachment-factory';
 
 import type {
@@ -1179,6 +1180,11 @@ function createElectronCodexAdapterPorts(
         ),
       }),
   });
+  const limitedProfile = withCodexChatThreadLimits(ports.profile, {
+    container,
+    readMetadata: (id) => metadataStore.get(id),
+    logger,
+  });
   return {
     ...ports,
     async resolveBilling(context, home, signal) {
@@ -1211,7 +1217,7 @@ function createElectronCodexAdapterPorts(
       );
     },
     profile: async (...args: Parameters<CodexChatAdapterPorts['profile']>) => {
-      const prepared = await ports.profile(...args);
+      const prepared = await limitedProfile(...args);
       const tab = args[0].tabId;
       if (tab) preparedTabs.set(prepared, tab);
       return prepared;

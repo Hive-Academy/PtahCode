@@ -21,14 +21,14 @@ module.exports = {
   // processes at 730-790 MB each). That starves the Electron app the developer
   // is working in, which reads as UI lag rather than as a test run.
   //
-  // Several agent sessions verify on the same machine, and `nx.json` runs one
-  // task at a time, so 2 workers per task is the local cap. The verify lock
-  // (scripts/verify-lock.mjs) defaults to 2 slots, so the default
-  // ceiling is 2 checks x 2 workers. Measured 2026-10-26 (rpc-handlers, 176 suites,
-  // peak working set of the run's process tree): 2 workers 5.3 GB, 3 workers
-  // 6.2 GB. With two runs active the 28 GB host had 4.6 GB free, so 3 workers
-  // per run would not leave room for the Electron app. CI passes its own
-  // `--maxWorkers`, which beats this default.
+  // Local Nx: 1 task, 2 Jest workers, leaving room for Electron. Historical
+  // 2026-10-26 rpc-handlers (176 suites): peak process-tree memory was 5.3 GB
+  // with 2 workers, 6.2 GB with 3; two runs left 4.6 GB free on a 28 GB host.
+  // Lock: 3 heavy slots default/cap; 2 opt-in allowlisted --exec --light slots
+  // (light Jest uses --runInBand). Concurrent admissions need 12 GiB free plus
+  // startup reserves for young holders and vacant opposite slots; empty locks progress.
+  // No default settle; explicit PTAH_VERIFY_SETTLE_SEC applies to heavy only.
+  // CI's explicit --maxWorkers overrides this local worker default.
   maxWorkers: 2,
   // `marked` 18 publishes ESM-only ("exports": { ".": "./lib/marked.esm.js" },
   // "type": "module") but still ships a CommonJS UMD build at

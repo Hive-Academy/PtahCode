@@ -152,18 +152,26 @@ export function readLocks(failures, dir, { resolve = resolveLockDir, notice = (m
       return [];
     }
   }
-  if (!fs.existsSync(dir)) {
-    notice(`No verify lock folder at ${dir}; no holders seen`);
-    return [];
-  }
   const locks = [];
-  for (const name of fs.readdirSync(dir).filter((n) => /^holder(?:-\d+)?\.json$/.test(n))) {
-    try {
-      const holder = JSON.parse(fs.readFileSync(path.join(dir, name), 'utf8'));
-      if (typeof holder.worktree !== 'string' || !Number.isInteger(holder.pid)) throw new Error('Invalid holder fields');
-      locks.push(holder);
+  for (const pool of [dir, path.join(dir, 'light')]) {
+    try { fs.lstatSync(pool); }
+    catch (error) {
+      if (error.code === 'ENOENT') {
+        if (pool === dir) notice(`No verify lock folder at ${dir}; no holders seen`);
+      } else failures.push(`Cannot read verify lock pool ${pool}: ${error.message}`);
+      continue;
     }
-    catch (error) { failures.push(`Cannot read verify lock ${name}: ${error.message}`); }
+    try {
+      for (const name of fs.readdirSync(pool).filter((n) => /^holder(?:-\d+)?\.json$/.test(n))) {
+        try {
+          const holder = JSON.parse(fs.readFileSync(path.join(pool, name), 'utf8'));
+          if (typeof holder.worktree !== 'string' || !Number.isInteger(holder.pid)) throw new Error('Invalid holder fields');
+          locks.push(holder);
+        }
+        catch (error) { failures.push(`Cannot read verify lock ${path.join(pool, name)}: ${error.message}`); }
+      }
+    }
+    catch (error) { failures.push(`Cannot read verify lock pool ${pool}: ${error.message}`); }
   }
   return locks;
 }
