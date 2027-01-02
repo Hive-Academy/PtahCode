@@ -476,6 +476,44 @@ describe('ProviderSessionChatAdapter', () => {
     await h.adapter.dispose();
   });
 
+  it('does not record activity for a manual compaction and still drains the queue', async () => {
+    const h = setup();
+    const record = h.ports.identity.recordActivity as jest.Mock;
+    const { id, live } = await startCompleted(h);
+    const config = { prompt: '/compact', userTypedSlash: true as const };
+    const compact = collect(await h.adapter.resumeSession(id, config));
+    await promptedTurn(live, 2);
+    expect(live.prompt).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        preparedSlash: expect.objectContaining({ kind: 'native-compact' }),
+      }),
+    );
+    await h.adapter.sendMessageToSession(id, 'after compact', {
+      clientMessageId: 'after',
+      queueIntent: 'next-turn',
+    });
+    live.emit({
+      type: 'terminal',
+      status: 'completed',
+      disposition: 'reusable',
+    });
+    await compact;
+    await promptedTurn(live, 3);
+    expect(live.prompt).toHaveBeenLastCalledWith({
+      text: 'after compact',
+      clientMessageId: 'after',
+    });
+    expect(record.mock.calls).toEqual([[id]]);
+    live.emit({
+      type: 'terminal',
+      status: 'completed',
+      disposition: 'reusable',
+    });
+    await flush();
+    expect(record.mock.calls).toEqual([[id], [id]]);
+    await h.adapter.dispose();
+  });
+
   it('never runs the ACP snapshot callback on open, busy or attachment refusal', async () => {
     const h = setup();
     const checkBeforeDispatch = jest.fn();

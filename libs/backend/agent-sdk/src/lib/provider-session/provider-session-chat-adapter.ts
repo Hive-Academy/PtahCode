@@ -185,8 +185,8 @@ export class ProviderSessionChatAdapter implements NativeChatAdapter {
         if (!session.closing && this.sessions.get(session.id) === session)
           this.ports.setTabId?.(session.id, session.tabId);
       },
-      onIdle: (session, admitted) => {
-        if (admitted) this.recordActivity(session.id);
+      onIdle: (session, activity) => {
+        if (activity) this.recordActivity(session.id);
         this.drain(session);
       },
     };
