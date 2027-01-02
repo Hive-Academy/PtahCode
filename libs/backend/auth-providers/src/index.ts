@@ -163,3 +163,8 @@ export * from './lib/quota';
 
 export * from './lib/auth/pi-model-source';
 export { createStoredLoopbackCatalog } from './lib/auth/stored-loopback-catalog';
+export {
+  createLocalProviderHealthProbe,
+  localHealthOrigin,
+  type LocalProviderHealthInput,
+} from './lib/auth/local-provider-health';

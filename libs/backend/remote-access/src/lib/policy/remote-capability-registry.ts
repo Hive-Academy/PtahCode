@@ -616,6 +616,8 @@ export const REMOTE_METHOD_POLICIES = Object.freeze({
   'provider:getAccountUsage': SHARED,
   'provider:getAmbientClaudeStatus': SHARED,
   'provider:getBackgroundEligibility': SHARED,
+  // Probes a server on this computer with its saved key (TASK_2027_049_93ca).
+  'provider:localHealth': HOST_ONLY,
   'provider:getModelTiers': SHARED,
   'provider:getPlanLimits': SHARED,
   'provider:listAccounts': SHARED,

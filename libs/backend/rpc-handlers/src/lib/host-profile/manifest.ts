@@ -60,6 +60,7 @@ import {
   LanePlanLimitsRpcHandlers,
   CliSetupRpcHandlers,
   BrowserProfileRpcHandlers,
+  LocalProviderHealthRpcHandlers,
   GithubSetupRpcHandlers,
   SpaceRpcHandlers,
   FilePickerRpcHandlers,
@@ -396,6 +397,14 @@ export const RPC_HANDLER_MANIFEST = [
     methods: ProviderRpcHandlers.METHODS,
     requires: [],
     handler: ProviderRpcHandlers,
+  },
+  {
+    // Local model server health (TASK_2027_049_93ca). Every host serves it;
+    // the remote gate refuses it (host-only).
+    key: 'localProviderHealth',
+    methods: LocalProviderHealthRpcHandlers.METHODS,
+    requires: [],
+    handler: LocalProviderHealthRpcHandlers,
   },
   {
     key: 'ptahCli',

@@ -91,6 +91,7 @@ export {
   LanePlanLimitsRpcHandlers,
   CliSetupRpcHandlers,
   BrowserProfileRpcHandlers,
+  LocalProviderHealthRpcHandlers,
   GithubSetupRpcHandlers,
   SpaceRpcHandlers,
   BROWSER_PROFILE_ADMIN_TOKEN,
