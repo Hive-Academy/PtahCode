@@ -381,6 +381,7 @@ export const REMOTE_CONTENT_CLASSIFICATION = {
   'provider:listAccounts': 'none',
   'provider:listCustomEntries': 'none',
   'provider:listModels': 'none',
+  'provider:localHealth': 'none',
   'provider:piSettings': 'none',
   'provider:removeAccount': 'none',
   'provider:removeCustomEntry': 'none',

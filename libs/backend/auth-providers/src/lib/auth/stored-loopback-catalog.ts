@@ -18,10 +18,9 @@ export interface LoopbackModelRow {
 /** A model list read, where `unreachable` means that nothing answered at the origin. */
 export type LoopbackModelsResult =
   | { models: LoopbackModelRow[]; skippedIds?: boolean }
-  | {
-      failure:
-        'missing-key' | 'refused' | 'unavailable' | 'empty' | 'unreachable';
-    };
+  /** `skippedIds`: the server listed models, but no ID passed validation. */
+  | { failure: 'empty'; skippedIds?: true }
+  | { failure: 'missing-key' | 'refused' | 'unavailable' | 'unreachable' };
 
 // degradation-audit: optional-capability — Zod drops invalid optional context limits while retaining the model ID.
 const tokens = z.number().int().positive().optional().catch(undefined);
@@ -112,7 +111,10 @@ export async function requestLoopbackModels(
             models: [...models.values()],
             ...(skippedIds ? { skippedIds } : {}),
           }
-        : { failure: 'empty' };
+        : {
+            failure: 'empty',
+            ...(skippedIds ? { skippedIds: true as const } : {}),
+          };
     } finally {
       response.destroy();
     }

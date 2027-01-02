@@ -45,12 +45,16 @@ describe('localHealthOrigin', () => {
     [' http://127.0.0.1:8888/v1/ ', 'http://127.0.0.1:8888'],
     ['https://[::1]:9000', 'https://[::1]:9000'],
     ['http://127.0.0.1', 'http://127.0.0.1'],
+    ['http://localhost:8888/v1', 'http://127.0.0.1:8888'],
+    ['https://localhost', 'https://127.0.0.1'],
   ])('accepts %s', (input, origin) => {
     expect(localHealthOrigin(input)).toBe(origin);
   });
 
   it.each([
-    'http://localhost:8888',
+    'http://LOCALHOST:8888',
+    'http://localhost.evil.test:8888',
+    'http://user:pw@localhost:8888',
     'http://192.168.1.2:8888',
     'http://127.0.0.1.evil.test:8888',
     'http://127.0.0.1:8888/other',
@@ -165,7 +169,60 @@ describe('local provider health probe', () => {
     }
   });
 
-  it('is unavailable for a server error, a broken body or a secret-store error', async () => {
+  it('is models-unrecognised when the IDs that could be the loaded model were dropped', async () => {
+    body = { data: [{ id: 'bad id with spaces', loaded: true }] };
+    await expect(probeWith(secret).check(server.origin)).resolves.toMatchObject(
+      { state: 'models-unrecognised', models: [] },
+    );
+    body = {
+      data: [
+        { id: 'gemma', loaded: false },
+        { id: 'bad id', loaded: true },
+      ],
+    };
+    await expect(probeWith(secret).check(server.origin)).resolves.toMatchObject(
+      {
+        state: 'models-unrecognised',
+        models: [{ id: 'gemma', loaded: false }],
+      },
+    );
+  });
+
+  it('is check-failed for a secret-store error, a key-read timeout or a key not valid in a header', async () => {
+    await expect(
+      probeWith(new Error('locked ' + secret)).check(server.origin),
+    ).resolves.toEqual({
+      providerId: 'unsloth-studio',
+      state: 'check-failed',
+      address: server.origin,
+      checkedAt: NOW.toISOString(),
+    });
+    await expect(
+      probeWith('line\nbreak').check(server.origin),
+    ).resolves.toMatchObject({ state: 'check-failed' });
+    const clock = new AbortController();
+    const timeout = jest
+      .spyOn(AbortSignal, 'timeout')
+      .mockReturnValue(clock.signal);
+    try {
+      const probe = createLocalProviderHealthProbe(
+        () => new Promise<never>(() => undefined),
+        () => NOW,
+      );
+      const pending = probe({
+        providerId: 'unsloth-studio',
+        baseUrl: server.origin,
+        requiresKey: true,
+      });
+      clock.abort();
+      await expect(pending).resolves.toMatchObject({ state: 'check-failed' });
+      expect(timeout).toHaveBeenCalledWith(8000);
+    } finally {
+      timeout.mockRestore();
+    }
+  });
+
+  it('is unavailable for a server error or a broken body', async () => {
     status = 500;
     await expect(probeWith(secret).check(server.origin)).resolves.toMatchObject(
       { state: 'unavailable' },
@@ -175,14 +232,6 @@ describe('local provider health probe', () => {
     await expect(probeWith(secret).check(server.origin)).resolves.toMatchObject(
       { state: 'unavailable' },
     );
-    await expect(
-      probeWith(new Error('locked ' + secret)).check(server.origin),
-    ).resolves.toEqual({
-      providerId: 'unsloth-studio',
-      state: 'unavailable',
-      address: server.origin,
-      checkedAt: NOW.toISOString(),
-    });
   });
 
   it('is unreachable when nothing listens at the address', async () => {
@@ -204,5 +253,18 @@ describe('local provider health probe', () => {
       checkedAt: NOW.toISOString(),
     });
     expect(readKey).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ['http://user:pw@10.0.0.5:8888/v1?token=abc', 'http://10.0.0.5:8888'],
+    ['https://host.example/path#frag', 'https://host.example'],
+    ['http://user@127.0.0.1:8888', 'http://127.0.0.1:8888'],
+    ['not a url token=abc', ''],
+  ])('shows only scheme, host and port of %s', async (baseUrl, address) => {
+    await expect(probeWith(secret).check(baseUrl)).resolves.toMatchObject({
+      state: 'unavailable',
+      notLocal: true,
+      address,
+    });
   });
 });

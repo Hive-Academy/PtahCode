@@ -6,11 +6,12 @@
  * - Params pass `ProviderLocalHealthParamsSchema` first; a failed parse
  *   throws `INVALID_PARAMS`. Only the ids in `LOCAL_HEALTH_PROVIDER_IDS` pass.
  * - The address is the saved `provider.<id>.baseUrl`, else the entry's
- *   default. The probe sends the key only to 127.0.0.1 or [::1].
+ *   default. The probe sends the key only to 127.0.0.1 or [::1]
+ *   (`localhost` is checked as 127.0.0.1).
  * - An unhealthy server is a `state` in the result, never a rejection.
- * - The probe runs a server request with the desktop's saved key, so only the
- *   desktop window may call it. The remote gate refuses it too (`HOST_ONLY`);
- *   the check here holds also when that gate has an error.
+ * - A paired remote device may call it too (`SHARED`): the result never
+ *   carries the key, and an address that is not probed is reduced to its
+ *   `scheme://host:port`.
  * - Logs carry the provider id and the state only, never the key or address.
  */
 
@@ -31,7 +32,6 @@ import {
   type RpcMethodName,
 } from '@ptah-extension/shared';
 import { ProviderLocalHealthParamsSchema } from '@ptah-extension/shared/schemas';
-import { currentRpcSource } from '../remote-access';
 
 const METHOD = 'provider:localHealth';
 
@@ -61,12 +61,6 @@ export class LocalProviderHealthRpcHandlers {
       ProviderLocalHealthParams,
       ProviderLocalHealthResult
     >(METHOD, async (raw: unknown) => {
-      if (currentRpcSource().kind !== 'desktop') {
-        throw new RpcUserError(
-          `${METHOD} is available in the desktop app only.`,
-          'REMOTE_FORBIDDEN',
-        );
-      }
       const parsed = ProviderLocalHealthParamsSchema.safeParse(raw ?? {});
       if (!parsed.success) {
         throw new RpcUserError(

@@ -3,10 +3,14 @@ import type {
   LocalProviderHealthModel,
   ProviderLocalHealthResult,
 } from '@ptah-extension/shared';
+import { loopbackOrigin } from './loopback-origin';
 import { requestLoopbackModels } from './stored-loopback-catalog';
 
 /** The whole check, key read included, ends after this time. */
 const HEALTH_TIMEOUT_MS = 8000;
+
+/** Characters Node.js refuses in a header value (`checkInvalidHeaderChar`). */
+const INVALID_HEADER_CHAR = /[^\t\x20-\x7e\x80-\xff]/;
 
 export interface LocalProviderHealthInput {
   readonly providerId: LocalHealthProviderId;
@@ -16,25 +20,28 @@ export interface LocalProviderHealthInput {
   readonly requiresKey: boolean;
 }
 
+function baseOf(baseUrl: string): string {
+  return baseUrl.trim().replace(/\/+$/, '').replace(/\/v1$/, '');
+}
+
 /**
- * The origin of `baseUrl` when it names a server on this computer by its
- * literal loopback address, else `undefined`. The literal spelling is
- * compared because URL parsing also accepts aliases and traversal.
+ * The origin to probe when `baseUrl` names a server on this computer, else
+ * `undefined`. `localhost` is checked as 127.0.0.1: the saved spelling is
+ * what a user copies from Unsloth Studio, and the probe still connects only
+ * to a loopback literal.
  */
 export function localHealthOrigin(baseUrl: string): string | undefined {
-  const base = baseUrl.trim().replace(/\/+$/, '').replace(/\/v1$/, '');
-  if (
-    !/^https?:\/\/(?:127\.0\.0\.1|\[::1\])(?::[1-9][0-9]{0,4})?$/.test(base)
-  ) {
-    return undefined;
-  }
+  return loopbackOrigin(baseOf(baseUrl), { mapLocalhost: true });
+}
+
+/** `scheme://host:port` of an address that is not probed; never user info, path or query. */
+function shownAddress(baseUrl: string): string {
   try {
-    const origin = new URL(base).origin;
-    // A port above 65535 fails to parse; a default port is dropped by URL.
-    return origin;
+    const url = new URL(baseOf(baseUrl));
+    return url.host ? `${url.protocol}//${url.host}` : '';
   } catch {
-    // degradation-audit: optional-capability — an address that does not parse is reported as not local; no request is made.
-    return undefined;
+    // degradation-audit: optional-capability — an address that does not parse is shown as empty, because its text can carry a key.
+    return '';
   }
 }
 
@@ -76,25 +83,34 @@ export function createLocalProviderHealthProbe(
     ): ProviderLocalHealthResult => ({
       providerId: input.providerId,
       state,
-      address: origin ?? input.baseUrl.trim(),
+      address: origin ?? shownAddress(input.baseUrl),
       ...extra,
       checkedAt: now().toISOString(),
     });
     if (!origin) return result('unavailable', { notLocal: true });
 
     const signal = AbortSignal.timeout(HEALTH_TIMEOUT_MS);
+    const deadline = new Promise<never>((_, reject) => {
+      signal.addEventListener(
+        'abort',
+        () => reject(Error('Health check timeout')),
+        { once: true },
+      );
+    });
+    // degradation-audit: optional-capability — the races below report the timeout; this only keeps a late rejection from being unhandled.
+    deadline.catch(() => undefined);
+
+    let key: string | undefined;
     try {
-      const deadline = new Promise<never>((_, reject) => {
-        signal.addEventListener(
-          'abort',
-          () => reject(Error('Health check timeout')),
-          { once: true },
-        );
-      });
-      // degradation-audit: optional-capability — the race below reports the timeout; this only keeps a late rejection from being unhandled.
-      deadline.catch(() => undefined);
-      const key = await Promise.race([readKey(input.providerId), deadline]);
+      key = await Promise.race([readKey(input.providerId), deadline]);
       signal.throwIfAborted();
+    } catch {
+      // degradation-audit: reported — a secret-store error or the key-read timeout is the `check-failed` state; the error text can carry secret material.
+      return result('check-failed');
+    }
+    if (key && INVALID_HEADER_CHAR.test(key)) return result('check-failed');
+
+    try {
       const answer = await requestLoopbackModels(origin, key, signal);
       if ('failure' in answer) {
         if (answer.failure === 'unreachable') return result('unreachable');
@@ -109,10 +125,14 @@ export function createLocalProviderHealthProbe(
       const anyLoaded = reportsLoaded
         ? models.some((model) => model.loaded === true)
         : models.length > 0;
-      return result(anyLoaded ? 'ready' : 'no-model', { models });
+      if (anyLoaded) return result('ready', { models });
+      // A dropped ID can be the loaded model, so "no model" would be a guess.
+      return result(answer.skippedIds ? 'models-unrecognised' : 'no-model', {
+        models,
+      });
     } catch {
-      // degradation-audit: reported — a broken answer, a secret-store error or the timeout is the `unavailable` state; the error text can carry secret material.
-      return result('unavailable');
+      // degradation-audit: reported — a broken answer is `unavailable`; running out of time while the answer arrives is `check-failed`.
+      return result(signal.aborted ? 'check-failed' : 'unavailable');
     }
   };
 }

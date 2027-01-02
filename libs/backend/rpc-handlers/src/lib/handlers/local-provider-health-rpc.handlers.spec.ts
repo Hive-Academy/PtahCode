@@ -69,11 +69,27 @@ describe('LocalProviderHealthRpcHandlers', () => {
     expect(ALLOWED_METHOD_PREFIXES).toContain('provider:');
   });
 
-  it('refuses a paired device and invalid params before any read', async () => {
+  it('answers a paired device with no key, user info, path or query', async () => {
+    const secret = randomUUID();
+    const { call } = setup(
+      `http://user:${secret}@192.168.1.20:8888/v1?token=${secret}`,
+      secret,
+    );
+    const result = await call(UNSLOTH, {
+      kind: 'remote',
+      deviceId: 'd',
+      clientId: 'c',
+    });
+    expect(result).toMatchObject({
+      state: 'unavailable',
+      notLocal: true,
+      address: 'http://192.168.1.20:8888',
+    });
+    expect(JSON.stringify(result)).not.toContain(secret);
+  });
+
+  it('refuses invalid params before any read', async () => {
     const { call, secrets, config } = setup(undefined, 'k');
-    await expect(
-      call(UNSLOTH, { kind: 'remote', deviceId: 'd', clientId: 'c' }),
-    ).rejects.toMatchObject({ errorCode: 'REMOTE_FORBIDDEN' });
     for (const params of [
       {},
       { providerId: 'anthropic' },

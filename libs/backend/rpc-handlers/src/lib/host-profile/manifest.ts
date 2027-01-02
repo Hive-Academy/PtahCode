@@ -399,8 +399,8 @@ export const RPC_HANDLER_MANIFEST = [
     handler: ProviderRpcHandlers,
   },
   {
-    // Local model server health (TASK_2027_049_93ca). Every host serves it;
-    // the remote gate refuses it (host-only).
+    // Local model server health (TASK_2027_049_93ca). Every host serves it,
+    // paired devices included; the result never carries the key.
     key: 'localProviderHealth',
     methods: LocalProviderHealthRpcHandlers.METHODS,
     requires: [],
