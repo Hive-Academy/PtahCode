@@ -1,12 +1,15 @@
 ---
 id: TASK_2027_045_7c1e
-status: backlog
+status: in_review
 type: BUGFIX
 title: Make the sessions list provider-aware and honest under limits
 depends_on: []
-created: "2027-01-02T07:04:43.456Z"
-updated: "2027-01-02T07:04:43.456Z"
-description: "Fix false transcript-expired rows, wrong provider limits, missing provider badges, unrecorded Codex/Antigravity limit errors and undismissable reconciliation cards."
+created: '2027-01-02T07:04:43.456Z'
+updated: '2027-01-02T08:31:24.397Z'
+description: >-
+  Fix false transcript-expired rows, wrong provider limits, missing provider
+  badges, unrecorded Codex/Antigravity limit errors and undismissable
+  reconciliation cards.
 estimate: L
 labels:
   - sessions
