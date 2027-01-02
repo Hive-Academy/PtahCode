@@ -34,7 +34,11 @@
  *     was judged and the path that is opened are the same string. An
  *     absolute path with a `..` segment is the exception: the file system
  *     applies `..` after a link, so the lexical form can name another file.
- *     Its canonical form is judged and returned instead.
+ *     Its canonical form is judged and returned instead. So a relative
+ *     `linked/../f` is collapsed lexically, while an absolute
+ *     `${root}/linked/../f` is resolved after the link. Each form reads the
+ *     file it judged, so both are safe, but the same spelling can name
+ *     different files depending on a leading `/`.
  *
  * A recorded root is used exactly as recorded: on POSIX `/ws ` and `/ws` are
  * different directories. Trimming only tells a blank root, which is refused.
@@ -303,7 +307,9 @@ export async function canonicalPathInOpenFolderNodeModules(
 /**
  * Resolve a tool-supplied path and confirm it stays inside the workspace.
  *
- * @returns the lexical absolute path to read.
+ * @returns the absolute path to read: the lexical path, or the canonical
+ * (symlink-resolved) path when `filePath` is a local absolute path with a `..`
+ * segment.
  * @throws when no workspace is open, or when the path resolves outside every
  * allowed root. Neither case reads the file.
  */
@@ -367,8 +373,10 @@ export async function resolveContainedReadPath(
     isAbsoluteFileArg(explicitRoot)
       ? explicitRoot
       : sessionRoot || firstRoot;
-  // `path.normalize` and `path.join` both collapse every `..` segment, so the
-  // string returned below is the string judged for containment (rule 3).
+  // `path.normalize` and `path.join` both collapse every `..` segment. Unless
+  // `physical` is set below, this string is the one judged for containment and
+  // returned; a physical target is judged and returned in canonical form
+  // (rule 3).
   // `path.resolve` is not used: it would join a Windows path to the current
   // directory of a POSIX host.
   const candidate = isAbsoluteFileArg(target)

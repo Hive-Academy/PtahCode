@@ -238,11 +238,12 @@ export function buildCodeNamespace(
   const now = deps.now ?? Date.now;
 
   /**
-   * The canonical path of `root` when it is a host-recorded root or a
-   * directory inside one, else `undefined`. The caller uses the returned
-   * path, so the checked location is the one that is searched.
+   * The canonical path of `root` when it is a nav read root
+   * (`getNavReadRoots`, by default the host-recorded roots) or a directory
+   * inside one, else `undefined`. The caller uses the returned path, so the
+   * checked location is the one that is searched.
    */
-  async function resolveInsideHostRoot(
+  async function resolveInsideNavRoot(
     root: string,
   ): Promise<string | undefined> {
     const canonical = async (value: string): Promise<string> => {
@@ -307,7 +308,7 @@ export function buildCodeNamespace(
     const root =
       declaredRoot === undefined
         ? undefined
-        : await resolveInsideHostRoot(declaredRoot);
+        : await resolveInsideNavRoot(declaredRoot);
     if (declaredRoot !== undefined && root === undefined) {
       throw new Error(
         `ptah.code: the workspace '${declaredRoot}' is not an open folder of this host or a directory inside one, so ${toolName} did not run`,
