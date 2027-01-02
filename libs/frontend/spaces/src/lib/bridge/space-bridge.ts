@@ -428,6 +428,7 @@ export class SpaceBridge {
     try {
       accepted = this.onPrompt(request);
     } catch {
+      // degradation-audit: reported — the app gets an internal error and no details.
       this.replyError(id, {
         code: SPACE_BRIDGE_ERROR.internalError,
         message: 'Internal error',

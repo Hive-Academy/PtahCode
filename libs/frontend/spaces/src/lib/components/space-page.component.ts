@@ -58,6 +58,9 @@ import {
 } from './space-page.helpers';
 import { mergeSelection, type SelectionItem } from './space-selection-merge';
 
+/** Draft requests that wait for the dock; a burst is at most the prompt rate burst. */
+const MAX_QUEUED_DRAFT_REQUESTS = 20;
+
 /** The Electron shell owns the attached view; the route selects the Space. */
 @Component({
   selector: 'ptah-space-page',
@@ -347,7 +350,7 @@ export class SpacePageViewComponent implements OnInit {
     this.dockOpen.set(true);
     this.draftRequests.update((queue) =>
       [...queue, { id: ++this.nextDraftRequestId, text: request.prompt }].slice(
-        -20,
+        -MAX_QUEUED_DRAFT_REQUESTS,
       ),
     );
     if (request.items !== undefined) {
@@ -382,7 +385,7 @@ export class SpacePageViewComponent implements OnInit {
     this.dock()?.focusComposer();
   }
 
-  protected clearPromptContext(): void {
+  private clearPromptContext(): void {
     this.promptItems.set([]);
     this.promptPath.set(null);
   }
