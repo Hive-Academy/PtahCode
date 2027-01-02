@@ -29,6 +29,7 @@ import { runWithMcpRequestContext } from '../mcp-core/mcp-request-context';
 import {
   buildMemoryNamespace,
   MEMORY_SEARCH_WORKSPACE_ONLY_NOTE,
+  memorySearchActiveRootNote,
   type MemoryNamespaceDependencies,
 } from './memory-namespace.builder';
 
@@ -411,12 +412,17 @@ describe('buildMemoryNamespace — search (workspace scope options)', () => {
       );
 
       await runWithMcpRequestContext({ callerCapability }, async () => {
-        for (const options of [{ global: true }, { workspaceRoot: '/other' }]) {
+        for (const [options, note] of [
+          [{ global: true }, MEMORY_SEARCH_WORKSPACE_ONLY_NOTE],
+          [{ workspaceRoot: '/other' }, memorySearchActiveRootNote('D:/ws')],
+          [
+            { workspaceRoot: '/other', global: true },
+            memorySearchActiveRootNote('D:/ws'),
+          ],
+        ] as const) {
           const result = await ns.search('query', options);
           expect(result.scope).toBe('workspace');
-          expect(result.note).toBe(
-            options.global ? MEMORY_SEARCH_WORKSPACE_ONLY_NOTE : undefined,
-          );
+          expect(result.note).toBe(note);
           expect(reader.search).toHaveBeenLastCalledWith('query', 10, {
             kind: 'workspace',
             root: 'D:/ws',
@@ -425,6 +431,51 @@ describe('buildMemoryNamespace — search (workspace scope options)', () => {
       });
     },
   );
+
+  it('notes the replaced workspaceRoot for a read-only caller with no workspace open', async () => {
+    const reader = makeReader();
+    const ns = buildMemoryNamespace(
+      makeDeps({ getMemorySearch: () => reader, getWorkspaceRoot: () => '' }),
+    );
+
+    const result = await runWithMcpRequestContext(
+      { callerCapability: 'read-only' },
+      () => ns.search('query', { workspaceRoot: '/other' }),
+    );
+
+    expect(reader.search).not.toHaveBeenCalled();
+    expect(result).toMatchObject({
+      hits: [],
+      scope: 'workspace',
+      reason: 'no_workspace',
+      note: memorySearchActiveRootNote(undefined),
+    });
+  });
+
+  it('names the searched active root in the workspaceRoot note', () => {
+    expect(memorySearchActiveRootNote('D:/ws')).toContain('(D:/ws)');
+    expect(memorySearchActiveRootNote(undefined)).toContain(
+      'No workspace root was searched',
+    );
+  });
+
+  it('applies an explicit workspaceRoot for a privileged caller without a note', async () => {
+    const reader = makeReader();
+    const ns = buildMemoryNamespace(
+      makeDeps({ getMemorySearch: () => reader }),
+    );
+
+    const result = await runWithMcpRequestContext(
+      { callerCapability: 'privileged' },
+      () => ns.search('query', { workspaceRoot: '/other' }),
+    );
+
+    expect(result.note).toBeUndefined();
+    expect(reader.search).toHaveBeenLastCalledWith('query', 10, {
+      kind: 'workspace',
+      root: '/other',
+    });
+  });
 
   it.each(['D:/ws', ''])(
     '{ global: true } → all workspaces, scope=global (open workspace: "%s")',

@@ -69,6 +69,18 @@ export const MEMORY_SEARCH_WORKSPACE_ONLY_NOTE =
   'Searched the active workspace: searching all workspaces needs a privileged caller.';
 
 /**
+ * Added to a `ptah_memory_search` result whose explicit `workspaceRoot` was not
+ * applied; names the active root that was searched instead, if one is open.
+ */
+export function memorySearchActiveRootNote(
+  activeRoot: string | undefined,
+): string {
+  return activeRoot
+    ? `Searched the active workspace (${activeRoot}): searching another workspaceRoot needs a privileged caller.`
+    : 'No workspace root was searched: searching another workspaceRoot needs a privileged caller.';
+}
+
+/**
  * Zod schema for validating the `MemorySearchOptions` object at the MCP boundary.
  *
  * The MCP tool path receives untrusted JSON from AI agent code. Fields like
@@ -206,11 +218,18 @@ function resolveSearchScope(
   }
 
   const open = openMemoryScope(getWorkspaceRoot());
+  // `workspaceRoot` wins over `global`, so its note takes precedence too.
+  const note =
+    validatedOpts.workspaceRoot !== undefined
+      ? memorySearchActiveRootNote(open?.root)
+      : validatedOpts.global
+        ? MEMORY_SEARCH_WORKSPACE_ONLY_NOTE
+        : undefined;
   return {
     readScope: { kind: 'workspace', ...(open ?? { root: '' }) },
     scope: 'workspace',
     noWorkspace: !open,
-    note: validatedOpts.global ? MEMORY_SEARCH_WORKSPACE_ONLY_NOTE : undefined,
+    note,
     validatedOpts,
   };
 }
