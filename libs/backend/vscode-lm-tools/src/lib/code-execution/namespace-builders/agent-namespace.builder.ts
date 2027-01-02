@@ -12,6 +12,7 @@
 
 import { formatIgnoredPinWarning } from '../mcp-core/mcp-response-formatter';
 import type { AgentNamespace } from '../types';
+import { SESSION_PRIVATE_MESSAGE } from './session-namespace.builder';
 import { AsyncLocalStorage } from 'node:async_hooks';
 import { readFileSync } from 'node:fs';
 import { performance } from 'node:perf_hooks';
@@ -320,6 +321,8 @@ export interface AgentNamespaceDependencies {
    * below yolo starts gets no more Ptah tools than that child.
    */
   isChildCaller?: (tabIdOrSessionId: string) => boolean;
+  /** Whether a session is closed to background use. Absent: no session is. */
+  isSessionPrivate?: (sessionId: string) => Promise<boolean>;
   /**
    * Deliver a child agent's or child session's report to the session that
    * started it (TASK_2026_402, Component 7; the `childSessionId` form is
@@ -682,6 +685,7 @@ export function buildAgentNamespace(
     resolveSessionId,
     getParentLevel,
     isChildCaller,
+    isSessionPrivate,
     deliverAgentReport,
     resolveAgentRole,
     listAgentRoles,
@@ -814,6 +818,13 @@ export function buildAgentNamespace(
       const activeSessionId = rawSessionId
         ? resolveCallerParentId(rawSessionId)
         : undefined;
+      // The caller writes the brief, and the lane would not be marked.
+      if (
+        activeSessionId &&
+        isSessionPrivate &&
+        (await isSessionPrivate(activeSessionId))
+      )
+        throw new Error(SESSION_PRIVATE_MESSAGE);
       const { parentLevel, limitedByChild, unrestrictedByChild } =
         readCallerLimit(rawSessionId);
 

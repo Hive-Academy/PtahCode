@@ -111,7 +111,17 @@ describe('isDeniedCustomAcpEnvName', () => {
     'PYTHONSTARTUP',
     'PYTHONHOME',
     'BASH_ENV',
-    'ENV',
+    'BASHOPTS',
+    'SHELLOPTS',
+    'PROMPT_COMMAND',
+    'ZDOTDIR',
+    'GLIBC_TUNABLES',
+    'GIT_SSH_COMMAND',
+    'GIT_EXTERNAL_DIFF',
+    'DOTNET_STARTUP_HOOKS',
+    'CORECLR_PROFILER',
+    'COR_ENABLE_PROFILING',
+    'JDK_JAVA_OPTIONS',
     'PERL5OPT',
     'PERL5LIB',
     'RUBYOPT',
@@ -120,14 +130,20 @@ describe('isDeniedCustomAcpEnvName', () => {
     '_JAVA_OPTIONS',
     'PATHEXT',
     'ComSpec',
-    'HOME',
     ' PATH ',
   ])('denies %s', (name) => expect(isDeniedCustomAcpEnvName(name)).toBe(true));
 
-  it.each(['API_KEY', 'MY_PATH', 'NODE_ENV', 'MY_HOME', 'OLD_ENV'])(
-    'allows %s',
-    (name) => expect(isDeniedCustomAcpEnvName(name)).toBe(false),
-  );
+  it.each([
+    'API_KEY',
+    'MY_PATH',
+    'NODE_ENV',
+    'ENV',
+    'HOME',
+    'NODE_EXTRA_CA_CERTS',
+    'SSL_CERT_FILE',
+    'GIT_AUTHOR_NAME',
+    'CORRELATION_ID',
+  ])('allows %s', (name) => expect(isDeniedCustomAcpEnvName(name)).toBe(false));
 });
 
 describe('ids and keys', () => {

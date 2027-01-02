@@ -98,6 +98,11 @@ export const SDK_TOKENS = {
    * memory-curator and task-end-hook; keep them identical.
    */
   SESSION_BACKGROUND_USE: Symbol.for('PtahSessionBackgroundUse'),
+  /**
+   * CustomAcpBackgroundUse, optional. Bind it before the metadata store is
+   * first resolved.
+   */
+  CUSTOM_ACP_BACKGROUND_USE: Symbol.for('CustomAcpBackgroundUse'),
   HOST_ATTENTION_COORDINATOR: Symbol.for('HostAttentionCoordinator'),
   SDK_SESSION_IMPORTER: Symbol.for('SdkSessionImporter'),
   SDK_SESSION_HISTORY_READER: Symbol.for('SdkSessionHistoryReader'),

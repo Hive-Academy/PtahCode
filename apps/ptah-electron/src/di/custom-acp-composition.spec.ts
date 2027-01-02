@@ -1,8 +1,16 @@
-import { chmodSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import {
+  chmodSync,
+  mkdtempSync,
+  readFileSync,
+  rmSync,
+  writeFileSync,
+} from 'node:fs';
 import { tmpdir } from 'node:os';
 import { delimiter, join, relative } from 'node:path';
+import { CustomAcpAgentEntrySchema } from '@ptah-extension/shared';
 import {
   CUSTOM_ACP_SHELL_COMMAND_MESSAGE,
+  createCustomAcpBackgroundUse,
   createElectronCustomAcpAgentsPort,
   customAcpCommandPreparer,
   resolveCustomAcpCommand,
@@ -47,6 +55,44 @@ describe('custom ACP agent command lookup', () => {
 
   it('never reads a command as shell text', async () => {
     expect(await resolveCustomAcpCommand(`${name} --acp`)).toBeUndefined();
+  });
+});
+
+describe('custom ACP agent background-use switch', () => {
+  it('follows the entry, and a deleted or unknown agent is off', () => {
+    const agents = new Map<string, 'on' | 'off'>([['mine', 'on']]);
+    const read = createCustomAcpBackgroundUse(() => ({
+      get: (id) => {
+        const backgroundUse = agents.get(id);
+        return backgroundUse
+          ? CustomAcpAgentEntrySchema.parse({
+              id,
+              name: id,
+              command: 'agent',
+              backgroundUse,
+            })
+          : undefined;
+      },
+    }));
+    expect(read('acp-mine')).toBe('on');
+    agents.set('mine', 'off');
+    expect(read('acp-mine')).toBe('off');
+    agents.delete('mine');
+    expect(read('acp-mine')).toBe('off');
+    expect(read('codex')).toBe('off');
+  });
+
+  it('throws while the settings are not registered', () => {
+    expect(() =>
+      createCustomAcpBackgroundUse(() => undefined)('acp-mine'),
+    ).toThrow();
+  });
+
+  it('is bound before the SDK services', () => {
+    const phase = readFileSync(join(__dirname, 'phase-2-libraries.ts'), 'utf8');
+    const at = phase.indexOf('SDK_TOKENS.CUSTOM_ACP_BACKGROUND_USE');
+    expect(at).toBeGreaterThan(-1);
+    expect(at).toBeLessThan(phase.indexOf('registerSdkServices(container'));
   });
 });
 

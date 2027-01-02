@@ -73,7 +73,10 @@ import {
 } from '../session-stats/session-usage-sink';
 import type { IPricingProvider } from '../pricing.port';
 import { SdkTranscriptReaderAdapter } from '../sdk-transcript-reader.adapter';
-import type { SessionBackgroundUseMarker } from '../privacy/background-use';
+import type {
+  CustomAcpBackgroundUse,
+  SessionBackgroundUseMarker,
+} from '../privacy/background-use';
 import { SessionMetadataStore } from '../session-metadata-store';
 import {
   SDK_SESSION_IMPORT_BINDING_LOOKUP,
@@ -1429,6 +1432,14 @@ export function registerCodexChatServices(
           backgroundUse: c.isRegistered(SDK_TOKENS.SESSION_BACKGROUND_USE, true)
             ? c.resolve<SessionBackgroundUseMarker>(
                 SDK_TOKENS.SESSION_BACKGROUND_USE,
+              )
+            : undefined,
+          customAcpBackgroundUse: c.isRegistered(
+            SDK_TOKENS.CUSTOM_ACP_BACKGROUND_USE,
+            true,
+          )
+            ? c.resolve<CustomAcpBackgroundUse>(
+                SDK_TOKENS.CUSTOM_ACP_BACKGROUND_USE,
               )
             : undefined,
         },

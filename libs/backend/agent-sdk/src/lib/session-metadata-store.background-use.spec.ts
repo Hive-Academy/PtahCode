@@ -7,6 +7,7 @@ import {
   createMockStateStorage,
 } from '@ptah-extension/platform-core/testing';
 import { createMockLogger } from '@ptah-extension/shared/testing';
+import type { CustomAcpBackgroundUse } from './privacy/background-use';
 import {
   SessionMetadataStore,
   type SessionMetadata,
@@ -16,6 +17,7 @@ const WORKSPACE = '/workspace/project';
 const ID = 'sess-private';
 
 describe('SessionMetadataStore background-use mark', () => {
+  beforeEach(() => jest.mocked(logger.warn).mockClear());
   const logger = createMockLogger() as unknown as Logger;
 
   it.each(['state storage', 'record repository'])(
@@ -126,6 +128,65 @@ describe('SessionMetadataStore background-use mark', () => {
       expect(await store.isBackgroundUseOff(CUSTOM)).toBe(true);
       await store.markBackgroundUseOff(CUSTOM);
       expect((await store.get(CUSTOM))?.backgroundUse).toBe('off');
+    });
+
+    /** A stored `on` session, read by a new process that runs no turn. */
+    const idleWith = async (
+      switchOf?: CustomAcpBackgroundUse,
+      providerId?: string,
+    ) => {
+      const storage = createMockStateStorage();
+      const opened = new SessionMetadataStore(storage, logger);
+      opened.declareCustomSession(CUSTOM, 'on');
+      await save(opened, providerId);
+      return new SessionMetadataStore(
+        storage,
+        logger,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        switchOf,
+      );
+    };
+
+    it('the next read closes an idle `on` session after the switch is off', async () => {
+      let current: 'on' | 'off' = 'on';
+      const readSwitch = jest.fn(() => current);
+      const store = await idleWith(readSwitch);
+      expect(await store.isBackgroundUseOff(CUSTOM)).toBe(false);
+      expect(readSwitch).toHaveBeenCalledWith('acp-my-agent');
+
+      current = 'off';
+      expect(await store.isBackgroundUseOff(CUSTOM)).toBe(true);
+      expect(store.isKnownBackgroundUseOff(CUSTOM)).toBe(true);
+      expect((await store.get(CUSTOM))?.backgroundUse).toBe('off');
+
+      current = 'on';
+      expect(await store.isBackgroundUseOff(CUSTOM)).toBe(true);
+    });
+
+    it('without the switch port a stored `on` stays open', async () => {
+      const store = await idleWith();
+      expect(await store.isBackgroundUseOff(CUSTOM)).toBe(false);
+      expect((await store.get(CUSTOM))?.backgroundUse).toBe('on');
+    });
+
+    it('asks no switch for the session of another provider', async () => {
+      const readSwitch = jest.fn(() => 'off' as const);
+      const store = await idleWith(readSwitch, 'copilot-cli');
+      expect(await store.isBackgroundUseOff(CUSTOM)).toBe(false);
+      expect(readSwitch).not.toHaveBeenCalled();
+    });
+
+    it('an unreadable switch answers marked and stores nothing', async () => {
+      const store = await idleWith(() => {
+        throw new Error('settings');
+      });
+      expect(await store.isBackgroundUseOff(CUSTOM)).toBe(true);
+      expect(store.isKnownBackgroundUseOff(CUSTOM)).toBe(false);
+      expect((await store.get(CUSTOM))?.backgroundUse).toBe('on');
     });
 
     it('a missing record counts as marked only for a declared session', async () => {

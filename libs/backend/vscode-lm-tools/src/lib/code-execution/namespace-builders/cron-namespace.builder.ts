@@ -14,6 +14,7 @@
  * would otherwise hold `undefined` for the life of the process.
  */
 import { isUnavailableNamespace } from '../unavailable-namespace';
+import { SESSION_PRIVATE_MESSAGE } from './session-namespace.builder';
 import {
   CronJobValidationError,
   CronSchedulerError,
@@ -172,6 +173,8 @@ export interface CronNamespaceDependencies {
   getSessionId: () => string | undefined;
   /** The workspace of the calling session, the default for a new job. */
   getWorkspaceRoot: () => string | undefined;
+  /** Whether a session is closed to background use. Absent: no session is. */
+  isSessionPrivate?: (sessionId: string) => Promise<boolean>;
 }
 
 const UNAVAILABLE: CronRefusal = {
@@ -344,11 +347,17 @@ export function buildCronNamespace(
       }),
 
     create: (args) =>
-      withService((service) => {
+      withService(async (service) => {
         // Never fall back to a user creator: the job would lose its
         // "created by an agent" provenance.
         const sessionId = deps.getSessionId();
         if (!sessionId) return NO_SESSION;
+        // The caller writes the prompt, and the run would not be marked.
+        if (await deps.isSessionPrivate?.(sessionId))
+          return {
+            status: 'refused' as const,
+            reason: SESSION_PRIVATE_MESSAGE,
+          };
         const creator: CronJobCreator = { kind: 'session', sessionId };
         const fieldRefusal = fiveFieldRefusal(args.cronExpression);
         if (fieldRefusal) return fieldRefusal;
@@ -380,9 +389,20 @@ export function buildCronNamespace(
       }),
 
     update: (args) =>
-      withService((service) => {
+      withService(async (service) => {
         const current = service.get(args.id);
         if (!current) return notFound(args.id);
+        // A private caller must not write the prompt of a job that is not marked.
+        const callerSessionId = deps.getSessionId();
+        if (
+          args.prompt !== undefined &&
+          callerSessionId &&
+          (await deps.isSessionPrivate?.(callerSessionId))
+        )
+          return {
+            status: 'refused' as const,
+            reason: SESSION_PRIVATE_MESSAGE,
+          };
         // Check the expression that the job has after this call: a supplied
         // one, or the stored one when the call enables the job.
         const expression =

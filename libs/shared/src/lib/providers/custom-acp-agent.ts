@@ -33,6 +33,11 @@ export function isCustomAcpProviderId(
   return parseCustomAcpProviderId(providerId) !== undefined;
 }
 
+/** True for an id that no custom provider may take, used by an agent or not. */
+export function isReservedForCustomAcp(providerId: string): boolean {
+  return providerId.startsWith(PROVIDER_ID_PREFIX);
+}
+
 /** The protected-storage slots of one agent all start with this prefix. */
 export function customAcpSecretKeyPrefix(id: string): string {
   return `ptah.acpAgents.env.${id}.`;
@@ -47,9 +52,15 @@ const DENIED_ENV_NAMES: ReadonlySet<string> = new Set([
   'PATH',
   'PATHEXT',
   'COMSPEC',
-  'HOME',
-  'ENV',
   'BASH_ENV',
+  'BASHOPTS',
+  'SHELLOPTS',
+  'PROMPT_COMMAND',
+  'ZDOTDIR',
+  'GLIBC_TUNABLES',
+  'GIT_SSH_COMMAND',
+  'GIT_EXTERNAL_DIFF',
+  'DOTNET_STARTUP_HOOKS',
   'NODE_OPTIONS',
   'NODE_PATH',
   'PYTHONPATH',
@@ -60,9 +71,16 @@ const DENIED_ENV_NAMES: ReadonlySet<string> = new Set([
   'RUBYOPT',
   'RUBYLIB',
   'JAVA_TOOL_OPTIONS',
+  'JDK_JAVA_OPTIONS',
   '_JAVA_OPTIONS',
 ]);
-const DENIED_ENV_PREFIXES = ['LD_', 'DYLD_', 'ELECTRON_'] as const;
+const DENIED_ENV_PREFIXES = [
+  'LD_',
+  'DYLD_',
+  'ELECTRON_',
+  'CORECLR_',
+  'COR_',
+] as const;
 
 /**
  * True for a name that changes which code the agent process loads. The test

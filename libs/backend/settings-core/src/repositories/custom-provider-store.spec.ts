@@ -25,7 +25,6 @@ import {
   getAllAnthropicProviders,
   getAnthropicProvider,
   getCustomProviderEntries,
-  setCustomAcpAgentEntries,
   type CustomProviderEntryInput,
 } from '@ptah-extension/shared';
 
@@ -284,19 +283,28 @@ describe('CustomProviderStore.add', () => {
     );
   });
 
-  it('rejects the provider id of an existing custom ACP agent', async () => {
+  it('rejects a new id with the prefix of the custom ACP agents', async () => {
     const { store } = makeStore();
-    setCustomAcpAgentEntries([{ id: 'mine', name: 'Mine' }]);
-    try {
-      await expect(store.add(validInput({ id: 'acp-mine' }))).rejects.toThrow(
-        /used by a custom agent/,
+    for (const id of ['acp-mine', 'acp-']) {
+      await expect(store.add(validInput({ id }))).rejects.toThrow(
+        /must not start with 'acp-'/,
       );
-    } finally {
-      setCustomAcpAgentEntries([]);
     }
     await expect(
-      store.add(validInput({ id: 'acp-mine' })),
-    ).resolves.toMatchObject({ id: 'acp-mine' });
+      store.add(validInput({ id: 'acpish' })),
+    ).resolves.toMatchObject({ id: 'acpish' });
+  });
+
+  it('still loads, edits and removes a stored entry with that prefix', async () => {
+    const { store } = makeStore([validInput({ id: 'acp-old' })]);
+    expect(store.load()).toMatchObject({
+      entries: [{ id: 'acp-old' }],
+      dropped: [],
+    });
+    await expect(
+      store.update('acp-old', { name: 'Renamed' }),
+    ).resolves.toMatchObject({ name: 'Renamed' });
+    await expect(store.remove('acp-old')).resolves.toBe(true);
   });
 
   it('accepts the retired moonshot id, which is no longer a built-in', async () => {

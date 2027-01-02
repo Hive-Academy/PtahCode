@@ -190,13 +190,17 @@ export function buildSessionNamespace(
       return result;
     },
 
-    send: async (input) =>
-      requireSpawner().send({
-        callerSessionId: caller(),
+    send: async (input) => {
+      const spawner = requireSpawner();
+      const callerSessionId = caller();
+      await refusePrivate(callerSessionId);
+      return spawner.send({
+        callerSessionId,
         childSessionId: input.childSessionId,
         message: input.message,
         mode: input.mode ?? 'queue',
-      }),
+      });
+    },
 
     status: async (childSessionId) =>
       requireSpawner().status({ callerSessionId: caller(), childSessionId }),

@@ -60,8 +60,11 @@ import {
   type ChildSessionLevel,
   type SessionChildLimit,
 } from './permission/child-limit-record';
+import { SDK_TOKENS } from './di/tokens';
 import {
+  customAcpProviderOf,
   hasBackgroundUseOff,
+  type CustomAcpBackgroundUse,
   type SessionBackgroundUseMarker,
 } from './privacy/background-use';
 import {
@@ -1826,6 +1829,9 @@ export class SessionMetadataStore implements SessionBackgroundUseMarker {
      */
     @inject(PLATFORM_TOKENS.HOST_RUN_LEASE_REPOSITORY, { isOptional: true })
     leaseRepository?: IHostRunLeaseRepository,
+    /** Absent: a session stored with `on` stays open until it is marked. */
+    @inject(SDK_TOKENS.CUSTOM_ACP_BACKGROUND_USE, { isOptional: true })
+    private readonly customAcpBackgroundUse?: CustomAcpBackgroundUse,
   ) {
     LIVE_STORES.add(new WeakRef(this));
     this.hostLease = new HostRunLease(
@@ -3034,7 +3040,8 @@ export class SessionMetadataStore implements SessionBackgroundUseMarker {
       const metadata = await this.storedDetail(sessionId);
       // Not remembered: a new session has no record yet.
       if (!metadata) return this.customSessions.has(sessionId);
-      if (!hasBackgroundUseOff(metadata)) return false;
+      if (!hasBackgroundUseOff(metadata))
+        return await this.closedBySwitch(sessionId, metadata);
     } catch (error: unknown) {
       // degradation-audit: reported - logged; only a session known to run a
       // custom agent counts as marked, so a storage error does not stop the
@@ -3049,6 +3056,30 @@ export class SessionMetadataStore implements SessionBackgroundUseMarker {
       return this.customSessions.has(sessionId);
     }
     this.backgroundUseOff.add(sessionId);
+    return true;
+  }
+
+  /** Marks a custom session stored with `on` whose agent is now off or gone. */
+  private async closedBySwitch(
+    sessionId: string,
+    metadata: SessionMetadata,
+  ): Promise<boolean> {
+    const providerId = customAcpProviderOf(metadata);
+    if (!providerId || !this.customAcpBackgroundUse) return false;
+    try {
+      if (this.customAcpBackgroundUse(providerId) === 'on') return false;
+      await this.markBackgroundUseOff(sessionId);
+    } catch (error: unknown) {
+      // degradation-audit: reported - logged; the answer is the safe one. An
+      // unstored mark holds in memory; an unreadable switch marks nothing.
+      this.logger.warn(
+        '[SessionMetadataStore] Could not apply the background-use switch',
+        {
+          sessionId,
+          error: error instanceof Error ? error.message : String(error),
+        },
+      );
+    }
     return true;
   }
 

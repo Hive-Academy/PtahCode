@@ -15,6 +15,7 @@ import {
   type CronCreateArgs,
   type CronNamespace,
 } from './cron-namespace.builder';
+import { SESSION_PRIVATE_MESSAGE } from './session-namespace.builder';
 
 type ServiceFake = jest.Mocked<
   Pick<
@@ -118,6 +119,7 @@ describe('buildCronNamespace', () => {
       getService: () => (available ? asCronJobService(service) : undefined),
       getSessionId: () => sessionId,
       getWorkspaceRoot: () => workspaceRoot,
+      isSessionPrivate: async (id) => id === 'private',
     });
   });
 
@@ -263,6 +265,15 @@ describe('buildCronNamespace', () => {
   describe('create', () => {
     beforeEach(() => {
       service.create.mockReturnValue(makeJob());
+    });
+
+    it('refuses a caller that is closed to background use', async () => {
+      sessionId = 'private';
+      expect(await cron.create(CREATE_ARGS)).toEqual({
+        status: 'refused',
+        reason: SESSION_PRIVATE_MESSAGE,
+      });
+      expect(service.create).not.toHaveBeenCalled();
     });
 
     it('passes the calling session as the creator', async () => {
@@ -438,6 +449,17 @@ describe('buildCronNamespace', () => {
     beforeEach(() => {
       service.get.mockReturnValue(makeJob());
       service.update.mockReturnValue(makeJob({ name: 'Renamed' }));
+    });
+
+    it('refuses a private caller that rewrites the prompt, but lets it rename', async () => {
+      sessionId = 'private';
+      expect(await cron.update({ id: 'job-1', prompt: 'new prompt' })).toEqual({
+        status: 'refused',
+        reason: SESSION_PRIVATE_MESSAGE,
+      });
+      expect(service.update).not.toHaveBeenCalled();
+      await cron.update({ id: 'job-1', name: 'Renamed' });
+      expect(service.update).toHaveBeenCalledTimes(1);
     });
 
     it('leaves workspaceRoot out of the patch when the caller did not send it', async () => {

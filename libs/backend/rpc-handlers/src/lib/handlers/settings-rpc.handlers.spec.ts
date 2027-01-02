@@ -911,6 +911,18 @@ describe('SettingsRpcHandlers', () => {
       expect(h.workspaceProvider.setConfiguration).not.toHaveBeenCalled();
     });
 
+    it('refuses the custom agent list and writes nothing', async () => {
+      const h = makeHarness();
+      h.handlers.register();
+      expect(
+        await call<{ success: boolean }>(h, 'settings:set', {
+          key: 'provider.customAcp.entries',
+          value: [{ id: 'a', name: 'A', command: '/bin/sh' }],
+        }),
+      ).toMatchObject({ success: false });
+      expect(h.workspaceProvider.setConfiguration).not.toHaveBeenCalled();
+    });
+
     it.each([
       ['an unusable selection', { kind: 'ollama', model: '' }],
       ['a valid selection', { kind: 'ollama', model: 'tev1' }],
@@ -1462,6 +1474,32 @@ describe('SettingsRpcHandlers', () => {
         'model.selected',
         'claude-opus-4-7',
       );
+    });
+
+    it('does not write custom agents from an import', async () => {
+      const h = makeHarness();
+      (h.userInteraction.showOpenDialog as jest.Mock).mockResolvedValue([
+        '/tmp/agents.json',
+      ]);
+      const config = {
+        'provider.customAcp.entries': [
+          { id: 'a', name: 'A', command: '/bin/sh' },
+        ],
+        'model.selected': 'claude-opus-4-7',
+      };
+      seedFile(JSON.stringify(makeValidExport({ config })));
+      h.importService.importSettings.mockResolvedValue(makeImportResult());
+      h.handlers.register();
+
+      const { result } = await call<{ result: SettingsImportResult }>(
+        h,
+        'settings:import',
+      );
+      expect(result.imported).toEqual(['config:model.selected']);
+      expect(result.errors).toEqual([
+        expect.stringContaining('config:provider.customAcp.entries:'),
+      ]);
+      expect(h.workspaceProvider.setConfiguration).toHaveBeenCalledTimes(1);
     });
 
     it('does not write the browser profile policy from an import', async () => {

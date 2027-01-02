@@ -42,8 +42,8 @@ import {
   CustomProviderEntryInputSchema,
   CustomProviderEntrySchema,
   CUSTOM_PROVIDER_ID_PATTERN,
-  getAnthropicProvider,
   isBuiltInProviderId,
+  isReservedForCustomAcp,
   setCustomProviderEntries,
   type CustomProviderEntry,
   type CustomProviderEntryChanges,
@@ -292,9 +292,9 @@ export class CustomProviderStore extends BaseSettingsRepository {
         `Provider id '${id}' is reserved by a built-in provider. Pick a different id.`,
       );
     }
-    if (getAnthropicProvider(id)?.providerSession === 'custom-acp') {
+    if (isReservedForCustomAcp(id)) {
       throw new CustomProviderStoreError(
-        `Provider id '${id}' is already used by a custom agent. Pick a different id.`,
+        `Provider id '${id}' is reserved for custom agents. Pick a different id.`,
       );
     }
     if (existing.some((entry) => entry.id === id)) {

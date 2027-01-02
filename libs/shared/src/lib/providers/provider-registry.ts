@@ -33,6 +33,7 @@ import {
 import {
   customAcpProviderId,
   isCustomAcpProviderId,
+  isReservedForCustomAcp,
   type CustomAcpAgentEntry,
   type CustomAcpProviderId,
 } from './custom-acp-agent';
@@ -447,9 +448,14 @@ export const CustomProviderEntriesSchema = z.array(CustomProviderEntrySchema);
  * and preserved on update, so a client cannot rewrite an entry's history.
  * Fields carrying a schema default (`authEnvVar`, `keyPrefix`, `helpUrl`) stay
  * optional on the way in and are filled by the parse.
+ *
+ * The `acp-` ids are refused here only, so a stored entry still loads.
  */
 export const CustomProviderEntryInputSchema = CustomProviderEntrySchema.omit({
   createdAt: true,
+}).refine(({ id }) => !isReservedForCustomAcp(id), {
+  path: ['id'],
+  message: "Provider id must not start with 'acp-'; custom agents use it",
 });
 
 /** Input side of {@link CustomProviderEntryInputSchema} — defaults optional. */

@@ -67,6 +67,7 @@ import type {
   IWorkspaceProvider,
 } from '@ptah-extension/platform-core';
 import {
+  CUSTOM_ACP_ENTRIES_SETTING_KEY,
   VOICE_AGENT_PREFERENCES_KEY,
   VOICE_AGENT_PREFERENCES_LIMIT,
   voiceAgentPreferences,
@@ -126,6 +127,8 @@ const BACKGROUND_PIN_ROLES: ReadonlyMap<string, BackgroundRole> = new Map([
  * - `setup.provider` and `setup.model`: validated and saved together by
  *   `wizard:set-setup-model`.
  * - `provider.ptah-pi.selection`: checked and saved by `provider:piSettings`.
+ * - `provider.customAcp.entries`: names commands that the desktop starts, so
+ *   only `CustomAcpAgentStore` writes it.
  *
  * The keys of the real-profile browser policy are refused too
  * (`isBrowserPolicySettingKey`): `browserProfile:save` writes them.
@@ -133,6 +136,7 @@ const BACKGROUND_PIN_ROLES: ReadonlyMap<string, BackgroundRole> = new Map([
 const SETTINGS_SET_DENIED_KEYS: ReadonlySet<string> = new Set([
   'agentOrchestration.decisionModel',
   'provider.ptah-pi.selection',
+  CUSTOM_ACP_ENTRIES_SETTING_KEY,
   ...SETUP_PAIR_KEYS,
 ]);
 
@@ -657,6 +661,12 @@ export class SettingsRpcHandlers {
                 if (key === 'provider.ptah-pi.selection') {
                   importResult.errors.push(
                     `config:${key}: Choose the model in Pi settings.`,
+                  );
+                  continue;
+                }
+                if (key === CUSTOM_ACP_ENTRIES_SETTING_KEY) {
+                  importResult.errors.push(
+                    `config:${key}: Add custom agents in their own settings screen.`,
                   );
                   continue;
                 }

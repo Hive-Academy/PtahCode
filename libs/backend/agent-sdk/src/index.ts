@@ -70,6 +70,7 @@ export {
 } from './lib/session-metadata-store';
 export {
   hasBackgroundUseOff,
+  type CustomAcpBackgroundUse,
   type SessionBackgroundUseMarker,
   type SessionBackgroundUseReader,
 } from './lib/privacy/background-use';

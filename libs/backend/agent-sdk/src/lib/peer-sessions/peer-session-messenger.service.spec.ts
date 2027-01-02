@@ -60,7 +60,9 @@ function messenger(
   directory: PeerSessionDirectory,
   agentAdapter: IAgentAdapter | null = adapter(),
 ): PeerSessionMessenger {
-  return new PeerSessionMessenger(logger(), directory, agentAdapter);
+  return new PeerSessionMessenger(logger(), directory, agentAdapter, {
+    get: jest.fn().mockResolvedValue(null),
+  });
 }
 
 describe('PeerSessionMessenger.send — the accepted path', () => {
@@ -140,23 +142,30 @@ describe('PeerSessionMessenger.send — refusals', () => {
     expect(sendMessageToSession).not.toHaveBeenCalled();
   });
 
-  it('relays with a peer origin, also without a metadata store', async () => {
+  it('relays for a built-in sender without an origin', async () => {
     const sendMessageToSession = jest.fn().mockResolvedValue(undefined);
     await messenger(
       directoryReturning(row()),
       adapter({ sendMessageToSession }),
     ).send({ sessionId: PEER_ID, fromSessionId: MINE, message: 'hi' });
-    expect(sendMessageToSession).toHaveBeenCalledWith(
-      MINE,
-      expect.any(String),
-      {
-        origin: {
-          kind: 'peer',
-          from: `ptah-session:${MINE}`,
-          name: 'peer relay',
-        },
-      },
-    );
+    // No third argument: an origin would make the turn a peer turn.
+    expect(sendMessageToSession.mock.calls).toEqual([
+      [MINE, expect.any(String)],
+    ]);
+  });
+
+  it('refuses when this host has no metadata store', async () => {
+    const sendMessageToSession = jest.fn();
+    const result = await new PeerSessionMessenger(
+      logger(),
+      directoryReturning(row()),
+      adapter({ sendMessageToSession }),
+    ).send({ sessionId: PEER_ID, fromSessionId: MINE, message: 'hi' });
+    expect(result).toMatchObject({
+      outcome: 'refused',
+      reason: 'dispatch-failed',
+    });
+    expect(sendMessageToSession).not.toHaveBeenCalled();
   });
 
   it('refuses an unknown session id rather than sending anywhere', async () => {

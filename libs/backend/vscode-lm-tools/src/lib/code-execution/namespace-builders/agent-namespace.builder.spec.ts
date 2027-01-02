@@ -72,6 +72,7 @@ import {
   SpawnRouteRefusal,
   spawnRouteContext,
 } from '../mcp-core/spawn-route-resolver';
+import { SESSION_PRIVATE_MESSAGE } from './session-namespace.builder';
 import { buildRouteNamespace } from './route-namespace.builder';
 import { runWithMcpRequestContext } from '../mcp-core/mcp-request-context';
 import {
@@ -2891,6 +2892,28 @@ describe('buildAgentNamespace — spawn boundary', () => {
     expect(mocks.processManager.beginSpawn.mock.calls[0][0]).not.toHaveProperty(
       'externalOwner',
     );
+  });
+
+  it('refuses a spawn by a caller that is closed to background use', async () => {
+    const { deps, mocks } = makeDeps({
+      resolveSessionId: (id) => (id === 'tab-private' ? 'private' : id),
+    });
+    mocks.processManager.spawn.mockResolvedValue({
+      agentId: 'a',
+    } as SpawnAgentResult);
+    const namespace = buildAgentNamespace({
+      ...deps,
+      isSessionPrivate: async (id) => id === 'private',
+    });
+    const spawnAs = (parentSessionId: string) =>
+      namespace.spawn({ task: 't', cli: 'codex', parentSessionId });
+    await expect(spawnAs('tab-private')).rejects.toThrow(
+      SESSION_PRIVATE_MESSAGE,
+    );
+    expect(mocks.processManager.spawn).not.toHaveBeenCalled();
+
+    await spawnAs('open');
+    expect(mocks.processManager.spawn).toHaveBeenCalledTimes(1);
   });
 
   it('drops a caller-supplied usageWorkspaceRoot before manager.spawn', async () => {

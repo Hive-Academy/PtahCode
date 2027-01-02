@@ -30,7 +30,10 @@ import type { SessionIdResolvedCallbackRegistry } from '../helpers/session-id-re
 import { SessionAdmissionRefusedError } from '../errors/session-admission-refused.error';
 import type { RestoredChildLimit } from '../permission/restore-child-limit';
 import { ProviderSessionChatAdapterError } from './provider-session-chat-adapter-error';
-import type { SessionBackgroundUseMarker } from '../privacy/background-use';
+import type {
+  CustomAcpBackgroundUse,
+  SessionBackgroundUseMarker,
+} from '../privacy/background-use';
 import { toProviderSessionChatAdapterError } from './provider-session-error-mapping';
 import type {
   ProviderSessionChatPorts,
@@ -82,6 +85,8 @@ export interface ProviderSessionChatAdapterDependencies extends ProviderSessionC
    * every resume of a custom ACP session are refused.
    */
   readonly backgroundUse?: SessionBackgroundUseMarker;
+  /** Read before each turn. Absent: an open session keeps its mark. */
+  readonly customAcpBackgroundUse?: CustomAcpBackgroundUse;
 }
 
 const clientMessageIdSchema = z.string().min(1).optional();
@@ -662,14 +667,13 @@ export class ProviderSessionChatAdapter implements NativeChatAdapter {
   /** Marks an open custom session whose agent was switched off meanwhile. */
   private async refreshBackgroundUse(session: Session): Promise<void> {
     const marker = this.ports.backgroundUse;
+    const { providerId } = session.prepared.seed;
     if (
-      !marker ||
-      !isCustomAcpProviderId(session.prepared.seed.providerId) ||
-      marker.isKnownBackgroundUseOff(session.id)
+      marker &&
+      isCustomAcpProviderId(providerId) &&
+      !marker.isKnownBackgroundUseOff(session.id) &&
+      this.ports.customAcpBackgroundUse?.(providerId) === 'off'
     )
-      return;
-    const { open } = await this.ports.prepare({}, session.id);
-    if (open?.backgroundUse === 'off')
       await this.closeBackgroundUse(marker, session.id);
   }
 

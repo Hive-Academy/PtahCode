@@ -67,7 +67,7 @@ export class PeerSessionMessenger {
      */
     @inject(TOKENS.AGENT_ADAPTER, { isOptional: true })
     private readonly agentAdapter: IAgentAdapter | null = null,
-    /** Names the sender's provider; absent, the adapter refuses by origin. */
+    /** Names the sender's provider. Absent: every relay is refused. */
     @inject(SDK_TOKENS.SDK_SESSION_METADATA_STORE, { isOptional: true })
     private readonly metadataStore: Pick<
       SessionMetadataStore,
@@ -134,8 +134,18 @@ export class PeerSessionMessenger {
       });
     }
 
+    // Without the store a custom agent cannot be told from any other sender.
+    if (!this.metadataStore) {
+      return refuse('dispatch-failed', {
+        target,
+        detail:
+          'this host has no session store to name the provider of the ' +
+          'sending session',
+      });
+    }
+
     try {
-      const sender = await this.metadataStore?.get(originSessionId);
+      const sender = await this.metadataStore.get(originSessionId);
       if (
         isCustomAcpProviderId(
           sender?.providerSessionExecution?.providerId ??
@@ -153,15 +163,6 @@ export class PeerSessionMessenger {
       await this.agentAdapter.sendMessageToSession(
         originSessionId,
         composePeerMessageRequest(target, message),
-        // Never `human`: the adapter refuses it for a custom agent even when
-        // this host has no metadata store to name the sender's provider.
-        {
-          origin: {
-            kind: 'peer',
-            from: `ptah-session:${originSessionId}`,
-            name: 'peer relay',
-          },
-        },
       );
     } catch (error: unknown) {
       return refuse('dispatch-failed', {

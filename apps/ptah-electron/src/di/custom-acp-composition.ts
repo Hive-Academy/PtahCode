@@ -8,6 +8,8 @@ import which from 'which';
 import type { AcpCommandPreparer } from '@ptah-extension/acp-runtime';
 import type { CustomAcpAgentStore } from '@ptah-extension/settings-core';
 import type { CustomAcpAgentsPort } from '@ptah-extension/rpc-handlers';
+import type { CustomAcpBackgroundUse } from '@ptah-extension/agent-sdk';
+import { parseCustomAcpProviderId } from '@ptah-extension/shared';
 import type { Logger } from '@ptah-extension/vscode-core';
 
 /** What a command lookup reads from the host. Specs replace it. */
@@ -80,6 +82,24 @@ export function customAcpCommandPreparer(
     )
       throw new Error(CUSTOM_ACP_SHELL_COMMAND_MESSAGE);
     return prepared;
+  };
+}
+
+/**
+ * The current switch of an agent, `off` for a deleted or unknown one. The store
+ * is looked up on each call, because the settings are registered after the SDK
+ * services. Without it nothing is known, so the read throws and marks nothing.
+ */
+export function createCustomAcpBackgroundUse(
+  getStore: () => Pick<CustomAcpAgentStore, 'get'> | undefined,
+): CustomAcpBackgroundUse {
+  return (providerId) => {
+    const store = getStore();
+    if (!store) throw new Error('The custom agent settings are not available.');
+    const id = parseCustomAcpProviderId(providerId);
+    return id !== undefined && store.get(id)?.backgroundUse === 'on'
+      ? 'on'
+      : 'off';
   };
 }
 

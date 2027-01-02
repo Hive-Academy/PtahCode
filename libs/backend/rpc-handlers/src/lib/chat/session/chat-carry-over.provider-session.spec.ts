@@ -132,6 +132,8 @@ const transcript = (
 
 interface Options {
   active: string;
+  /** The live switch of a custom agent says off, whatever the stored record holds. */
+  liveBackgroundUseOff?: boolean;
   execution?: unknown;
   prepareError?: Error;
   metadata?: unknown;
@@ -191,6 +193,9 @@ function harness(opts: Options) {
       get: jest.fn(
         async () =>
           opts.metadata ?? { providerId: 'anthropic', workspaceId: FOLDER },
+      ),
+      isBackgroundUseOff: jest.fn(
+        async () => opts.liveBackgroundUseOff ?? false,
       ),
     } as never,
     { readCarryOverTranscript: read } as never,
@@ -1016,6 +1021,17 @@ describe('ChatCarryOverService: sessions closed to background use', () => {
     });
     expect(h.read).not.toHaveBeenCalled();
     expect(h.startSession).not.toHaveBeenCalled();
+  });
+
+  it('does not offer a session whose live switch says off', async () => {
+    const h = harness({
+      ...ANTIGRAVITY,
+      observed: CHECKED_ON_OPEN,
+      metadata: open,
+      liveBackgroundUseOff: true,
+    });
+    await expect(h.service.check(check)).resolves.toEqual({ eligible: false });
+    expect(h.read).not.toHaveBeenCalled();
   });
 
   it('offers the same session without the mark', async () => {

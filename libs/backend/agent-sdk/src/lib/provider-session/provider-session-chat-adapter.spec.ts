@@ -227,6 +227,7 @@ function setup(
     | 'setChildUserLevel'
     | 'notifyLevelChange'
     | 'backgroundUse'
+    | 'customAcpBackgroundUse'
   > = {},
   configureLive?: (live: FakeProviderSession) => void,
 ) {
@@ -5111,13 +5112,16 @@ describe('ProviderSessionChatAdapter background-use mark', () => {
     profile: 'custom-acp',
     providerId: customAcpProviderId('my-agent'),
   };
-  /** Follows the switch; every `prepare` reads its current value. */
+  /** Follows the switch; `prepare` and the port read its current value. */
   const customAgent = (
     extra: Parameters<typeof setup>[0],
     initial: 'off' | 'on',
   ) => {
-    const h = setup(extra);
     const agent = { backgroundUse: initial };
+    const h = setup({
+      customAcpBackgroundUse: () => agent.backgroundUse,
+      ...extra,
+    });
     (h.ports.prepare as jest.Mock).mockImplementation(
       async (_config: unknown, id?: SessionId) => ({
         seed: customSeed,
@@ -5268,6 +5272,7 @@ describe('ProviderSessionChatAdapter background-use mark', () => {
       const { id, live } = await startCompleted(h);
       expect(backgroundUse.isKnownBackgroundUseOff(id)).toBe(false);
       agent.backgroundUse = 'off';
+      jest.mocked(h.ports.prepare).mockClear();
       if (reuse) {
         await collect(await h.adapter.resumeSession(id, { tabId: 'tab-1' }));
         expect(live.prompt).toHaveBeenCalledTimes(1);
@@ -5276,6 +5281,8 @@ describe('ProviderSessionChatAdapter background-use mark', () => {
         await promptedTurn(live, 2);
         await sent;
       }
+      // The switch is read through its own port; `prepare` does host I/O.
+      expect(h.ports.prepare).not.toHaveBeenCalled();
       expect(backgroundUse.markBackgroundUseOff.mock.calls).toEqual([[id]]);
 
       agent.backgroundUse = 'on';
@@ -5283,6 +5290,21 @@ describe('ProviderSessionChatAdapter background-use mark', () => {
       expect(backgroundUse.isKnownBackgroundUseOff(id)).toBe(true);
       await h.adapter.dispose();
     }
+  });
+
+  it('a turn without the switch port keeps the mark and runs', async () => {
+    const backgroundUse = marker();
+    const { h, agent } = customAgent(
+      { backgroundUse, customAcpBackgroundUse: undefined },
+      'on',
+    );
+    const { id, live } = await startCompleted(h);
+    agent.backgroundUse = 'off';
+    const sent = h.adapter.sendMessageToSession(id, 'next');
+    await promptedTurn(live, 2);
+    await sent;
+    expect(backgroundUse.markBackgroundUseOff).not.toHaveBeenCalled();
+    await h.adapter.dispose();
   });
 
   it('still announces the end of a marked session, so a child settles', async () => {

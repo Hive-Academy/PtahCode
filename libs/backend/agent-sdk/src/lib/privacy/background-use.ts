@@ -9,8 +9,10 @@ import type { SessionMetadata } from '../session-metadata-store';
 export interface SessionBackgroundUseReader {
   /**
    * Reads the stored mark. A session of a custom ACP agent is marked unless its
-   * record says `on`: a missing record or field answers `true` for it, and so
-   * does a failed read when this process knows the session. Any other session
+   * record says `on` and {@link CustomAcpBackgroundUse} still does: a missing
+   * record or field answers `true` for it, and so does a failed read when this
+   * process knows the session. A session found switched off is marked. Any other
+   * session
    * with no record, or whose record cannot be read, answers `false`. A failed
    * read is logged.
    */
@@ -21,6 +23,14 @@ export interface SessionBackgroundUseReader {
    */
   isKnownBackgroundUseOff(sessionId: string): boolean;
 }
+
+/**
+ * The current switch of the custom ACP agent behind a provider id; `off` when
+ * there is no such agent. Hosts bind it to `SDK_TOKENS.CUSTOM_ACP_BACKGROUND_USE`.
+ * It throws when the settings are not available: the session then counts as
+ * off, and nothing is stored.
+ */
+export type CustomAcpBackgroundUse = (providerId: string) => 'on' | 'off';
 
 /** The reader plus the writers, used where a session is opened. */
 export interface SessionBackgroundUseMarker extends SessionBackgroundUseReader {
@@ -34,23 +44,33 @@ export interface SessionBackgroundUseMarker extends SessionBackgroundUseReader {
   declareCustomSession(sessionId: string, backgroundUse?: 'on'): void;
 }
 
+type ProviderFields = Pick<
+  SessionMetadata,
+  'providerId' | 'providerSessionExecution'
+>;
+
+/** The provider id of a custom ACP session, or undefined for any other. */
+export function customAcpProviderOf(
+  metadata: ProviderFields,
+): string | undefined {
+  const providerId =
+    metadata.providerSessionExecution?.providerId ?? metadata.providerId ?? '';
+  return isCustomAcpProviderId(providerId) ? providerId : undefined;
+}
+
 /**
  * The mark on a metadata record that is already loaded. A record of a custom
- * ACP agent without the field counts as marked.
+ * ACP agent without the field counts as marked. The stored mark only: it does
+ * not ask the current switch.
  */
 export function hasBackgroundUseOff(
   metadata:
-    | Pick<
-        SessionMetadata,
-        'backgroundUse' | 'providerId' | 'providerSessionExecution'
-      >
+    | (ProviderFields & Pick<SessionMetadata, 'backgroundUse'>)
     | null
     | undefined,
 ): boolean {
   if (!metadata) return false;
   if (metadata.backgroundUse !== undefined)
     return metadata.backgroundUse !== 'on';
-  return isCustomAcpProviderId(
-    metadata.providerSessionExecution?.providerId ?? metadata.providerId ?? '',
-  );
+  return customAcpProviderOf(metadata) !== undefined;
 }

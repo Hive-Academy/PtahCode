@@ -339,6 +339,20 @@ Backend only. No UI, no RPC.
   id. P1 deliberately adds no "always signed in" `custom-acp` row.
 - Deleting an agent does not close its running chat, because the session pool has no
   close-by-provider call. Add one, or refuse delete while a chat runs.
+- MERGE BLOCKER for P2 (security re-review S2): the "user text only" rule is enforced
+  only in the renderer (`message-sender.service.ts` `sendsUserTextOnly`) and fails open
+  when the tab's provider is unknown (background workspace, tab with no stored provider
+  id). Send the user's text and Ptah's additions as separate fields and let the host
+  drop the additions for an isolated provider, or make the renderer read the stored
+  session provider.
+- The form copy must say: a secret value is removed from errors, notices, stderr and
+  logs, not from the agent's own replies. The environment is trusted like the command
+  (`HOME` and `NODE_EXTRA_CA_CERTS` stay allowed; loader variables are denied).
+- After a restart, if the session store cannot be read, a custom session that was not
+  opened in this process reads as unmarked (residual of the fail-closed design). Consider
+  a durable deny-list of custom session ids.
+- A restored tab with no stored `providerId` falls back to the active provider in the
+  renderer gate (logic re-review M-e).
 - A changed secret applies only when the agent process next opens; say so in the form.
 - Proxy, CA, `DISPLAY` and D-Bus variables are not inherited by a custom agent
   (minimal base env); the form should tell the user to set them in the entry.

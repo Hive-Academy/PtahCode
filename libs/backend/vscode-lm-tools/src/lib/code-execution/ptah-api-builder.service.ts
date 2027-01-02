@@ -897,6 +897,9 @@ export class PtahAPIBuilder {
                 : this.resolveNativeCallerId(tabIdOrSessionId);
             }
           },
+          // The agent lookup can answer the tab id of a native chat.
+          isSessionPrivate: (sessionId) =>
+            this.isSessionPrivate(this.resolveNativeCallerId(sessionId)),
           getParentLevel: (tabIdOrSessionId: string) => {
             if (this.liveChatSessions) {
               const result = this.liveChatSessions.resolve(tabIdOrSessionId);
@@ -1211,6 +1214,7 @@ export class PtahAPIBuilder {
           // Not `getWorkspaceRoot()`: its home-directory fallback must never
           // become the workspace of a scheduled job.
           getWorkspaceRoot: () => this.resolveSessionWorkspaceRoot(),
+          isSessionPrivate: (sessionId) => this.isSessionPrivate(sessionId),
         }),
       ),
       sessionOrganization: this.buildNamespaceSafe('sessionOrganization', () =>

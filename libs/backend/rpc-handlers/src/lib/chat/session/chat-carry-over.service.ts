@@ -233,7 +233,8 @@ export class ChatCarryOverService implements CarryOverResolutionTags {
     private readonly metadataStore: Pick<
       SessionMetadataStore,
       'get' | 'getForWorkspace'
-    >,
+    > &
+      Partial<Pick<SessionMetadataStore, 'isBackgroundUseOff'>>,
     @inject(SDK_TOKENS.SESSION_HISTORY_ROUTER)
     private readonly historyRouter: Pick<
       SessionHistoryRouter,
@@ -614,7 +615,10 @@ export class ChatCarryOverService implements CarryOverResolutionTags {
     try {
       let source: CarryOverSource;
       const metadata = await this.metadataStore.get(sessionId);
-      if (hasBackgroundUseOff(metadata)) {
+      if (
+        hasBackgroundUseOff(metadata) ||
+        (await this.metadataStore.isBackgroundUseOff?.(sessionId))
+      ) {
         this.logger.debug('[carry-over] skipped; background use is off', {
           sessionId,
         });
