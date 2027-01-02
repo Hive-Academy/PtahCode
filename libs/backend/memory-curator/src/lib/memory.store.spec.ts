@@ -604,6 +604,27 @@ describe('MemoryStore.purgeBySubjectPattern', () => {
     // Other workspace unaffected.
     expect(store.getWriteCounter('/ws/B')).toBe(0);
   });
+
+  // --- Test 6: a legacy root alone must not widen the purge to every workspace ---
+  it.each([undefined, null, '', '   '])(
+    'legacyRoot without a workspaceRoot (%p) throws and executes no SQL',
+    (workspaceRoot) => {
+      const { stub, preparedSqls, runArgs } = makePurgeDb(5);
+      const store = makeStore(stub);
+
+      expect(() =>
+        store.purgeBySubjectPattern(
+          'anything',
+          'substring',
+          workspaceRoot,
+          '/ws/legacy',
+        ),
+      ).toThrow('legacyRoot requires a workspaceRoot');
+      expect(preparedSqls).toHaveLength(0);
+      expect(runArgs).toHaveLength(0);
+      expect(store.getWriteCounter('')).toBe(0);
+    },
+  );
 });
 
 // ---------------------------------------------------------------------------

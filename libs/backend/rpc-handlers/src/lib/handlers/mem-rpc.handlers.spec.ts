@@ -7,6 +7,9 @@
  */
 
 import 'reflect-metadata';
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { container } from 'tsyringe';
 import {
   TOKENS,
@@ -15,6 +18,7 @@ import {
 } from '@ptah-extension/vscode-core';
 import { MEMORY_TOKENS } from '@ptah-extension/memory-curator';
 import { MEMORY_CONTRACT_TOKENS } from '@ptah-extension/memory-contracts';
+import { PLATFORM_TOKENS } from '@ptah-extension/platform-core';
 import { MemRpcHandlers } from './mem-rpc.handlers';
 
 function makeLogger() {
@@ -53,7 +57,7 @@ function makeSearch() {
   };
 }
 
-function buildHandlers() {
+function buildHandlers(workspaceFolders: string[] = []) {
   const logger = makeLogger();
   const rpcHandler = makeRpcHandler();
   const search = makeSearch();
@@ -67,6 +71,9 @@ function buildHandlers() {
     MEMORY_CONTRACT_TOKENS.MEMORY_USAGE_RECORDER,
     usageRecorder,
   );
+  child.registerInstance(PLATFORM_TOKENS.WORKSPACE_PROVIDER, {
+    getWorkspaceFolders: () => workspaceFolders,
+  });
   child.register(MemRpcHandlers, { useClass: MemRpcHandlers });
 
   const handlers = child.resolve(MemRpcHandlers);
@@ -100,6 +107,64 @@ describe('MemRpcHandlers.register', () => {
       'mem:timeline',
       'mem:getObservations',
     ]);
+  });
+});
+
+describe('MemRpcHandlers — open linked worktree', () => {
+  let scratch: string;
+  let main: string;
+  let linked: string;
+
+  beforeEach(() => {
+    scratch = mkdtempSync(join(tmpdir(), 'mem-rpc-'));
+    main = join(scratch, 'main');
+    linked = join(scratch, 'linked');
+    const gitDir = join(main, '.git', 'worktrees', 'linked');
+    mkdirSync(gitDir, { recursive: true });
+    mkdirSync(linked);
+    writeFileSync(join(gitDir, 'commondir'), '../..\n');
+    writeFileSync(join(gitDir, 'gitdir'), `${join(linked, '.git')}\n`);
+    writeFileSync(join(linked, '.git'), `gitdir: ${gitDir}\n`);
+  });
+
+  afterEach(() => rmSync(scratch, { recursive: true, force: true }));
+
+  it.each(['workspaceRoot', 'project'])(
+    'mem:searchIndex maps %s to the main checkout and keeps the old worktree rows',
+    async (field) => {
+      const { rpcHandler, search } = buildHandlers([linked]);
+      await rpcHandler.call('mem:searchIndex', { [field]: linked });
+      expect(search.searchIndex).toHaveBeenCalledWith(
+        expect.objectContaining({ workspaceRoot: main }),
+        { kind: 'unowned', root: main, legacyRoot: linked },
+      );
+    },
+  );
+
+  it('mem:timeline maps the open folder the same way', async () => {
+    const { rpcHandler, search } = buildHandlers([linked]);
+    await rpcHandler.call('mem:timeline', {
+      anchorId: 'a',
+      workspaceRoot: linked,
+    });
+    expect(search.timeline).toHaveBeenCalledWith(
+      expect.objectContaining({ anchorId: 'a', workspaceRoot: main }),
+      { kind: 'unowned', root: main, legacyRoot: linked },
+    );
+  });
+
+  it('keeps a worktree that is not open literal', async () => {
+    const { rpcHandler, search } = buildHandlers([main]);
+    await rpcHandler.call('mem:searchIndex', { workspaceRoot: linked });
+    await rpcHandler.call('mem:timeline', {
+      anchorId: 'a',
+      workspaceRoot: linked,
+    });
+    for (const method of [search.searchIndex, search.timeline]) {
+      expect(method).toHaveBeenCalledWith(
+        expect.objectContaining({ workspaceRoot: linked }),
+      );
+    }
   });
 });
 

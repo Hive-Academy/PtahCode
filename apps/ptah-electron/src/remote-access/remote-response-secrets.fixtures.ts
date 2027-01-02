@@ -1185,6 +1185,7 @@ function observations(h: SweepHarness) {
       getObservations: () => memories,
     },
     { recordUse: dispose },
+    workspace,
   );
 }
 const active = { enabled: true };

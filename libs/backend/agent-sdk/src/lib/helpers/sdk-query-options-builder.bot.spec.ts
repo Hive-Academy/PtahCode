@@ -206,6 +206,7 @@ function makeBuilder(
     logger,
     permissionHandler,
     permissionCallback,
+    subagentHookHandler,
     memoryPromptInjector,
     metadataStore,
     memoryOwnerResolver,
@@ -381,7 +382,12 @@ describe('SdkQueryOptionsBuilder — bot policy & memory wiring', () => {
     });
 
     it('leaves ordinary sessions unchanged when lookup is none without botId', async () => {
-      const { builder, permissionHandler, memoryPromptInjector } = makeBuilder({
+      const {
+        builder,
+        permissionHandler,
+        memoryPromptInjector,
+        subagentHookHandler,
+      } = makeBuilder({
         botRunPolicies: { lookup: jest.fn(() => ({ kind: 'none' })) },
       });
 
@@ -415,6 +421,12 @@ describe('SdkQueryOptionsBuilder — bot policy & memory wiring', () => {
       }
       expect(result.options.disallowedTools).not.toContain('Task');
       expect(result.options.disallowedTools).not.toContain('Agent');
+      expect(subagentHookHandler.createHooks).toHaveBeenCalledWith(
+        WORKSPACE,
+        TAB_ID,
+        undefined,
+        { memoryContext: true },
+      );
       expect(memoryPromptInjector.buildSessionStartBlock).toHaveBeenCalled();
       expect(
         memoryPromptInjector.buildBotSessionStartBlock,
@@ -952,10 +964,15 @@ describe('SdkQueryOptionsBuilder — bot policy & memory wiring', () => {
     });
 
     it('uses bot-owned memory builders via MEMORY_OWNER_RESOLVER and never falls back to ordinary recall', async () => {
-      const { builder, memoryPromptInjector, memoryOwnerResolver, access } =
-        makeBuilder({
-          botRunPolicies: activeProvider(makePolicy()),
-        });
+      const {
+        builder,
+        memoryPromptInjector,
+        memoryOwnerResolver,
+        subagentHookHandler,
+        access,
+      } = makeBuilder({
+        botRunPolicies: activeProvider(makePolicy()),
+      });
 
       const result = await builder.build({
         userMessageStream: emptyStream(),
@@ -987,6 +1004,12 @@ describe('SdkQueryOptionsBuilder — bot policy & memory wiring', () => {
       ).not.toHaveBeenCalled();
       expect(memoryPromptInjector.buildBlock).not.toHaveBeenCalled();
       expect(memoryPromptInjector.buildCorpusBlock).not.toHaveBeenCalled();
+      expect(subagentHookHandler.createHooks).toHaveBeenCalledWith(
+        WORKSPACE,
+        TAB_ID,
+        undefined,
+        { memoryContext: false },
+      );
       expect(JSON.stringify(result.options.systemPrompt)).toContain(
         'BOT START',
       );

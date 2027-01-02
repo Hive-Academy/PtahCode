@@ -19,6 +19,10 @@ import {
   MEMORY_CONTRACT_TOKENS,
   type IMemoryUsageRecorder,
 } from '@ptah-extension/memory-contracts';
+import {
+  PLATFORM_TOKENS,
+  type IWorkspaceProvider,
+} from '@ptah-extension/platform-core';
 import type {
   MemSearchIndexParams,
   MemSearchIndexResult,
@@ -29,6 +33,7 @@ import type {
   RpcMethodName,
 } from '@ptah-extension/shared';
 import { z } from 'zod';
+import { openMemoryScope } from '../utils/open-memory-scope';
 import {
   MemSearchIndexParamsSchema,
   MemTimelineParamsSchema,
@@ -50,6 +55,11 @@ export class MemRpcHandlers {
     private readonly search: MemorySearchService,
     @inject(MEMORY_CONTRACT_TOKENS.MEMORY_USAGE_RECORDER)
     private readonly usageRecorder: IMemoryUsageRecorder,
+    @inject(PLATFORM_TOKENS.WORKSPACE_PROVIDER)
+    private readonly workspaceProvider: Pick<
+      IWorkspaceProvider,
+      'getWorkspaceFolders'
+    >,
   ) {}
 
   register(): void {
@@ -70,18 +80,23 @@ export class MemRpcHandlers {
             'INVALID_PARAMS',
           );
         }
+        const open = openMemoryScope(
+          validated.workspaceRoot ?? validated.project,
+          this.workspaceProvider,
+        );
         try {
-          const workspaceRoot =
-            validated.workspaceRoot ?? validated.project ?? undefined;
-          const r = await this.search.searchIndex({
-            query: validated.query,
-            topK: validated.topK,
-            workspaceRoot,
-            type: validated.type,
-            concepts: validated.concepts,
-            files: validated.files,
-            dateRange: validated.dateRange,
-          });
+          const r = await this.search.searchIndex(
+            {
+              query: validated.query,
+              topK: validated.topK,
+              workspaceRoot: open.root,
+              type: validated.type,
+              concepts: validated.concepts,
+              files: validated.files,
+              dateRange: validated.dateRange,
+            },
+            ...open.partition,
+          );
           return { rows: r.rows, bm25Only: r.bm25Only };
         } catch (err: unknown) {
           const message = err instanceof Error ? err.message : String(err);
@@ -111,13 +126,20 @@ export class MemRpcHandlers {
             'INVALID_PARAMS',
           );
         }
+        const open = openMemoryScope(
+          validated.workspaceRoot,
+          this.workspaceProvider,
+        );
         try {
-          const r = this.search.timeline({
-            anchorId: validated.anchorId,
-            before: validated.before,
-            after: validated.after,
-            workspaceRoot: validated.workspaceRoot,
-          });
+          const r = this.search.timeline(
+            {
+              anchorId: validated.anchorId,
+              before: validated.before,
+              after: validated.after,
+              workspaceRoot: open.root,
+            },
+            ...open.partition,
+          );
           return { rows: r.rows, anchorIndex: r.anchorIndex };
         } catch (err: unknown) {
           const message = err instanceof Error ? err.message : String(err);

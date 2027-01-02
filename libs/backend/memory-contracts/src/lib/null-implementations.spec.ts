@@ -87,7 +87,9 @@ describe('NullBotMemoryAccess', () => {
 
 describe('ordinary null implementations', () => {
   it('are unchanged: empty results, no refusal', async () => {
-    await expect(NullMemoryReader.search('q')).resolves.toEqual({
+    await expect(
+      NullMemoryReader.search('q', 5, { kind: 'all-workspaces' }),
+    ).resolves.toEqual({
       hits: [],
       bm25Only: true,
     });

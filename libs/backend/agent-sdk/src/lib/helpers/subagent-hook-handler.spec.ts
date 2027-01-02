@@ -97,25 +97,61 @@ describe('SubagentHookHandler — SubagentStopCallbackRegistry fan-out', () => {
     const logger = makeLogger();
     const stopRegistry = new SubagentStopCallbackRegistry(logger);
     const captured: SubagentStopPayload[] = [];
-    stopRegistry.register((payload) => { captured.push(payload); });
+    stopRegistry.register((payload) => {
+      captured.push(payload);
+    });
     const handler = new SubagentHookHandler(
-      logger, makeRegistry(null), stopRegistry, new SessionStatsOwnerService(),
+      logger,
+      makeRegistry(null),
+      stopRegistry,
+      new SessionStatsOwnerService(),
     );
-    const implementStop = getStopCallback(handler, '/workspace', 'session-1', 'implement');
-    const reviewStop = getStopCallback(handler, '/workspace', 'session-2', 'review');
+    const implementStop = getStopCallback(
+      handler,
+      '/workspace',
+      'session-1',
+      'implement',
+    );
+    const reviewStop = getStopCallback(
+      handler,
+      '/workspace',
+      'session-2',
+      'review',
+    );
     const noPhaseStop = getStopCallback(handler, '/workspace', 'session-3');
     for (const [stop, sessionId] of [
-      [reviewStop, 'session-2'], [implementStop, 'session-1'], [noPhaseStop, 'session-3'],
+      [reviewStop, 'session-2'],
+      [implementStop, 'session-1'],
+      [noPhaseStop, 'session-3'],
     ] as const) {
-      await stop({
-        hook_event_name: 'SubagentStop', session_id: sessionId,
-        agent_id: 'agent-xyz', agent_type: 'worker', stop_hook_active: false,
-      } as HookInput, 'tu-1', { signal: new AbortController().signal });
+      await stop(
+        {
+          hook_event_name: 'SubagentStop',
+          session_id: sessionId,
+          agent_id: 'agent-xyz',
+          agent_type: 'worker',
+          stop_hook_active: false,
+        } as HookInput,
+        'tu-1',
+        { signal: new AbortController().signal },
+      );
     }
     expect(captured.map((payload) => payload.completion)).toEqual([
-      expect.objectContaining({ phaseKind: 'review', verdict: 'unverified', executorId: 'sdk-subagent' }),
-      expect.objectContaining({ phaseKind: 'implement', verdict: 'unverified', executorId: 'sdk-subagent' }),
-      expect.objectContaining({ phaseKind: null, verdict: 'unverified', executorId: 'sdk-subagent' }),
+      expect.objectContaining({
+        phaseKind: 'review',
+        verdict: 'unverified',
+        executorId: 'sdk-subagent',
+      }),
+      expect.objectContaining({
+        phaseKind: 'implement',
+        verdict: 'unverified',
+        executorId: 'sdk-subagent',
+      }),
+      expect.objectContaining({
+        phaseKind: null,
+        verdict: 'unverified',
+        executorId: 'sdk-subagent',
+      }),
     ]);
   });
 
@@ -125,25 +161,57 @@ describe('SubagentHookHandler — SubagentStopCallbackRegistry fan-out', () => {
     const callback = jest.fn();
     stopRegistry.register(callback);
     const handler = new SubagentHookHandler(
-      logger, makeRegistry(null), stopRegistry, new SessionStatsOwnerService(),
+      logger,
+      makeRegistry(null),
+      stopRegistry,
+      new SessionStatsOwnerService(),
     );
     const stop = getStopCallback(handler, '/workspace', 'parent-sess-1');
-    await stop({
-      hook_event_name: 'SubagentStop', session_id: 'parent-sess-1',
-      agent_id: '', agent_type: '', stop_hook_active: false,
-    } as HookInput, 'tu-1', {
-      signal: new AbortController().signal,
-    });
+    await stop(
+      {
+        hook_event_name: 'SubagentStop',
+        session_id: 'parent-sess-1',
+        agent_id: '',
+        agent_type: '',
+        stop_hook_active: false,
+      } as HookInput,
+      'tu-1',
+      {
+        signal: new AbortController().signal,
+      },
+    );
     expect(callback).not.toHaveBeenCalled();
   });
   it('reports background from registry and unknown when the SDK hook has no record', async () => {
-    for (const [record, expected] of [[{ isBackground: true }, true], [null, null]] as const) {
+    for (const [record, expected] of [
+      [{ isBackground: true }, true],
+      [null, null],
+    ] as const) {
       const logger = makeLogger();
       const registry = makeRegistry(record);
-      const handler = new SubagentHookHandler(logger, registry, new SubagentStopCallbackRegistry(logger), new SessionStatsOwnerService());
+      const handler = new SubagentHookHandler(
+        logger,
+        registry,
+        new SubagentStopCallbackRegistry(logger),
+        new SessionStatsOwnerService(),
+      );
       const fn = getStopCallback(handler, '/workspace', 'parent-sess-1');
-      await fn({ hook_event_name: 'SubagentStop', session_id: 'parent-sess-1', agent_id: 'agent-xyz', agent_type: 'backend-developer', agent_transcript_path: '', stop_hook_active: false } as HookInput, 'tu-1', { signal: new AbortController().signal });
-      expect(logger.debug).toHaveBeenCalledWith('[SubagentHookHandler] SubagentStop processed successfully', expect.objectContaining({ isBackground: expected }));
+      await fn(
+        {
+          hook_event_name: 'SubagentStop',
+          session_id: 'parent-sess-1',
+          agent_id: 'agent-xyz',
+          agent_type: 'backend-developer',
+          agent_transcript_path: '',
+          stop_hook_active: false,
+        } as HookInput,
+        'tu-1',
+        { signal: new AbortController().signal },
+      );
+      expect(logger.debug).toHaveBeenCalledWith(
+        '[SubagentHookHandler] SubagentStop processed successfully',
+        expect.objectContaining({ isBackground: expected }),
+      );
     }
   });
 
@@ -167,7 +235,9 @@ describe('SubagentHookHandler — SubagentStopCallbackRegistry fan-out', () => {
       budgetMonitor,
     );
     const fn = getStopCallback(handler, '/workspace', 'parent-sess-1');
-    expect(logger.warn).toHaveBeenCalledWith('[SubagentHookHandler] Budget hook methods unavailable; budget hooks disabled');
+    expect(logger.warn).toHaveBeenCalledWith(
+      '[SubagentHookHandler] Budget hook methods unavailable; budget hooks disabled',
+    );
 
     const input = {
       hook_event_name: 'SubagentStop',
@@ -184,7 +254,9 @@ describe('SubagentHookHandler — SubagentStopCallbackRegistry fan-out', () => {
 
     expect(result).toEqual({ continue: true });
     expect(budgetMonitor.recordTranscriptPath).toHaveBeenCalledWith(
-      'parent-sess-1', 'agent-xyz', `/tmp/transcripts/${VALID_UUID}.jsonl`,
+      'parent-sess-1',
+      'agent-xyz',
+      `/tmp/transcripts/${VALID_UUID}.jsonl`,
     );
     expect(captured).toHaveLength(1);
     expect(captured[0]).toEqual(
@@ -196,7 +268,9 @@ describe('SubagentHookHandler — SubagentStopCallbackRegistry fan-out', () => {
         agentType: 'backend-developer',
         transcriptPath: `/tmp/transcripts/${VALID_UUID}.jsonl`,
         completion: expect.objectContaining({
-          executorId: 'sdk-subagent', verdict: 'unverified', phaseKind: null,
+          executorId: 'sdk-subagent',
+          verdict: 'unverified',
+          phaseKind: null,
         }),
       }),
     );
@@ -1101,5 +1175,124 @@ describe('SubagentHookHandler — session agent identities (TASK_2026_533)', () 
 
     expect(owner.snapshot(PARENT)?.agentSessionCount).toBe(1);
     expect(owner.snapshot(TAB)?.agentSessionCount).toBe(0);
+  });
+});
+
+describe('SubagentHookHandler — workspace memory for subagents', () => {
+  const signal = { signal: new AbortController().signal };
+
+  function build(buildSubagentBlock?: jest.Mock<Promise<string>, [string?]>): {
+    handler: SubagentHookHandler;
+    registry: jest.Mocked<SubagentRegistryService>;
+    logger: jest.Mocked<Logger>;
+  } {
+    const logger = makeLogger();
+    const registry = makeRegistry(null);
+    const handler = new SubagentHookHandler(
+      logger,
+      registry,
+      new SubagentStopCallbackRegistry(logger),
+      new SessionStatsOwnerService(),
+      undefined,
+      buildSubagentBlock && { buildSubagentBlock },
+    );
+    return { handler, registry, logger };
+  }
+
+  async function start(
+    handler: SubagentHookHandler,
+    options?: { memoryContext?: boolean },
+    workspacePath = '/workspace',
+  ): Promise<HookJSONOutput | undefined> {
+    const hook = handler.createHooks(
+      workspacePath,
+      'session-1',
+      undefined,
+      options,
+    ).SubagentStart?.[0].hooks[0];
+    return hook?.(startInput(), 'tu-1', signal);
+  }
+
+  const expectRegistered = (
+    registry: jest.Mocked<SubagentRegistryService>,
+  ): void => {
+    expect(registry.register).toHaveBeenCalledTimes(1);
+    expect(registry.register).toHaveBeenCalledWith(
+      expect.objectContaining({ toolCallId: 'tu-1', agentId: 'agent-xyz' }),
+    );
+  };
+
+  it('returns the block as additionalContext after the registration', async () => {
+    const buildBlock = jest.fn(async (_root?: string) => 'MEMORY BLOCK');
+    const { handler, registry } = build(buildBlock);
+
+    expect(await start(handler, { memoryContext: true })).toEqual({
+      continue: true,
+      hookSpecificOutput: {
+        hookEventName: 'SubagentStart',
+        additionalContext: 'MEMORY BLOCK',
+      },
+    });
+    expect(buildBlock).toHaveBeenCalledWith('/workspace');
+    expectRegistered(registry);
+    expect(registry.register.mock.invocationCallOrder[0]).toBeLessThan(
+      buildBlock.mock.invocationCallOrder[0],
+    );
+  });
+
+  it.each([undefined, {}, { memoryContext: false }])(
+    'reads no memory with the options %p',
+    async (options) => {
+      const buildBlock = jest.fn(async (_root?: string) => 'MEMORY BLOCK');
+      const { handler, registry } = build(buildBlock);
+
+      expect(await start(handler, options)).toEqual({ continue: true });
+      expect(buildBlock).not.toHaveBeenCalled();
+      expectRegistered(registry);
+    },
+  );
+
+  it('reads no memory without a workspace', async () => {
+    const buildBlock = jest.fn(async (_root?: string) => 'MEMORY BLOCK');
+    const { handler, registry } = build(buildBlock);
+
+    expect(await start(handler, { memoryContext: true }, '')).toEqual({
+      continue: true,
+    });
+    expect(buildBlock).not.toHaveBeenCalled();
+    expectRegistered(registry);
+  });
+
+  it('adds nothing for an empty block', async () => {
+    const { handler, registry } = build(jest.fn(async (_root?: string) => ''));
+
+    expect(await start(handler, { memoryContext: true })).toEqual({
+      continue: true,
+    });
+    expectRegistered(registry);
+  });
+
+  it('continues without memory when the injector throws', async () => {
+    const { handler, registry, logger } = build(
+      jest.fn(async (_root?: string) => {
+        throw new Error('store closed');
+      }),
+    );
+
+    expect(await start(handler, { memoryContext: true })).toEqual({
+      continue: true,
+    });
+    expect(logger.warn).toHaveBeenCalledTimes(1);
+    expect(logger.error).not.toHaveBeenCalled();
+    expectRegistered(registry);
+  });
+
+  it('continues without memory on a host without an injector', async () => {
+    const { handler, registry } = build();
+
+    expect(await start(handler, { memoryContext: true })).toEqual({
+      continue: true,
+    });
+    expectRegistered(registry);
   });
 });

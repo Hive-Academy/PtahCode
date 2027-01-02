@@ -96,8 +96,9 @@ export interface SecretScanResult {
 }
 
 /**
- * A PEM block body, which the shared `redactSecrets` does not cover: it keys on
- * `name: value` shapes, and a key block has neither.
+ * A PEM block. The shared `redactSecrets` also covers it and keeps its fence
+ * lines. It is matched here first to count the blocks and to close a block that
+ * has no END line.
  */
 const PEM_BLOCK =
   /-----BEGIN [A-Z ]*PRIVATE KEY-----[\s\S]*?(-----END [A-Z ]*PRIVATE KEY-----|$)/g;
@@ -117,10 +118,15 @@ export function scanSecrets(text: string): SecretScanResult {
     return `-----BEGIN PRIVATE KEY-----\n${REDACTED}\n-----END PRIVATE KEY-----`;
   });
   const redacted = redactSecrets(withoutPem);
-  const markers = (redacted.match(new RegExp(escapeRegExp(REDACTED), 'g')) ?? [])
+  const markers = (
+    redacted.match(new RegExp(escapeRegExp(REDACTED), 'g')) ?? []
+  ).length;
+  const already = (text.match(new RegExp(escapeRegExp(REDACTED), 'g')) ?? [])
     .length;
-  const already = (text.match(new RegExp(escapeRegExp(REDACTED), 'g')) ?? []).length;
-  return { text: redacted, redactedCount: Math.max(markers - already, pemCount) };
+  return {
+    text: redacted,
+    redactedCount: Math.max(markers - already, pemCount),
+  };
 }
 
 function escapeRegExp(value: string): string {

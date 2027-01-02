@@ -1,7 +1,7 @@
 import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from 'fs';
 import { tmpdir } from 'os';
 import { join, resolve } from 'path';
-import { worktreeMainRoot } from './git-main-checkout-root';
+import { worktreeMainRoot } from './worktree-main-root';
 
 describe('worktreeMainRoot', () => {
   let base: string;
@@ -11,20 +11,30 @@ describe('worktreeMainRoot', () => {
     base = mkdtempSync(join(tmpdir(), 'git-main-root-'));
     main = join(base, 'repo');
     mkdirSync(join(main, '.git', 'worktrees', 'wt'), { recursive: true });
-    writeFileSync(join(main, '.git', 'worktrees', 'wt', 'commondir'), '../..\n');
+    writeFileSync(
+      join(main, '.git', 'worktrees', 'wt', 'commondir'),
+      '../..\n',
+    );
   });
 
   afterEach(() => {
     rmSync(base, { recursive: true, force: true });
   });
 
-  function linkWorktree(dir: string, pointer: string, backPointer = true): void {
+  function linkWorktree(
+    dir: string,
+    pointer: string,
+    backPointer = true,
+  ): void {
     mkdirSync(dir, { recursive: true });
     writeFileSync(join(dir, '.git'), `gitdir: ${pointer}\n`);
     const gitDir = resolve(dir, pointer);
     if (backPointer) {
       mkdirSync(gitDir, { recursive: true });
-      writeFileSync(join(gitDir, 'gitdir'), `${join(dir, '.git').replace(/\\/g, '/')}\n`);
+      writeFileSync(
+        join(gitDir, 'gitdir'),
+        `${join(dir, '.git').replace(/\\/g, '/')}\n`,
+      );
     }
   }
 
@@ -34,6 +44,48 @@ describe('worktreeMainRoot', () => {
     const forged = join(base, 'other-workspace');
     linkWorktree(forged, join(main, '.git', 'worktrees', 'wt'), false);
     expect(worktreeMainRoot(forged)).toBeNull();
+  });
+
+  it('rejects a matching back-pointer with a redirected commondir', () => {
+    const wt = join(base, 'wt');
+    const admin = join(base, 'other', '.git', 'worktrees', 'wt');
+    linkWorktree(wt, admin);
+    writeFileSync(join(admin, 'commondir'), join(main, '.git'));
+    expect(worktreeMainRoot(wt)).toBeNull();
+  });
+
+  it('rejects an admin directory symlinked outside the checkout', () => {
+    const wt = join(base, 'wt');
+    const admin = join(base, 'outside');
+    const registration = join(main, '.git', 'worktrees', 'alias');
+    mkdirSync(admin);
+    symlinkSync(admin, registration, 'junction');
+    linkWorktree(wt, registration);
+    writeFileSync(join(admin, 'commondir'), '../..\n');
+    expect(worktreeMainRoot(wt)).toBeNull();
+  });
+
+  // Windows can return ENOENT instead of ENOTDIR for a file in the path.
+  (process.platform === 'win32' ? it.skip : it)(
+    'stops on a non-directory instead of adopting its parent worktree',
+    () => {
+      const wt = join(base, 'wt');
+      linkWorktree(wt, join(main, '.git', 'worktrees', 'wt'));
+      const file = join(wt, 'file');
+      writeFileSync(file, '');
+      expect(worktreeMainRoot(file)).toBeNull();
+    },
+  );
+
+  it('stops at a malformed marker inside a worktree', () => {
+    const wt = join(base, 'wt');
+    linkWorktree(wt, join(main, '.git', 'worktrees', 'wt'));
+    const nested = join(wt, 'nested');
+    const admin = join(main, '.git', 'worktrees', 'nested');
+    linkWorktree(nested, admin);
+    writeFileSync(join(admin, 'commondir'), '../..\n');
+    writeFileSync(join(nested, '.git'), `broken\ngitdir: ${admin}\n`);
+    expect(worktreeMainRoot(nested)).toBeNull();
   });
 
   it('accepts a worktree opened through a directory symlink or junction', () => {

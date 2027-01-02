@@ -8,19 +8,29 @@
  * without SQLite support). Following the established pattern from
  * `agent-namespace.builder.ts` and `git-namespace.builder.ts`.
  *
- * Workspace-scope option bag is supported on ptah.memory.search.
+ * ptah.memory.search searches the caller's workspace unless the options bag asks
+ * for another scope, like the MCP tool ptah_memory_search. ptah.memory.list
+ * follows the same rule. Purge always uses the open workspace. All three
+ * operations share the checkout mapping for that workspace, while an explicit
+ * search root stays literal.
  * Zod validation is applied at the MCP boundary for MemorySearchOptions.
  */
 
 import { z } from 'zod';
+import { getCallerCapability } from '../mcp-core/mcp-request-context';
 import type {
   IMemoryReader,
   IMemoryLister,
   IMemoryUsageRecorder,
   MemoryHit,
+  MemoryReadScope,
   MemoryRecord,
 } from '@ptah-extension/memory-contracts';
-import type { IMemoryWriter } from '@ptah-extension/platform-core';
+import {
+  checkoutMemoryScope,
+  type CheckoutMemoryScope,
+  type IMemoryWriter,
+} from '@ptah-extension/platform-core';
 
 export interface MemoryNamespaceDependencies {
   getMemorySearch: () => IMemoryReader | undefined;
@@ -36,17 +46,42 @@ export interface MemoryNamespaceDependencies {
 /**
  * Options bag for ptah.memory.search.
  *
- * - `workspace: true` — scope search to the active workspace (auto-injected root).
- * - `workspaceRoot: '/abs/path'` — scope search to an explicit absolute path (wins over `workspace`).
- * - `maxResults` — maximum hits to return (default: 10, capped to 50 by service).
+ * - `workspace` — the caller's workspace (auto-injected root). This is the default,
+ *   so the option changes nothing; `workspace: false` does not widen the search.
+ * - `workspaceRoot: '/abs/path'` — scope search to an explicit absolute path.
+ * - `global: true` — search all workspaces. The only way to do so.
+ * - `maxResults` — maximum hits to return (default: 10, integer from 1 to 50).
  *
- * When both `workspace` and `workspaceRoot` are supplied, `workspaceRoot` wins,
- * consistent with the frontend filter behaviour.
+ * `workspaceRoot` wins over both `workspace` and `global`.
  */
 export interface MemorySearchOptions {
   workspace?: boolean;
   workspaceRoot?: string;
+  global?: boolean;
   maxResults?: number;
+}
+
+/** Largest `maxResults` of `ptah_memory_search`, the memory namespace's cap. */
+export const MEMORY_SEARCH_MAX_RESULTS = 50;
+
+/** Added to a `ptah_memory_search` result whose `global: true` was not applied. */
+export const MEMORY_SEARCH_WORKSPACE_ONLY_NOTE =
+  'Searched the active workspace: searching all workspaces needs a privileged caller.';
+
+/** Added to a `ptah.memory.list` result whose `global: true` was not applied. */
+export const MEMORY_LIST_WORKSPACE_ONLY_NOTE =
+  'Listed the active workspace: listing all workspaces needs a privileged caller.';
+
+/**
+ * Added to a `ptah_memory_search` result whose explicit `workspaceRoot` was not
+ * applied; names the active root that was searched instead, if one is open.
+ */
+export function memorySearchActiveRootNote(
+  activeRoot: string | undefined,
+): string {
+  return activeRoot
+    ? `Searched the active workspace (${activeRoot}): searching another workspaceRoot needs a privileged caller.`
+    : 'No workspace root was searched: searching another workspaceRoot needs a privileged caller.';
 }
 
 /**
@@ -64,93 +99,99 @@ export interface MemorySearchOptions {
 export const MemorySearchOptionsSchema = z.object({
   workspace: z.boolean().optional(),
   workspaceRoot: z.string().min(1).optional(),
-  maxResults: z.number().int().positive().max(50).optional(),
+  global: z.boolean().optional(),
+  maxResults: z
+    .number()
+    .int()
+    .positive()
+    .max(MEMORY_SEARCH_MAX_RESULTS)
+    .optional(),
 });
 
 /**
- * Search result with an optional `scope` hint so the agent knows whether its
- * workspace-scope request was honoured or silently fell back to global.
+ * Search result with the `scope` that applied, so the agent knows whether the
+ * hits come from one workspace or from all of them.
  */
 export type MemorySearchResult =
   | {
       hits: readonly MemoryHit[];
       bm25Only: boolean;
       scope: 'workspace' | 'global';
-      /** Present only when `workspace: true` was requested but no workspace was open. */
+      /** Present only when the caller's workspace was to be searched but none was open. */
       reason?: 'no_workspace';
+      note?: string;
+      /** Explains `reason` and how to search all workspaces on purpose. */
+      message?: string;
     }
-  | { hits: []; bm25Only: true; scope: 'global' | 'workspace'; error: string };
+  | {
+      hits: [];
+      bm25Only: true;
+      scope: 'global' | 'workspace';
+      note?: string;
+      error: string;
+    };
+
+/**
+ * Options bag for ptah.memory.list. Lists the caller's workspace unless
+ * `global: true` asks for the memories of all workspaces.
+ */
+export interface MemoryListOptions {
+  tier?: string;
+  limit?: number;
+  offset?: number;
+  global?: boolean;
+}
+
+export type MemoryListResult =
+  | {
+      memories: readonly MemoryRecord[];
+      total: number;
+      /** Present only when the caller's workspace was to be listed but none was open. */
+      reason?: 'no_workspace';
+      /** Explains `reason` and how to list all workspaces on purpose. */
+      message?: string;
+      /** Present when `global: true` was ignored for a non-privileged caller. */
+      note?: string;
+    }
+  | { memories: []; total: 0; error: string };
 
 export interface MemoryNamespace {
   search(
     query: string,
     optionsOrMaxResults?: unknown,
   ): Promise<MemorySearchResult>;
-  list(options?: {
-    tier?: string;
-    limit?: number;
-    offset?: number;
-  }): Promise<
-    | { memories: readonly MemoryRecord[]; total: number }
-    | { memories: []; total: 0; error: string }
-  >;
+  list(options?: MemoryListOptions): Promise<MemoryListResult>;
   purgeBySubjectPattern(
     pattern: string,
     mode: 'substring' | 'like',
   ): Promise<{ deleted: number } | { deleted: 0; error: string }>;
 }
 
-/**
- * Resolve the effective workspace root and scope label from the options bag.
- *
- * Resolution order (matches frontend filter precedence):
- * 1. `options.workspaceRoot` (explicit absolute path) — always wins.
- * 2. `options.workspace === true` — auto-inject active workspace root.
- * 3. No option / number override (legacy positional) — global (undefined workspaceRoot).
- *
- * The second argument accepts `unknown` because the MCP boundary receives
- * untrusted JSON. Object inputs are validated via `MemorySearchOptionsSchema`
- * using `safeParse`. Any other value, and an object that fails the schema,
- * yields `{ error }`: the search does not run, so an invalid options bag never
- * changes the scope. No TypeError escapes.
- *
- * Returns `{ workspaceRoot, scope, noWorkspaceFallback, validatedOpts }`.
- * `validatedOpts` carries the parsed `MemorySearchOptions` when an object
- * passed validation (used by the caller to read `maxResults`).
- */
+/** The storage keys of the open folder; an open worktree has its old key too. */
+function openMemoryScope(root: string): CheckoutMemoryScope | undefined {
+  return root?.trim() ? checkoutMemoryScope(root) : undefined;
+}
+
+/** Validate the count before resolving an explicit root, global opt-in or open folder. */
 function resolveSearchScope(
   optionsOrMaxResults: unknown,
   getWorkspaceRoot: () => string,
 ):
   | {
-      workspaceRoot: string | undefined;
+      readScope: MemoryReadScope;
       scope: 'workspace' | 'global';
-      noWorkspaceFallback: boolean;
-      validatedOpts: MemorySearchOptions | undefined;
+      noWorkspace: boolean;
+      validatedOpts: MemorySearchOptions;
+      note?: string;
     }
   | { error: string } {
-  if (
-    optionsOrMaxResults === undefined ||
+  const options =
     typeof optionsOrMaxResults === 'number'
-  ) {
-    return {
-      workspaceRoot: undefined,
-      scope: 'global',
-      noWorkspaceFallback: false,
-      validatedOpts: undefined,
-    };
-  }
-  if (
-    optionsOrMaxResults === null ||
-    typeof optionsOrMaxResults !== 'object' ||
-    Array.isArray(optionsOrMaxResults)
-  ) {
-    return {
-      error:
-        'Invalid search options: pass an options object or a result count.',
-    };
-  }
-  const parsed = MemorySearchOptionsSchema.safeParse(optionsOrMaxResults);
+      ? { maxResults: optionsOrMaxResults }
+      : optionsOrMaxResults;
+  const parsed = MemorySearchOptionsSchema.safeParse(
+    options === undefined ? {} : options,
+  );
   if (!parsed.success) {
     const issues = parsed.error.issues
       .map((issue) =>
@@ -161,41 +202,49 @@ function resolveSearchScope(
       .join('; ');
     return { error: `Invalid search options: ${issues}` };
   }
+  const validatedOpts = parsed.data;
 
-  const opts = parsed.data;
-  if (opts.workspaceRoot !== undefined) {
+  const privileged = getCallerCapability() === 'privileged';
+  if (privileged && validatedOpts.workspaceRoot !== undefined) {
     return {
-      workspaceRoot: opts.workspaceRoot,
+      readScope: { kind: 'workspace', root: validatedOpts.workspaceRoot },
       scope: 'workspace',
-      noWorkspaceFallback: false,
-      validatedOpts: opts,
+      noWorkspace: false,
+      validatedOpts,
     };
   }
 
-  if (opts.workspace === true) {
-    const root = getWorkspaceRoot();
-    if (!root) {
-      return {
-        workspaceRoot: undefined,
-        scope: 'global',
-        noWorkspaceFallback: true,
-        validatedOpts: opts,
-      };
-    }
+  if (privileged && validatedOpts.global === true) {
     return {
-      workspaceRoot: root,
-      scope: 'workspace',
-      noWorkspaceFallback: false,
-      validatedOpts: opts,
+      readScope: { kind: 'all-workspaces' },
+      scope: 'global',
+      noWorkspace: false,
+      validatedOpts,
     };
   }
+
+  const open = openMemoryScope(getWorkspaceRoot());
+  // `workspaceRoot` wins over `global`, so its note takes precedence too.
+  const note =
+    validatedOpts.workspaceRoot !== undefined
+      ? memorySearchActiveRootNote(open?.root)
+      : validatedOpts.global
+        ? MEMORY_SEARCH_WORKSPACE_ONLY_NOTE
+        : undefined;
   return {
-    workspaceRoot: undefined,
-    scope: 'global',
-    noWorkspaceFallback: false,
-    validatedOpts: opts,
+    readScope: { kind: 'workspace', ...(open ?? { root: '' }) },
+    scope: 'workspace',
+    noWorkspace: !open,
+    note,
+    validatedOpts,
   };
 }
+
+const NO_WORKSPACE_MESSAGE =
+  'No workspace is open, so no memories were searched. To search the memories of all workspaces on purpose, pass global: true.';
+
+const NO_WORKSPACE_LIST_MESSAGE =
+  'No workspace is open, so no memories were listed. To list the memories of all workspaces on purpose, pass global: true.';
 
 export function buildMemoryNamespace(
   deps: MemoryNamespaceDependencies,
@@ -214,37 +263,48 @@ export function buildMemoryNamespace(
       query: string,
       optionsOrMaxResults?: unknown,
     ): Promise<MemorySearchResult> => {
-      const reader = getMemorySearch();
-      if (!reader) {
-        return {
-          hits: [] as [],
-          bm25Only: true as const,
-          scope: 'global',
-          error: 'Memory search service not available',
-        };
-      }
-
       const resolved = resolveSearchScope(
         optionsOrMaxResults,
         getWorkspaceRoot,
       );
       if ('error' in resolved) {
         return {
-          hits: [] as [],
-          bm25Only: true as const,
+          hits: [],
+          bm25Only: true,
           scope: 'workspace',
           error: resolved.error,
         };
       }
-      const { workspaceRoot, scope, noWorkspaceFallback, validatedOpts } =
-        resolved;
-      const maxResults =
-        typeof optionsOrMaxResults === 'number'
-          ? optionsOrMaxResults
-          : (validatedOpts?.maxResults ?? 10);
+      const { readScope, scope, noWorkspace, validatedOpts } = resolved;
+      const maxResults = validatedOpts.maxResults ?? 10;
+
+      const scopeInfo = resolved.note
+        ? { scope, note: resolved.note }
+        : { scope };
+      const reader = getMemorySearch();
+      if (!reader) {
+        return {
+          hits: [] as [],
+          bm25Only: true as const,
+          ...scopeInfo,
+          error: 'Memory search service not available',
+        };
+      }
+
+      if (noWorkspace) {
+        // A workspace-scoped request never widens to every workspace: without
+        // a workspace root there is nothing to search.
+        return {
+          hits: [],
+          bm25Only: true,
+          ...scopeInfo,
+          reason: 'no_workspace',
+          message: NO_WORKSPACE_MESSAGE,
+        };
+      }
 
       try {
-        const result = await reader.search(query, maxResults, workspaceRoot);
+        const result = await reader.search(query, maxResults, readScope);
         try {
           getMemoryUsageRecorder?.()?.recordUse(
             result.hits.map((hit) => hit.memoryId),
@@ -254,25 +314,18 @@ export function buildMemoryNamespace(
             error: error instanceof Error ? error.message : String(error),
           });
         }
-        if (noWorkspaceFallback) {
-          return { ...result, scope, reason: 'no_workspace' as const };
-        }
-        return { ...result, scope };
+        return { ...result, ...scopeInfo };
       } catch (err) {
         return {
           hits: [] as [],
           bm25Only: true as const,
-          scope,
+          ...scopeInfo,
           error: err instanceof Error ? err.message : String(err),
         };
       }
     },
 
-    list: async (options?: {
-      tier?: string;
-      limit?: number;
-      offset?: number;
-    }) => {
+    list: async (options?: MemoryListOptions): Promise<MemoryListResult> => {
       const lister = getMemoryStore();
       if (!lister) {
         return {
@@ -281,13 +334,39 @@ export function buildMemoryNamespace(
           error: 'Memory store not available',
         };
       }
+      // The store reads a blank root as "every workspace", so only an explicit
+      // `global: true` from a privileged caller may reach it without a root,
+      // the same gate that `resolveSearchScope` applies to search.
+      const globalRequested = options?.global === true;
+      const allWorkspaces =
+        globalRequested && getCallerCapability() === 'privileged';
+      const noteInfo =
+        globalRequested && !allWorkspaces
+          ? { note: MEMORY_LIST_WORKSPACE_ONLY_NOTE }
+          : {};
+      const open = allWorkspaces
+        ? undefined
+        : openMemoryScope(getWorkspaceRoot());
+      if (!allWorkspaces && !open) {
+        return {
+          memories: [],
+          total: 0,
+          reason: 'no_workspace',
+          message: NO_WORKSPACE_LIST_MESSAGE,
+          ...noteInfo,
+        };
+      }
       try {
-        return lister.listAll(
-          getWorkspaceRoot(),
+        const listed = lister.listAll(
+          open?.root,
           options?.tier,
           options?.limit ?? 50,
           options?.offset ?? 0,
+          ...(open?.legacyRoot === undefined
+            ? []
+            : [{ kind: 'unowned' as const, ...open }]),
         );
+        return { ...listed, ...noteInfo };
       } catch (err) {
         return {
           memories: [] as [],
@@ -311,8 +390,8 @@ export function buildMemoryNamespace(
       if (mode !== 'substring' && mode !== 'like') {
         return { deleted: 0 as const, error: 'Invalid mode' };
       }
-      const workspaceRoot = getWorkspaceRoot();
-      if (!workspaceRoot) {
+      const open = openMemoryScope(getWorkspaceRoot());
+      if (!open) {
         return {
           deleted: 0 as const,
           error:
@@ -323,7 +402,8 @@ export function buildMemoryNamespace(
         const deleted = writer.purgeBySubjectPattern(
           pattern,
           mode,
-          workspaceRoot,
+          open.root,
+          ...(open.legacyRoot === undefined ? [] : [open.legacyRoot]),
         );
         return { deleted };
       } catch (err) {

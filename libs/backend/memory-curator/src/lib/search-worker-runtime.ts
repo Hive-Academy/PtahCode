@@ -56,7 +56,7 @@ function toMemoryPartition(
 ): MemoryPartition | undefined {
   if (partition === undefined) return undefined;
   return partition.kind === 'unowned'
-    ? { kind: 'unowned', root: partition.root }
+    ? { ...partition, root: partition.root }
     : partition;
 }
 

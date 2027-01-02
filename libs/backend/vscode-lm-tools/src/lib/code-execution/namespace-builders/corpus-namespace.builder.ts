@@ -79,14 +79,11 @@ const CorpusFilterSchema = z
  */
 export type CorpusBuildResult = { corpus: CorpusRef } | { error: string };
 export type CorpusListResult =
-  | { corpora: readonly CorpusListEntry[] }
-  | { error: string };
+  { corpora: readonly CorpusListEntry[] } | { error: string };
 export type CorpusRebuildResultEnvelope =
-  | { added: number; removed: number }
-  | { error: string };
+  { added: number; removed: number } | { error: string };
 export type CorpusPrimeResultEnvelope =
-  | { sessionId: string }
-  | { error: string };
+  { sessionId: string } | { error: string };
 
 export interface CorpusNamespace {
   build(name: string, filter?: unknown): Promise<CorpusBuildResult>;
@@ -115,6 +112,16 @@ export function buildCorpusNamespace(
 ): CorpusNamespace {
   const { getKnowledgeAgent, getWorkspaceRoot } = deps;
 
+  // The agent resolves these two operations by globally unique name. Check
+  // membership in the caller's literal folder before a rebuild or launch.
+  function ownsCorpus(agent: IKnowledgeAgent, name: string): boolean {
+    const root = getWorkspaceRoot();
+    if (!root.trim()) return false;
+    return agent
+      .listCorpora(root)
+      .some((c) => c.name === name && c.workspaceRoot === root);
+  }
+
   return {
     build: async (
       name: string,
@@ -139,14 +146,15 @@ export function buildCorpusNamespace(
         };
       }
 
-      // workspaceRoot is ALWAYS injected — never taken from the model.
-      const params: BuildCorpusParams = {
-        name: parsedName.data,
-        workspaceRoot: getWorkspaceRoot(),
-        ...parsedFilter.data,
-      };
-
       try {
+        const workspaceRoot = getWorkspaceRoot();
+        if (!workspaceRoot.trim()) return { error: 'No workspace open' };
+        // workspaceRoot is ALWAYS injected — never taken from the model.
+        const params: BuildCorpusParams = {
+          name: parsedName.data,
+          workspaceRoot,
+          ...parsedFilter.data,
+        };
         const corpus = await agent.buildCorpus(params);
         return { corpus };
       } catch (err: unknown) {
@@ -160,7 +168,9 @@ export function buildCorpusNamespace(
         return { error: SERVICE_UNAVAILABLE };
       }
       try {
-        const corpora = agent.listCorpora(getWorkspaceRoot());
+        const workspaceRoot = getWorkspaceRoot();
+        if (!workspaceRoot.trim()) return { error: 'No workspace open' };
+        const corpora = agent.listCorpora(workspaceRoot);
         return { corpora };
       } catch (err: unknown) {
         return { error: errorMessage(err) };
@@ -179,6 +189,9 @@ export function buildCorpusNamespace(
         };
       }
       try {
+        if (!ownsCorpus(agent, parsedName.data)) {
+          return { error: 'Corpus not found' };
+        }
         const { added, removed } = await agent.rebuildCorpus(parsedName.data);
         return { added, removed };
       } catch (err: unknown) {
@@ -198,6 +211,9 @@ export function buildCorpusNamespace(
         };
       }
       try {
+        if (!ownsCorpus(agent, parsedName.data)) {
+          return { error: 'Corpus not found' };
+        }
         const { sessionId } = await agent.primeCorpus(parsedName.data);
         return { sessionId };
       } catch (err: unknown) {

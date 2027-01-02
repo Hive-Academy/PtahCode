@@ -586,6 +586,16 @@ describe('buildFilesNamespace — list', () => {
 // buildHelpMethod / HELP_DOCS
 // ---------------------------------------------------------------------------
 
+describe('help of the memory namespace', () => {
+  it('says that a purge covers quarantined rows and, in a worktree, the main checkout', () => {
+    const text = HELP_DOCS['memory'].replace(/\s+/g, ' ');
+    expect(text).toContain('also quarantined ones, which list does not show');
+    expect(text).toContain(
+      'In a linked git worktree it deletes from two folders: the main checkout',
+    );
+  });
+});
+
 describe('help of the code namespace', () => {
   it('lists code in the overview of both profiles and serves a code topic', async () => {
     for (const profile of ['apps', 'coding'] as const) {

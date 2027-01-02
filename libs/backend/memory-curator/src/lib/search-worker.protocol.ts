@@ -57,6 +57,7 @@ export const memoryPartitionSchema = z.discriminatedUnion('kind', [
     .object({
       kind: z.literal('unowned'),
       root: z.string().nullable().optional(),
+      legacyRoot: z.string().optional(),
     })
     .strict(),
   z

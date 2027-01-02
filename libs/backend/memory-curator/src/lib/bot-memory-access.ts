@@ -110,7 +110,7 @@ export class BotMemoryAccess implements IBotMemoryAccess<BotMemoryAccessPayloads
     const page = await this.searchService.search(
       query,
       topK,
-      access.partition.root,
+      { kind: 'workspace', root: access.partition.root },
       access.partition,
       botCacheKeyPrincipal(access),
     );

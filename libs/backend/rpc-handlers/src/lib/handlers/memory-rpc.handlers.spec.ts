@@ -15,6 +15,9 @@
  */
 
 import 'reflect-metadata';
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { container } from 'tsyringe';
 import {
   BackgroundEligibilityService,
@@ -276,9 +279,16 @@ function buildHandlersWithStore<TStore extends object>(
       role,
       providerId,
       {
-        'memory-curator': agreement.mixedRoleMatrix['memory-curator'][toBackgroundMatrixProviderId(providerId)],
+        'memory-curator':
+          agreement.mixedRoleMatrix['memory-curator'][
+            toBackgroundMatrixProviderId(providerId)
+          ],
       },
-      { connection: agreement.connections[0], auth: agreement.authStates[1], stale: agreement.staleStates[0] },
+      {
+        connection: agreement.connections[0],
+        auth: agreement.authStates[1],
+        stale: agreement.staleStates[0],
+      },
       { 'memory-curator': agreement.hosts[0] },
       false,
     ),
@@ -441,23 +451,20 @@ describe('MemoryRpcHandlers — memory:search workspaceRoot forwarding', () => {
     expect(result).toEqual({ hits: [], bm25Only: false });
   });
 
-  it('ignores invalid workspaceRoot (empty string) and treats it as absent', async () => {
-    const { rpcHandler, search } = buildHandlers(['/workspace/project']);
-    search.searchRich.mockResolvedValue({ hits: [], bm25Only: false });
-
-    await rpcHandler.call('memory:search', {
-      query: 'hello',
-      workspaceRoot: '', // empty — Zod min(1) rejects it
-    });
-
-    // workspaceRoot should be undefined (schema rejected the empty string)
-    expect(search.searchRich).toHaveBeenCalledWith(
-      'hello',
-      10,
-      undefined,
-      expect.any(Number),
-    );
-  });
+  it.each(['', '   ', 42])(
+    'rejects invalid root %p without widening search or list to every workspace',
+    async (workspaceRoot) => {
+      const { rpcHandler, search, store } = buildHandlers();
+      await expect(
+        rpcHandler.call('memory:search', { query: 'hello', workspaceRoot }),
+      ).rejects.toMatchObject({ errorCode: 'INVALID_PARAMS' });
+      await expect(
+        rpcHandler.call('memory:list', { workspaceRoot }),
+      ).rejects.toMatchObject({ errorCode: 'INVALID_PARAMS' });
+      expect(search.searchRich).not.toHaveBeenCalled();
+      expect(store.list).not.toHaveBeenCalled();
+    },
+  );
 
   it('preserves workspaceRoot when topK is invalid (topK: 0 fails positive() but must not drop scope)', async () => {
     // Regression: previously parsed = MemorySearchParamsSchema.safeParse(params) and on failure
@@ -1245,38 +1252,60 @@ describe('MemoryRpcHandlers — memory:getTriggers', () => {
 
   it('refuses a non-saveable curator pin before changing any settings', async () => {
     const { rpcHandler, workspaceProvider, logger } = buildHandlers();
-    workspaceProvider.__state.config.set('ptah.memory.curatorProvider', agreement.providers.codex);
-    const serializer = new RpcHandler(logger as unknown as Logger, undefined, undefined);
+    workspaceProvider.__state.config.set(
+      'ptah.memory.curatorProvider',
+      agreement.providers.codex,
+    );
+    const serializer = new RpcHandler(
+      logger as unknown as Logger,
+      undefined,
+      undefined,
+    );
     const method = 'memory:setTriggers';
-    serializer.registerMethod(method, (params) => rpcHandler.call(method, params));
+    serializer.registerMethod(method, (params) =>
+      rpcHandler.call(method, params),
+    );
 
-    await expect(serializer.handleMessage({
-      method,
-      params: {
-        triggers: { curatorProvider: agreement.providers.grok, idleMs: 20_000 },
-        enabled: false,
-      },
-      correlationId: 'curator-pin',
-    })).resolves.toStrictEqual({
+    await expect(
+      serializer.handleMessage({
+        method,
+        params: {
+          triggers: {
+            curatorProvider: agreement.providers.grok,
+            idleMs: 20_000,
+          },
+          enabled: false,
+        },
+        correlationId: 'curator-pin',
+      }),
+    ).resolves.toStrictEqual({
       success: false,
-      error: 'The background provider cannot be saved (memory-curator: deferred-provider).',
+      error:
+        'The background provider cannot be saved (memory-curator: deferred-provider).',
       errorCode: 'MODEL_NOT_AVAILABLE',
       cause: 'deferred-provider',
       blockingCell: 'memory-curator',
       correlationId: 'curator-pin',
     });
     expect(workspaceProvider.setConfiguration).not.toHaveBeenCalled();
-    expect(workspaceProvider.getConfiguration('ptah', 'memory.curatorProvider')).toBe(agreement.providers.codex);
+    expect(
+      workspaceProvider.getConfiguration('ptah', 'memory.curatorProvider'),
+    ).toBe(agreement.providers.codex);
   });
 
   it('updates unrelated triggers without rechecking a stored ineligible pin', async () => {
     const { rpcHandler, workspaceProvider, decideRole } = buildHandlers();
-    workspaceProvider.__state.config.set('ptah.memory.curatorProvider', 'kimi-code');
+    workspaceProvider.__state.config.set(
+      'ptah.memory.curatorProvider',
+      'kimi-code',
+    );
 
-    await expect(rpcHandler.call('memory:setTriggers', {
-      triggers: { idleMs: 20_000 },
-      enabled: false,
-    })).resolves.toMatchObject({
+    await expect(
+      rpcHandler.call('memory:setTriggers', {
+        triggers: { idleMs: 20_000 },
+        enabled: false,
+      }),
+    ).resolves.toMatchObject({
       triggers: { curatorProvider: 'kimi-code', idleMs: 20_000 },
       enabled: false,
     });
@@ -2094,6 +2123,267 @@ function quarantineState(raw: RawTestDb, id: string) {
   };
 }
 
+describe('MemoryRpcHandlers — linked worktree partitions', () => {
+  let scratch: string;
+  let main: string;
+  let linked: string;
+  let folder: string;
+  let key: string;
+
+  beforeEach(() => {
+    scratch = mkdtempSync(join(tmpdir(), 'memory-rpc-'));
+    main = join(scratch, 'main');
+    linked = join(scratch, 'linked');
+    folder = join(linked, 'package');
+    key = join(main, 'package');
+    const gitDir = join(main, '.git', 'worktrees', 'linked');
+    mkdirSync(gitDir, { recursive: true });
+    mkdirSync(join(folder, 'child'), { recursive: true });
+    writeFileSync(join(gitDir, 'commondir'), '../..\n');
+    writeFileSync(join(gitDir, 'gitdir'), `${join(linked, '.git')}\n`);
+    writeFileSync(join(linked, '.git'), `gitdir: ${gitDir}\n`);
+  });
+
+  afterEach(() => {
+    for (const raw of openRawDbs.splice(0)) raw.close();
+    rmSync(scratch, { recursive: true, force: true });
+  });
+
+  it('lists, graphs and counts only ordinary rows of the matching package', async () => {
+    const { raw, rpcHandler } = buildRealStoreHandlers([folder]);
+    seedMemory(raw, 'shared', key, false);
+    seedMemory(raw, 'parent', main, false);
+    seedMemory(raw, 'sibling', join(main, 'other'), false);
+    raw
+      .prepare(
+        `INSERT INTO memories (id, workspace_root, tier, kind, content,
+          created_at, updated_at, last_used_at, owner_bot_id)
+         VALUES ('private', ?, 'recall', 'fact', 'bot', 1, 1, 1, 'bot-a')`,
+      )
+      .run(key);
+
+    await expect(
+      rpcHandler.call('memory:list', { workspaceRoot: folder }),
+    ).resolves.toMatchObject({
+      total: 1,
+      memories: [{ id: 'shared', workspaceRoot: key }],
+    });
+    await expect(
+      rpcHandler.call('memory:graph', { workspaceRoot: folder }),
+    ).resolves.toMatchObject({ totalMatching: 1 });
+    await expect(rpcHandler.call('memory:stats', {})).resolves.toMatchObject({
+      recall: 1,
+    });
+  });
+
+  it('lists, graphs, counts and purges the old rows of the open worktree, and no row of another one', async () => {
+    const { raw, rpcHandler } = buildRealStoreHandlers([linked]);
+    seedMemory(raw, 'shared', main, false);
+    seedMemory(raw, 'old', linked, false);
+    seedMemory(raw, 'other-worktree', join(scratch, 'linked-2'), false);
+    seedMemory(raw, 'old-subfolder', folder, false);
+
+    const page = (await rpcHandler.call('memory:list', {
+      workspaceRoot: linked,
+      limit: 1,
+    })) as { total: number };
+    expect(page.total).toBe(2);
+    const { memories } = (await rpcHandler.call('memory:list', {
+      workspaceRoot: linked,
+    })) as { memories: { id: string; workspaceRoot: string }[] };
+    expect(memories.map((m) => [m.id, m.workspaceRoot]).sort()).toEqual([
+      ['old', linked],
+      ['shared', main],
+    ]);
+    await expect(
+      rpcHandler.call('memory:graph', { workspaceRoot: linked }),
+    ).resolves.toMatchObject({ totalMatching: 2 });
+    await expect(
+      rpcHandler.call('memory:stats', { workspaceRoot: linked }),
+    ).resolves.toMatchObject({ recall: 2 });
+
+    await expect(
+      rpcHandler.call('memory:purgeBySubjectPattern', {
+        workspaceRoot: linked,
+        pattern: 'subject',
+        mode: 'substring',
+      }),
+    ).resolves.toEqual({ deleted: 2 });
+    expect(raw.prepare('SELECT id FROM memories ORDER BY id').all()).toEqual([
+      { id: 'old-subfolder' },
+      { id: 'other-worktree' },
+    ]);
+  });
+
+  it('lists and restores the quarantined rows of both folders, and no row of another one', async () => {
+    const { raw, rpcHandler } = buildRealStoreHandlers([linked]);
+    seedMemory(raw, 'shared', main, true);
+    seedMemory(raw, 'old', linked, true);
+    seedMemory(raw, 'other-worktree', join(scratch, 'linked-2'), true);
+
+    const { items } = (await rpcHandler.call('memory:listQuarantined', {
+      workspaceRoot: linked,
+    })) as { items: { id: string }[] };
+    expect(items.map((i) => i.id).sort()).toEqual(['old', 'shared']);
+    // A listed row names the main checkout, which is not an open folder.
+    await expect(
+      rpcHandler.call('memory:restoreQuarantined', {
+        workspaceRoot: main,
+        ids: ['shared'],
+      }),
+    ).resolves.toEqual({ restored: 1 });
+    await expect(
+      rpcHandler.call('memory:restoreQuarantined', {
+        workspaceRoot: linked,
+        all: true,
+      }),
+    ).resolves.toEqual({ restored: 1 });
+    expect(
+      raw
+        .prepare(
+          'SELECT id, workspace_root FROM memories WHERE quarantined_at IS NULL ORDER BY id',
+        )
+        .all(),
+    ).toEqual([
+      { id: 'old', workspace_root: linked },
+      { id: 'shared', workspace_root: main },
+    ]);
+  });
+
+  it.each([
+    [
+      'the worktree',
+      () => linked,
+      () => ({ checkout: 'main', worktree: 'linked' }),
+    ],
+    [
+      'a folder inside it',
+      () => folder,
+      () => ({ checkout: 'main/package', worktree: 'linked/package' }),
+    ],
+    ['the main checkout', () => main, () => undefined],
+  ])('memory:stats names both folders for %s', async (_name, root, names) => {
+    const { rpcHandler, store } = buildHandlers([root()]);
+    store.stats.mockReturnValue({
+      core: 0,
+      recall: 0,
+      archival: 0,
+      lastCuratedAt: null,
+    });
+    const stats = (await rpcHandler.call('memory:stats', {
+      workspaceRoot: root(),
+    })) as { linkedWorktree?: unknown };
+    expect(stats.linkedWorktree).toEqual(names());
+  });
+
+  it('does not reach the old rows of a worktree from the main checkout', async () => {
+    const { raw, rpcHandler } = buildRealStoreHandlers([main]);
+    seedMemory(raw, 'shared', main, false);
+    seedMemory(raw, 'old', linked, false);
+    await expect(
+      rpcHandler.call('memory:purgeBySubjectPattern', {
+        workspaceRoot: main,
+        pattern: 'subject',
+        mode: 'substring',
+      }),
+    ).resolves.toEqual({ deleted: 1 });
+    expect(raw.prepare('SELECT id FROM memories').all()).toEqual([
+      { id: 'old' },
+    ]);
+  });
+
+  it('maps curated search but leaves the code index at the open folder', async () => {
+    const { rpcHandler, search, codeSymbols } = buildHandlers([folder]);
+    search.searchRich.mockResolvedValue({ hits: [], bm25Only: true });
+    await rpcHandler.call('memory:search', {
+      workspaceRoot: folder,
+      query: 'needle',
+    });
+    expect(search.searchRich).toHaveBeenCalledWith(
+      'needle',
+      10,
+      key,
+      expect.any(Number),
+      { kind: 'unowned', root: key, legacyRoot: folder },
+    );
+    await rpcHandler.call('memory:stats', { workspaceRoot: folder });
+    expect(codeSymbols.count).toHaveBeenCalledWith(folder);
+  });
+
+  it('keeps explicitly requested folders outside the open set literal', async () => {
+    const { rpcHandler, store } = buildHandlers([folder]);
+    store.list.mockReturnValue({ memories: [], total: 0 });
+    for (const workspaceRoot of [linked, join(folder, 'child')]) {
+      await rpcHandler.call('memory:list', { workspaceRoot });
+      expect(store.list).toHaveBeenLastCalledWith(
+        expect.objectContaining({ workspaceRoot }),
+      );
+    }
+  });
+
+  it('routes the open worktree and its exact memory key to the same purge target', async () => {
+    const { rpcHandler, store } = buildHandlers([linked]);
+    for (const [workspaceRoot, ...legacyRoot] of [[linked, linked], [main]]) {
+      await rpcHandler.call('memory:purgeBySubjectPattern', {
+        pattern: 'test',
+        mode: 'substring',
+        workspaceRoot,
+      });
+      expect(store.purgeBySubjectPattern).toHaveBeenLastCalledWith(
+        'test',
+        'substring',
+        main,
+        ...legacyRoot,
+      );
+    }
+  });
+
+  it('refuses the main key when the worktree link cannot be verified', async () => {
+    const { rpcHandler, store } = buildHandlers([linked]);
+    writeFileSync(
+      join(main, '.git', 'worktrees', 'linked', 'gitdir'),
+      join(scratch, 'other', '.git'),
+    );
+    await expect(
+      rpcHandler.call('memory:purgeBySubjectPattern', {
+        workspaceRoot: main,
+        pattern: 'test',
+        mode: 'substring',
+      }),
+    ).rejects.toMatchObject({ errorCode: 'UNAUTHORIZED_WORKSPACE' });
+    expect(store.purgeBySubjectPattern).not.toHaveBeenCalled();
+  });
+
+  it('preserves raw containment without authorizing the canonical parent, children or siblings', async () => {
+    const { rpcHandler, store } = buildHandlers([folder]);
+    const purge = (workspaceRoot: string) =>
+      rpcHandler.call('memory:purgeBySubjectPattern', {
+        pattern: 'test',
+        mode: 'substring',
+        workspaceRoot,
+      });
+    for (const root of [main, join(key, 'child'), join(main, 'other')]) {
+      await expect(purge(root)).rejects.toMatchObject({
+        errorCode: 'UNAUTHORIZED_WORKSPACE',
+      });
+    }
+    expect(store.purgeBySubjectPattern).not.toHaveBeenCalled();
+    const child = join(folder, 'child');
+    await purge(child);
+    expect(store.purgeBySubjectPattern).toHaveBeenCalledWith(
+      'test',
+      'substring',
+      child,
+    );
+    await purge(key);
+    expect(store.purgeBySubjectPattern).toHaveBeenLastCalledWith(
+      'test',
+      'substring',
+      key,
+    );
+  });
+});
+
 /** One NULL-scope and one named-scope quarantined row, plus an active control. */
 function seedScopes(raw: RawTestDb): void {
   seedMemory(raw, 'q-null', null, true);
@@ -2431,7 +2721,8 @@ describe('MemoryRpcHandlers — memory:runNow outcome, reason and sentence', () 
   });
 
   it('saves an eligible native pin and carries a successful native run to the caller', async () => {
-    const { rpcHandler, curator, workspaceProvider, logger, decideRole } = buildHandlers();
+    const { rpcHandler, curator, workspaceProvider, logger, decideRole } =
+      buildHandlers();
     const providerId = agreement.providers.codex;
     const target = {
       providerId,
@@ -2448,19 +2739,25 @@ describe('MemoryRpcHandlers — memory:runNow outcome, reason and sentence', () 
       resolveWorkspaceTarget: jest.fn(),
       assertTargetDispatchable: jest.fn(),
     } satisfies IBackgroundTargetResolver;
-    const registry = new BackgroundNativeRunnerRegistry(logger as unknown as Logger);
-    const nativeRun = jest.fn(async (
-      _request: BackgroundRunRequest, resolvedTarget: BackgroundRunTarget, owner: BackgroundRunOwner,
-    ) => ({
-      jobId: owner.jobId,
-      text: '{"memories":[]}',
-      target: toBackgroundRunResultTarget(resolvedTarget),
-      providerId: resolvedTarget.providerId,
-      runtime: resolvedTarget.runtime,
-      model: resolvedTarget.model,
-      modelConfirmation: 'exact' as const,
-      toolCalls: [],
-    }));
+    const registry = new BackgroundNativeRunnerRegistry(
+      logger as unknown as Logger,
+    );
+    const nativeRun = jest.fn(
+      async (
+        _request: BackgroundRunRequest,
+        resolvedTarget: BackgroundRunTarget,
+        owner: BackgroundRunOwner,
+      ) => ({
+        jobId: owner.jobId,
+        text: '{"memories":[]}',
+        target: toBackgroundRunResultTarget(resolvedTarget),
+        providerId: resolvedTarget.providerId,
+        runtime: resolvedTarget.runtime,
+        model: resolvedTarget.model,
+        modelConfirmation: 'exact' as const,
+        toolCalls: [],
+      }),
+    );
     registry.register({
       kind: target.runtime,
       availability: () => agreement.hosts[0].availability,
@@ -2469,19 +2766,36 @@ describe('MemoryRpcHandlers — memory:runNow outcome, reason and sentence', () 
     });
     const eligibility = new BackgroundEligibilityService(
       registry,
-      { readProviderFacts: async () => new Map([[providerId, {
-        connection: agreement.connections[0],
-        authenticated: true,
-        stale: agreement.staleStates[0],
-      }]]) },
+      {
+        readProviderFacts: async () =>
+          new Map([
+            [
+              providerId,
+              {
+                connection: agreement.connections[0],
+                authenticated: true,
+                stale: agreement.staleStates[0],
+              },
+            ],
+          ]),
+      },
       { resolveInheritedTarget: async () => null },
     );
     const sdk = { run: jest.fn() };
-    const router = new BackgroundModelRouter(registry, resolver, eligibility, sdk);
+    const router = new BackgroundModelRouter(
+      registry,
+      resolver,
+      eligibility,
+      sdk,
+    );
     decideRole.mockImplementation(eligibility.decideRole.bind(eligibility));
     curator.curate.mockImplementation(async ({ workspaceRoot }) => {
       const result = await router.run({
-        providerId: workspaceProvider.getConfiguration<string>('ptah', 'memory.curatorProvider') ?? '',
+        providerId:
+          workspaceProvider.getConfiguration<string>(
+            'ptah',
+            'memory.curatorProvider',
+          ) ?? '',
         model: '',
         role: 'memory-curator',
         scope: 'mainAgent',
@@ -2496,18 +2810,30 @@ describe('MemoryRpcHandlers — memory:runNow outcome, reason and sentence', () 
         timeoutMs: 5_000,
         signal: new AbortController().signal,
       });
-      expect(result).toMatchObject({ text: '{"memories":[]}', providerId, runtime: target.runtime });
+      expect(result).toMatchObject({
+        text: '{"memories":[]}',
+        providerId,
+        runtime: target.runtime,
+      });
       return { outcome: 'ran', ...zero };
     });
 
-    await expect(rpcHandler.call('memory:setTriggers', {
-      triggers: { curatorProvider: providerId },
-    })).resolves.toMatchObject({ triggers: { curatorProvider: providerId } });
-    await expect(rpcHandler.call('memory:runNow', params)).resolves.toMatchObject({
+    await expect(
+      rpcHandler.call('memory:setTriggers', {
+        triggers: { curatorProvider: providerId },
+      }),
+    ).resolves.toMatchObject({ triggers: { curatorProvider: providerId } });
+    await expect(
+      rpcHandler.call('memory:runNow', params),
+    ).resolves.toMatchObject({
       success: true,
       outcome: 'ran',
     });
-    expect(nativeRun).toHaveBeenCalledWith(expect.objectContaining({ providerId }), target, expect.anything());
+    expect(nativeRun).toHaveBeenCalledWith(
+      expect.objectContaining({ providerId }),
+      target,
+      expect.anything(),
+    );
     expect(sdk.run).not.toHaveBeenCalled();
   });
 
@@ -2777,6 +3103,9 @@ function buildMemHandlers() {
     MEMORY_CONTRACT_TOKENS.MEMORY_USAGE_RECORDER,
     usageRecorder,
   );
+  child.registerInstance(PLATFORM_TOKENS.WORKSPACE_PROVIDER, {
+    getWorkspaceFolders: () => [],
+  });
   child.register(MemRpcHandlers, { useClass: MemRpcHandlers });
   child.resolve(MemRpcHandlers).register();
   return { rpcHandler, search, usageRecorder };

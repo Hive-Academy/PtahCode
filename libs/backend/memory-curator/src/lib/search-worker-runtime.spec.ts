@@ -496,6 +496,10 @@ describe('SearchWorkerRuntime memory partition forwarding', () => {
 
   const partitions: ReadonlyArray<[string, MemoryPartition]> = [
     ['unowned with a root', { kind: 'unowned', root: '/work' }],
+    [
+      'unowned with an old worktree root',
+      { kind: 'unowned', root: '/work', legacyRoot: '/wt' },
+    ],
     ['unowned null root', { kind: 'unowned', root: null }],
     [
       'owned',

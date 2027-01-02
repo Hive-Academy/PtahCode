@@ -2228,6 +2228,9 @@ export class AgentProcessManager {
         binaryPath,
         cliVersion,
         mcpPort,
+        ...(request.attachMcp !== undefined
+          ? { attachMcp: request.attachMcp }
+          : {}),
         mcpToken,
         onMcpConfigRestored:
           cli === 'antigravity'

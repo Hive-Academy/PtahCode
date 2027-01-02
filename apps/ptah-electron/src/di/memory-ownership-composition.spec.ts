@@ -12,10 +12,8 @@ import 'reflect-metadata';
 import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import {
-  container as rootContainer,
-  type DependencyContainer,
-} from 'tsyringe';
+import { container as rootContainer, type DependencyContainer } from 'tsyringe';
+import { SDK_TOKENS, registerSdkServices } from '@ptah-extension/agent-sdk';
 import { BOTS_TOKENS } from '@ptah-extension/bots';
 import {
   MEMORY_CONTRACT_TOKENS,
@@ -27,6 +25,8 @@ import {
   MemoryBotRetentionParticipant,
   MemoryOwnerLiveness,
   MemoryOwnerResolver,
+  MemorySearchService,
+  MemoryStore,
   SqliteBotSessionProvenance,
   isMemoryOwnershipComplete,
   registerMemoryCuratorServices,
@@ -69,13 +69,17 @@ describe('Electron memory ownership composition (TASK_2026_2391)', () => {
       }
       await c.dispose();
     } finally {
-      rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
+      rmSync(dir, {
+        recursive: true,
+        force: true,
+        maxRetries: 5,
+        retryDelay: 100,
+      });
     }
   });
 
   /** Phase-2 production order: persistence, then the memory curator, no catch. */
-  function composeElectronPhase2(): void {
-    const logger = makeLogger();
+  function composeElectronPhase2(logger = makeLogger()): void {
     c.register(TOKENS.LOGGER, { useValue: logger });
     c.register(PERSISTENCE_TOKENS.SQLITE_DB_PATH, {
       useValue: join(dir, 'ptah.db'),
@@ -89,6 +93,24 @@ describe('Electron memory ownership composition (TASK_2026_2391)', () => {
     registerPersistenceSqliteServices(c, logger);
     registerMemoryCuratorServices(c, logger);
   }
+
+  it('resolves the SDK prompt injector with the Electron memory reader and lister', () => {
+    const logger = makeLogger();
+    c.registerInstance(TOKENS.LOGGER, logger);
+    const subscribe = () => ({ dispose: jest.fn() });
+    c.registerInstance(TOKENS.CONFIG_MANAGER, { watch: subscribe });
+    c.registerInstance(PLATFORM_TOKENS.SECRET_STORAGE, {
+      onDidChange: subscribe,
+    });
+    // Electron registers the SDK before persistence and the curator.
+    registerSdkServices(c, logger);
+    composeElectronPhase2(logger);
+
+    expect(c.resolve(SDK_TOKENS.SDK_MEMORY_PROMPT_INJECTOR)).toMatchObject({
+      memoryReader: expect.any(MemorySearchService),
+      memoryLister: expect.any(MemoryStore),
+    });
+  });
 
   it('completes the ownership gate', () => {
     composeElectronPhase2();
@@ -147,22 +169,32 @@ describe('Electron memory ownership composition (TASK_2026_2391)', () => {
   });
 
   it('applies the ownership fallback after the non-fatal curator catch in phase 2', () => {
-    const source = readFileSync(join(__dirname, 'phase-2-libraries.ts'), 'utf8');
+    const source = readFileSync(
+      join(__dirname, 'phase-2-libraries.ts'),
+      'utf8',
+    );
     const curator = source.indexOf('registerMemoryCuratorServices(container');
     const skipped = source.indexOf('Memory curator registration skipped');
-    const fallback = source.indexOf('registerUnavailableMemoryOwnership(container)');
+    const fallback = source.indexOf(
+      'registerUnavailableMemoryOwnership(container)',
+    );
     expect(curator).toBeGreaterThan(-1);
     expect(skipped).toBeGreaterThan(curator);
     expect(fallback).toBeGreaterThan(skipped);
     expect(
-      source.slice(skipped, fallback).includes('isMemoryOwnershipComplete(container)'),
+      source
+        .slice(skipped, fallback)
+        .includes('isMemoryOwnershipComplete(container)'),
     ).toBe(true);
   });
 
   it('lists the six owner tokens in the Electron resolvable census', () => {
     for (const [name, token] of [
       ['MEMORY_OWNER_LIVENESS', MEMORY_CONTRACT_TOKENS.MEMORY_OWNER_LIVENESS],
-      ['BOT_SESSION_ASSOCIATION', MEMORY_CONTRACT_TOKENS.BOT_SESSION_ASSOCIATION],
+      [
+        'BOT_SESSION_ASSOCIATION',
+        MEMORY_CONTRACT_TOKENS.BOT_SESSION_ASSOCIATION,
+      ],
       ['MEMORY_OWNER_RESOLVER', MEMORY_CONTRACT_TOKENS.MEMORY_OWNER_RESOLVER],
       ['BOT_MEMORY_ACCESS', MEMORY_CONTRACT_TOKENS.BOT_MEMORY_ACCESS],
       ['BOT_MEMORY_ADMISSION', MEMORY_CONTRACT_TOKENS.BOT_MEMORY_ADMISSION],

@@ -278,7 +278,15 @@ describe('declared workspace root per credential kind', () => {
           expect(own.text).toContain(`"tree": "${bound}"`);
         }
       }
-      expect(memorySearch).toHaveBeenCalledWith('probe', 10, roots[bound]);
+      // A linked worktree reads the key of its main checkout, plus its own
+      // folder for memories stored before worktrees shared that key.
+      expect(memorySearch).toHaveBeenCalledWith(
+        'probe',
+        10,
+        bound === 'worktree'
+          ? { kind: 'workspace', root: roots.open, legacyRoot: roots.worktree }
+          : { kind: 'workspace', root: roots[bound] },
+      );
 
       dispatched.mockClear();
       for (const declared of ROOT_NAMES.filter((name) => name !== bound)) {
@@ -320,7 +328,10 @@ describe('declared workspace root per credential kind', () => {
 
       // Without a declared root it reads the active folder of the host.
       await call(token, kind, undefined, 'ptah_memory_search');
-      expect(memorySearch).toHaveBeenCalledWith('probe', 10, roots.open);
+      expect(memorySearch).toHaveBeenCalledWith('probe', 10, {
+        kind: 'workspace',
+        root: roots.open,
+      });
     },
   );
 

@@ -374,7 +374,9 @@ CREATE TABLE code_symbols(text_hash TEXT,workspace_root TEXT);
       // workspace, so for `ws === null` these are exercised separately below
       // via the unscoped (cross-workspace) calls, not here.
       const searchPage =
-        ws === null ? null : await search.search('zephyr', 10, ws);
+        ws === null
+          ? null
+          : await search.search('zephyr', 10, { kind: 'workspace', root: ws });
       const searchRich = await search.searchRich('zephyr', 10, ws);
       const indexQueried =
         ws === null
@@ -485,7 +487,9 @@ CREATE TABLE code_symbols(text_hash TEXT,workspace_root TEXT);
     // `IMemoryReader.search` and `searchIndex`'s filter cannot scope to
     // exactly NULL (unchanged by this task) — proven instead via the
     // cross-workspace unscoped calls below.
-    const beforeUnscopedSearch = await search.search('zephyr', 10);
+    const beforeUnscopedSearch = await search.search('zephyr', 10, {
+      kind: 'all-workspaces',
+    });
     expect(beforeUnscopedSearch.hits.map((h) => h.memoryId).sort()).toEqual([
       'active-null',
       'active-ws',
@@ -653,7 +657,9 @@ CREATE TABLE code_symbols(text_hash TEXT,workspace_root TEXT);
       'quarantine-null',
       'tier1-match-null',
     ]);
-    const afterUnscopedSearch = await search.search('zephyr', 10);
+    const afterUnscopedSearch = await search.search('zephyr', 10, {
+      kind: 'all-workspaces',
+    });
     expect(afterUnscopedSearch.hits.map((h) => h.memoryId).sort()).toEqual([
       'active-null',
       'active-ws',

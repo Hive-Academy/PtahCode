@@ -26,6 +26,7 @@ import {
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
+import { renderMemorySnapshot } from '@ptah-extension/agent-sdk';
 import {
   MEMORY_RETENTION_DEFAULTS,
   rankSalience,
@@ -55,6 +56,7 @@ import {
 import {
   parseRosterSubjects,
   RANKING_ROSTER_SUITE_ID,
+  runRankingRoster,
 } from './retention-roster';
 import {
   DAY_MS,
@@ -255,9 +257,11 @@ class FakeRetentionPort implements RetentionPort {
       .length;
   }
 
+  readonly renderMemorySnapshot = renderMemorySnapshot;
+
   async buildSessionStartBlock(workspaceRoot: string): Promise<string> {
     const now = Date.now();
-    const subjects = [...this.memories.values()]
+    const memories = [...this.memories.values()]
       .filter((row) => row.workspaceRoot === workspaceRoot)
       .sort((left, right) => {
         const score = (row: FakeMemory) =>
@@ -271,18 +275,13 @@ class FakeRetentionPort implements RetentionPort {
             now,
           );
         return score(right) - score(left) || (left.id < right.id ? 1 : -1);
-      })
-      .slice(0, 10)
-      .map((row) => row.subject);
-    return [
-      '## Workspace Memory Snapshot',
-      '',
-      `Recent observations curated for this workspace (${subjects.length}):`,
-      '',
-      ...subjects.map((subject, index) => `${index + 1}. ${subject}`),
-      '',
-      '---',
-    ].join('\n');
+      });
+    return renderMemorySnapshot({
+      memories,
+      corpora: [],
+      audience: 'chat',
+      maxMemories: 3,
+    });
   }
 }
 
@@ -599,7 +598,7 @@ describe('retention suites', () => {
     expect(details.ndcgAt10).toBe(result.metrics['ndcgAt10']);
     expect(details.ndcgAt10).toBeGreaterThanOrEqual(0);
     expect(details.ndcgAt10).toBeLessThanOrEqual(1);
-    expect(result.metrics['rosterLength']).toBe(10);
+    expect(result.metrics['rosterLength']).toBe(3);
     expect(cases).toHaveLength(
       loadRetentionSeed(
         makeHome(root),
@@ -715,6 +714,42 @@ describe('retention suites', () => {
     });
     expect(a[0].subject).toBe('D-1 one two three');
     expect(b[0]).toMatchObject({ lastUsedAgeDays: 200, hits: 7 });
+  });
+
+  function rankSubjects(subjects: string[]) {
+    return runRankingRoster({
+      port: new FakeRetentionPort(),
+      workspaceRoot: '/fake/workspace',
+      options: retentionOptionsSchema.parse({}),
+      seed: subjects.map((subject, index) => ({
+        id: `R-${index}`,
+        kind: 'fact',
+        subject,
+        content: 'A synthetic fact.',
+        useful: true,
+        questionDay: 1,
+        lastUsedAgeDays: 0,
+        hits: 0,
+        salience: 0.5,
+      })),
+    });
+  }
+
+  it('scores overlapping subjects by rendered entry', async () => {
+    const { cases } = await rankSubjects(['Build', 'Build — checklist']);
+    expect(cases.map((row) => row.outcome)).toEqual(['pass', 'pass']);
+  });
+
+  it('scores escaped and truncated subjects by rendered entry', async () => {
+    const { cases } = await rankSubjects(['<test> & lint', 'x'.repeat(150)]);
+    expect(cases.map((row) => row.outcome)).toEqual(['pass', 'pass']);
+  });
+
+  it('rejects a ranked entry when truncation hides the only difference', async () => {
+    const prefix = 'x'.repeat(130);
+    await expect(rankSubjects([`${prefix}a`, `${prefix}b`])).rejects.toThrow(
+      /same roster entry/,
+    );
   });
 
   it('parses the roster list and nothing after it', () => {

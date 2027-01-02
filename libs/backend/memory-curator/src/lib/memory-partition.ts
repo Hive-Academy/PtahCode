@@ -31,6 +31,8 @@ import {
  *   every root; `null` = `IS NULL`; any string, `''` included, = that root.
  * - `'id'` (reads and mutations by id): no root clause for `unowned`.
  *
+ * A `legacyRoot` of the `unowned` partition is read next to a named root only.
+ *
  * `owned` and `workspace` ignore the mode: both always pin the exact root,
  * `'id'` included (round 3 F6).
  */
@@ -140,6 +142,12 @@ export function partitionPredicate(
           params: [],
         };
       }
+      if (p.legacyRoot !== undefined) {
+        return {
+          sql: `${a}owner_bot_id IS NULL AND ${a}workspace_root IN (?, ?)`,
+          params: [root.named, p.legacyRoot],
+        };
+      }
       return {
         sql: `${a}owner_bot_id IS NULL AND ${a}workspace_root IS ?`,
         params: [root.named],
@@ -175,6 +183,8 @@ export type PartitionCacheScope =
   | readonly ['unowned', 'all']
   | readonly ['unowned', 'null']
   | readonly ['unowned', 'named', string]
+  /** A named root and its legacy worktree root. */
+  | readonly ['unowned', 'named', string, string]
   | readonly ['owned', string, string];
 
 /** `['ordinary']` on the ordinary path; `['bot', principalBotId]` on `IBotMemoryAccess`. */
@@ -196,7 +206,9 @@ export function partitionCacheScope(
       const root = unownedRoot(p.root, mode);
       if (root === 'all') return ['unowned', 'all'];
       if (root === null) return ['unowned', 'null'];
-      return ['unowned', 'named', root.named];
+      return p.legacyRoot === undefined
+        ? ['unowned', 'named', root.named]
+        : ['unowned', 'named', root.named, p.legacyRoot];
     }
   }
 }
@@ -216,7 +228,8 @@ export const UNOWNED_ALL_REVISION_KEY = '\0all';
 export const UNOWNED_NULL_REVISION_KEY = '\0null';
 
 /**
- * The revision counter a scope reads: map `unowned` keyed by
+ * The revision counter a scope reads (of a scope with a legacy root, the one of
+ * its first root): map `unowned` keyed by
  * `UNOWNED_ALL_REVISION_KEY`, `UNOWNED_NULL_REVISION_KEY` or the root string;
  * map `owned` keyed by `JSON.stringify([botId, root])`.
  */

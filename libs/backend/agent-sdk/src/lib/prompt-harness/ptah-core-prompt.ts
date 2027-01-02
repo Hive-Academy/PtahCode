@@ -33,7 +33,7 @@ ${renderCoreSubstitutionBlock()}
 ### \`execute_code\` (only when no first-class tool exists)
 
 - **LSP**: \`ptah.ide.actions.organizeImports(file)\`, \`ptah.ide.actions.rename(file, line, col, newName)\`
-- **Docs / list**: \`ptah.help()\`, \`ptah.help('namespace')\`, \`ptah.memory.list({tier?, limit?, offset?})\`
+- **Docs / list**: \`ptah.help()\`, \`ptah.help('namespace')\`, \`ptah.memory.list({tier?, limit?, offset?, global?})\` (caller's workspace unless \`global: true\`)
 - **Memory purge (explicit user request only)**: \`ptah.memory.purgeBySubjectPattern(pattern, mode)\` (\`'substring'\` | \`'like'\`); returns \`{ deleted }\` — always state the count.
 
 > [!IMPORTANT]

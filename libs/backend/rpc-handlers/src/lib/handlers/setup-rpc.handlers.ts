@@ -23,6 +23,8 @@ import type { SentryService } from '@ptah-extension/vscode-core';
 import { CodeExecutionMCP } from '@ptah-extension/vscode-lm-tools';
 import {
   PLATFORM_TOKENS,
+  checkoutMemoryRoot,
+  isPathWithinRoots,
   normalizeWorkspaceRoot,
 } from '@ptah-extension/platform-core';
 import type {
@@ -1856,6 +1858,20 @@ export class SetupRpcHandlers {
     };
   }
 
+  /** A nested worktree may point at a checkout outside the open project. */
+  private authorizedSeedRoot(workspaceRoot: string): string | null {
+    const mapped = checkoutMemoryRoot(workspaceRoot);
+    if (mapped === workspaceRoot) return workspaceRoot;
+    const authorized = this.workspaceProvider
+      .getWorkspaceFolders()
+      ?.some(
+        (open) =>
+          isPathWithinRoots(workspaceRoot, [open]) &&
+          isPathWithinRoots(mapped, [checkoutMemoryRoot(open)]),
+      );
+    return authorized ? mapped : null;
+  }
+
   /**
    * Seed three memory entries (project-profile, code-conventions, key-files)
    * from a finalized multi-phase analysis. Non-blocking and non-fatal — the
@@ -1881,6 +1897,13 @@ export class SetupRpcHandlers {
       return;
     }
 
+    const seedRoot = this.authorizedSeedRoot(workspaceRoot);
+    if (seedRoot === null) {
+      this.logger.info(
+        '[SetupWizard] Memory seeding skipped (checkout outside workspace)',
+      );
+      return;
+    }
     let fingerprintResult: Awaited<
       ReturnType<typeof deriveWorkspaceFingerprint>
     >;
@@ -1889,7 +1912,7 @@ export class SetupRpcHandlers {
         PLATFORM_TOKENS.FILE_SYSTEM_PROVIDER,
         'IFileSystemProvider',
       );
-      fingerprintResult = await deriveWorkspaceFingerprint(workspaceRoot, fs);
+      fingerprintResult = await deriveWorkspaceFingerprint(seedRoot, fs);
     } catch (error: unknown) {
       // degradation-audit: optional-capability - workspace fingerprinting is
       // the optional memory-seeding step; returning skips seeding and leaves
@@ -1949,6 +1972,14 @@ export class SetupRpcHandlers {
     let unchanged = 0;
     for (const req of seeds) {
       try {
+        // Fingerprinting and previous writes can yield while open folders or
+        // Git pointers change. The writer maps the original root at each call.
+        if (this.authorizedSeedRoot(workspaceRoot) !== seedRoot) {
+          this.logger.info(
+            '[SetupWizard] Memory seeding stopped (workspace changed)',
+          );
+          return;
+        }
         const result = await writer.upsert(req);
         if (result.status === 'inserted') inserted++;
         else if (result.status === 'replaced') replaced++;

@@ -20,6 +20,7 @@
  * Imports only Node, zod and modules the runner parent may load.
  */
 
+import type { renderMemorySnapshot } from '@ptah-extension/agent-sdk';
 import { z } from 'zod';
 
 import { p50Latency, p95Latency } from '../../../metrics/cost-metrics';
@@ -119,6 +120,8 @@ export interface RetentionPort {
   unprocessed(sessionId: string): number;
   /** Observation rows of the session in any state. */
   observationRows(sessionId: string): number;
+  /** Render seed rows with the host's prompt formatting rules. */
+  readonly renderMemorySnapshot: typeof renderMemorySnapshot;
   /** `MemoryPromptInjector.buildSessionStartBlock`. */
   buildSessionStartBlock(workspaceRoot: string): Promise<string>;
 }

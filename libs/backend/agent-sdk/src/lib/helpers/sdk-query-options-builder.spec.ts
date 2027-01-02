@@ -1100,6 +1100,7 @@ describe('SdkQueryOptionsBuilder.build — activityHold forwarded to subagent ho
       'D:/tmp/ws',
       'sess-1',
       undefined,
+      { memoryContext: true },
     );
   });
 
@@ -1110,6 +1111,7 @@ describe('SdkQueryOptionsBuilder.build — activityHold forwarded to subagent ho
       'D:/tmp/ws',
       'sess-1',
       undefined,
+      { memoryContext: true },
     );
   });
 
@@ -1119,6 +1121,7 @@ describe('SdkQueryOptionsBuilder.build — activityHold forwarded to subagent ho
       'D:/tmp/ws',
       'sess-1',
       'implement',
+      { memoryContext: true },
     );
   });
 });

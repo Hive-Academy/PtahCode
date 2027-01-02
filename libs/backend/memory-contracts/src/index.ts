@@ -3,10 +3,15 @@ export type {
   MemoryHitPage,
   MemoryRecord,
   MemoryListPage,
+  MemoryReadScope,
   IMemoryReader,
   IMemoryLister,
 } from './lib/memory-reader.port';
-export { RRF_SEARCH_K, MIN_SOURCE_WEIGHT } from './lib/memory-reader.port';
+export {
+  RRF_SEARCH_K,
+  MIN_SOURCE_WEIGHT,
+  workspaceScope,
+} from './lib/memory-reader.port';
 export type { IMemoryUsageRecorder } from './lib/memory-usage-recorder.port';
 export type {
   ICuratorLLM,
@@ -49,6 +54,7 @@ export {
 export type {
   MemoryOwnerContext,
   MemoryPartition,
+  UnownedMemoryPartition,
   MemoryOwnershipErrorCode,
   AdmittedBotAccess,
   BotMemoryAdmissionRequest,
