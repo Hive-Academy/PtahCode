@@ -452,13 +452,8 @@ export class ElectronIDECapabilities implements IIDECapabilities {
     getHover: async (file, line, col): Promise<HoverInfo | null> => {
       const cursor = await this.cursorIdentifier(file, line, col);
       if ('unavailable' in cursor || !this.symbolReader) return null;
-      const { identifier, lookupRoot, openFolderRoot } = cursor;
-      // The index is keyed by the exact root. A caller root that holds the
-      // open folder may not be indexed itself, so the open folder is asked
-      // next; its rows describe the same files.
-      for (const root of openFolderRoot
-        ? [lookupRoot, openFolderRoot]
-        : [lookupRoot]) {
+      const { identifier } = cursor;
+      for (const root of indexRootsOf(cursor)) {
         const page = await this.symbolReader.searchSymbols(
           identifier,
           DEFINITION_TOP_K,
@@ -570,19 +565,21 @@ export class ElectronIDECapabilities implements IIDECapabilities {
     const cursor = await this.cursorIdentifier(file, line, col);
     if ('unavailable' in cursor) return cursor;
     const { cursorPath, content, identifier, lookupRoot } = cursor;
-    const indexed = await this.indexedDeclarations(
-      cursorPath,
-      content,
-      identifier,
-      lookupRoot,
-    );
-    if (indexed.locations.length > 0) {
-      return lspReport(
+    for (const root of indexRootsOf(cursor)) {
+      const indexed = await this.indexedDeclarations(
         cursorPath,
-        indexed.locations,
-        'symbol-index',
-        indexed.saturated,
+        content,
+        identifier,
+        root,
       );
+      if (indexed.locations.length > 0) {
+        return lspReport(
+          cursorPath,
+          indexed.locations,
+          'symbol-index',
+          indexed.saturated,
+        );
+      }
     }
     const fallback = await this.declarationsWithoutIndex(
       cursorPath,
@@ -1636,6 +1633,22 @@ function extensionOfPath(filePath: string): string {
  * file, whether `mechanism` covers it, and `text-scan` disclosed as the
  * approximation of a name scan that no graph narrowed.
  */
+/**
+ * The roots the symbol index is asked for a cursor, in order. The index is
+ * keyed by the exact root. A caller root that holds the open folder may not
+ * be indexed itself, so the open folder is asked next; its rows describe the
+ * same files. cursorFilePath() sets `openFolderRoot` only for an open folder
+ * that resolves inside `lookupRoot`, so no other tree is read.
+ */
+function indexRootsOf(cursor: {
+  readonly lookupRoot: string;
+  readonly openFolderRoot?: string;
+}): readonly string[] {
+  return cursor.openFolderRoot
+    ? [cursor.lookupRoot, cursor.openFolderRoot]
+    : [cursor.lookupRoot];
+}
+
 function lspReport(
   cursorPath: string,
   locations: Location[],

@@ -1065,6 +1065,54 @@ describe('ElectronIDECapabilities', () => {
           );
         });
 
+        it('retries the definition index query in the open folder that a parent caller root holds', async () => {
+          const caller = await checkout(`${tmp}/wt-parent-def`);
+          const openFolder = `${caller}/src`;
+          const reader = readerIndexedUnder(openFolder);
+          const cap = buildHover(reader, caller, [root, openFolder]);
+          const lookup = cap.lsp.getDefinitionReport;
+          if (!lookup) throw new Error('getDefinitionReport is missing');
+
+          // The index row (line 1, column 0) answers, not the declaration
+          // scan (line 0, column 13), so only the open-folder retry can
+          // produce it.
+          expect(await lookup(`${openFolder}/consumer.ts`, 2, 21)).toEqual(
+            expect.objectContaining({
+              mechanism: 'symbol-index',
+              locations: [
+                { file: `${openFolder}/widget.ts`, line: 1, column: 0 },
+              ],
+            }),
+          );
+          expect(reader.searchSymbols).toHaveBeenNthCalledWith(
+            1,
+            'Widget',
+            expect.any(Number),
+            caller,
+          );
+          expect(reader.searchSymbols).toHaveBeenNthCalledWith(
+            2,
+            'Widget',
+            expect.any(Number),
+            openFolder,
+          );
+        });
+
+        it('does not query the host folder index for a definition in a nested caller checkout', async () => {
+          const nested = await checkout(`${root}/wt-def`);
+          const reader = readerIndexedUnder(root);
+          const cap = buildHover(reader, nested, [root]);
+
+          await cap.lsp.getDefinition(`${nested}/src/consumer.ts`, 2, 21);
+
+          expect(reader.searchSymbols).toHaveBeenCalledTimes(1);
+          expect(reader.searchSymbols).toHaveBeenCalledWith(
+            'Widget',
+            expect.any(Number),
+            nested,
+          );
+        });
+
         it('does not answer hover from the host folder for a nested caller checkout', async () => {
           const nested = await checkout(`${root}/wt-hover`);
           const reader = readerIndexedUnder(root);
