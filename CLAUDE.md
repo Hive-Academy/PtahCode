@@ -138,15 +138,26 @@ main agent, every subagent and every CLI lane. Repeat them in any task prompt yo
 - Recovery only, not a normal step: if task changes already exist in the main checkout, move
   them before more work starts. Create the worktree, copy the changed files, confirm they are
   identical (`cmp`), and only then revert them in the main checkout.
-- The worktree and its branch stay until the user says to remove them. After the PR merges
-  and the user authorizes cleanup, use `git worktree remove .claude-worktrees/<short-name>`.
+- Cleanup is a standing rule. Never ask the user about it. Once the task PR is merged, its
+  reviews are done and `ptah_task_close_out` ran, the coordinating session removes the task
+  worktree, deletes the local branch and deletes the merged remote branch. Run it from the
+  main checkout. Do the `node_modules` check below first, then
+  `git worktree remove .claude-worktrees/<short-name>`. Delete the local branch with
+  `git branch -d <branch>` and the remote branch with `git push origin --delete <branch>`. Delete
+  only the task's own merged branch: never `main` or a `release/*` branch, and for a program task
+  never while a phase row is open. If `git branch -d` refuses, skip it and report. Skip a
+  worktree that has uncommitted changes, an open PR or a live session other than the one doing
+  the cleanup, and report it.
 
   Before removing a worktree, verify that its `node_modules` entry is the link to the primary checkout. Remove only the link. On Windows use a nonrecursive `rmdir` on the junction without `/s`. On other platforms use `unlink` on the symlink. Stop if the entry is a real directory or the link target cannot be verified. Once the link is gone, remove the worktree with Git. Verify that the primary checkout's `node_modules/.bin` still contains its entries. Never recursively delete through the link.
 
   The setting `taskCloseOut.autoRemoveMergedWorktreeAndBranch` is explicit opt-in authorization
   (default `false`) for the host close-out workflow. It removes only a clean task worktree whose
-  branch is merged; otherwise cleanup reports `pending-user-approval`. Agents never remove
-  worktrees without user authorization.
+  branch is merged; otherwise cleanup reports `pending-user-approval`. The setting stays as it
+  is. The cleanup rule above is the user's standing authorization for the coordinating session,
+  so that session does not wait for the setting or for a reply from the user. A child session
+  leaves cleanup to its parent, which does it after the child session has ended. Other agents and lanes never remove worktrees or
+  branches.
 
 ## Git: complete the task through PR checks and review
 
@@ -218,12 +229,13 @@ main agent, every subagent and every CLI lane. Repeat them in any task prompt yo
   `ptah_task_close_out { taskId, workspaceRoot, branch?, prNumber? }` and read it with
   `ptah_task_close_out_status { runId }`. The manual cleanup hook
   `ptah_task_cleanup_completed { runId, taskId, workspaceRoot }` retries the cleanup steps; it
-  returns `pending-user-approval` unless the opt-in setting below allows removal.
+  returns `pending-user-approval` unless the opt-in setting below allows removal. In that case
+  the coordinating session does the cleanup itself under the cleanup rule in "Git: start every
+  task in its own worktree".
 - This is also standing authorization for the coordinating session of a worktree to merge
   its task pull request with a merge commit on its exact head
-  (`gh pr merge <n> --merge --admin --match-head-commit <sha>`; `--admin` is needed because
-  the `main` ruleset wants an approval that the author account cannot give). All of these
-  must be true for that `<sha>`:
+  (`gh pr merge <n> --merge --admin --match-head-commit <sha>`; `--admin` stays as it is; see
+  the `main` ruleset bullet below). All of these must be true for that `<sha>`:
   - Every check run and every workflow job on `<sha>` ended and passed, in all workflows
     (CI, privacy, task carrier, Semgrep, e2e, GitGuardian and the others). Only the cases
     under "CI results that do not block" are exceptions. A cancelled job is not a pass. A
@@ -243,10 +255,16 @@ main agent, every subagent and every CLI lane. Repeat them in any task prompt yo
     Follow a merge order that the user or a program task set. A child session started with
     `ptah_session_start` does not use this authorization: it reports to its parent that the
     pull request is ready, and the parent merges.
-- It does not permit force pushes, history rewrites, branch deletion, or worktree removal.
-  Keep the branch and worktree until the user authorizes cleanup. A public release or a store
-  submission, such as a merge to `release/electron`, needs the explicit approval of the user
-  every time. Never bypass a permission denial through another tool or agent.
+- The `main` ruleset requires zero approving reviews (`required_approving_review_count` is 0;
+  checked in the ruleset "main"). This stays so until the user says otherwise. No session
+  changes the ruleset, and no session asks the user about approvals. If a merge is blocked by a
+  missing approval, report the blocker and do not change the ruleset. The release ruleset is not
+  changed by this rule.
+- It does not permit force pushes or history rewrites. It permits branch deletion and worktree
+  removal only under the cleanup rule in "Git: start every task in its own worktree". A public
+  release or a store submission, such as a merge to `release/electron`, needs the explicit
+  approval of the user every time. Never bypass a permission denial through another tool or
+  agent.
 
 ### CI results that do not block
 
@@ -273,8 +291,8 @@ main agent, every subagent and every CLI lane. Repeat them in any task prompt yo
   above. No coordinating session asks the user to repeat these authorizations. Lanes and
   subagents keep their limits: they never merge, and they commit or push only when the
   coordinator delegates that step to them explicitly.
-- Ask the user for a public release or store submission, a destructive action from the list
-  above, a real secret, a cost in money, an action outside the repository that other people
+- Ask the user for a public release or store submission, a destructive action (a force
+  push or a history rewrite; post-merge cleanup under the cleanup rule is not one), a real secret, a cost in money, an action outside the repository that other people
   see, a security or privacy trade-off, or a change of the agreed scope. Put all open
   questions in one message. Do not ask a question again while it is still open.
 
