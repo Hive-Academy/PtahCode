@@ -39,6 +39,7 @@ import type {
   ProviderSessionError,
   ProviderSessionErrorCode,
   ProviderSessionLogger,
+  AcpProviderSessionOpenRequest,
   ProviderSessionOpenRequest,
   ProviderSessionRuntime,
   ProviderTurnInput,
@@ -84,7 +85,10 @@ export interface AcpProviderSessionRuntimeDeps {
   /** Specs only: an in-memory transport instead of a spawned process. */
   readonly transportFactory?: AcpTransportFactory;
   readonly onPromptError?: (
-    session: Pick<ProviderSessionOpenRequest, 'profile' | 'runId'>,
+    session: Pick<
+      AcpProviderSessionOpenRequest,
+      'profile' | 'runId' | 'credentialKind' | 'baseEnv' | 'model'
+    >,
     error: AcpPromptError,
   ) => void;
 }
@@ -199,7 +203,17 @@ async function openAcpProviderSession(
     ...(onPromptError && {
       onPromptError: (error: AcpPromptError) =>
         onPromptError(
-          { profile: request.profile, runId: request.runId },
+          {
+            profile: request.profile,
+            runId: request.runId,
+            credentialKind: request.credentialKind,
+            baseEnv: request.baseEnv,
+            // The chat can switch the model after the open.
+            model:
+              acp.getReportedState().model ??
+              acp.confirmedModel() ??
+              request.model,
+          },
           error,
         ),
     }),
