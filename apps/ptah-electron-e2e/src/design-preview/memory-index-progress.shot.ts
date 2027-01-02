@@ -1,4 +1,4 @@
-/** Search index progress panel in Settings, Advanced, Memory upkeep. Both themes. */
+/** Search index progress in Settings > Providers > Background models. Both themes. */
 import { mkdirSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import type { Locator, Page } from '@playwright/test';
@@ -13,7 +13,7 @@ import {
 const ROOT = resolve(__dirname, '../../../..');
 const OUT = resolve(
   ROOT,
-  process.env['PTAH_SHOT_DIR'] ?? '.ptah/tmp/advanced-shots',
+  process.env['PTAH_SHOT_DIR'] ?? '.ptah/tmp/embedding-shots',
 );
 const PHASE = process.env['PTAH_SHOT_PHASE'] ?? 'after';
 const jpeg = {
@@ -73,20 +73,25 @@ async function shootPadded(
   });
 }
 
-/** The top of a tall row, inside the viewport. */
+/** Frame the bottom of the embedding row where progress appears. */
 async function shootRow(page: Page, row: Locator, name: string): Promise<void> {
+  await row.evaluate((element) => element.scrollIntoView({ block: 'end' }));
   await settled(page);
   const box = await row.boundingBox();
   if (!box) throw new Error(`Missing bounds for ${name}`);
-  const height = await page.evaluate(() => window.innerHeight);
+  const bottom = Math.min(
+    box.y + box.height,
+    await page.evaluate(() => window.innerHeight),
+  );
+  const top = Math.max(0, box.y, bottom - 420);
   await page.screenshot({
     ...jpeg,
     path: join(OUT, `${name}.jpg`),
     clip: {
       x: box.x,
-      y: Math.max(0, box.y),
+      y: top,
       width: box.width,
-      height: Math.min(420, height - Math.max(0, box.y)),
+      height: bottom - top,
     },
   });
 }
@@ -136,29 +141,30 @@ for (const [state, reembed] of Object.entries(states)) {
       await ui.goto('settings');
       await page
         .getByRole('navigation', { name: 'Settings sections' })
-        .getByRole('button', { name: 'Advanced', exact: true })
+        .getByRole('button', { name: 'Providers', exact: true })
         .click();
-      const memoryRow = page
-        .getByTestId('fine-tuning-details')
-        .locator('[data-testid^="fine-tuning-row-"]')
-        .filter({ has: page.getByRole('button', { name: /Memory upkeep/ }) });
-      await memoryRow.locator('button[aria-expanded]').first().click();
-      const panel = page.locator('ptah-memory-index-progress section');
+      const provider = page
+        .locator('section[aria-label="Background models"]')
+        .getByTestId('background-embedding-model');
+      const host = provider.locator(
+        'ptah-embedding-provider ptah-memory-index-progress',
+      );
+      const panel = host.locator('section');
       await setTheme(page, theme);
       await panel.scrollIntoViewIfNeeded();
       await expect(panel).toContainText('Unique code blocks');
       await blur(page);
       await shootPadded(page, panel, `index-progress-${state}-${theme}`);
-      // The row with the panel, and the same row without it (the layout before this change).
-      await memoryRow.evaluate((element) =>
-        element.scrollIntoView({ block: 'start' }),
-      );
-      await shootRow(page, memoryRow, `memory-upkeep-${state}-${theme}-after`);
-      const host = page.locator('ptah-memory-index-progress');
+      // Capture the embedding model with and without progress.
+      await shootRow(page, provider, `embedding-model-${state}-${theme}-after`);
       await host.evaluate((element) => {
         (element as HTMLElement).style.display = 'none';
       });
-      await shootRow(page, memoryRow, `memory-upkeep-${state}-${theme}-before`);
+      await shootRow(
+        page,
+        provider,
+        `embedding-model-${state}-${theme}-before`,
+      );
       await host.evaluate((element) => {
         (element as HTMLElement).style.display = '';
       });

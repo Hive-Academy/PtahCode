@@ -1,4 +1,4 @@
-/** Workspace embedding consent and the write-only key field in Settings. */
+/** Workspace embedding consent and the write-only key field in Settings > Providers > Background models. */
 import { mkdirSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import type { Locator, Page } from '@playwright/test';
@@ -82,23 +82,19 @@ for (const theme of ['dark', 'light'] as const) {
     const navigation = page.getByRole('navigation', {
       name: 'Settings sections',
     });
+    // The embedding model and its key live in Providers > Background models (TASK_2027_050).
     await navigation
-      .getByRole('button', { name: 'Advanced', exact: true })
+      .getByRole('button', { name: 'Providers', exact: true })
       .click();
-    const row = page.getByTestId('fine-tuning-row-memory-upkeep');
-    await row.locator('button[aria-expanded]').first().click();
     const provider = page.locator(
-      'ptah-embedding-provider section[aria-label="Embedding provider"]',
+      'section[aria-label="Background models"] ptah-embedding-provider section[aria-label="Embedding model"]',
     );
     const warning = provider.locator('#embedding-warning');
     await expect(warning).toContainText(WORKSPACE);
     await expect(warning).toContainText(endpoint);
     await expect(provider.getByRole('checkbox')).not.toBeChecked();
     await capture(page, provider, `embedding-provider-${theme}`);
-    await navigation
-      .getByRole('button', { name: 'Providers', exact: true })
-      .click();
-    const editor = page.locator('ptah-embedding-key section');
+    const editor = provider.locator('ptah-embedding-key section');
     await expect(editor).toContainText(endpoint);
     await expect(editor.getByLabel('New API key')).toHaveValue('');
     await capture(page, editor, `embedding-key-${theme}`);

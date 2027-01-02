@@ -360,18 +360,6 @@ export class ProvidersSettingsStateService {
     return driver && ACTIVATABLE_STATUSES.has(driver.status) ? driver.id : null;
   });
 
-  readonly planAccounts = computed(() =>
-    this.planLimits.accountsFor(this.activeProviderId()),
-  );
-  /**
-   * State of the newest `planAccounts` read. `error` keeps the rows of the last
-   * valid snapshot, if one was held.
-   */
-  readonly planAccountsStatus = computed<'loading' | 'error' | 'ready'>(() => {
-    if (this.planLimits.loadError()) return 'error';
-    return this.planLimits.snapshot() ? 'ready' : 'loading';
-  });
-
   constructor() {
     effect(() => {
       const revision = this.effortChanges.revision();
@@ -392,10 +380,8 @@ export class ProvidersSettingsStateService {
   }
 
   async refresh(): Promise<void> {
-    // Keep the chat connection remembered by the shared store. The usage read is not
-    // awaited: it can wait on CLI probes (or a host that never answers it), and a
-    // settings save confirms on the reads below only. Its own status drives the
-    // usage section, and `load()` records its failure instead of rejecting.
+    // Refresh shared dashboard and chat usage without changing the selected
+    // connection. CLI probes can stall, so saves do not wait for this read.
     void this.planLimits.load();
     const tierReq = this.tierRequest;
     const tierRead = tierReq ? this.refreshTiers(tierReq) : null;

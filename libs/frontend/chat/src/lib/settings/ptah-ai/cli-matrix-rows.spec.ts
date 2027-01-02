@@ -344,51 +344,21 @@ describe('cliMatrixRows', () => {
       }
     });
 
-    it('copies only explicit agy spawn fields and keeps clipboard errors private', async () => {
+    it('keeps the run payer out of the Permission cell (it lives in the lane details)', () => {
       const fixture = TestBed.createComponent(CliLaneDefaultCellComponent);
       fixture.componentRef.setInput('cli', 'antigravity');
       fixture.componentRef.setInput('name', 'Antigravity (subscription)');
       fixture.componentRef.setInput('field', 'permission');
       fixture.componentRef.setInput('showCaption', false);
-      const selected = jest.fn();
-      fixture.componentInstance.selected.subscribe(selected);
-      const previous = Object.getOwnPropertyDescriptor(navigator, 'clipboard');
-      const writeText = jest
-        .fn()
-        .mockResolvedValueOnce(undefined)
-        .mockRejectedValueOnce(new Error('sentinel-clipboard-error'));
-      Object.defineProperty(navigator, 'clipboard', {
-        configurable: true,
-        value: { writeText },
-      });
       try {
         fixture.detectChanges();
-        fixture.nativeElement
-          .querySelector('[aria-label^="Run payer"]')
-          .click();
-        fixture.detectChanges();
-        await fixture.whenStable();
-        for (const choice of AGY_SPAWN_CHOICES) {
-          const button = document.querySelector<HTMLButtonElement>(
-            `[aria-label="Copy spawn arguments for ${choice.label}"]`,
-          );
-          expect(button).toBeTruthy();
-          button?.click();
-          await fixture.whenStable();
-          fixture.detectChanges();
-          expect(writeText).toHaveBeenLastCalledWith(
-            JSON.stringify(choice.args),
-          );
-        }
-        expect(document.body.textContent).toContain('Clipboard unavailable');
-        expect(document.body.textContent).not.toContain(
-          'sentinel-clipboard-error',
-        );
-        expect(selected).not.toHaveBeenCalled();
+        expect(
+          fixture.nativeElement.querySelector(
+            'ptah-agy-run-payer, [aria-label^="Copy arguments"], [aria-label^="Run payer"]',
+          ),
+        ).toBeNull();
       } finally {
         fixture.destroy();
-        if (previous) Object.defineProperty(navigator, 'clipboard', previous);
-        else Reflect.deleteProperty(navigator, 'clipboard');
       }
     });
 
