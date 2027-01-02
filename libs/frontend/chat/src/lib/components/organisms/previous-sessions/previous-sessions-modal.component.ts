@@ -40,6 +40,7 @@ import {
   LucideAngularModule,
   MessageSquare,
   Search,
+  TriangleAlert,
   X,
 } from 'lucide-angular';
 import { BootStatusService, LoggingService } from '@ptah-extension/core';
@@ -212,6 +213,7 @@ export class PreviousSessionsModalComponent {
   protected readonly ChevronDownIcon = ChevronDown;
   protected readonly CalendarXIcon = CalendarX;
   protected readonly CircleAlertIcon = CircleAlert;
+  protected readonly TriangleAlertIcon = TriangleAlert;
   protected readonly invalidRangeMessage = INVALID_RANGE_MESSAGE;
   protected readonly expiredTranscriptHint = EXPIRED_TRANSCRIPT_HINT;
 

@@ -429,6 +429,16 @@ describe('PreviousSessionsModalComponent', () => {
       },
     ]);
     render();
+    // Readable text, warning colour only on the decorative icon (contrast).
+    const reconciliation = el('[data-testid="session-startup-reconciliation"]');
+    expect(reconciliation.textContent?.trim()).toBe(
+      'Reconciliation required · Checkout status is unknown.',
+    );
+    expect(reconciliation.classList).toContain('text-base-content');
+    expect(reconciliation.classList).not.toContain('text-warning');
+    const warnIcon = reconciliation.querySelector('lucide-angular');
+    expect(warnIcon?.getAttribute('aria-hidden')).toBe('true');
+    expect(warnIcon?.classList).toContain('text-warning');
     expect(startup().textContent).toContain('Verify that Git has finished');
     expect(startup().textContent).toContain('/work/child');
     const hide = el<HTMLButtonElement>('[data-testid="hide-session-start"]');
