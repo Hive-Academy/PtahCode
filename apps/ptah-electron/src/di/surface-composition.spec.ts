@@ -105,6 +105,10 @@ import { ElectronWebviewManagerAdapter } from '../ipc/webview-manager-adapter';
 import { createElectronRpcHostProfile } from '../rpc-host-profile';
 import { registerArtifactNotification } from './phase-3-storage';
 
+/** Compares code without layout, so a formatter run cannot break a source-text check. */
+const squash = (text: string): string =>
+  text.replace(/\s+/g, '').replace(/,([)}\]])/g, '$1');
+
 it('includes the shared skill services in the Electron composition guard', () => {
   expect(
     EXPECTED_RESOLVABLE_TOKENS.some(
@@ -598,8 +602,10 @@ describe('Electron review composition', () => {
   it('binds a live publication guard before resolving the publication port', () => {
     const phase = readFileSync(join(__dirname, 'phase-2-libraries.ts'), 'utf8');
     expect(REVIEW_GITHUB_TOKENS.PUBLICATION_GUARD).toBeDefined();
-    expect(phase).toContain(
-      'container.register<ReviewPublicationGuard>(REVIEW_GITHUB_TOKENS.PUBLICATION_GUARD,',
+    expect(squash(phase)).toContain(
+      squash(
+        'container.register<ReviewPublicationGuard>(REVIEW_GITHUB_TOKENS.PUBLICATION_GUARD,',
+      ),
     );
     expect(
       phase.indexOf('container.register<ReviewPublicationGuard>'),
@@ -656,11 +662,11 @@ describe('Electron review sync schedule composition (TASK_2026_901)', () => {
     );
     expect(schedule).toBeGreaterThan(hooks);
     // A failed cron registration must give an unavailable schedule, not a boot error.
-    expect(phase).toContain(
-      'provider.isRegistered(CRON_TOKENS.CRON_JOB_STORE, true)',
+    expect(squash(phase)).toContain(
+      squash('provider.isRegistered(CRON_TOKENS.CRON_JOB_STORE, true)'),
     );
-    expect(phase).toContain(
-      'provider.isRegistered(CRON_TOKENS.CRON_HANDLER_REGISTRY, true)',
+    expect(squash(phase)).toContain(
+      squash('provider.isRegistered(CRON_TOKENS.CRON_HANDLER_REGISTRY, true)'),
     );
     expect(
       EXPECTED_RESOLVABLE_TOKENS.some(

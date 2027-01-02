@@ -207,6 +207,10 @@ import { ElectronDIContainer } from './container';
 import { createEmptyBootRefs } from '../activation/boot-coordinator';
 import { disposeBootRefs } from '../activation/shutdown';
 
+/** Compares code without layout, so a formatter run cannot break a source-text check. */
+const squash = (text: string): string =>
+  text.replace(/\s+/g, '').replace(/,([)}\]])/g, '$1');
+
 it('shares the user-layer mirror token with the existing Electron binding', () => {
   expect(USER_LAYER_COMPOSITION_TOKENS.USER_LAYER_MIRROR_SERVICE).toBe(
     AGENT_GENERATION_TOKENS.USER_LAYER_MIRROR_SERVICE,
@@ -348,8 +352,10 @@ describe('Electron DI review sync schedule registration (TASK_2026_901)', () => 
       path.join(__dirname, 'phase-2-libraries.ts'),
       'utf8',
     );
-    expect(phase).toContain(
-      'useFactory: instanceCachingFactory((provider) => new ReviewSyncScheduleService({',
+    expect(squash(phase)).toContain(
+      squash(
+        'useFactory: instanceCachingFactory((provider) => new ReviewSyncScheduleService({',
+      ),
     );
     expect(phase).toContain(
       'container.register<ReviewSyncHooks>(REVIEW_SYNC_TOKENS.HOOKS,',
@@ -1403,8 +1409,10 @@ describe('Electron DI — lane outcomes', () => {
     expect(source).toMatch(
       /container\.register\(CLI_AGENT_RUNTIME_TOKENS\.MCP_ATTACHMENT_PROBE,\s*\{\s*useValue: mcpAttachmentObserver,\s*\}\);/,
     );
-    expect(source).toMatch(
-      /container\.register<IAgentSpawnTrustedRoots>\(CLI_AGENT_RUNTIME_TOKENS\.AGENT_SPAWN_TRUSTED_ROOTS/,
+    expect(squash(source)).toContain(
+      squash(
+        'container.register<IAgentSpawnTrustedRoots>(CLI_AGENT_RUNTIME_TOKENS.AGENT_SPAWN_TRUSTED_ROOTS',
+      ),
     );
     expect(source).toContain(
       "resolve(app.getPath('userData'), 'review', 'attempts')",
