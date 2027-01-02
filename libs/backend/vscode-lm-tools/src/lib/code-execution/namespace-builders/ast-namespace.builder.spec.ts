@@ -421,35 +421,55 @@ describe('buildAstNamespace — analyze', () => {
     expect(fs.readFile).toHaveBeenCalledWith('D:/ws/abs/a.ts');
   });
 
-  it('takes the language from the requested name when the read path is a link target with another name', async () => {
-    // An absolute path with `..` is read by its canonical path. The link
-    // target here is `a.ts.orig`, but the file was asked for as `a.ts`.
-    const tmp = nodeFs.realpathSync(
+  /**
+   * Lays out `<tmp>/sub/` and `<tmp>/<name>` as a file link to
+   * `<tmp>/<target>`, and returns the requested path `<tmp>/sub/../<name>`
+   * (read by its canonical path), or null when links cannot be created.
+   */
+  function linkedRequest(tmp: string, name: string, target: string) {
+    nodeFs.mkdirSync(nodePath.join(tmp, 'sub'));
+    nodeFs.writeFileSync(nodePath.join(tmp, target), 'code');
+    try {
+      nodeFs.symlinkSync(
+        nodePath.join(tmp, target),
+        nodePath.join(tmp, name),
+        'file',
+      );
+    } catch (error: unknown) {
+      console.warn(
+        `[T4] language spec skipped: cannot create a file link (${String(error)})`,
+      );
+      return null;
+    }
+    return `${tmp.replace(/\\/g, '/')}/sub/../${name}`;
+  }
+
+  function makeTmp(): string {
+    return nodeFs.realpathSync(
       nodeFs.mkdtempSync(nodePath.join(os.tmpdir(), 'ptah-ast-lang-')),
     );
+  }
+
+  it('takes the language and coverage from the requested name when the read path is a link target with another name', async () => {
+    // The link target here is `a.ts.orig`, but the file was asked for as `a.ts`.
+    const tmp = makeTmp();
     try {
-      nodeFs.mkdirSync(nodePath.join(tmp, 'sub'));
-      nodeFs.writeFileSync(nodePath.join(tmp, 'a.ts.orig'), 'code');
-      try {
-        nodeFs.symlinkSync(
-          nodePath.join(tmp, 'a.ts.orig'),
-          nodePath.join(tmp, 'a.ts'),
-          'file',
-        );
-      } catch (error: unknown) {
-        console.warn(
-          `[T4] language spec skipped: cannot create a file link (${String(error)})`,
-        );
-        return;
-      }
+      const requested = linkedRequest(tmp, 'a.ts', 'a.ts.orig');
+      if (!requested) return;
       const { deps, analysis, fs, ws } = makeDeps();
       ws.getWorkspaceRoot.mockReturnValue(tmp);
       ws.getWorkspaceFolders.mockReturnValue([tmp]);
       analysis.analyzeSource.mockResolvedValue(
-        Result.ok({ functions: [], classes: [], imports: [], exports: [] }),
+        Result.ok({
+          functions: [],
+          classes: [],
+          imports: [],
+          exports: [],
+          parseStatus: 'ok',
+          errorNodeCount: 0,
+        }),
       );
 
-      const requested = `${tmp.replace(/\\/g, '/')}/sub/../a.ts`;
       const out = await buildAstNamespace(deps).analyze(requested);
 
       const readPath = (fs.readFile.mock.calls[0][0] as string).replace(
@@ -463,6 +483,27 @@ describe('buildAstNamespace — analyze', () => {
         expect.any(String),
       );
       expect(out.language).toBe('typescript');
+      // Coverage classifies `a.ts`, not the unrecognised `a.ts.orig`.
+      expect(out.coverage.analyzed).toBe(1);
+    } finally {
+      nodeFs.rmSync(tmp, { recursive: true, force: true });
+    }
+  });
+
+  it('classifies the coverage of an unsupported-type refusal by the requested name', async () => {
+    // This suite's language map has no `.h`, so `config.h` is refused; the
+    // coverage still names it C (parsed as C++), not `config.h.linux`.
+    const tmp = makeTmp();
+    try {
+      const requested = linkedRequest(tmp, 'config.h', 'config.h.linux');
+      if (!requested) return;
+      const { deps, ws } = makeDeps();
+      ws.getWorkspaceRoot.mockReturnValue(tmp);
+      ws.getWorkspaceFolders.mockReturnValue([tmp]);
+
+      await expect(buildAstNamespace(deps).analyze(requested)).rejects.toThrow(
+        /"approximations":\["c:parsed-as-cpp"\].*Unsupported file type: \.h\./,
+      );
     } finally {
       nodeFs.rmSync(tmp, { recursive: true, force: true });
     }

@@ -82,11 +82,8 @@ export function buildAstNamespace(
       filePath: string,
       workspaceRoot?: string,
     ): Promise<AstCodeInsights> => {
-      const { content, language, absolutePath } = await readFileForAst(
-        filePath,
-        deps,
-        workspaceRoot,
-      );
+      const { content, language, absolutePath, requestedName } =
+        await readFileForAst(filePath, deps, workspaceRoot);
 
       const result = await astAnalysis.analyzeSource(
         content,
@@ -109,7 +106,7 @@ export function buildAstNamespace(
         // A definition whose declarator names nothing readable also makes
         // the result partial (Batch 31 r1 R31-02).
         ...parseHonesty(
-          absolutePath,
+          requestedName,
           insights,
           unextractedExports.length > 0 ||
             (result.value?.unextractedDeclarations ?? []).length > 0,
@@ -125,7 +122,7 @@ export function buildAstNamespace(
     },
 
     parse: async (filePath: string, maxDepth = 10): Promise<AstParseResult> => {
-      const { content, language, absolutePath } = await readFileForAst(
+      const { content, language, requestedName } = await readFileForAst(
         filePath,
         deps,
       );
@@ -152,7 +149,7 @@ export function buildAstNamespace(
       const { node: simplifiedAst, count } = simplifyAstNode(ast, 0, maxDepth);
 
       return {
-        ...parseHonesty(absolutePath, quality),
+        ...parseHonesty(requestedName, quality),
         file: filePath,
         language,
         ast: simplifiedAst,
@@ -161,7 +158,7 @@ export function buildAstNamespace(
     },
 
     queryFunctions: async (filePath: string): Promise<AstFunctionsResult> => {
-      const { content, language, absolutePath } = await readFileForAst(
+      const { content, language, requestedName } = await readFileForAst(
         filePath,
         deps,
       );
@@ -175,7 +172,7 @@ export function buildAstNamespace(
       );
 
       return {
-        ...parseHonesty(absolutePath, quality),
+        ...parseHonesty(requestedName, quality),
         file: filePath,
         language,
         functions: extractFunctionsFromMatches(matches, language),
@@ -183,7 +180,7 @@ export function buildAstNamespace(
     },
 
     queryClasses: async (filePath: string): Promise<AstClassesResult> => {
-      const { content, language, absolutePath } = await readFileForAst(
+      const { content, language, requestedName } = await readFileForAst(
         filePath,
         deps,
       );
@@ -197,7 +194,7 @@ export function buildAstNamespace(
       );
 
       return {
-        ...parseHonesty(absolutePath, quality),
+        ...parseHonesty(requestedName, quality),
         file: filePath,
         language,
         classes: extractClassesFromMatches(matches),
@@ -205,7 +202,7 @@ export function buildAstNamespace(
     },
 
     queryImports: async (filePath: string): Promise<AstImportsResult> => {
-      const { content, language, absolutePath } = await readFileForAst(
+      const { content, language, requestedName } = await readFileForAst(
         filePath,
         deps,
       );
@@ -219,7 +216,7 @@ export function buildAstNamespace(
       );
 
       return {
-        ...parseHonesty(absolutePath, quality),
+        ...parseHonesty(requestedName, quality),
         file: filePath,
         language,
         imports: mergeImportRows(extractImportsFromMatches(matches)),
@@ -302,7 +299,7 @@ async function queryWithQuality(
  * metadata is `unknown`, never `ok`, so it cannot read as a clean parse.
  */
 function parseHonesty(
-  absolutePath: string,
+  requestedName: string,
   quality: Partial<ParseQuality>,
   hasUnextractedExports = false,
 ): AstParseHonesty {
@@ -312,7 +309,7 @@ function parseHonesty(
     errorNodeCount: quality.errorNodeCount ?? null,
     errorNodeCountCapped: quality.errorNodeCountCapped ?? false,
     coverage: fileCoverage(
-      absolutePath,
+      requestedName,
       'parse',
       parseStatus,
       hasUnextractedExports,
@@ -375,6 +372,8 @@ async function readFileForAst(
   content: string;
   language: SupportedLanguage;
   absolutePath: string;
+  /** The name the caller asked for, which classifies the file's coverage. */
+  requestedName: string;
 }> {
   const { fileSystemProvider } = deps;
   const absolutePath = await resolveFilePath(filePath, deps, workspaceRoot);
@@ -389,22 +388,24 @@ async function readFileForAst(
 
   const content = await fileSystemProvider.readFile(absolutePath);
 
-  // The language comes from the name the caller asked for. The read path can
-  // be the canonical one (an absolute path with `..`), whose link target may
-  // carry another name, such as `config.h` -> `config.h.linux`.
-  const ext = path.extname(filePath.trim());
+  // The language and the coverage come from the name the caller asked for.
+  // The read path can be the canonical one (an absolute path with `..`),
+  // whose link target may carry another name, such as `config.h` ->
+  // `config.h.linux`.
+  const requestedName = filePath.trim();
+  const ext = path.extname(requestedName);
   const language = EXTENSION_LANGUAGE_MAP[ext.toLowerCase()];
 
   if (!language) {
     throw new Error(
-      `${JSON.stringify({ coverage: compactCoverage(fileCoverage(absolutePath, 'parse', 'unknown')) })} ` +
+      `${JSON.stringify({ coverage: compactCoverage(fileCoverage(requestedName, 'parse', 'unknown')) })} ` +
         `Unsupported file type: ${ext}. Supported: ${Object.keys(
           EXTENSION_LANGUAGE_MAP,
         ).join(', ')}`,
     );
   }
 
-  return { content, language, absolutePath };
+  return { content, language, absolutePath, requestedName };
 }
 
 /**
