@@ -21,7 +21,8 @@ App to Ptah requests (whitelist in `space-bridge.schemas.ts`):
 - Limits: prompt 1 to 4000 characters (not only spaces), at most 50 items.
   Item `type`, `id`, `label` keep the selection limits.
 - Result: `{ delivered: true }`. Error -32002 "Chat unavailable" when the Space
-  cannot take a draft (no live instance, page closing).
+  cannot take a draft (no live instance, page closing, Space not the visible tab).
+- Prompt requests share a limit of 1 a second, burst 3 (then -32000 "rate limited").
 - The bridge makes no `chat:*` or other RPC call for these requests.
 
 Host signals:
@@ -33,9 +34,11 @@ Host signals:
 Host handling (Space page and dock):
 
 - The dock opens if hidden and its composer draft is filled. An existing draft
-  is kept: the new text is appended after a blank line.
-- `items` become a pending chip ("N items from the app") that the user can
-  remove. They are added to the snapshot selection of the next turn only, then
+  is kept: the new text is appended after a blank line. The draft holds at most
+  8000 characters; text that does not fit is ignored (a message being sent does
+  not count). Requests go through a queue, so none is lost between renders.
+- `items` become a pending chip ("N items from the app", with the full list in
+  a `<details>`) that the user can remove. They are added to the snapshot selection of the next turn only, then
   cleared. They are cleared on a new launch.
 - `path`, when given, is the location the prompt is about. It replaces the
   snapshot path for the next turn only.
@@ -52,3 +55,15 @@ Host handling (Space page and dock):
 - Schema, bridge, frame host, page and dock specs (focused Jest).
 - `tsc` for `shared`, `frontend/spaces`; `typecheck-templates` for the renderer.
 - Electron capture of a filled composer, both themes.
+
+## Review log
+
+- Round 1 (two reviews): 4 Major (send in flight, single-slot draft, no cap or
+  rate limit, hidden Space) fixed with the queue, the 8000 cap, the prompt bucket
+  and the `visible()` guard.
+- Round 2 (two re-reviews): separate items and path versions for the send guard,
+  prefix strip only after an app append, in-flight text excluded from the cap,
+  status text with counts, `<details>` item list, focus to the composer after
+  Remove, docs corrections.
+- Known and documented: a request whose text is dropped by the cap still opens the
+  dock and sets its items and path; the app still gets `delivered: true`.

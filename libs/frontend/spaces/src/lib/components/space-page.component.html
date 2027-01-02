@@ -317,24 +317,35 @@
                 chipVisible()
               ) {
                 <div
-                  class="flex items-center gap-2 rounded-md border border-surface-border bg-surface-0 px-2 py-1.5 text-xs"
+                  class="flex items-start gap-2 rounded-md border border-surface-border bg-surface-0 px-2 py-1.5 text-xs"
                 >
                   <div class="min-w-0 flex-1">
                     @if (promptItems().length) {
-                      <p
-                        class="truncate text-base-content-muted"
-                        [title]="promptItemLabels()"
-                      >
-                        {{ promptItems().length }}
-                        {{ promptItems().length === 1 ? 'item' : 'items' }} from
-                        the app: {{ promptItemSummary() }}
-                      </p>
-                    }
-                    @if (promptPath(); as path) {
-                      <p
-                        class="truncate text-base-content-muted"
-                        [title]="path"
-                      >
+                      <details>
+                        <summary
+                          class="cursor-pointer rounded-sm text-base-content-muted focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-base-content"
+                        >
+                          {{ promptItems().length }}
+                          {{ promptItems().length === 1 ? 'item' : 'items' }}
+                          from the app
+                          @if (promptPath(); as path) {
+                            <span class="block break-words">
+                              about <bdi>{{ path }}</bdi>
+                            </span>
+                          }
+                        </summary>
+                        <ul
+                          class="mt-1.5 max-h-32 space-y-0.5 overflow-y-auto border-s border-surface-border ps-2"
+                        >
+                          @for (item of promptItems(); track $index) {
+                            <li class="break-words text-xs">
+                              {{ item.label }}
+                            </li>
+                          }
+                        </ul>
+                      </details>
+                    } @else if (promptPath(); as path) {
+                      <p class="break-words text-base-content-muted">
                         about <bdi>{{ path }}</bdi>
                       </p>
                     }
@@ -344,8 +355,8 @@
                     ptahButton
                     variant="ghost"
                     size="sm"
-                    (click)="clearPromptContext()"
-                    aria-label="Remove items from the app"
+                    (click)="removePromptContext()"
+                    [attr.aria-label]="removePromptLabel()"
                   >
                     Remove
                   </button>

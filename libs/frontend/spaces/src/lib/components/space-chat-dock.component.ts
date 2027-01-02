@@ -168,6 +168,8 @@ export class SpaceChatDockComponent {
   protected readonly permissionHandler = inject(PermissionHandlerService);
   private readonly transcript =
     viewChild<ElementRef<HTMLElement>>('transcript');
+  private readonly composer =
+    viewChild<ElementRef<HTMLTextAreaElement>>('composer');
 
   public readonly instanceId = input.required<string>();
   public readonly snapshot = input.required<SpaceSharedSnapshot>();
@@ -225,23 +227,31 @@ export class SpaceChatDockComponent {
 
   protected readonly draft = signal('');
   private readonly appDraftCount = signal(0);
-  private readonly draftFull = signal(false);
+  private readonly draftFullCount = signal(0);
   protected readonly draftStatus = computed(() => {
-    if (this.draftFull()) {
-      return 'The app tried to add more text, but your message is full.';
+    const fullCount = this.draftFullCount();
+    if (fullCount > 0) {
+      return fullCount === 1
+        ? 'The app tried to add more text, but your message is full.'
+        : `The app tried to add more text, but your message is full (${fullCount} times).`;
     }
     const count = this.appDraftCount();
     if (count === 0) return '';
     return count === 1
       ? 'The app added text to your message. Review it, then press Send.'
-      : 'The app added more text to your message. Review it, then press Send.';
+      : `The app added more text to your message (${count} additions). Review it, then press Send.`;
   });
   private lastAppliedDraftId = 0;
+  private inFlight: string | null = null;
+
+  public focusComposer(): void {
+    this.composer()?.nativeElement.focus();
+  }
 
   protected onDraftInput(value: string): void {
     this.draft.set(value);
     this.appDraftCount.set(0);
-    this.draftFull.set(false);
+    this.draftFullCount.set(0);
   }
 
   protected onComposerKeydown(event: KeyboardEvent): void {
@@ -255,19 +265,29 @@ export class SpaceChatDockComponent {
     const draft = this.draft();
     const prompt = draft.trim();
     if (!prompt || this.isProcessing()) return;
-    if (await this.send(prompt)) {
-      const current = this.draft();
-      const sent = draft.trimEnd();
-      if (current === draft) {
-        this.draft.set('');
-      } else if (current.startsWith(sent)) {
-        this.draft.set(current.slice(sent.length).replace(/^\s+/, ''));
+    const appliedBefore = this.lastAppliedDraftId;
+    const sent = draft.trimEnd();
+    this.inFlight = sent;
+    try {
+      if (await this.send(prompt)) {
+        const current = this.draft();
+        const prefix = `${sent}\n\n`;
+        if (current === draft) {
+          this.draft.set('');
+        } else if (
+          this.lastAppliedDraftId > appliedBefore &&
+          current.startsWith(prefix)
+        ) {
+          this.draft.set(current.slice(prefix.length));
+        }
+        if (!this.draft().trim()) {
+          this.appDraftCount.set(0);
+          this.draftFullCount.set(0);
+        }
+        this.sent.emit();
       }
-      if (!this.draft().trim()) {
-        this.appDraftCount.set(0);
-        this.draftFull.set(false);
-      }
-      this.sent.emit();
+    } finally {
+      this.inFlight = null;
     }
   }
 
@@ -314,16 +334,21 @@ export class SpaceChatDockComponent {
         for (const request of requests) {
           if (request.id <= this.lastAppliedDraftId) continue;
           this.lastAppliedDraftId = request.id;
+          const text = request.text.replace(/\r\n?/g, '\n');
           const next = current.trim()
-            ? `${current.trimEnd()}\n\n${request.text}`
-            : request.text;
-          if (next.length > SPACE_PROMPT_LIMITS.draftMax) {
-            this.draftFull.set(true);
+            ? `${current.trimEnd()}\n\n${text}`
+            : text;
+          const baseLength =
+            this.inFlight !== null && current.startsWith(this.inFlight)
+              ? this.inFlight.length
+              : 0;
+          if (next.length - baseLength > SPACE_PROMPT_LIMITS.draftMax) {
+            this.draftFullCount.update((count) => count + 1);
             continue;
           }
           current = next;
           this.draft.set(next);
-          this.draftFull.set(false);
+          this.draftFullCount.set(0);
           this.appDraftCount.update((count) => count + 1);
         }
       });

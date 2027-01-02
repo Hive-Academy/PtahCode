@@ -24,7 +24,6 @@ import type {
   SpaceManifestSnapshot,
   SpaceNavigateOutcome,
   SpaceNavigatePush,
-  SpaceOpenResult,
   SpaceSharedSnapshot,
 } from '@ptah-extension/shared';
 import type {
@@ -46,85 +45,18 @@ import {
 import { SpaceFrameHostComponent } from './space-frame-host.component';
 import { SpaceChatDockComponent } from './space-chat-dock.component';
 import { spaceMenuIcon } from './space-menu-icons';
+import {
+  failedLaunch,
+  HOST_TRANSPORT_ERROR_REASONS,
+  INVALID_MANIFEST,
+  languageOf,
+  localized,
+  readOrigin,
+  resolveSpaceLocale,
+  type LanguageChoice,
+  type PageState,
+} from './space-page.helpers';
 import { mergeSelection, type SelectionItem } from './space-selection-merge';
-
-type LanguageChoice = 'auto' | 'en' | 'ar';
-type ClosedState = 'offline' | 'unauthorized' | 'invalid';
-type PageState =
-  | { readonly kind: 'loading' }
-  | { readonly kind: 'ready'; readonly launch: SpaceLaunch }
-  | { readonly kind: ClosedState; readonly reason?: string };
-
-const INVALID_MANIFEST = 'The app menu could not be read.';
-
-function resolveSpaceLocale(
-  choice: LanguageChoice,
-  browserLanguage?: string,
-): string {
-  return choice === 'auto' ? browserLanguage || 'en' : choice;
-}
-
-function localized(
-  labels: Readonly<Record<string, string>> | undefined,
-  locale: string,
-): string | undefined {
-  return (
-    labels?.[locale] ??
-    labels?.[languageOf(locale)] ??
-    labels?.['en'] ??
-    Object.values(labels ?? {})[0]
-  );
-}
-
-function languageOf(locale: string): string {
-  return locale.split('-')[0].toLowerCase();
-}
-
-const HOST_TRANSPORT_ERROR_REASONS = new Set([
-  'network',
-  'timeout',
-  'session-expired',
-  'http-error',
-  'invalid-response',
-]);
-
-function readOrigin(url: string): string {
-  try {
-    return new URL(url).origin;
-  } catch {
-    // degradation-audit: optional-capability - the server origin is an optional label.
-    return '';
-  }
-}
-
-function failedLaunch(
-  failure: Extract<SpaceOpenResult, { ok: false }>,
-): PageState {
-  if (
-    failure.httpStatus === 401 ||
-    failure.reason === 'unauthorized' ||
-    failure.reason === 'missing-key'
-  ) {
-    return { kind: 'unauthorized' };
-  }
-  switch (failure.reason) {
-    case 'invalid-resource':
-      return {
-        kind: 'invalid',
-        reason:
-          'The app document has an unsupported format or exceeds the size limit.',
-      };
-    case 'invalid-response':
-      return {
-        kind: 'invalid',
-        reason: 'The app server sent an invalid response.',
-      };
-    case 'not-found':
-      return { kind: 'invalid', reason: 'This Space is unavailable.' };
-    default:
-      return { kind: 'offline' };
-  }
-}
 
 /** The Electron shell owns the attached view; the route selects the Space. */
 @Component({
@@ -182,6 +114,7 @@ export class SpacePageViewComponent implements OnInit {
   });
   private readonly destroy = inject(DestroyRef);
   private readonly frame = viewChild(SpaceFrameHostComponent);
+  private readonly dock = viewChild(SpaceChatDockComponent);
   private readonly connectionName = signal('');
   private readonly manifest = signal<SpaceManifestSnapshot | null>(null);
   private readonly hostLocale = signal<string | undefined>(undefined);
@@ -203,8 +136,10 @@ export class SpacePageViewComponent implements OnInit {
     readonly { id: number; text: string }[]
   >([]);
   private nextDraftRequestId = 0;
-  private promptVersion = 0;
-  private sendVersion = 0;
+  private promptItemsVersion = 0;
+  private promptPathVersion = 0;
+  private sendItemsVersion = 0;
+  private sendPathVersion = 0;
   protected readonly dockOpen = signal(false);
   protected readonly dockMounted = signal(false);
   protected readonly sharing = signal(true);
@@ -217,17 +152,14 @@ export class SpacePageViewComponent implements OnInit {
       .selection.map(({ label }) => label)
       .join('\n'),
   );
-  protected readonly promptItemSummary = computed(() =>
-    this.promptItems()
-      .slice(0, 5)
-      .map(({ label }) => label)
-      .join(', '),
-  );
-  protected readonly promptItemLabels = computed(() =>
-    this.promptItems()
-      .map(({ label }) => label)
-      .join('\n'),
-  );
+  protected readonly removePromptLabel = computed(() => {
+    const hasItems = this.promptItems().length > 0;
+    const hasPath = this.promptPath() !== null;
+    if (hasItems && hasPath) return 'Remove items and location from the app';
+    return hasItems
+      ? 'Remove items from the app'
+      : 'Remove location from the app';
+  });
   protected readonly language = signal<LanguageChoice>('auto');
   protected readonly browserLanguage = signal(
     this.document.defaultView?.navigator.language,
@@ -422,23 +354,32 @@ export class SpacePageViewComponent implements OnInit {
       this.promptItems.set(
         request.items.map(({ type, id, label }) => ({ type, id, label })),
       );
-      this.promptVersion++;
+      this.promptItemsVersion++;
     }
     if (request.path !== undefined) {
       this.promptPath.set(request.path);
-      this.promptVersion++;
+      this.promptPathVersion++;
     }
     return true;
   };
 
   protected onSendStarted(): void {
-    this.sendVersion = this.promptVersion;
+    this.sendItemsVersion = this.promptItemsVersion;
+    this.sendPathVersion = this.promptPathVersion;
   }
 
   protected onPromptSent(): void {
-    if (this.promptVersion === this.sendVersion) {
-      this.clearPromptContext();
+    if (this.promptItemsVersion === this.sendItemsVersion) {
+      this.promptItems.set([]);
     }
+    if (this.promptPathVersion === this.sendPathVersion) {
+      this.promptPath.set(null);
+    }
+  }
+
+  protected removePromptContext(): void {
+    this.clearPromptContext();
+    this.dock()?.focusComposer();
   }
 
   protected clearPromptContext(): void {

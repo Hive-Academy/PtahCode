@@ -1,4 +1,4 @@
-import { Component, input, output, signal } from '@angular/core';
+import { Component, forwardRef, input, output, signal } from '@angular/core';
 import { TestBed, type ComponentFixture } from '@angular/core/testing';
 import { By } from '@angular/platform-browser';
 import { provideRouter, Router, RouterOutlet } from '@angular/router';
@@ -92,7 +92,16 @@ const OPENED: SpaceOpenResult = {
 })
 class ShellFixtureComponent {}
 
-@Component({ selector: 'ptah-space-chat-dock', template: '<ng-content />' })
+@Component({
+  selector: 'ptah-space-chat-dock',
+  template: '<ng-content />',
+  providers: [
+    {
+      provide: SpaceChatDockComponent,
+      useExisting: forwardRef(() => StubSpaceChatDock),
+    },
+  ],
+})
 class StubSpaceChatDock {
   public readonly instanceId = input.required<string>();
   public readonly snapshot = input.required<SpaceSharedSnapshot>();
@@ -101,6 +110,7 @@ class StubSpaceChatDock {
   >([]);
   public readonly sendStarted = output<void>();
   public readonly sent = output<void>();
+  public readonly focusComposer = jest.fn();
 }
 
 function testProviders(port: FakeSpaceHostPort) {
@@ -703,9 +713,21 @@ describe('Space page', () => {
       ).toBe(true);
       await settle();
 
-      expect(root.textContent).toContain(
-        '2 items from the app: Prompt label, Third record',
+      const details = root.querySelector('#space-chat-dock details');
+      const summary = details?.querySelector('summary');
+      const summaryText = summary?.textContent?.replace(/\s+/g, ' ').trim();
+      expect(summaryText).toContain('2 items from the app');
+      expect(summaryText).toContain('about /records');
+      const itemLabels = [...(details?.querySelectorAll('ul li') ?? [])].map(
+        (el) => el.textContent?.trim(),
       );
+      expect(itemLabels).toEqual(['Prompt label', 'Third record']);
+      expect(details?.querySelectorAll('[title]')).toHaveLength(0);
+      expect(
+        root.querySelector(
+          '[aria-label="Remove items and location from the app"]',
+        ),
+      ).not.toBeNull();
       const selectedSpan = [...root.querySelectorAll('span[title]')].find(
         (el) => el.textContent?.trim() === '3 selected',
       );
@@ -728,11 +750,12 @@ describe('Space page', () => {
       expect(root.textContent).toContain('2 items from the app');
       expect(view['snapshot']().path).toBe('/records');
 
-      // Clears on send for one-turn scope.
+      // Clears on send for one-turn scope without moving focus.
       stubDock().sendStarted.emit();
       stubDock().sent.emit();
       await settle();
       expect(root.textContent).not.toContain('from the app');
+      expect(stubDock().focusComposer).not.toHaveBeenCalled();
       expect(view['snapshot']()).toMatchObject({
         path: '/home',
         title: 'Home',
@@ -742,23 +765,32 @@ describe('Space page', () => {
         ],
       });
 
-      // Chip Remove button clears items and path override.
+      // Items-only chip uses "Remove items from the app" and focuses composer on Remove click.
       expect(
         view['acceptPrompt']({
           prompt: 'Single item',
-          path: '/records',
           items: [{ type: 'record', id: '9', label: 'Ninth' }],
         }),
       ).toBe(true);
       await settle();
-      expect(root.textContent).toContain('1 item from the app: Ninth');
-      expect(root.textContent).toContain('about /records');
+      expect(
+        root
+          .querySelector('#space-chat-dock summary')
+          ?.textContent?.replace(/\s+/g, ' ')
+          .trim(),
+      ).toBe('1 item from the app');
+      expect(
+        [...root.querySelectorAll('#space-chat-dock details ul li')].map((el) =>
+          el.textContent?.trim(),
+        ),
+      ).toEqual(['Ninth']);
       const removeButton = root.querySelector<HTMLButtonElement>(
         '[aria-label="Remove items from the app"]',
       );
       if (!removeButton) throw new Error('Missing Remove items button');
       removeButton.click();
       await settle();
+      expect(stubDock().focusComposer).toHaveBeenCalledTimes(1);
       expect(root.textContent).not.toContain('from the app');
       expect(view['snapshot']().path).toBe('/home');
       expect(view['snapshot']().selection).toEqual([
@@ -804,7 +836,17 @@ describe('Space page', () => {
       toggle?.click();
       await settle();
       expect(view['snapshot']().path).toBe('/records');
-      expect(root.textContent).toContain('1 item from the app: Extra');
+      expect(
+        root
+          .querySelector('#space-chat-dock summary')
+          ?.textContent?.replace(/\s+/g, ' ')
+          .trim(),
+      ).toContain('1 item from the app');
+      expect(
+        [...root.querySelectorAll('#space-chat-dock details ul li')].map((el) =>
+          el.textContent?.trim(),
+        ),
+      ).toEqual(['Extra']);
 
       const removeContext = root.querySelector<HTMLButtonElement>(
         '[aria-label="Remove Space context chip"]',
@@ -901,7 +943,12 @@ describe('Space page', () => {
         { type: 'record', id: '2', label: 'Second' },
       ]);
       expect(view['promptPath']()).toBe('/other');
-      expect(root.textContent).toContain('1 item from the app: Second');
+      expect(
+        root
+          .querySelector('#space-chat-dock summary')
+          ?.textContent?.replace(/\s+/g, ' ')
+          .trim(),
+      ).toContain('1 item from the app');
       expect(root.textContent).toContain('about /other');
       expect(view['snapshot']()).toMatchObject({
         path: '/other',
@@ -913,6 +960,45 @@ describe('Space page', () => {
       await settle();
       expect(view['promptItems']()).toEqual([]);
       expect(view['promptPath']()).toBeNull();
+    });
+
+    it('clears only the unchanged field when a partial prompt arrives during an in-flight send', async () => {
+      await start();
+      const view = fixture.componentInstance;
+
+      // Partial items-only update during send clears Turn 1 path and keeps Turn 2 items.
+      view['acceptPrompt']({
+        prompt: 'Turn 1',
+        path: '/records',
+        items: [{ type: 'record', id: '1', label: 'First' }],
+      });
+      await settle();
+      stubDock().sendStarted.emit();
+      view['acceptPrompt']({
+        prompt: 'Turn 2 items only',
+        items: [{ type: 'record', id: '2', label: 'Second' }],
+      });
+      await settle();
+      stubDock().sent.emit();
+      await settle();
+
+      expect(view['promptItems']()).toEqual([
+        { type: 'record', id: '2', label: 'Second' },
+      ]);
+      expect(view['promptPath']()).toBeNull();
+
+      // Symmetric case: partial path-only update during send clears Turn 2 items and keeps Turn 3 path.
+      stubDock().sendStarted.emit();
+      view['acceptPrompt']({
+        prompt: 'Turn 3 path only',
+        path: '/other',
+      });
+      await settle();
+      stubDock().sent.emit();
+      await settle();
+
+      expect(view['promptItems']()).toEqual([]);
+      expect(view['promptPath']()).toBe('/other');
     });
 
     it('shows a removable path-only chip and clears promptPath on a different location report', async () => {
@@ -955,12 +1041,13 @@ describe('Space page', () => {
 
       view['acceptPrompt']({ prompt: 'Path again', path: '/records' });
       await settle();
-      root
-        .querySelector<HTMLButtonElement>(
-          '[aria-label="Remove items from the app"]',
-        )
-        ?.click();
+      const removeLocation = root.querySelector<HTMLButtonElement>(
+        '[aria-label="Remove location from the app"]',
+      );
+      if (!removeLocation) throw new Error('Missing Remove location button');
+      removeLocation.click();
       await settle();
+      expect(stubDock().focusComposer).toHaveBeenCalledTimes(1);
       expect(view['promptPath']()).toBeNull();
       expect(root.textContent).not.toContain('about /records');
     });
@@ -1001,7 +1088,17 @@ describe('Space page', () => {
         { id: 1, text: 'Ask via bridge' },
         { id: 2, text: 'Explain row' },
       ]);
-      expect(root.textContent).toContain('1 item from the app: First');
+      expect(
+        root
+          .querySelector('#space-chat-dock summary')
+          ?.textContent?.replace(/\s+/g, ' ')
+          .trim(),
+      ).toContain('1 item from the app');
+      expect(
+        [...root.querySelectorAll('#space-chat-dock details ul li')].map((el) =>
+          el.textContent?.trim(),
+        ),
+      ).toEqual(['First']);
       expect(root.textContent).toContain('about /records');
     });
   });
