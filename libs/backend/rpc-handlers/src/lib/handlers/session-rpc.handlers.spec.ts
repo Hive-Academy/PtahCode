@@ -1239,10 +1239,43 @@ describe('SessionRpcHandlers', () => {
         expect(mockReaddir).toHaveBeenCalledWith(workspaceSessionsDir);
       });
 
-      it('falls back to the workspace transcript directory when a child worktree was deleted', async () => {
+      it('indexes a child transcript under its recorded worktree after the worktree was removed', async () => {
+        // The JSONL stays in the escaped worktree directory when the folder
+        // is gone, so the row is not "transcript expired".
         const h = makeHarness({
           workspaceFolders: [WORKSPACE, '/child-root'],
         });
+        const childId = uuidForRow(34);
+        const worktreePath = '/child-root/deleted-child';
+        const escapedWorktreeDir = worktreePath.replace(/[:\\/]/g, '-');
+        const childSessionsDir = path.join(PROJECTS_DIR, escapedWorktreeDir);
+        h.metadataStore.getForWorkspace.mockResolvedValue([
+          makeMetadata({
+            sessionId: childId,
+            workingDirectory: worktreePath,
+          }),
+        ]);
+        mockAccess.mockResolvedValue(undefined);
+        mockReaddir.mockImplementation((async (target: unknown) => {
+          const directory = String(target);
+          if (directory === PROJECTS_DIR) {
+            return [ESCAPED_WORKSPACE_DIR, escapedWorktreeDir];
+          }
+          if (directory === childSessionsDir) return [`${childId}.jsonl`];
+          return [];
+        }) as unknown as typeof fs.readdir);
+        h.handlers.register();
+
+        const result = await call<{
+          sessions: Array<{ id: string; hasTranscript?: boolean }>;
+        }>(h, 'session:list', { workspacePath: WORKSPACE });
+
+        expect(result.sessions[0].hasTranscript).toBe(true);
+        expect(mockReaddir).toHaveBeenCalledWith(childSessionsDir);
+      });
+
+      it('falls back to the workspace transcript directory when a removed worktree is outside the open folders', async () => {
+        const h = makeHarness({ workspaceFolders: [WORKSPACE] });
         const childId = uuidForRow(34);
         const worktreePath = '/child-root/deleted-child';
         const escapedWorktreeDir = worktreePath.replace(/[:\\/]/g, '-');
@@ -1274,7 +1307,6 @@ describe('SessionRpcHandlers', () => {
         }>(h, 'session:list', { workspacePath: WORKSPACE });
 
         expect(result.sessions[0].hasTranscript).toBe(false);
-        expect(h.fileSystem.exists).toHaveBeenCalledWith(worktreePath);
         expect(mockReaddir).not.toHaveBeenCalledWith(childSessionsDir);
         expect(mockReaddir).toHaveBeenCalledWith(workspaceSessionsDir);
       });

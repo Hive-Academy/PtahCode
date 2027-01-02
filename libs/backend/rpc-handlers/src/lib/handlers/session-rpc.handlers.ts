@@ -111,7 +111,10 @@ import { isAuthorizedWorkspace } from '../utils/workspace-authorization';
 import { z } from 'zod';
 import { CHAT_TOKENS } from '../chat/tokens';
 import { TurnChangeSetStore } from '../chat/change-set/turn-change-set.store';
-import { resolveResumeWorkingDirectory } from '../chat/session/resume-working-directory';
+import {
+  resolveResumeWorkingDirectory,
+  resolveTranscriptWorkingDirectory,
+} from '../chat/session/resume-working-directory';
 import { storedNativeBinding } from '../chat/session/chat-runtime-profile.service';
 import { removeCarryOverCopy } from '../chat/session/chat-carry-over-file';
 import {
@@ -798,7 +801,7 @@ export class SessionRpcHandlers {
       // this store is never pruned. Index the surviving transcripts once
       // so the sidebar can mark the rows that will open empty.
       const claudeSessions = paginated.filter(usesClaudeTranscript);
-      const transcriptDirectories = await this.resolveTranscriptDirectories(
+      const transcriptDirectories = this.resolveTranscriptDirectories(
         claudeSessions,
         workspacePath,
       );
@@ -2741,41 +2744,39 @@ export class SessionRpcHandlers {
     return new Map(entries);
   }
 
-  private async resolveTranscriptDirectories(
+  /**
+   * The transcript directory of each listed session. A removed worktree keeps
+   * its JSONL under its escaped path, so the list does not require the folder
+   * to exist (resume and validate do: they need a cwd).
+   */
+  private resolveTranscriptDirectories(
     sessions: readonly {
       readonly sessionId: string;
       readonly workingDirectory?: string;
     }[],
     workspacePath: string,
-  ): Promise<ReadonlyMap<string, string>> {
-    const sessionIdsByWorkingDirectory = new Map<string | undefined, string>();
-    for (const session of sessions) {
-      if (!sessionIdsByWorkingDirectory.has(session.workingDirectory)) {
-        sessionIdsByWorkingDirectory.set(
-          session.workingDirectory,
-          session.sessionId,
-        );
-      }
-    }
-    const resolvedDirectories = await Promise.all(
-      [...sessionIdsByWorkingDirectory.entries()].map(
-        async ([workingDirectory, sessionId]) =>
-          [
-            workingDirectory,
-            await this.resolveTranscriptDirectory(
-              workingDirectory,
-              workspacePath,
-              sessionId,
-            ),
-          ] as const,
-      ),
-    );
-    const byWorkingDirectory = new Map(resolvedDirectories);
+  ): ReadonlyMap<string, string> {
+    const byWorkingDirectory = new Map<string | undefined, string>();
     return new Map(
-      sessions.map((session) => [
-        session.sessionId,
-        byWorkingDirectory.get(session.workingDirectory) ?? workspacePath,
-      ]),
+      sessions.map((session) => {
+        const { workingDirectory } = session;
+        let directory = byWorkingDirectory.get(workingDirectory);
+        if (directory === undefined) {
+          directory =
+            !workingDirectory || workingDirectory === workspacePath
+              ? workspacePath
+              : resolveTranscriptWorkingDirectory({
+                  persistedPath: workingDirectory,
+                  fallbackPath: workspacePath,
+                  sessionId: session.sessionId,
+                  workspaceProvider: this.workspaceProvider,
+                  platformInfo: this.platformInfo,
+                  logger: this.logger,
+                });
+          byWorkingDirectory.set(workingDirectory, directory);
+        }
+        return [session.sessionId, directory];
+      }),
     );
   }
 
