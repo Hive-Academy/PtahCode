@@ -18,6 +18,7 @@ import {
   type BotRetentionParticipant,
 } from './bot-application.service';
 import { BotRunRetentionParticipant } from './bot-run-retention';
+import { applyDelegationMigration } from './bot-run-schema.test-support';
 
 const scope: BotScope = { kind: 'workspace', workspaceRoot: 'C:\\Project' };
 const root = 'C:\\Project';
@@ -561,6 +562,7 @@ describe('bot run history retention with real SQLite 0105_bot_runs', () => {
       },
       transaction: (fn) => fn,
     };
+    applyDelegationMigration(db);
     const botRepo = new SqliteBotRepository({ db }, { debug: jest.fn() });
     botRepo.configure({ now: () => 4000 });
     const runRepo = new SqliteBotRunRepository({ db }, { debug: jest.fn() });

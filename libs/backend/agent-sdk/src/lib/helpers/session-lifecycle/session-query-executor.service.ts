@@ -2093,6 +2093,7 @@ export class SessionQueryExecutor {
         ...(queryOptions.options as Options),
         includeHookEvents: true,
       };
+      rec.launchDisallowedTools = [...(sdkOptions.disallowedTools ?? [])];
       // A change the user made during an await of this start found no query to
       // apply it to, so read the level again. True when it changed.
       const refreshStartLevel = (): boolean => {

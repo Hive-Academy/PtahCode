@@ -39,8 +39,9 @@ const EVENTS = [
   'Stop',
 ] as const;
 const SPAWN = 'mcp__ptah__ptah_agent_spawn';
-// The gate is the LAST constructor parameter; follow it when a parameter is added.
-const DELEGATE_FIRST_INDEX = SdkQueryOptionsBuilder.length - 1;
+// Two parameters follow the delegate-first gate: the caller limit provider and
+// the bot run attendance port.
+const DELEGATE_FIRST_INDEX = SdkQueryOptionsBuilder.length - 3;
 
 type Hooks = Partial<Record<HookEvent, HookCallbackMatcher[]>>;
 

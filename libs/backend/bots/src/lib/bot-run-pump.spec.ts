@@ -15,6 +15,7 @@ import type {
 import { runBotReconcile } from './bot-reconcile';
 import { BotRunConfigResolver } from './bot-run-config';
 import { BotRunPump, type BotPumpTarget } from './bot-run-pump';
+import { applyDelegationMigration } from './bot-run-schema.test-support';
 
 const ROOT = '/workspace/project';
 const scope: BotScope = { kind: 'workspace', workspaceRoot: ROOT };
@@ -69,6 +70,7 @@ function createSqliteStores() {
     },
     transaction: (fn) => fn,
   };
+  applyDelegationMigration(db);
   let nowMs = 10_000;
   let seq = 0;
   const botRepo = new SqliteBotRepository({ db }, { debug: jest.fn() });
@@ -1442,17 +1444,17 @@ describe('BotRunPump', () => {
     await pump.dispatchNext(target);
 
     (host.interruptTurn as jest.Mock).mockResolvedValueOnce(false);
-    const origFind = stores.runRepo.findConversation.bind(stores.runRepo);
+    const origFind = stores.runRepo.findConversationById.bind(stores.runRepo);
     let findCall = 0;
     const findSpy = jest
-      .spyOn(stores.runRepo, 'findConversation')
-      .mockImplementation((bId, ws) => {
+      .spyOn(stores.runRepo, 'findConversationById')
+      .mockImplementation((conversationId) => {
         findCall += 1;
         // Call 1: pre-interrupt check; call 2: post-interrupt read -> throw.
         if (findCall === 2) {
           throw new Error('SQLITE_BUSY on post-interrupt read');
         }
-        return origFind(bId, ws);
+        return origFind(conversationId);
       });
 
     const steerClientId = randomUUID();

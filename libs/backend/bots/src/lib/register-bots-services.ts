@@ -8,6 +8,7 @@ import {
 import {
   BOTS_TOKENS,
   type BotCatalogPort,
+  type BotDelegationCallerPort,
   type BotExecutionAvailabilityPredicate,
   type BotSessionHostPort,
   type BotSourceReaderPort,
@@ -23,6 +24,10 @@ import {
   BotConversationService,
   type BotConversationDependencies,
 } from './bot-conversation.service';
+import {
+  BotDelegationService,
+  type BotDelegationDependencies,
+} from './bot-delegation.service';
 import { BotRunRetentionParticipant } from './bot-run-retention';
 
 export interface RegisterBotsServicesDependencies extends Partial<BotApplicationDependencies> {
@@ -34,6 +39,8 @@ export interface RegisterBotsServicesDependencies extends Partial<BotApplication
   rolloverTimeoutMs?: BotConversationDependencies['rolloverTimeoutMs'];
   /** Push listener for `bots:conversation-changed` snapshots. */
   onConversationChanged?: BotConversationDependencies['onConversationChanged'];
+  delegationCaller?: BotDelegationCallerPort;
+  delegationLimits?: BotDelegationDependencies['limits'];
 }
 
 /**
@@ -134,6 +141,29 @@ export function registerBotsServices(
           ...(deps.rolloverTimeoutMs === undefined
             ? {}
             : { rolloverTimeoutMs: deps.rolloverTimeoutMs }),
+        }),
+    ),
+  });
+
+  container.register<BotDelegationService>(BOTS_TOKENS.DELEGATION, {
+    useFactory: instanceCachingFactory(
+      (c) =>
+        new BotDelegationService({
+          conversations: c.resolve<BotConversationService>(
+            BOTS_TOKENS.CONVERSATION,
+          ),
+          caller:
+            deps.delegationCaller ??
+            c.resolve<BotDelegationCallerPort>(BOTS_TOKENS.DELEGATION_CALLER),
+          ...(deps.delegationLimits === undefined
+            ? {}
+            : { limits: deps.delegationLimits }),
+          ...(deps.newId === undefined ? {} : { newId: deps.newId }),
+          logger:
+            deps.logger ??
+            (c.isRegistered(TOKENS.LOGGER)
+              ? c.resolve<Logger>(TOKENS.LOGGER)
+              : undefined),
         }),
     ),
   });

@@ -399,6 +399,7 @@ export const SDK_TOKENS = {
    * `SdkPermissionHandler`, `SdkQueryOptionsBuilder` and `SdkAgentAdapter`.
    */
   BOT_RUN_POLICY_PROVIDER: Symbol.for('BotRunPolicyProvider'),
+  CALLER_CAP_PROVIDER: Symbol.for('CallerCapProvider'),
 
   /**
    * Live attendance of a bot run: whether a person has the run's tab open.

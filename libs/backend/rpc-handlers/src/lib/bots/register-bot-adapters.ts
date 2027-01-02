@@ -7,6 +7,8 @@ import {
   type SessionLifecycleManager,
   type SessionMetadataStore,
   type SessionTurnStateRegistry,
+  type StopCallbackRegistry,
+  type UnattendedSessionPolicyRegistry,
 } from '@ptah-extension/agent-sdk';
 import {
   AUTH_PROVIDERS_TOKENS,
@@ -16,6 +18,7 @@ import {
 import {
   BOTS_TOKENS,
   type BotConversationService,
+  type BotDelegationService,
   type BotCatalogPort,
   type BotTombstoneReader,
   type BotWorkspaceAuthorizationPort,
@@ -40,13 +43,19 @@ import {
   type ModelSettings,
 } from '@ptah-extension/settings-core';
 import type { IAgentAdapter } from '@ptah-extension/shared';
-import { TOKENS, type Logger } from '@ptah-extension/vscode-core';
+import {
+  TOKENS,
+  type Logger,
+  type WebviewManager,
+} from '@ptah-extension/vscode-core';
 import type { ChatHistoryReadService } from '../chat/session/chat-history-read.service';
 import type { ChatSessionService } from '../chat/session/chat-session.service';
 import type { ChatStreamBroadcaster } from '../chat/streaming/chat-stream-broadcaster.service';
 import { CHAT_TOKENS } from '../chat/tokens';
 import type { BotConversationRpcSource } from '../handlers/bots-rpc.handlers';
 import { BotCatalogAdapter } from './bot-catalog-adapter';
+import { BotDelegationCallerAdapter } from './bot-delegation-caller.adapter';
+import { stopDelegationsWhenCallerEnds } from './bot-delegation-caller-end';
 import { BotRunAttendanceRegistry } from './bot-run-attendance.registry';
 import {
   BOT_CHAT_COMMAND_ROUTER_TOKEN,
@@ -65,7 +74,9 @@ import {
   BOT_TRANSCRIPT_READER_TOKEN,
   BotTranscriptReader,
 } from './bot-transcript-reader';
+import type { BotHostSessionStatsReader } from './bot-turn-usage';
 import { BotWorkspaceAuthorizer } from './bot-workspace-authorizer';
+import { ChatSessionCallerCapProvider } from './chat-session-caller-cap.provider';
 import { SqliteBotRunPolicyProvider } from './sqlite-bot-run-policy.provider';
 
 export interface BotAdapterRegistrationOptions {
@@ -131,6 +142,60 @@ export function registerBotAdapters(
   // resolved (as BOT_RUN_POLICY_PROVIDER above).
   container.register(SDK_TOKENS.BOT_RUN_ATTENDANCE, {
     useFactory: instanceCachingFactory(() => new BotRunAttendanceRegistry()),
+  });
+  // Same registration rule as the two providers above: the permission handler
+  // and the query options builder inject it when they are built. The lifecycle
+  // manager depends on both, so it is resolved on use.
+  container.register(SDK_TOKENS.CALLER_CAP_PROVIDER, {
+    useFactory: instanceCachingFactory(
+      (c) =>
+        new ChatSessionCallerCapProvider({
+          lifecycle: () =>
+            c.resolve<SessionLifecycleManager>(
+              SDK_TOKENS.SDK_SESSION_LIFECYCLE_MANAGER,
+            ),
+          metadata: () =>
+            c.resolve<SessionMetadataStore>(
+              SDK_TOKENS.SDK_SESSION_METADATA_STORE,
+            ),
+          unattendedPolicies: () =>
+            c.resolve<UnattendedSessionPolicyRegistry>(
+              SDK_TOKENS.SDK_UNATTENDED_SESSION_POLICY_REGISTRY,
+            ),
+          turnState: c.resolve<SessionTurnStateRegistry>(
+            SDK_TOKENS.SDK_SESSION_TURN_STATE_REGISTRY,
+          ),
+          logger: c.resolve<Logger>(TOKENS.LOGGER),
+        }),
+    ),
+  });
+  // Built with the delegation service, so before the first delegated run: the
+  // end of a caller is watched from then on.
+  container.register(BOTS_TOKENS.DELEGATION_CALLER, {
+    useFactory: instanceCachingFactory((c) => {
+      stopDelegationsWhenCallerEnds({
+        lifecycle: c.resolve<SessionLifecycleManager>(
+          SDK_TOKENS.SDK_SESSION_LIFECYCLE_MANAGER,
+        ),
+        runs: c.resolve<BotRunRepository>(
+          PERSISTENCE_TOKENS.BOT_RUN_REPOSITORY,
+        ),
+        delegation: () =>
+          c.resolve<BotDelegationService>(BOTS_TOKENS.DELEGATION),
+        logger: c.resolve<Logger>(TOKENS.LOGGER),
+      });
+      return new BotDelegationCallerAdapter({
+        callers: c.resolve<ChatSessionCallerCapProvider>(
+          SDK_TOKENS.CALLER_CAP_PROVIDER,
+        ),
+        botPolicies: c.resolve<SqliteBotRunPolicyProvider>(
+          SDK_TOKENS.BOT_RUN_POLICY_PROVIDER,
+        ),
+        webviews: c.isRegistered(TOKENS.WEBVIEW_MANAGER, true)
+          ? c.resolve<WebviewManager>(TOKENS.WEBVIEW_MANAGER)
+          : undefined,
+      });
+    }),
   });
   container.register(BOT_SESSION_OWNERSHIP_GUARD_TOKEN, {
     useFactory: instanceCachingFactory(
@@ -252,6 +317,19 @@ export function registerBotAdapters(
           )
             ? c.resolve<BotHostContextUsageReader>(
                 SDK_TOKENS.SDK_CONTEXT_USAGE_PORT,
+              )
+            : undefined,
+          sessionStats: c.isRegistered(SDK_TOKENS.SDK_SESSION_STATS_OWNER, true)
+            ? c.resolve<BotHostSessionStatsReader>(
+                SDK_TOKENS.SDK_SESSION_STATS_OWNER,
+              )
+            : undefined,
+          stopEvents: c.isRegistered(
+            SDK_TOKENS.SDK_STOP_CALLBACK_REGISTRY,
+            true,
+          )
+            ? c.resolve<StopCallbackRegistry>(
+                SDK_TOKENS.SDK_STOP_CALLBACK_REGISTRY,
               )
             : undefined,
           historyRouter: c.isRegistered(SDK_TOKENS.SESSION_HISTORY_ROUTER, true)

@@ -268,9 +268,12 @@ describe('TurnStateForegroundSource — prompt waits', () => {
   });
 
   it('subscribes to prompt changes once and unsubscribes with the last listener', () => {
-    const { source, promptListeners } = setupWithPrompts();
-    const offA = source.onForegroundChange(() => undefined);
+    const { registry, source, promptListeners } = setupWithPrompts();
+    const offA = source.onForegroundChange(() => source.isForegroundBusy());
     const offB = source.onForegroundChange(() => undefined);
+    registry.set([{ sessionId: 's1', since: 10_000 }]);
+    expect(promptListeners.size).toBe(1);
+    source.isForegroundBusy();
     expect(promptListeners.size).toBe(1);
     offA();
     expect(promptListeners.size).toBe(1);
@@ -296,23 +299,44 @@ describe('TurnStateForegroundSource — prompt waits', () => {
     expect(logger.warn).toHaveBeenCalledTimes(1);
   });
 
-  it('does not warn when an idle read finds the prompt source not built yet', () => {
+  it('does not resolve the prompt source on subscription or an idle read', () => {
+    // Resolving builds the permission handler, which injects the host's bot
+    // providers once; the governor subscribes and reads during composition,
+    // before a host (the CLI) registers them.
     const logger = createLogger();
     const registry = createRegistry();
+    const provider = jest.fn((): PromptWaitSource | undefined => undefined);
     const source = new TurnStateForegroundSource(
       registry.source,
       logger as unknown as Logger,
       createClock(10_000).clock,
       undefined,
-      () => {
-        throw new Error('webview manager not registered yet');
-      },
+      provider,
     );
+    source.onForegroundChange(() => source.isForegroundBusy());
     expect(source.isForegroundBusy()).toBe(false);
+    registry.set([]);
+    expect(provider).not.toHaveBeenCalled();
     expect(logger.warn).not.toHaveBeenCalled();
+
+    registry.set([{ sessionId: 's1', since: 10_000 }]);
+    expect(provider).toHaveBeenCalledTimes(1);
   });
 
-  it('subscribes on a later read when the prompt source was not ready at subscription', () => {
+  it('re-attaches a new listener to the cached source on subscription, without a read', () => {
+    const { registry, source, promptListeners } = setupWithPrompts();
+    const off = source.onForegroundChange(() => source.isForegroundBusy());
+    registry.set([{ sessionId: 's1', since: 10_000 }]);
+    expect(promptListeners.size).toBe(1);
+
+    off();
+    expect(promptListeners.size).toBe(0);
+
+    source.onForegroundChange(() => undefined);
+    expect(promptListeners.size).toBe(1);
+  });
+
+  it('subscribes on a later read when the first generating read could not resolve the source', () => {
     const logger = createLogger();
     const registry = createRegistry();
     const waiting = new Set<string>();
@@ -341,9 +365,13 @@ describe('TurnStateForegroundSource — prompt waits', () => {
     const listener = jest.fn(() => source.isForegroundBusy());
     source.onForegroundChange(listener);
     expect(promptListeners.size).toBe(0);
+    expect(provider).not.toHaveBeenCalled();
+
+    // The first generating read fails (the host is not ready): no subscription.
+    registry.set([{ sessionId: 's1', since: 10_000 }]);
+    expect(promptListeners.size).toBe(0);
 
     ready = true;
-    registry.set([{ sessionId: 's1', since: 10_000 }]);
     expect(source.isForegroundBusy()).toBe(true);
     expect(promptListeners.size).toBe(1);
 

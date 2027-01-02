@@ -45,6 +45,15 @@ describe('botRunErrorMessage', () => {
     );
   });
 
+  it('explains delegation failures without exposing host details', () => {
+    expect(botRunErrorMessage('BOT_DELEGATION_CALLER_UNSUPPORTED: text')).toBe(
+      'This session cannot delegate work to the bot. Try a chat in the same workspace.',
+    );
+    expect(botRunErrorMessage('BOT_DELEGATION_LIMIT: text')).toBe(
+      'Too many delegated tasks are active. Wait for one to finish and try again.',
+    );
+  });
+
   it('never shows an unknown code or free text raw', () => {
     expect(botRunErrorMessage('SOMETHING_NEW: internal detail /home/x')).toBe(
       'The bot run failed. Retry the request.',
