@@ -38,6 +38,7 @@ import {
   normalizeWorkspaceRoot,
   type IDisposable,
   type IEvent,
+  type AgentTaskUnlinkResult,
   type IOutputChannel,
   type ISessionOrganizationRecorder,
 } from '@ptah-extension/platform-core';
@@ -157,11 +158,7 @@ const EXPLICIT_TASK_LINK_SOURCES: readonly SessionTaskLinkSource[] = [
  *  - `failed`: the write threw (logged).
  */
 export type CaptureOutcome =
-  | 'written'
-  | 'unchanged'
-  | 'no-metadata'
-  | 'unavailable'
-  | 'failed';
+  'written' | 'unchanged' | 'no-metadata' | 'unavailable' | 'failed';
 
 type RootResolution =
   { ok: true; root: string } | { ok: false; reason: 'no-metadata' | 'no-root' };
@@ -218,7 +215,10 @@ export function toSessionOrganizationSummary(
 }
 
 function mapTaskLinkSummary(
-  base: Pick<SessionTaskLinkSummary, 'taskId' | 'role' | 'source' | 'createdAt'>,
+  base: Pick<
+    SessionTaskLinkSummary,
+    'taskId' | 'role' | 'source' | 'createdAt'
+  >,
   link: TaskLinkLookupResult,
 ): SessionTaskLinkSummary {
   if (link === undefined) {
@@ -243,29 +243,44 @@ export class SessionOrganizationService
 {
   repairChildWorktreeClaims(): void {
     try {
-      for (const [workspaceRoot, sessionIds] of this.store.repairChildWorktreeClaims(Date.now())) {
-        for (const id of sessionIds) this.log(`Repaired child worktree claim for ${id}`);
+      for (const [
+        workspaceRoot,
+        sessionIds,
+      ] of this.store.repairChildWorktreeClaims(Date.now())) {
+        for (const id of sessionIds)
+          this.log(`Repaired child worktree claim for ${id}`);
         this.emitChange({ workspaceRoot, sessionIds, reason: 'capture' });
       }
     } catch (error: unknown) {
-      if (this.logger) this.logger.error('repairChildWorktreeClaims failed', error instanceof Error ? error : new Error(describe(error)));
+      if (this.logger)
+        this.logger.error(
+          'repairChildWorktreeClaims failed',
+          error instanceof Error ? error : new Error(describe(error)),
+        );
       else this.log(`repairChildWorktreeClaims failed: ${describe(error)}`);
     }
   }
 
-  clearRemovedWorktree(worktreePath: string): { cleared: number } | { error: Error } {
+  clearRemovedWorktree(
+    worktreePath: string,
+  ): { cleared: number } | { error: Error } {
     if (!worktreePath.trim()) return { cleared: 0 };
     if (!this.isAvailable()) return { error: new Error(UNAVAILABLE_MESSAGE) };
     try {
       let cleared = 0;
-      for (const [workspaceRoot, sessionIds] of this.store.clearRemovedWorktree(worktreePath, Date.now())) {
+      for (const [workspaceRoot, sessionIds] of this.store.clearRemovedWorktree(
+        worktreePath,
+        Date.now(),
+      )) {
         cleared += sessionIds.length;
         this.emitChange({ workspaceRoot, sessionIds, reason: 'capture' });
       }
       return { cleared };
     } catch (error: unknown) {
-      const failure = error instanceof Error ? error : new Error(describe(error));
-      if (this.logger) this.logger.error('clearRemovedWorktree failed', failure);
+      const failure =
+        error instanceof Error ? error : new Error(describe(error));
+      if (this.logger)
+        this.logger.error('clearRemovedWorktree failed', failure);
       else this.log(`clearRemovedWorktree failed: ${failure.message}`);
       return { error: failure };
     }
@@ -578,6 +593,135 @@ export class SessionOrganizationService
         suppress: true,
       }),
     );
+  }
+
+  /**
+   * Agent-facing unlink (the `ptah_session_unlink_task` tool). Who may call:
+   *  - a session unlinks itself;
+   *  - a session unlinks any session that descends from it through the
+   *    lineage `parentSessionId` chain (its child, a child of that child, ...).
+   *    A front desk that started a session through `ptah_session_start`
+   *    therefore cleans up the links of the sessions it started;
+   *  - nobody unlinks an unrelated session, an ancestor, or a session of another
+   *    workspace partition. Those links are left to the user (the UI).
+   * The scope is always one task: `taskId` is required and only that pair
+   * changes. A named target that is not permitted fails as a whole; with `all`
+   * the permitted links are removed and the others are reported as refused.
+   * Each removal also suppresses the pair (as the UI does), so the automatic
+   * rules do not link it again. Removing an absent link changes nothing.
+   * Never throws.
+   */
+  async unlinkTaskForAgent(
+    input: RecorderInput<'unlinkTaskForAgent'>,
+  ): Promise<AgentTaskUnlinkResult> {
+    try {
+      return await this.unlinkTaskForAgentInput(input);
+    } catch (error: unknown) {
+      this.log(`unlinkTaskForAgent failed: ${describe(error)}`);
+      return {
+        ok: false,
+        reason: 'failed',
+        message: 'The session-organization store failed while unlinking.',
+      };
+    }
+  }
+
+  private async unlinkTaskForAgentInput(
+    input: RecorderInput<'unlinkTaskForAgent'>,
+  ): Promise<AgentTaskUnlinkResult> {
+    const invalid =
+      invalidId(input.callerSessionId, 'callerSessionId') ??
+      invalidText(input.taskId, 'taskId') ??
+      invalidOptionalId(input.sessionId, 'sessionId') ??
+      (input.all === true && input.sessionId !== undefined
+        ? 'sessionId and all cannot be combined'
+        : null);
+    if (invalid !== null) {
+      return { ok: false, reason: 'invalid-input', message: invalid };
+    }
+    if (!this.isAvailable()) {
+      return {
+        ok: false,
+        reason: 'organization-unavailable',
+        message: UNAVAILABLE_MESSAGE,
+      };
+    }
+    const resolution = await this.resolveRoot(
+      input.callerSessionId,
+      input.workspaceRootHint,
+    );
+    if (!resolution.ok) {
+      return {
+        ok: false,
+        reason: 'caller-not-found',
+        message:
+          'The calling session has no workspace record yet, so its links cannot be resolved.',
+      };
+    }
+    const root = resolution.root;
+    const parents = new Map<string, string | null>();
+    for (const [id, stored] of this.store.listWorkspace(root)) {
+      parents.set(id, stored.parentSessionId);
+    }
+    const mayUnlink = (target: string): boolean =>
+      target === input.callerSessionId ||
+      descendsFrom(target, input.callerSessionId, parents);
+    const linked = new Set(
+      this.store
+        .listTaskLinks(root, [input.taskId])
+        .filter((link) => link.taskId === input.taskId)
+        .map((link) => link.sessionId),
+    );
+
+    const targets =
+      input.all === true
+        ? [...linked]
+        : [input.sessionId ?? input.callerSessionId];
+    const permitted = targets.filter(mayUnlink);
+    if (input.all !== true && permitted.length === 0) {
+      return {
+        ok: false,
+        reason: 'not-permitted',
+        message:
+          'A session may unlink only itself or a session it started (its descendants).',
+      };
+    }
+
+    const removed: string[] = [];
+    const absent: string[] = [];
+    const now = Date.now();
+    try {
+      for (const target of permitted) {
+        if (!linked.has(target)) {
+          absent.push(target);
+          continue;
+        }
+        if (
+          this.store.unlinkTask(root, target, input.taskId, now, {
+            suppress: true,
+          })
+        ) {
+          removed.push(target);
+        } else {
+          absent.push(target);
+        }
+      }
+    } finally {
+      // A store failure midway still announces the removals already committed.
+      if (removed.length > 0) {
+        this.emitChange({
+          workspaceRoot: root,
+          sessionIds: removed,
+          reason: 'user',
+        });
+      }
+    }
+    return {
+      ok: true,
+      removed,
+      absent,
+      refused: targets.filter((target) => !mayUnlink(target)),
+    };
   }
 
   /**
@@ -997,6 +1141,35 @@ export class SessionOrganizationService
   private log(message: string): void {
     this.output.appendLine(`${LOG_PREFIX} ${message}`);
   }
+}
+
+/** Bound on a lineage walk; a real chain is a handful of sessions deep. */
+const MAX_LINEAGE_DEPTH = 64;
+
+/**
+ * True when `ancestor` is a proper ancestor of `session` in the lineage
+ * (`parentSessionId` chain). The whole chain up to its root is walked first, so
+ * the answer is given only for an acyclic, bounded chain: a chain that revisits
+ * a session (a stored cycle) or is longer than the bound answers false. A cycle
+ * that contains the caller therefore never makes one of its own ancestors look
+ * like a descendant. The bound applies to the whole chain above `session`, not
+ * to the distance to `ancestor`: a chain longer than 64 refuses every target in it.
+ */
+function descendsFrom(
+  session: string,
+  ancestor: string,
+  parents: ReadonlyMap<string, string | null>,
+): boolean {
+  const seen = new Set<string>([session]);
+  let found = false;
+  let current = parents.get(session) ?? null;
+  for (let depth = 0; current !== null; depth++) {
+    if (depth >= MAX_LINEAGE_DEPTH || seen.has(current)) return false;
+    if (current === ancestor) found = true;
+    seen.add(current);
+    current = parents.get(current) ?? null;
+  }
+  return found;
 }
 
 // ── Validation helpers (null = valid, string = why not) ─────────────────────

@@ -1217,6 +1217,7 @@ export class PtahAPIBuilder {
       sessionOrganization: this.buildNamespaceSafe('sessionOrganization', () =>
         buildSessionOrganizationNamespace({
           resolveCallerSessionId: () => this.resolveCallerLiveSessionId(),
+          resolveNamedSessionId: (id) => this.resolveNamedSessionId(id),
           getRecorder: () => this.sessionOrganizationRecorder,
           getWorkspaceRootHint: () => this.resolveSessionWorkspaceRoot(),
         }),
@@ -1526,10 +1527,64 @@ export class PtahAPIBuilder {
     return this.resolveCallerLiveSession()?.sessionId;
   }
 
+  /**
+   * The SDK session id of a session the caller names (a chat tab id, as every
+   * `ptah_session_*` tool prints it), or the id unchanged when it is not a live
+   * tab, so an SDK id passes through. Only an identifier is translated: the
+   * recorder still decides whether the caller may act on it.
+   */
+  private resolveNamedSessionId(id: string): string {
+    return (
+      this.resolveChildSdkSessionId(id) ??
+      this.resolveLiveSession(id)?.sessionId ??
+      id
+    );
+  }
+
+  /**
+   * The SDK id of a child the caller started, by the tab id `ptah_session_start`
+   * returned. Unlike the live-tab lookup this also finds a child that has ended
+   * or whose tab was closed, as long as the spawner's registry still holds it
+   * (the last ended children of this process). The spawner's own owner check
+   * applies: a child of another session is not found. `undefined` otherwise.
+   */
+  private resolveChildSdkSessionId(id: string): string | undefined {
+    // The id the child paths use: a native Codex or provider tab maps to its
+    // live thread id, under which its children are registered.
+    const caller = this.resolveChildSessionCallerId();
+    if (!caller) return undefined;
+    try {
+      const status = this.resolveSessionSpawner()?.status({
+        callerSessionId: caller,
+        childSessionId: id,
+      });
+      const child = status?.ok ? status.children[0] : undefined;
+      // `status` follows a handoff to the latest successor. Accept only the
+      // record that was named, so a handed-off predecessor is never swapped
+      // for its successor (whose link would then be removed instead).
+      return child && (child.childSessionId === id || child.sdkSessionId === id)
+        ? child.sdkSessionId
+        : undefined;
+    } catch (error: unknown) {
+      // degradation-audit: reported - the id is then checked as given, which
+      // the lineage check refuses when it is not an SDK id.
+      this.logger.debug(
+        `[PtahAPIBuilder] Spawner lookup of named session ${id} failed`,
+        error,
+      );
+      return undefined;
+    }
+  }
+
   /** Resolve the authenticated caller and retain the host's workspace attribution. */
   private resolveCallerLiveSession():
     { sessionId: string; workspaceRoot?: string } | undefined {
-    const callerId = getCallerSessionId();
+    return this.resolveLiveSession(getCallerSessionId());
+  }
+
+  private resolveLiveSession(
+    callerId: string | undefined,
+  ): { sessionId: string; workspaceRoot?: string } | undefined {
     if (!callerId) {
       return undefined;
     }

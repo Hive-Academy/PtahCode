@@ -249,8 +249,10 @@ import {
 } from './mcp-tool-profile';
 import {
   SESSION_LINK_TASK_TOOL_NAME,
+  SESSION_UNLINK_TASK_TOOL_NAME,
   buildSessionLinkTaskTool,
   formatSessionLinkTaskResult,
+  formatSessionUnlinkTaskResult,
 } from './session-organization-tools';
 import {
   SESSION_CLEAR_FINISHED_TOOL_NAME,
@@ -3958,6 +3960,26 @@ async function handleIndividualTool(
         return await createToolSuccessResponse(
           request,
           formatSessionLinkTaskResult(result),
+          deps,
+        );
+      }
+
+      // TASK_2027_066: the caller is resolved from the request context. The
+      // recorder applies the descendant rule; a refusal is data.
+      case SESSION_UNLINK_TASK_TOOL_NAME: {
+        const result = await ptahAPI.sessionOrganization.unlinkTask(args);
+        if (!result.ok && result.error === 'unlink-failed') {
+          runObserver(() =>
+            logger.warn(
+              '[MCP] ptah_session_unlink_task: the recorder failed',
+              'CodeExecutionMCP',
+              { message: result.message },
+            ),
+          );
+        }
+        return await createToolSuccessResponse(
+          request,
+          formatSessionUnlinkTaskResult(result),
           deps,
         );
       }

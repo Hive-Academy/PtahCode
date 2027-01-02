@@ -86,6 +86,7 @@ const NON_DELEGATION_AGENT_SESSION_CRON_READS = new Set<string>([
   'ptah_agent_list',
   'ptah_agent_report',
   'ptah_session_link_task',
+  'ptah_session_unlink_task',
   'ptah_cron_list',
   'ptah_cron_get',
   'ptah_cron_runs',

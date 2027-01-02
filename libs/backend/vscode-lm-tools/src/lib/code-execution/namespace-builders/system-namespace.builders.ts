@@ -80,7 +80,7 @@ BROWSER: ptah.browser.* (navigate, evaluate, type, record in a browser page)
 DESKTOP: ptah.desktop (screen capture and input; use ptah_desktop_* MCP tools, unavailable in execute_code)
 SKILL: ptah.skill.* (list and describe promoted skills)
 WEBSEARCH: ptah.webSearch (grounded web search)
-SESSION ORGANIZATION: ptah.sessionOrganization.* (link the calling session to a task)
+SESSION ORGANIZATION: ptah.sessionOrganization.* (link or unlink a session and a task)
 DASHBOARD: ptah.dashboard.* (propose a declarative dashboard spec to the surface)
 SURFACE: ptah.surface.* (create, replace, patch, delete and read scoped surface state)
 
@@ -267,7 +267,7 @@ ptah.sessionOrganization.linkTask (see ptah.help('sessionOrganization')).`,
 
   sessionOrganization: `ptah.sessionOrganization - Per-user session organization
 
-Also exposed as the MCP tool ptah_session_link_task.
+Also exposed as the MCP tools ptah_session_link_task and ptah_session_unlink_task.
 
 - linkTask({ taskId, role? }) - Link the CALLING session to a task folder under
     .ptah/specs. The session is resolved from the call itself; there is no
@@ -276,6 +276,16 @@ Also exposed as the MCP tool ptah_session_link_task.
     Returns { ok: true, sessionId, taskId, role } or { ok: false, error, message }
     with error one of invalid-args, organization-unavailable (always in VS Code),
     unattributed-caller (the session has no SDK id yet; retry later), link-failed.
+- unlinkTask({ taskId, sessionId?, all? }) - Remove the link of ONE task. By default
+    it unlinks the calling session. You may unlink yourself or a session you
+    started (a descendant in the lineage); any other session fails as
+    not-permitted. all: true unlinks every session of the task you may unlink and
+    lists the others as refused. sessionId and all cannot be combined. Each
+    removed link is also suppressed, so the automatic link rules do not add it
+    again. Async. Returns { ok: true, taskId, removed, absent, refused } or
+    { ok: false, error, message } with error one of invalid-args,
+    organization-unavailable, unattributed-caller, caller-not-found,
+    not-permitted, unlink-failed.
 
 The link is stored per user, outside the repository, and never edits task.md.
 ok: true means the link was handed to the store for this session; the task

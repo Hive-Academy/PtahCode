@@ -91,7 +91,10 @@ import {
 } from './space-tools';
 import { buildArtifactPublishTool } from './artifact-tools';
 import { buildProjectStateUpdateTool } from './project-state-tool';
-import { buildSessionLinkTaskTool } from './session-organization-tools';
+import {
+  buildSessionLinkTaskTool,
+  buildSessionUnlinkTaskTool,
+} from './session-organization-tools';
 import {
   buildSessionClearFinishedTool,
   buildSessionCloseTool,
@@ -183,6 +186,9 @@ export function buildToolDefinitions(
     // Always-on beside the task tools (TASK_2026_580, D12): an agent that
     // cannot rely on it would leave its session unlinked from the task.
     buildSessionLinkTaskTool(),
+    // Always-on beside the link tool (TASK_2027_066): an agent must be able to
+    // remove a stale link of its own or of a session it started.
+    buildSessionUnlinkTaskTool(),
     // Always-on (TASK_2026_655): the budget banner's handoff action relies on
     // it, so the `agent` toggle must not remove it.
     buildSessionHandoffTool(),

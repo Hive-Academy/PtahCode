@@ -179,3 +179,147 @@ describe('buildSessionOrganizationNamespace — linkTask', () => {
     expect(recorder.linkTask).not.toHaveBeenCalled();
   });
 });
+
+describe('buildSessionOrganizationNamespace — unlinkTask (TASK_2027_066)', () => {
+  const OTHER_ID = '7a1b2c3d-child-session';
+  type UnlinkRecorder = SessionTaskLinkRecorderLike & {
+    unlinkTaskForAgent: jest.Mock;
+  };
+
+  function makeUnlinkRecorder(
+    result: unknown = { ok: true, removed: [SDK_ID], absent: [], refused: [] },
+  ): UnlinkRecorder {
+    return {
+      linkTask: jest.fn(),
+      unlinkTaskForAgent: jest.fn().mockResolvedValue(result),
+    };
+  }
+
+  const nsFor = (recorder: SessionTaskLinkRecorderLike | undefined) =>
+    buildSessionOrganizationNamespace(
+      makeDeps({ getRecorder: () => recorder }),
+    );
+
+  it('unlinks the calling session by default, resolved from the request', async () => {
+    const recorder = makeUnlinkRecorder();
+    const out = await nsFor(recorder).unlinkTask({ taskId: TASK_ID });
+
+    expect(out).toEqual({
+      ok: true,
+      taskId: TASK_ID,
+      removed: [SDK_ID],
+      absent: [],
+      refused: [],
+    });
+    expect(recorder.unlinkTaskForAgent).toHaveBeenCalledWith({
+      callerSessionId: SDK_ID,
+      workspaceRootHint: ROOT,
+      taskId: TASK_ID,
+    });
+  });
+
+  it('passes a named session and the all flag through, never as the caller', async () => {
+    const recorder = makeUnlinkRecorder();
+    await nsFor(recorder).unlinkTask({ taskId: TASK_ID, sessionId: OTHER_ID });
+    await nsFor(recorder).unlinkTask({ taskId: TASK_ID, all: true });
+
+    expect(recorder.unlinkTaskForAgent).toHaveBeenNthCalledWith(
+      1,
+      expect.objectContaining({ callerSessionId: SDK_ID, sessionId: OTHER_ID }),
+    );
+    expect(recorder.unlinkTaskForAgent).toHaveBeenNthCalledWith(
+      2,
+      expect.objectContaining({ callerSessionId: SDK_ID, all: true }),
+    );
+  });
+
+  it.each([
+    ['a missing taskId', {}],
+    ['a path-like taskId', { taskId: '../other' }],
+    [
+      'sessionId together with all',
+      { taskId: TASK_ID, sessionId: OTHER_ID, all: true },
+    ],
+    ['a multi-line sessionId', { taskId: TASK_ID, sessionId: 'a\nb' }],
+    ['an unknown key', { taskId: TASK_ID, callerSessionId: OTHER_ID }],
+  ])('rejects %s without calling the recorder', async (_name, args) => {
+    const recorder = makeUnlinkRecorder();
+    const out = await nsFor(recorder).unlinkTask(args);
+
+    expect(out).toMatchObject({ ok: false, error: 'invalid-args' });
+    expect(recorder.unlinkTaskForAgent).not.toHaveBeenCalled();
+  });
+
+  it('returns organization-unavailable without a recorder, or one without unlink', async () => {
+    for (const recorder of [undefined, { linkTask: jest.fn() }]) {
+      await expect(
+        nsFor(recorder).unlinkTask({ taskId: TASK_ID }),
+      ).resolves.toMatchObject({
+        ok: false,
+        error: 'organization-unavailable',
+      });
+    }
+  });
+
+  it('returns unattributed-caller when the caller does not resolve', async () => {
+    const recorder = makeUnlinkRecorder();
+    const out = await buildSessionOrganizationNamespace(
+      makeDeps({
+        getRecorder: () => recorder,
+        resolveCallerSessionId: () => undefined,
+      }),
+    ).unlinkTask({ taskId: TASK_ID });
+
+    expect(out).toMatchObject({ ok: false, error: 'unattributed-caller' });
+    expect(recorder.unlinkTaskForAgent).not.toHaveBeenCalled();
+  });
+
+  it('maps a recorder refusal to a typed error and keeps its message', async () => {
+    const recorder = makeUnlinkRecorder({
+      ok: false,
+      reason: 'not-permitted',
+      message: 'nope',
+    });
+    await expect(
+      nsFor(recorder).unlinkTask({ taskId: TASK_ID, sessionId: OTHER_ID }),
+    ).resolves.toEqual({ ok: false, error: 'not-permitted', message: 'nope' });
+  });
+
+  it('maps a recorder failure to unlink-failed, also when the recorder throws', async () => {
+    const failed = makeUnlinkRecorder({
+      ok: false,
+      reason: 'failed',
+      message: 'store',
+    });
+    await expect(
+      nsFor(failed).unlinkTask({ taskId: TASK_ID }),
+    ).resolves.toMatchObject({ ok: false, error: 'unlink-failed' });
+
+    const throwing = makeUnlinkRecorder();
+    throwing.unlinkTaskForAgent.mockRejectedValue(new Error('boom'));
+    await expect(
+      nsFor(throwing).unlinkTask({ taskId: TASK_ID }),
+    ).resolves.toEqual({ ok: false, error: 'unlink-failed', message: 'boom' });
+  });
+
+  it('translates a named tab id to its SDK id, and passes other ids through', async () => {
+    const recorder = makeUnlinkRecorder();
+    const ns = buildSessionOrganizationNamespace(
+      makeDeps({
+        getRecorder: () => recorder,
+        resolveNamedSessionId: (id) => (id === 'tab-child' ? OTHER_ID : id),
+      }),
+    );
+    await ns.unlinkTask({ taskId: TASK_ID, sessionId: 'tab-child' });
+    await ns.unlinkTask({ taskId: TASK_ID, sessionId: 'sdk-already' });
+
+    expect(recorder.unlinkTaskForAgent).toHaveBeenNthCalledWith(
+      1,
+      expect.objectContaining({ callerSessionId: SDK_ID, sessionId: OTHER_ID }),
+    );
+    expect(recorder.unlinkTaskForAgent).toHaveBeenNthCalledWith(
+      2,
+      expect.objectContaining({ sessionId: 'sdk-already' }),
+    );
+  });
+});

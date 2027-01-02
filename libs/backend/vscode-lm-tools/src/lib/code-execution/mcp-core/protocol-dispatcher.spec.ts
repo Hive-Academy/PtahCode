@@ -1848,6 +1848,144 @@ describe('ptah_session_link_task', () => {
 });
 
 // ---------------------------------------------------------------------------
+// ptah_session_unlink_task (TASK_2027_066)
+// ---------------------------------------------------------------------------
+
+describe('ptah_session_unlink_task', () => {
+  const TOOL = 'ptah_session_unlink_task';
+  const TASK_ID = 'TASK_2027_066_bc8b';
+  const SDK_IDS = new Map([['tab-1', 'sdk-session-1']]);
+
+  function unlinkDeps(
+    unlinkTaskForAgent: jest.Mock | null,
+    logger: MockLogger = createMockLogger(),
+  ): ProtocolHandlerDependencies {
+    const recorder = unlinkTaskForAgent
+      ? { linkTask: jest.fn(), unlinkTaskForAgent }
+      : undefined;
+    const sessionOrganization = buildSessionOrganizationNamespace({
+      resolveCallerSessionId: () => {
+        const caller = getCallerSessionId();
+        return caller ? SDK_IDS.get(caller) : undefined;
+      },
+      getRecorder: () => recorder,
+      getWorkspaceRootHint: () => undefined,
+    });
+    return buildDeps({
+      ptahAPI: buildPtahAPIStub({ sessionOrganization }),
+      logger: asLogger(logger),
+    });
+  }
+
+  async function call(
+    deps: ProtocolHandlerDependencies,
+    args: Record<string, unknown>,
+    extra: Partial<MCPRequest> = {},
+  ): Promise<string> {
+    const res = await handleMCPRequest(
+      makeRequest({
+        id: 'unlink-1',
+        method: 'tools/call',
+        params: { name: TOOL, arguments: args },
+        ...extra,
+      }),
+      deps,
+    );
+    return (res.result as { content: Array<{ text: string }> }).content[0].text;
+  }
+
+  it('is always on: listed even with every namespace toggle disabled', async () => {
+    const names = listedToolNames(
+      await handleMCPRequest(
+        makeRequest({ id: 'unlink-list', method: 'tools/list' }),
+        buildDeps({
+          disabledMcpNamespaces: ['tasks', 'session', 'sessionOrganization'],
+        }),
+      ),
+    );
+    expect(names.filter((n) => n === TOOL)).toHaveLength(1);
+  });
+
+  it('resolves the caller from the request context and reports removed and refused sessions', async () => {
+    const unlinkTaskForAgent = jest.fn().mockResolvedValue({
+      ok: true,
+      removed: ['sdk-session-1', 'child-1'],
+      absent: [],
+      refused: ['stranger-1'],
+    });
+    const text = await call(
+      unlinkDeps(unlinkTaskForAgent),
+      { taskId: TASK_ID, all: true },
+      { _callerSessionId: 'tab-1' },
+    );
+
+    expect(unlinkTaskForAgent).toHaveBeenCalledWith({
+      callerSessionId: 'sdk-session-1',
+      taskId: TASK_ID,
+      all: true,
+    });
+    expect(text).toContain('removed 2 link(s) (sdk-session-1, child-1)');
+    expect(text).toContain('Refused');
+    expect(text).toContain('stranger-1');
+  });
+
+  it('reports a not-permitted refusal as data', async () => {
+    const unlinkTaskForAgent = jest.fn().mockResolvedValue({
+      ok: false,
+      reason: 'not-permitted',
+      message: 'A session may unlink only itself or a session it started.',
+    });
+    const text = await call(
+      unlinkDeps(unlinkTaskForAgent),
+      { taskId: TASK_ID, sessionId: 'someone-else' },
+      { _callerSessionId: 'tab-1' },
+    );
+    expect(text).toMatch(/^Not unlinked \(not-permitted\): /);
+  });
+
+  it('never forwards a caller the request did not prove', async () => {
+    const unlinkTaskForAgent = jest.fn();
+    const deps = unlinkDeps(unlinkTaskForAgent);
+    for (const extra of [{}, { _callerSessionId: 'tab-unknown' }]) {
+      const text = await call(deps, { taskId: TASK_ID }, extra);
+      expect(text).toMatch(/^Not unlinked \(unattributed-caller\): /);
+    }
+    expect(unlinkTaskForAgent).not.toHaveBeenCalled();
+  });
+
+  it('reports organization-unavailable when the host has no recorder', async () => {
+    const text = await call(
+      unlinkDeps(null),
+      { taskId: TASK_ID },
+      { _callerSessionId: 'tab-1' },
+    );
+    expect(text).toMatch(/^Not unlinked \(organization-unavailable\): /);
+  });
+
+  it('logs an unlink failure and returns fixed text without its message', async () => {
+    const logger = createMockLogger();
+    const unlinkTaskForAgent = jest.fn().mockResolvedValue({
+      ok: false,
+      reason: 'failed',
+      message: 'SQLITE_BUSY at /home/user/.ptah/org.db',
+    });
+    const text = await call(
+      unlinkDeps(unlinkTaskForAgent, logger),
+      { taskId: TASK_ID },
+      { _callerSessionId: 'tab-1' },
+    );
+
+    expect(text).toMatch(/^Not unlinked \(unlink-failed\): /);
+    expect(text).not.toContain('org.db');
+    expect(logger.warn).toHaveBeenCalledWith(
+      '[MCP] ptah_session_unlink_task: the recorder failed',
+      'CodeExecutionMCP',
+      { message: 'SQLITE_BUSY at /home/user/.ptah/org.db' },
+    );
+  });
+});
+
+// ---------------------------------------------------------------------------
 // tools/list — eager (_meta alwaysLoad) marking
 // ---------------------------------------------------------------------------
 
@@ -10418,7 +10556,8 @@ describe('MCP tool profile listing, eager loading and dispatch', () => {
       // ptah_lane_usage (TASK_2026_2405). +1: ptah_session_close (P6).
       // +1: ptah_knowledge_search (TASK_2026_2577).
       // +1: ptah_project_state_update, eager (TASK_2026_2581).
-      expect(coding).toHaveLength(hasIDECapabilities ? 84 : 81);
+      // +1: ptah_session_unlink_task (TASK_2027_066).
+      expect(coding).toHaveLength(hasIDECapabilities ? 85 : 82);
       expect(coding.map((tool) => tool.name)).toContain(
         'ptah_artifact_publish',
       );
@@ -10869,7 +11008,7 @@ function handoffDeps(
 }
 
 describe('protocol-handlers › ptah_session_handoff', () => {
-  it('is listed once, always-on, right after ptah_session_link_task', async () => {
+  it('is listed once, always-on, after ptah_session_link_task and ptah_session_unlink_task', async () => {
     const names = listedToolNames(
       await handleMCPRequest(
         makeRequest({ id: 'h-list', method: 'tools/list' }),
@@ -10878,6 +11017,9 @@ describe('protocol-handlers › ptah_session_handoff', () => {
     );
     expect(names.filter((n) => n === 'ptah_session_handoff')).toHaveLength(1);
     expect(names[names.indexOf('ptah_session_link_task') + 1]).toBe(
+      'ptah_session_unlink_task',
+    );
+    expect(names[names.indexOf('ptah_session_link_task') + 2]).toBe(
       'ptah_session_handoff',
     );
   });

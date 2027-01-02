@@ -191,16 +191,29 @@ function callEveryRecorderMethod(
 describe('SessionOrganizationService', () => {
   it('publishes organization changes for every session whose removed worktree was cleared', () => {
     const h = setup();
-    h.store.clearRemovedWorktree.mockReturnValue(new Map([[KEY, [SESSION, PARENT]]]));
-    expect(h.service.clearRemovedWorktree('/wt/removed')).toEqual({ cleared: 2 });
-    expect(h.store.clearRemovedWorktree).toHaveBeenCalledWith('/wt/removed', expect.any(Number));
-    expect(h.changes).toEqual([{ workspaceRoot: KEY, sessionIds: [SESSION, PARENT], reason: 'capture' }]);
+    h.store.clearRemovedWorktree.mockReturnValue(
+      new Map([[KEY, [SESSION, PARENT]]]),
+    );
+    expect(h.service.clearRemovedWorktree('/wt/removed')).toEqual({
+      cleared: 2,
+    });
+    expect(h.store.clearRemovedWorktree).toHaveBeenCalledWith(
+      '/wt/removed',
+      expect.any(Number),
+    );
+    expect(h.changes).toEqual([
+      { workspaceRoot: KEY, sessionIds: [SESSION, PARENT], reason: 'capture' },
+    ]);
   });
   it('reports a failed cleanup for retry after Git removal', () => {
     const h = setup();
     const failure = new Error('storage failed');
-    h.store.clearRemovedWorktree.mockImplementation(() => { throw failure; });
-    expect(h.service.clearRemovedWorktree('/wt/removed')).toEqual({ error: failure });
+    h.store.clearRemovedWorktree.mockImplementation(() => {
+      throw failure;
+    });
+    expect(h.service.clearRemovedWorktree('/wt/removed')).toEqual({
+      error: failure,
+    });
   });
   describe('availability', () => {
     it('reads store readiness live on every call', () => {
@@ -530,10 +543,11 @@ describe('SessionOrganizationService', () => {
 
     it.each<[string, (s: SessionOrganizationService) => Promise<unknown>]>([
       ['no field', (s) => s.setOrganization({ sessionId: SESSION })],
-    [
-      'invalid origin',
-      (s) => s.setOrganization({ sessionId: SESSION, origin: 'other' as never }),
-    ],
+      [
+        'invalid origin',
+        (s) =>
+          s.setOrganization({ sessionId: SESSION, origin: 'other' as never }),
+      ],
       [
         'unknown priority',
         (s) =>
@@ -738,11 +752,13 @@ describe('SessionOrganizationService', () => {
             storedOrganization({
               tasks: [
                 {
-          taskId: 'T', role: 'primary', source: 'user',
-          createdAt: 5,
-          autoRule: null,
-          autoEvidence: null,
-        },
+                  taskId: 'T',
+                  role: 'primary',
+                  source: 'user',
+                  createdAt: 5,
+                  autoRule: null,
+                  autoEvidence: null,
+                },
               ],
             }),
           ],
@@ -1161,9 +1177,30 @@ describe('toSessionOrganizationSummary task links', () => {
     origin: 'chat',
     updatedAt: 1,
     tasks: [
-      { taskId: 'TASK_WT', role: 'primary', source: 'user', createdAt: 1, autoRule: null, autoEvidence: null },
-      { taskId: 'TASK_GONE', role: 'primary', source: 'user', createdAt: 2, autoRule: null, autoEvidence: null },
-      { taskId: 'TASK_UNKNOWN', role: 'primary', source: 'user', createdAt: 3, autoRule: null, autoEvidence: null },
+      {
+        taskId: 'TASK_WT',
+        role: 'primary',
+        source: 'user',
+        createdAt: 1,
+        autoRule: null,
+        autoEvidence: null,
+      },
+      {
+        taskId: 'TASK_GONE',
+        role: 'primary',
+        source: 'user',
+        createdAt: 2,
+        autoRule: null,
+        autoEvidence: null,
+      },
+      {
+        taskId: 'TASK_UNKNOWN',
+        role: 'primary',
+        source: 'user',
+        createdAt: 3,
+        autoRule: null,
+        autoEvidence: null,
+      },
     ],
     prLinks: [],
     todos: null,
@@ -1177,14 +1214,22 @@ describe('toSessionOrganizationSummary task links', () => {
       searchedWorktrees: 1,
     };
     const lookup = jest.fn((taskId: string) =>
-      taskId === 'TASK_WT' ? resolution : taskId === 'TASK_GONE' ? ('missing' as const) : undefined,
+      taskId === 'TASK_WT'
+        ? resolution
+        : taskId === 'TASK_GONE'
+          ? ('missing' as const)
+          : undefined,
     );
 
     const summary = toSessionOrganizationSummary(stored, 0, lookup);
 
     expect(lookup).toHaveBeenCalledWith('TASK_WT', '/repo/worktrees/a');
     expect(summary.tasks[0]).toEqual(
-      expect.objectContaining({ taskId: 'TASK_WT', missing: false, resolution }),
+      expect.objectContaining({
+        taskId: 'TASK_WT',
+        missing: false,
+        resolution,
+      }),
     );
     expect(summary.tasks[1]).toEqual(
       expect.objectContaining({ taskId: 'TASK_GONE', missing: true }),
@@ -1216,10 +1261,38 @@ describe('toSessionOrganizationSummary task links', () => {
     const storedFour: StoredOrganization = {
       ...stored,
       tasks: [
-        { taskId: 'TASK_WT', role: 'primary', source: 'user', createdAt: 1, autoRule: null, autoEvidence: null },
-        { taskId: 'TASK_CONFIRMED_MISS', role: 'related', source: 'user', createdAt: 2, autoRule: null, autoEvidence: null },
-        { taskId: 'TASK_LEGACY_MISS', role: 'related', source: 'user', createdAt: 3, autoRule: null, autoEvidence: null },
-        { taskId: 'TASK_UNKNOWN', role: 'related', source: 'user', createdAt: 4, autoRule: null, autoEvidence: null },
+        {
+          taskId: 'TASK_WT',
+          role: 'primary',
+          source: 'user',
+          createdAt: 1,
+          autoRule: null,
+          autoEvidence: null,
+        },
+        {
+          taskId: 'TASK_CONFIRMED_MISS',
+          role: 'related',
+          source: 'user',
+          createdAt: 2,
+          autoRule: null,
+          autoEvidence: null,
+        },
+        {
+          taskId: 'TASK_LEGACY_MISS',
+          role: 'related',
+          source: 'user',
+          createdAt: 3,
+          autoRule: null,
+          autoEvidence: null,
+        },
+        {
+          taskId: 'TASK_UNKNOWN',
+          role: 'related',
+          source: 'user',
+          createdAt: 4,
+          autoRule: null,
+          autoEvidence: null,
+        },
       ],
     };
     const lookup = jest.fn((taskId: string) => {
@@ -1289,5 +1362,367 @@ describe('toSessionOrganizationSummary task links', () => {
       searchedWorktrees: 0,
     });
     expect(summary.tasks[0]).not.toHaveProperty('resolution');
+  });
+});
+
+describe('unlinkTaskForAgent (TASK_2027_066)', () => {
+  const TASK = 'TASK_2027_066_bc8b';
+  const OTHER_TASK = 'TASK_2027_067_aaaa';
+  const CHILD = 'c1111111-1111-4111-8111-111111111111';
+  const GRANDCHILD = 'c2222222-2222-4222-8222-222222222222';
+  const STRANGER = 'c3333333-3333-4333-8333-333333333333';
+
+  const linkOf = (sessionId: string, taskId = TASK) => ({
+    sessionId,
+    taskId,
+    role: 'primary',
+    source: 'agent',
+    createdAt: 1,
+  });
+
+  /** SESSION -> CHILD -> GRANDCHILD; STRANGER has no lineage. */
+  function withLineage(): Harness {
+    const h = setup();
+    h.store.listWorkspace.mockReturnValue(
+      new Map<string, StoredOrganization>([
+        [SESSION, storedOrganization({ sessionId: SESSION })],
+        [
+          CHILD,
+          storedOrganization({ sessionId: CHILD, parentSessionId: SESSION }),
+        ],
+        [
+          GRANDCHILD,
+          storedOrganization({ sessionId: GRANDCHILD, parentSessionId: CHILD }),
+        ],
+        [STRANGER, storedOrganization({ sessionId: STRANGER })],
+      ]),
+    );
+    h.store.listTaskLinks.mockReturnValue([
+      linkOf(SESSION),
+      linkOf(CHILD),
+      linkOf(GRANDCHILD),
+      linkOf(STRANGER),
+    ]);
+    for (const id of [CHILD, GRANDCHILD, STRANGER]) {
+      h.metadata.set(id, { workspaceId: ROOT });
+    }
+    return h;
+  }
+
+  it('unlinks the caller when no target is named, and suppresses the pair', async () => {
+    const h = withLineage();
+    const result = await h.service.unlinkTaskForAgent({
+      callerSessionId: CHILD,
+      taskId: TASK,
+    });
+    expect(result).toEqual({
+      ok: true,
+      removed: [CHILD],
+      absent: [],
+      refused: [],
+    });
+    expect(h.store.unlinkTask).toHaveBeenCalledTimes(1);
+    expect(h.store.unlinkTask).toHaveBeenCalledWith(
+      KEY,
+      CHILD,
+      TASK,
+      expect.any(Number),
+      { suppress: true },
+    );
+    expect(h.store.listTaskLinks).toHaveBeenCalledWith(KEY, [TASK]);
+    expect(h.changes).toEqual([
+      { workspaceRoot: KEY, sessionIds: [CHILD], reason: 'user' },
+    ]);
+  });
+
+  it('a parent unlinks its child and a grandchild (any descendant)', async () => {
+    const h = withLineage();
+    for (const target of [CHILD, GRANDCHILD]) {
+      const result = await h.service.unlinkTaskForAgent({
+        callerSessionId: SESSION,
+        taskId: TASK,
+        sessionId: target,
+      });
+      expect(result).toMatchObject({ ok: true, removed: [target] });
+    }
+  });
+
+  it.each([
+    ['a child unlinking its parent', CHILD, SESSION],
+    ['a session unlinking an unrelated session', SESSION, STRANGER],
+    ['a grandchild unlinking its grandparent', GRANDCHILD, SESSION],
+  ])('refuses %s and writes nothing', async (_name, caller, target) => {
+    const h = withLineage();
+    const result = await h.service.unlinkTaskForAgent({
+      callerSessionId: caller,
+      taskId: TASK,
+      sessionId: target,
+    });
+    expect(result).toMatchObject({ ok: false, reason: 'not-permitted' });
+    expect(h.store.unlinkTask).not.toHaveBeenCalled();
+    expect(h.changes).toEqual([]);
+  });
+
+  it('all: removes the links the caller may remove and reports the rest as refused', async () => {
+    const h = withLineage();
+    const result = await h.service.unlinkTaskForAgent({
+      callerSessionId: SESSION,
+      taskId: TASK,
+      all: true,
+    });
+    expect(result).toEqual({
+      ok: true,
+      removed: [SESSION, CHILD, GRANDCHILD],
+      absent: [],
+      refused: [STRANGER],
+    });
+    expect(h.store.unlinkTask).toHaveBeenCalledTimes(3);
+    expect(h.store.unlinkTask).not.toHaveBeenCalledWith(
+      KEY,
+      STRANGER,
+      expect.anything(),
+      expect.anything(),
+      expect.anything(),
+    );
+    expect(h.changes).toHaveLength(1);
+    expect(h.changes[0].sessionIds).toEqual([SESSION, CHILD, GRANDCHILD]);
+  });
+
+  it('only touches the named task: a link of another task is never removed', async () => {
+    const h = withLineage();
+    h.store.listTaskLinks.mockReturnValue([
+      linkOf(CHILD, OTHER_TASK),
+      linkOf(GRANDCHILD, TASK),
+    ]);
+    const result = await h.service.unlinkTaskForAgent({
+      callerSessionId: SESSION,
+      taskId: TASK,
+      all: true,
+    });
+    expect(result).toMatchObject({ ok: true, removed: [GRANDCHILD] });
+    for (const call of h.store.unlinkTask.mock.calls) {
+      expect(call[2]).toBe(TASK);
+    }
+  });
+
+  it('a permitted target with no link is absent: nothing is written or emitted', async () => {
+    const h = withLineage();
+    h.store.listTaskLinks.mockReturnValue([]);
+    const result = await h.service.unlinkTaskForAgent({
+      callerSessionId: SESSION,
+      taskId: TASK,
+      sessionId: CHILD,
+    });
+    expect(result).toEqual({
+      ok: true,
+      removed: [],
+      absent: [CHILD],
+      refused: [],
+    });
+    expect(h.store.unlinkTask).not.toHaveBeenCalled();
+    expect(h.changes).toEqual([]);
+  });
+
+  it('survives a lineage cycle without looping and refuses the cycle members', async () => {
+    const h = setup();
+    h.store.listWorkspace.mockReturnValue(
+      new Map<string, StoredOrganization>([
+        [
+          CHILD,
+          storedOrganization({ sessionId: CHILD, parentSessionId: GRANDCHILD }),
+        ],
+        [
+          GRANDCHILD,
+          storedOrganization({ sessionId: GRANDCHILD, parentSessionId: CHILD }),
+        ],
+      ]),
+    );
+    const result = await h.service.unlinkTaskForAgent({
+      callerSessionId: SESSION,
+      taskId: TASK,
+      sessionId: GRANDCHILD,
+    });
+    expect(result).toMatchObject({ ok: false, reason: 'not-permitted' });
+  });
+
+  it('refuses to let a caller in a stored parent cycle unlink its own ancestor', async () => {
+    const h = setup();
+    // SESSION <-> CHILD are each other's parent. SESSION's chain loops, so
+    // CHILD must not count as a descendant of SESSION (nor the reverse).
+    h.store.listWorkspace.mockReturnValue(
+      new Map<string, StoredOrganization>([
+        [
+          SESSION,
+          storedOrganization({ sessionId: SESSION, parentSessionId: CHILD }),
+        ],
+        [
+          CHILD,
+          storedOrganization({ sessionId: CHILD, parentSessionId: SESSION }),
+        ],
+      ]),
+    );
+    h.store.listTaskLinks.mockReturnValue([linkOf(SESSION), linkOf(CHILD)]);
+    h.metadata.set(CHILD, { workspaceId: ROOT });
+
+    for (const [caller, target] of [
+      [SESSION, CHILD],
+      [CHILD, SESSION],
+    ]) {
+      const result = await h.service.unlinkTaskForAgent({
+        callerSessionId: caller,
+        taskId: TASK,
+        sessionId: target,
+      });
+      expect(result).toMatchObject({ ok: false, reason: 'not-permitted' });
+    }
+    expect(h.store.unlinkTask).not.toHaveBeenCalled();
+  });
+
+  it('refuses a chain that is deeper than the bound', async () => {
+    const h = setup();
+    const ids = Array.from({ length: 70 }, (_, i) => `d${i}`);
+    h.store.listWorkspace.mockReturnValue(
+      new Map<string, StoredOrganization>(
+        ids.map((id, i) => [
+          id,
+          storedOrganization({
+            sessionId: id,
+            parentSessionId: i === 0 ? null : ids[i - 1],
+          }),
+        ]),
+      ),
+    );
+    h.store.listTaskLinks.mockReturnValue([linkOf(ids[69])]);
+    h.metadata.set(ids[0], { workspaceId: ROOT });
+    const result = await h.service.unlinkTaskForAgent({
+      callerSessionId: ids[0],
+      taskId: TASK,
+      sessionId: ids[69],
+    });
+    expect(result).toMatchObject({ ok: false, reason: 'not-permitted' });
+  });
+
+  it('a chain longer than the bound refuses every target in it, even a near one', async () => {
+    const h = setup();
+    const ids = Array.from({ length: 70 }, (_, i) => `d${i}`);
+    h.store.listWorkspace.mockReturnValue(
+      new Map<string, StoredOrganization>(
+        ids.map((id, i) => [
+          id,
+          storedOrganization({
+            sessionId: id,
+            parentSessionId: i === 0 ? null : ids[i - 1],
+          }),
+        ]),
+      ),
+    );
+    h.store.listTaskLinks.mockReturnValue([linkOf(ids[69])]);
+    h.metadata.set(ids[66], { workspaceId: ROOT });
+    // d66 is three hops above d69, but d69's whole chain is 69 long.
+    const result = await h.service.unlinkTaskForAgent({
+      callerSessionId: ids[66],
+      taskId: TASK,
+      sessionId: ids[69],
+    });
+    expect(result).toMatchObject({ ok: false, reason: 'not-permitted' });
+  });
+
+  it('rejects invalid input before any store call', async () => {
+    const h = withLineage();
+    for (const input of [
+      { callerSessionId: '', taskId: TASK },
+      { callerSessionId: SESSION, taskId: '' },
+      { callerSessionId: SESSION, taskId: TASK, sessionId: 'a\nb' },
+      { callerSessionId: SESSION, taskId: TASK, sessionId: CHILD, all: true },
+    ]) {
+      await expect(h.service.unlinkTaskForAgent(input)).resolves.toMatchObject({
+        ok: false,
+        reason: 'invalid-input',
+      });
+    }
+    expect(h.store.listWorkspace).not.toHaveBeenCalled();
+    expect(h.store.unlinkTask).not.toHaveBeenCalled();
+  });
+
+  it('reports caller-not-found for a caller without metadata (a tab id)', async () => {
+    const h = withLineage();
+    const result = await h.service.unlinkTaskForAgent({
+      callerSessionId: TAB_ID,
+      taskId: TASK,
+    });
+    expect(result).toMatchObject({ ok: false, reason: 'caller-not-found' });
+    expect(h.store.unlinkTask).not.toHaveBeenCalled();
+  });
+
+  it('reports organization-unavailable while the store is not ready', async () => {
+    const h = withLineage();
+    h.store.isReady.mockReturnValue(false);
+    const result = await h.service.unlinkTaskForAgent({
+      callerSessionId: SESSION,
+      taskId: TASK,
+    });
+    expect(result).toMatchObject({
+      ok: false,
+      reason: 'organization-unavailable',
+    });
+    expect(h.store.unlinkTask).not.toHaveBeenCalled();
+  });
+
+  it('never throws: a store failure becomes a failed result and is logged', async () => {
+    const h = withLineage();
+    h.store.unlinkTask.mockImplementation(() => {
+      throw new Error('disk I/O error');
+    });
+    const result = await h.service.unlinkTaskForAgent({
+      callerSessionId: SESSION,
+      taskId: TASK,
+    });
+    expect(result).toMatchObject({ ok: false, reason: 'failed' });
+    expect(h.lines.join('\n')).toContain('unlinkTaskForAgent failed');
+  });
+
+  it('reads lineage and links only from the caller partition: a session outside it is refused', async () => {
+    const h = withLineage();
+    const foreign = 'f9999999-9999-4999-8999-999999999999';
+    const result = await h.service.unlinkTaskForAgent({
+      callerSessionId: SESSION,
+      taskId: TASK,
+      sessionId: foreign,
+    });
+    expect(result).toMatchObject({ ok: false, reason: 'not-permitted' });
+    expect(h.store.listWorkspace).toHaveBeenCalledWith(KEY);
+    for (const call of h.store.listWorkspace.mock.calls) {
+      expect(call[0]).toBe(KEY);
+    }
+    expect(h.store.unlinkTask).not.toHaveBeenCalled();
+  });
+
+  it('does not suppress a permitted target that has no link', async () => {
+    const h = withLineage();
+    h.store.listTaskLinks.mockReturnValue([]);
+    await h.service.unlinkTaskForAgent({
+      callerSessionId: SESSION,
+      taskId: TASK,
+      sessionId: CHILD,
+    });
+    expect(h.store.unlinkTask).not.toHaveBeenCalled();
+  });
+
+  it('a store failure midway still announces the removals already committed', async () => {
+    const h = withLineage();
+    h.store.unlinkTask
+      .mockImplementationOnce(() => true)
+      .mockImplementationOnce(() => {
+        throw new Error('disk I/O error');
+      });
+    const result = await h.service.unlinkTaskForAgent({
+      callerSessionId: SESSION,
+      taskId: TASK,
+      all: true,
+    });
+    expect(result).toMatchObject({ ok: false, reason: 'failed' });
+    expect(h.changes).toEqual([
+      { workspaceRoot: KEY, sessionIds: [SESSION], reason: 'user' },
+    ]);
   });
 });

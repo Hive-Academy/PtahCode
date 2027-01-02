@@ -158,6 +158,7 @@ const TASK_GIT_TOOLS: ReadonlySet<string> = new Set([
   'ptah_task_close_out',
   'ptah_task_cleanup_completed',
   'ptah_session_link_task',
+  'ptah_session_unlink_task',
   'ptah_git_worktree_add',
   'ptah_git_worktree_remove',
 ]);

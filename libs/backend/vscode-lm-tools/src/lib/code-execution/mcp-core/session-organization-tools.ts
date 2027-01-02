@@ -11,10 +11,14 @@
  */
 
 import { SESSION_TASK_LINK_ROLES } from '@ptah-extension/shared';
-import type { SessionLinkTaskResult } from '../namespace-builders/session-organization-namespace.builder';
+import type {
+  SessionLinkTaskResult,
+  SessionUnlinkTaskResult,
+} from '../namespace-builders/session-organization-namespace.builder';
 import type { MCPToolDefinition } from '../types';
 
 export const SESSION_LINK_TASK_TOOL_NAME = 'ptah_session_link_task';
+export const SESSION_UNLINK_TASK_TOOL_NAME = 'ptah_session_unlink_task';
 
 /** Build the `ptah_session_link_task` tool definition. */
 export function buildSessionLinkTaskTool(): MCPToolDefinition {
@@ -70,4 +74,74 @@ export function formatSessionLinkTaskResult(
   const message =
     result.error === 'link-failed' ? LINK_FAILED_TEXT : result.message;
   return `Not linked (${result.error}): ${message}`;
+}
+
+/** Build the `ptah_session_unlink_task` tool definition (TASK_2027_066). */
+export function buildSessionUnlinkTaskTool(): MCPToolDefinition {
+  return {
+    name: SESSION_UNLINK_TASK_TOOL_NAME,
+    description:
+      'Remove the link between a session and one task folder under .ptah/specs. ' +
+      'By default it unlinks the calling session. You may unlink yourself or a ' +
+      'session you started (its descendants); any other session is refused ' +
+      '(not-permitted) and stays linked. all: true unlinks every session of the ' +
+      'task you may unlink and lists the others as refused. Only the named task ' +
+      'changes. Each removed link is also suppressed so automatic rules do not re-link it. ' +
+      'Errors: invalid-args, organization-unavailable, unattributed-caller, ' +
+      'caller-not-found, not-permitted, unlink-failed.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        taskId: {
+          type: 'string',
+          description:
+            'Task folder name (one path segment), e.g. TASK_2026_580_9f77',
+        },
+        sessionId: {
+          type: 'string',
+          description:
+            'Session to unlink: yourself or a session you started. Accepts the id ptah_session_start returned (also after the child closed, but only for the last 20 ended children of this app run) or an SDK session id (always works, e.g. from the links of the task). Omit to unlink the calling session. Cannot be combined with all.',
+        },
+        all: {
+          type: 'boolean',
+          description:
+            'Unlink every session of the task that you may unlink (yourself and the sessions you started). Others are reported as refused.',
+        },
+      },
+      required: ['taskId'],
+    },
+    annotations: { destructiveHint: false },
+  };
+}
+
+/** Fixed text for `unlink-failed`: the recorder's own message stays in the log. */
+const UNLINK_FAILED_TEXT =
+  'The link could not be removed because the session-organization store failed. Retry later.';
+
+const idList = (ids: readonly string[]): string =>
+  ids.length > 0 ? ids.join(', ') : 'none';
+
+/** Render an `unlinkTask` result for the agent. */
+export function formatSessionUnlinkTaskResult(
+  result: SessionUnlinkTaskResult,
+): string {
+  if (result.ok) {
+    const lines = [
+      `Task ${result.taskId}: removed ${result.removed.length} link(s) (${idList(result.removed)}).`,
+    ];
+    if (result.absent.length > 0) {
+      lines.push(
+        `No link existed for: ${idList(result.absent)}. Nothing changed for them.`,
+      );
+    }
+    if (result.refused.length > 0) {
+      lines.push(
+        `Refused (not you or a session you started), still linked: ${idList(result.refused)}. Ask the user to unlink them in the UI.`,
+      );
+    }
+    return lines.join('\n');
+  }
+  const message =
+    result.error === 'unlink-failed' ? UNLINK_FAILED_TEXT : result.message;
+  return `Not unlinked (${result.error}): ${message}`;
 }
