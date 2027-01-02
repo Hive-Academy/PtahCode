@@ -1289,12 +1289,13 @@ export function createPiComposition(options: {
               const filesChanged =
                 event.turnId !== undefined &&
                 chat?.changedTurn === event.turnId;
-              if (chat) chat.changedTurn = undefined;
+              if (chat && filesChanged) chat.changedTurn = undefined;
               return h.gateNotice({ ...session, ...event, filesChanged });
             }),
           turnEnded: (id, event) => {
             const chat = chats.get(id);
-            if (chat) chat.changedTurn = undefined;
+            if (chat && chat.changedTurn === event.turnId)
+              chat.changedTurn = undefined;
             notify(id, (h, session) => h.turnEnded({ ...session, ...event }));
           },
           compactionStarted: (id, event) =>
@@ -1413,9 +1414,15 @@ export function createPiComposition(options: {
               'unsupported-option',
               'Expanded Pi command exceeds the model window',
             );
-          if (expanded.nextGate !== undefined)
-            chat.codexGate = { enabled: expanded.nextGate };
-          return text;
+          const nextGate = expanded.nextGate;
+          if (nextGate === undefined) return text;
+          // The change applies only after the runtime accepts the turn.
+          return {
+            text,
+            commit: () => {
+              if (current(chat, live)) chat.codexGate = { enabled: nextGate };
+            },
+          };
         },
         async inference(op, body, onChunk) {
           const { chat } = active(op);

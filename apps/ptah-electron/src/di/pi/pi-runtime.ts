@@ -116,7 +116,11 @@ export interface PiJournalPort {
 }
 export interface PiRuntimePorts {
   discoverAgents?: PiDiscoverAgents;
-  expandCommand?(request: Request, input: ProviderTurnInput): Promise<string>;
+  /** A `commit` runs once the expanded turn was accepted by the runtime. */
+  expandCommand?(
+    request: Request,
+    input: ProviderTurnInput,
+  ): Promise<string | { text: string; commit?: () => void }>;
   generation: PiChatRuntimePort['generation'];
   selection: PiChatRuntimePort['selection'];
   describe(
@@ -1562,14 +1566,18 @@ export class PiLiveSession implements ProviderSession {
     if (input.userTypedSlash) {
       if (!this.ports.expandCommand) throw failure('request-failed');
       const expanded = await this.ports.expandCommand(this.request, input);
-      return this.begin(
+      const text = typeof expanded === 'string' ? expanded : expanded.text;
+      const turn = this.begin(
         'prompt',
-        expanded,
+        text,
         input.text,
         checkBeforeDispatch,
         images,
         input,
-      ).admission.promise;
+      );
+      const admitted = await turn.admission.promise;
+      if (typeof expanded !== 'string') expanded.commit?.();
+      return admitted;
     }
     return this.begin(
       'prompt',

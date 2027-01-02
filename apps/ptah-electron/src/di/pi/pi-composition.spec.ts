@@ -1127,10 +1127,11 @@ describe('Pi Electron host', () => {
     await a.storeUser();
     if (!(a.session instanceof PiLiveSession)) throw Error();
     const ports = a.session['ports'];
-    await ports.expandCommand?.(a.session['request'], {
+    const expansion = await ports.expandCommand?.(a.session['request'], {
       text: '/codex:gate on',
       userTypedSlash: true,
     });
+    if (typeof expansion === 'object') expansion.commit?.();
     const turn = a.turn;
     const op = a.session['operation'](
       required(a.session['turn']),
@@ -1159,6 +1160,13 @@ describe('Pi Electron host', () => {
         status: 'completed',
       }),
     ).toBeUndefined();
+    // A stale turn id must not erase the marker of the active turn.
+    expect(
+      ports.hooks?.gateNotice?.('one', {
+        turnId: turn.turnId,
+        status: 'completed',
+      }),
+    ).toContain('/codex:review');
     expect(
       ports.hooks?.gateNotice?.('one', {
         turnId: turn.turnId,

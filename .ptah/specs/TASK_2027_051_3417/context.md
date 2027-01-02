@@ -32,10 +32,25 @@ not by the prompt.
 
 | Batch | Scope | Executor | State |
 | --- | --- | --- | --- |
-| B1 | Router `pi-codex-commands.ts` + spec, wire into `pi-composition.ts` / `pi-command.ts`, gate hook in `pi-hooks.ts` | codex lane | planned |
-| B2 | Two whole-diff reviews (different vendors), fixes, re-review | grok lane + Claude subagent | planned |
+| B1 | Router `pi-codex-commands.ts` + spec, wire into `pi-composition.ts` / `pi-command.ts`, gate hook in `pi-hooks.ts` | codex lane | done |
+| B2 | Two whole-diff reviews (Claude subagent + antigravity lane), fixes, re-review | lanes | done |
 | B3 | Commit, preflight, push, PR, CI | coordinator | planned |
 
 Verification: `npm run verify -- --related -p ptah-electron`, then
 `-t lint,typecheck -p ptah-electron` and the spec check
 `npx tsc --noEmit -p apps/ptah-electron/tsconfig.spec.json`.
+
+## Known limitations (accepted for P2)
+
+- The `/codex:*` templates are instructions to the model. Host-enforced
+  controls are the PiGate approval card, lane ownership checks and the
+  read-only/auto-edit permission pairs in the lane tools. In `yolo` or
+  `auto-edit` chat mode a prompt-injected model is not pinned to the template
+  arguments by the host. A host-enforced turn constraint is a follow-up.
+- The review gate is a reminder, not an automatic lane: on turn end with file
+  changes (Pi edit, write and bash tools) it posts a notice to run
+  `/codex:review`. The flag and notice are in memory only and reset when the
+  worker is recreated after a crash.
+- `/codex:setup` reports what `ptah_agent_list` shows for Codex; it cannot
+  report the signed-in account name.
+- Pi lanes (`cli: 'pi'`) do not get `/codex:*` (D-PI2 option a).

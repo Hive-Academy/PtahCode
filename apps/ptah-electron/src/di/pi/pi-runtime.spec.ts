@@ -436,6 +436,22 @@ describe('Pi session supervision', () => {
     expect(child.messages.some((m) => m.type === 'prompt')).toBe(false);
     await session.close();
   });
+  it('commits a command expansion only after the turn is accepted', async () => {
+    const child = new Child();
+    const { runtime, ports } = fixture(child);
+    const commit = jest.fn();
+    ports.expandCommand = async () => ({ text: 'body', commit });
+    const session = await runtime.open(request());
+    await expect(
+      session.guardedPrompt!({ text: '/fixture', userTypedSlash: true }, () => {
+        throw Error('revoked');
+      }),
+    ).rejects.toThrow('revoked');
+    expect(commit).not.toHaveBeenCalled();
+    await session.prompt({ text: '/fixture', userTypedSlash: true });
+    expect(commit).toHaveBeenCalledTimes(1);
+    await session.close();
+  });
   it.each([
     'abort',
     'disable',
