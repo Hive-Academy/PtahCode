@@ -452,17 +452,25 @@ export class ElectronIDECapabilities implements IIDECapabilities {
     getHover: async (file, line, col): Promise<HoverInfo | null> => {
       const cursor = await this.cursorIdentifier(file, line, col);
       if ('unavailable' in cursor || !this.symbolReader) return null;
-      const { identifier, lookupRoot } = cursor;
-      const page = await this.symbolReader.searchSymbols(
-        identifier,
-        DEFINITION_TOP_K,
-        lookupRoot,
-      );
-      const contents = page.hits
-        .filter((h) => h.symbolName === identifier)
-        .map((h) => h.text)
-        .slice(0, 5);
-      return contents.length > 0 ? { contents } : null;
+      const { identifier, lookupRoot, openFolderRoot } = cursor;
+      // The index is keyed by the exact root. A caller root that holds the
+      // open folder may not be indexed itself, so the open folder is asked
+      // next; its rows describe the same files.
+      for (const root of openFolderRoot
+        ? [lookupRoot, openFolderRoot]
+        : [lookupRoot]) {
+        const page = await this.symbolReader.searchSymbols(
+          identifier,
+          DEFINITION_TOP_K,
+          root,
+        );
+        const contents = page.hits
+          .filter((h) => h.symbolName === identifier)
+          .map((h) => h.text)
+          .slice(0, 5);
+        if (contents.length > 0) return { contents };
+      }
+      return null;
     },
 
     getTypeDefinition: async (file, line, col) =>
@@ -518,6 +526,7 @@ export class ElectronIDECapabilities implements IIDECapabilities {
         content: string;
         identifier: string;
         lookupRoot: string;
+        openFolderRoot?: string;
       }
     | LookupUnavailable
   > {
@@ -539,7 +548,13 @@ export class ElectronIDECapabilities implements IIDECapabilities {
         unavailable: `no identifier at ${cursorPath}:${line}:${col} (zero-based)`,
       };
     }
-    return { cursorPath, content, identifier, lookupRoot: resolved.lookupRoot };
+    return {
+      cursorPath,
+      content,
+      identifier,
+      lookupRoot: resolved.lookupRoot,
+      openFolderRoot: resolved.openFolderRoot,
+    };
   }
 
   /**
@@ -1320,11 +1335,19 @@ export class ElectronIDECapabilities implements IIDECapabilities {
    * the real-path spelling of its files. A UNC path is resolved only when it
    * lies lexically inside a root, so only a share the host already has open
    * is touched.
+   *
+   * `openFolderRoot` is the open folder that holds the file when it lies
+   * inside a different `lookupRoot` (a caller root that is its parent). It is
+   * never set for a nested caller checkout: the open folder then holds
+   * another copy of the files.
    */
-  private async cursorFilePath(
-    file: string,
-  ): Promise<
-    { readonly path: string; readonly lookupRoot: string } | LookupUnavailable
+  private async cursorFilePath(file: string): Promise<
+    | {
+        readonly path: string;
+        readonly lookupRoot: string;
+        readonly openFolderRoot?: string;
+      }
+    | LookupUnavailable
   > {
     const resolved = this.resolveAbsolutePath(file);
     if (!resolved) {
@@ -1341,7 +1364,15 @@ export class ElectronIDECapabilities implements IIDECapabilities {
       host !== undefined && caller !== undefined
         ? await this.lookupRootOf(caller, host)
         : (caller ?? host);
-    if (lookupRoot !== undefined) return { path: resolved, lookupRoot };
+    if (lookupRoot !== undefined) {
+      const openFolderRoot =
+        host !== undefined &&
+        host !== lookupRoot &&
+        (await this.directoryResolvesInside(host, lookupRoot))
+          ? host
+          : undefined;
+      return { path: resolved, lookupRoot, openFolderRoot };
+    }
     if (await this.isMissingInside(resolved, [...hostRoots, ...callerRoots])) {
       return { unavailable: `${file} does not exist or cannot be resolved` };
     }

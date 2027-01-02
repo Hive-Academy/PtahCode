@@ -788,6 +788,9 @@ export class PtahAPIBuilder {
         getSymbolIndexer: () => this.symbolIndexer,
         getWorkspaceRoot: () => this.getWorkspaceRoot(),
         getHostWorkspaceRoots: () => this.getHostWorkspaceRoots(),
+        // `grep` and `readSymbol` read the caller's own tree, as the direct
+        // tools do; a reindex keeps to the host roots above.
+        getNavReadRoots: () => this.getCallerReadRoots(),
         getNavWorkspaceRoot: () => this.resolveSessionWorkspaceRoot(),
         analyze: (absolutePath) => ast.analyze(absolutePath),
         logger: this.logger,

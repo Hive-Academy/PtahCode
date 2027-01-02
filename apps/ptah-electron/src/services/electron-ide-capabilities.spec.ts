@@ -1003,6 +1003,78 @@ describe('ElectronIDECapabilities', () => {
             await cap.lsp.getDefinition(`${caller}/src/leak.ts`, 1, 21),
           ).toEqual([]);
         });
+
+        /** A reader that holds the `Widget` row under `indexedRoot` only. */
+        function readerIndexedUnder(indexedRoot: string): Reader {
+          return {
+            searchSymbols: jest.fn(
+              async (_query: string, _topK: number, lookupRoot: string) => ({
+                bm25Only: false,
+                hits:
+                  lookupRoot === indexedRoot
+                    ? [
+                        {
+                          id: '1',
+                          workspaceRoot: indexedRoot,
+                          filePath: `${indexedRoot}/widget.ts`,
+                          kind: 'class',
+                          symbolName: 'Widget',
+                          subject: `code:class:${indexedRoot}/widget.ts:Widget`,
+                          text: 'class Widget in widget.ts:1-6',
+                          tokenCount: 10,
+                          score: 0.9,
+                        },
+                      ]
+                    : [],
+              }),
+            ),
+          };
+        }
+
+        function buildHover(
+          reader: Reader,
+          callerRoot: string,
+          folders: string[],
+        ) {
+          return build({
+            reader,
+            indexer: { findFiles: jest.fn(() => streamOf([])) },
+            fs: diskFs(),
+            sessionRoots: [callerRoot],
+            workspace: makeWorkspace(root, folders),
+            ast: ast as unknown as Ast,
+            treeSitter: parser as unknown as TreeSitter,
+            realpath: (p) => nodeFs.realpath(p),
+          }).cap;
+        }
+
+        it('retries hover in the open folder that a parent caller root holds', async () => {
+          const caller = await checkout(`${tmp}/wt-parent`);
+          const openFolder = `${caller}/src`;
+          const reader = readerIndexedUnder(openFolder);
+          const cap = buildHover(reader, caller, [root, openFolder]);
+
+          expect(
+            await cap.lsp.getHover(`${openFolder}/consumer.ts`, 2, 21),
+          ).toEqual({ contents: ['class Widget in widget.ts:1-6'] });
+          expect(reader.searchSymbols).toHaveBeenNthCalledWith(
+            1,
+            'Widget',
+            expect.any(Number),
+            caller,
+          );
+        });
+
+        it('does not answer hover from the host folder for a nested caller checkout', async () => {
+          const nested = await checkout(`${root}/wt-hover`);
+          const reader = readerIndexedUnder(root);
+          const cap = buildHover(reader, nested, [root]);
+
+          expect(
+            await cap.lsp.getHover(`${nested}/src/consumer.ts`, 2, 21),
+          ).toBeNull();
+          expect(reader.searchSymbols).toHaveBeenCalledTimes(1);
+        });
       });
 
       describe('root bound to a lane credential at spawn time', () => {

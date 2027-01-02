@@ -1095,6 +1095,33 @@ describe('PtahAPIBuilder read boundary of the AST and enrich namespaces', () => 
         });
       },
     );
+
+    it('gives ptah.code grep and readSymbol the spawn root of the calling lane only', async () => {
+      const rawProvider = makeRawWorkspaceProvider();
+      (rawProvider.getWorkspaceRoot as jest.Mock).mockReturnValue(openFolder);
+      (rawProvider.getWorkspaceFolders as jest.Mock).mockReturnValue([
+        openFolder,
+      ]);
+      buildTestBuilder(rawProvider, makeSessionManager()).build();
+      const codeDeps = (namespaceBuilders.buildCodeNamespace as jest.Mock).mock
+        .calls[0][0] as {
+        getNavReadRoots: () => readonly string[];
+        getHostWorkspaceRoots: () => readonly string[];
+      };
+
+      await runWithMcpRequestContext(laneContext(lane), async () => {
+        expect(codeDeps.getNavReadRoots()).toContain(lane);
+        expect(codeDeps.getNavReadRoots()).not.toContain(laneB);
+        // A reindex writes to the index, so it stays on host roots.
+        expect(codeDeps.getHostWorkspaceRoots()).not.toContain(lane);
+      });
+      await runWithMcpRequestContext(
+        { callerWorkspaceRoot: lane },
+        async () => {
+          expect(codeDeps.getNavReadRoots()).not.toContain(lane);
+        },
+      );
+    });
   });
 });
 

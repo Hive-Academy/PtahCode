@@ -78,6 +78,12 @@ export interface CodeNamespaceDependencies {
    */
   getHostWorkspaceRoots: () => readonly string[];
   /**
+   * Roots `grep` and `readSymbol` may read: the host roots plus the roots the
+   * host recorded for the current caller (a lane's validated working
+   * directory). Defaults to {@link getHostWorkspaceRoots}.
+   */
+  getNavReadRoots?: () => readonly string[];
+  /**
    * Root of `grep` and `readSymbol`: the session root, or `undefined` when no
    * workspace is open. Unlike `getWorkspaceRoot` there is no home-directory
    * fallback, so a free-text search never walks the home directory.
@@ -224,6 +230,7 @@ export function buildCodeNamespace(
     getSymbolIndexer,
     getWorkspaceRoot,
     getHostWorkspaceRoots,
+    getNavReadRoots = getHostWorkspaceRoots,
     getNavWorkspaceRoot,
     analyze,
     logger,
@@ -246,7 +253,7 @@ export function buildCodeNamespace(
       }
     };
     const target = await canonical(root);
-    for (const host of getHostWorkspaceRoots()) {
+    for (const host of getNavReadRoots()) {
       const relative = path.relative(await canonical(host), target);
       // A parent segment is `..` or `..` plus a separator: a folder whose
       // name only starts with two dots (`..project`) is a valid descendant.

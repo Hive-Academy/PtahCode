@@ -128,17 +128,76 @@ describe('resolveContainedReadPath', () => {
   );
 
   skipOnWindows(
-    'collapses .. so the path judged is the path returned (absolute)',
+    'judges an absolute .. path by the directory the link leads to',
     async () => {
+      // `${root}/linked/..` is the parent of `base`, which is outside.
       await symlink(base, path.join(root, 'linked'), 'dir');
-      const resolved = await resolveContainedReadPath(
-        `${root}/linked/../outside/notes.txt`,
-        provider(root),
-      );
-      expect(resolved).toBe(path.join(root, 'outside', 'notes.txt'));
-      expect(resolved).not.toBe(path.join(outside, 'notes.txt'));
+      await expect(
+        resolveContainedReadPath(
+          `${root}/linked/../outside/notes.txt`,
+          provider(root),
+        ),
+      ).rejects.toThrow('resolves outside the workspace');
     },
   );
+
+  skipOnWindows(
+    'returns the file an absolute path names through a link and ..',
+    async () => {
+      await mkdir(path.join(root, 'nested', 'dir'), { recursive: true });
+      await writeFile(path.join(root, 'nested', 'file.txt'), 'NESTED\n');
+      await writeFile(path.join(root, 'file.txt'), 'ROOT\n');
+      await symlink(
+        path.join(root, 'nested', 'dir'),
+        path.join(root, 'link'),
+        'dir',
+      );
+      const realRoot = await realpathNative(root);
+      await expect(
+        resolveContainedReadPath(`${root}/link/../file.txt`, provider(root)),
+      ).resolves.toBe(path.join(realRoot, 'nested', 'file.txt'));
+      await expect(
+        resolveContainedReadPath(`${root}/link/../new.txt`, provider(root)),
+      ).resolves.toBe(path.join(realRoot, 'nested', 'new.txt'));
+    },
+  );
+
+  describe('a recorded root whose name ends in a space', () => {
+    let spaced: string;
+
+    beforeEach(async () => {
+      spaced = `${root} `;
+      await mkdir(spaced, { recursive: true });
+      await writeFile(path.join(spaced, 'own.txt'), 'own\n');
+    });
+
+    skipOnWindows.each([
+      ['a host-recorded root', () => provider(undefined, []), true],
+      ['an open folder', () => provider(spaced), false],
+    ])('keeps %s exactly as recorded', async (_label, make, hostRecorded) => {
+      const options = hostRecorded
+        ? { getHostWorkspaceRoots: () => [spaced] }
+        : {};
+      await expect(
+        resolveContainedReadPath(
+          path.join(root, 'src', 'a.ts'),
+          make(),
+          options,
+        ),
+      ).rejects.toThrow('resolves outside the workspace');
+      await expect(
+        resolveContainedReadPath('own.txt', make(), options),
+      ).resolves.toBe(path.join(spaced, 'own.txt'));
+    });
+
+    it('still refuses a blank recorded root', async () => {
+      await expect(
+        resolveContainedReadPath('src/a.ts', provider(undefined, ['  ']), {
+          getHostWorkspaceRoots: () => ['  '],
+        }),
+      ).rejects.toThrow(NO_WORKSPACE_MESSAGE);
+    });
+  });
 
   it('accepts a file that does not exist yet inside the workspace', async () => {
     await expect(

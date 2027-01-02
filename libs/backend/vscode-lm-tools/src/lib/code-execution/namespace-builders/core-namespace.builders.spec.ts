@@ -513,6 +513,24 @@ describe('buildSearchNamespace', () => {
     await expect(ns.findFiles('**/*.ts')).resolves.toEqual(['src/a.ts']);
   });
 
+  it('findFiles() reports an incomplete search when every request stays capped outside the root', async () => {
+    const fsProvider = createFileSystemProviderMock();
+    fsProvider.findFiles.mockImplementation(
+      async (_pattern, _exclude, maxResults = 0) =>
+        Array.from({ length: maxResults }, (_, i) => `D:/other/${i}.ts`),
+    );
+    const ns = buildSearchNamespace(
+      createDeps(
+        createWorkspaceAnalyzerMock(),
+        createContextOrchestrationMock(),
+        createWorkspaceProviderMock('D:/workspace'),
+        fsProvider,
+      ),
+    );
+
+    await expect(ns.findFiles('**/*.ts', 1)).rejects.toThrow(/incomplete/);
+  });
+
   const skipOnWindows = process.platform === 'win32' ? describe.skip : describe;
 
   skipOnWindows('findFiles() with a linked directory', () => {
@@ -602,6 +620,24 @@ describe('buildSearchNamespace', () => {
 
       await expect(ns.findFiles('**/*.txt', 50)).resolves.toEqual(['z.txt']);
       expect(provider.findFiles.mock.calls[0][3]).toBe(spelledRoot);
+    });
+
+    it('searches a root whose name ends in a space exactly as recorded', async () => {
+      const spaced = `${root} `;
+      fs.mkdirSync(spaced);
+      fs.writeFileSync(path.join(spaced, 'own.txt'), 'own\n');
+      const provider = walkingProvider();
+      const ns = buildSearchNamespace(
+        createDeps(
+          createWorkspaceAnalyzerMock(),
+          createContextOrchestrationMock(),
+          createWorkspaceProviderMock(spaced),
+          provider,
+        ),
+      );
+
+      await expect(ns.findFiles('*.txt', 50)).resolves.toEqual(['own.txt']);
+      expect(provider.findFiles.mock.calls[0][3]).toBe(spaced);
     });
 
     it('fills the page from files inside the root before the limit applies', async () => {

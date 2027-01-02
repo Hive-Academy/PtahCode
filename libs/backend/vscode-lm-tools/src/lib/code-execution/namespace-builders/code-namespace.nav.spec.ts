@@ -115,6 +115,18 @@ describe('ptah.code.grep and ptah.code.readSymbol (Code Mode nav wrappers)', () 
     );
   });
 
+  it('reads a root the host recorded for the caller beside its open folders', async () => {
+    const elsewhere = path.join(os.tmpdir(), 'ptah-unrelated-open-folder');
+    const ns = makeNamespace({
+      getHostWorkspaceRoots: () => [elsewhere],
+      getNavReadRoots: () => [elsewhere, root],
+    });
+
+    await expect(ns.grep({ pattern: 'clampTail' })).resolves.toContain(
+      'src/a.ts',
+    );
+  });
+
   it('accepts a root folder whose name only starts with two dots', async () => {
     const dotted = path.join(root, '..project');
     await mkdir(dotted);

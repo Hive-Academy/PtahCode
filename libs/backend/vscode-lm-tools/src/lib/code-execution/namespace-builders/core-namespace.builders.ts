@@ -118,7 +118,9 @@ const FIND_FILES_MAX_REQUEST = 10_000;
  * before the limit is applied. When results are dropped and the provider was
  * capped, it is asked again for more (four times as many, up to
  * {@link FIND_FILES_MAX_REQUEST}), so a full page stays full. `limit` is a
- * positive integer.
+ * positive integer. Throws when the provider is still capped at that ceiling
+ * and no file inside the root was kept, because an empty page would read as
+ * a search that matched nothing.
  */
 async function findFilesInsideRoot(
   pattern: string,
@@ -153,7 +155,16 @@ async function findFilesInsideRoot(
     }
     const providerCapped = absolutePaths.length >= request;
     const nextRequest = Math.min(request * 4, FIND_FILES_MAX_REQUEST);
-    if (!providerCapped || nextRequest <= request) {
+    if (!providerCapped) {
+      return kept;
+    }
+    if (nextRequest <= request) {
+      // An empty page here would read as "nothing matched".
+      if (kept.length === 0) {
+        throw new Error(
+          `The search is incomplete: the first ${request} matches all lie outside the workspace, so no file was listed. Narrow the pattern and search again.`,
+        );
+      }
       return kept;
     }
     request = nextRequest;
@@ -238,8 +249,10 @@ export function buildSearchNamespace(
           `"limit" must be a positive integer (omit it for the default ${FIND_FILES_DEFAULT_LIMIT}).`,
         );
       }
-      const root = resolveRootPerCall(workspaceProvider)?.trim();
-      if (!root) {
+      // The recorded root is searched as it is: `/ws ` and `/ws` can be
+      // different directories. Trimming only tells a blank root.
+      const root = resolveRootPerCall(workspaceProvider);
+      if (root === undefined || root.trim() === '') {
         throw new Error(
           `${NO_WORKSPACE_MESSAGE}, so no file was searched. Open a workspace folder and search again.`,
         );

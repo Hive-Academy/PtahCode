@@ -31,7 +31,13 @@
  *  3. The LEXICAL path is returned, not the canonical one, so the caller reads
  *     the file it named. Only the decision uses the canonical form. The
  *     returned path is normalized, so it holds no `..` segment: the path that
- *     was judged and the path that is opened are the same string.
+ *     was judged and the path that is opened are the same string. An
+ *     absolute path with a `..` segment is the exception: the file system
+ *     applies `..` after a link, so the lexical form can name another file.
+ *     Its canonical form is judged and returned instead.
+ *
+ * A recorded root is used exactly as recorded: on POSIX `/ws ` and `/ws` are
+ * different directories. Trimming only tells a blank root, which is refused.
  */
 
 import { lstat as nodeLstat, realpath as nodeRealpath } from 'node:fs/promises';
@@ -120,7 +126,10 @@ async function canonicalize(
   realpath: RealpathFn,
   lstat: LstatFn,
 ): Promise<string | undefined> {
-  const resolved = path.resolve(target);
+  // `path.resolve` collapses `..` before any link is followed. An absolute
+  // path keeps its `..` segments so `realpath` applies them after the link,
+  // as the file system does when the path is opened.
+  const resolved = hasParentSegment(target) ? target : path.resolve(target);
   const pending: string[] = [];
   let current = resolved;
   for (;;) {
@@ -145,18 +154,34 @@ async function canonicalize(
       if (parent === current) {
         return resolved;
       }
-      pending.push(path.basename(current));
+      const segment = path.basename(current);
+      // A `..` below a missing directory leads nowhere on the file system.
+      if (segment === '..') {
+        return undefined;
+      }
+      pending.push(segment);
       current = parent;
     }
   }
 }
 
-/** Non-empty, trimmed roots, in the order they were reported. */
+/** Non-blank roots, unchanged and in the order they were reported. */
 function cleanRoots(reported: readonly string[] | undefined): string[] {
-  return (Array.isArray(reported) ? reported : [])
-    .filter((root): root is string => typeof root === 'string')
-    .map((root) => root.trim())
-    .filter((root) => root !== '');
+  return (Array.isArray(reported) ? reported : []).filter(
+    (root): root is string => typeof root === 'string' && root.trim() !== '',
+  );
+}
+
+/**
+ * Whether `target` is an absolute local path with a `..` segment. A UNC or
+ * device path is left out: it is resolved only after its lexical check.
+ */
+function hasParentSegment(target: string): boolean {
+  return (
+    path.isAbsolute(target) &&
+    !isNetworkOrDevicePath(target) &&
+    pathSegments(target).includes('..')
+  );
 }
 
 /** Open folders of the host, or none when the provider cannot answer. */
@@ -303,7 +328,11 @@ export async function resolveContainedReadPath(
     throw new Error(outsideWorkspaceMessage(target.replace(/\0/g, '')));
   }
 
-  const sessionRoot = provider.getWorkspaceRoot()?.trim() || undefined;
+  const reportedRoot = provider.getWorkspaceRoot();
+  const sessionRoot =
+    reportedRoot !== undefined && reportedRoot.trim() !== ''
+      ? reportedRoot
+      : undefined;
   const hostRecorded = cleanRoots(options.getHostWorkspaceRoots?.());
   const folders = openFolders(provider);
   // The host's own roots already hold the session-derived root and leave the
@@ -358,7 +387,14 @@ export async function resolveContainedReadPath(
   }
 
   const lstat = options.lstat ?? nodeLstat;
-  const canonicalTarget = await canonicalize(candidate, realpath, lstat);
+  // An absolute path with a `..` segment is judged, and read, by where the
+  // file system takes it (rule 3).
+  const physical = hasParentSegment(target);
+  const canonicalTarget = await canonicalize(
+    physical ? target : candidate,
+    realpath,
+    lstat,
+  );
   if (canonicalTarget === undefined) {
     // The same answer as for a target outside: a different one would tell
     // whether the outside target of a link exists.
@@ -370,7 +406,7 @@ export async function resolveContainedReadPath(
       canonicalRoot !== undefined &&
       canonicalPathInsideRoot(canonicalTarget, canonicalRoot)
     ) {
-      return candidate;
+      return physical ? canonicalTarget : candidate;
     }
   }
   throw new Error(outsideWorkspaceMessage(target));
