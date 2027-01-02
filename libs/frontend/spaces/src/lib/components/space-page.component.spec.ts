@@ -1,7 +1,9 @@
-import { Component, input, signal } from '@angular/core';
+import { Component, input, output, signal } from '@angular/core';
 import { TestBed, type ComponentFixture } from '@angular/core/testing';
+import { By } from '@angular/platform-browser';
 import { provideRouter, Router, RouterOutlet } from '@angular/router';
 import {
+  ClaudeRpcService,
   SpaceSurfaceOutletDirective,
   SURFACE_ACTIVE,
   surfaceActiveFor,
@@ -13,7 +15,10 @@ import type {
   SpaceOpenResult,
   SpaceSharedSnapshot,
 } from '@ptah-extension/shared';
-import { SpaceSharedSnapshotSchema } from '@ptah-extension/shared/mcp-apps-contracts';
+import {
+  SPACE_SELECTION_LIMITS,
+  SpaceSharedSnapshotSchema,
+} from '@ptah-extension/shared/mcp-apps-contracts';
 import { AppWindow, LayoutDashboard, List } from 'lucide-angular';
 import {
   FakeApp,
@@ -91,6 +96,11 @@ class ShellFixtureComponent {}
 class StubSpaceChatDock {
   public readonly instanceId = input.required<string>();
   public readonly snapshot = input.required<SpaceSharedSnapshot>();
+  public readonly draftRequests = input<
+    readonly { id: number; text: string }[]
+  >([]);
+  public readonly sendStarted = output<void>();
+  public readonly sent = output<void>();
 }
 
 function testProviders(port: FakeSpaceHostPort) {
@@ -606,6 +616,394 @@ describe('Space page', () => {
     expect(spaceMenuIcon('missing')).toBe(AppWindow);
     expect(spaceMenuIcon('constructor')).toBe(AppWindow);
     expect(spaceMenuIcon()).toBe(AppWindow);
+  });
+
+  describe('app prompt handling', () => {
+    let rpcCall: jest.Mock;
+
+    beforeEach(() => {
+      rpcCall = jest.fn();
+      TestBed.overrideComponent(SpacePageViewComponent, {
+        remove: { imports: [SpaceChatDockComponent] },
+        add: { imports: [StubSpaceChatDock] },
+      });
+      TestBed.overrideProvider(ClaudeRpcService, {
+        useValue: { call: rpcCall },
+      });
+    });
+
+    const stubDock = (): StubSpaceChatDock =>
+      fixture.debugElement.query(By.directive(StubSpaceChatDock))
+        .componentInstance as StubSpaceChatDock;
+
+    it('opens the dock, sets the draft without sending RPC, and returns false when unavailable', async () => {
+      let finishOpen!: (result: SpaceOpenResult) => void;
+      port.open.mockReturnValue(
+        new Promise((resolve) => {
+          finishOpen = resolve;
+        }),
+      );
+      await start();
+      const view = fixture.componentInstance;
+
+      expect(view['acceptPrompt']({ prompt: 'Too early' })).toBe(false);
+
+      finishOpen(OPENED);
+      await settle();
+
+      expect(
+        view['acceptPrompt']({
+          prompt: 'Summarize this view',
+        }),
+      ).toBe(true);
+      await settle();
+
+      expect(view['dockOpen']()).toBe(true);
+      expect(view['dockMounted']()).toBe(true);
+      expect(
+        root.querySelector('#space-chat-dock')?.classList.contains('flex'),
+      ).toBe(true);
+      expect(stubDock().draftRequests()).toEqual([
+        {
+          id: 1,
+          text: 'Summarize this view',
+        },
+      ]);
+      expect(rpcCall).not.toHaveBeenCalled();
+
+      view['closing'] = true;
+      expect(view['acceptPrompt']({ prompt: 'While closing' })).toBe(false);
+      view['closing'] = false;
+
+      await view.close();
+      expect(view['acceptPrompt']({ prompt: 'While leaving' })).toBe(false);
+    });
+
+    it('merges prompt items into the snapshot, renders a removable chip, and clears after send', async () => {
+      await start();
+      const app = frameApp(root);
+      app.notify('ptah/space/selection-changed', {
+        items: [
+          { type: 'record', id: '1', label: 'App label' },
+          { type: 'record', id: '2', label: 'Second record' },
+        ],
+      });
+      await settle();
+
+      const view = fixture.componentInstance;
+      expect(
+        view['acceptPrompt']({
+          prompt: 'Compare these',
+          path: '/records',
+          items: [
+            { type: 'record', id: '1', label: 'Prompt label' },
+            { type: 'record', id: '3', label: 'Third record' },
+          ],
+        }),
+      ).toBe(true);
+      await settle();
+
+      expect(root.textContent).toContain(
+        '2 items from the app: Prompt label, Third record',
+      );
+      const selectedSpan = [...root.querySelectorAll('span[title]')].find(
+        (el) => el.textContent?.trim() === '3 selected',
+      );
+      expect(selectedSpan?.getAttribute('title')).toBe(
+        'Prompt label\nSecond record\nThird record',
+      );
+      expect(view['snapshot']()).toMatchObject({
+        path: '/records',
+        title: 'Records',
+        selection: [
+          { type: 'record', id: '1', label: 'Prompt label' },
+          { type: 'record', id: '2', label: 'Second record' },
+          { type: 'record', id: '3', label: 'Third record' },
+        ],
+      });
+
+      // Keeps existing items and path when omitted on a follow-up prompt.
+      expect(view['acceptPrompt']({ prompt: 'Follow-up' })).toBe(true);
+      await settle();
+      expect(root.textContent).toContain('2 items from the app');
+      expect(view['snapshot']().path).toBe('/records');
+
+      // Clears on send for one-turn scope.
+      stubDock().sendStarted.emit();
+      stubDock().sent.emit();
+      await settle();
+      expect(root.textContent).not.toContain('from the app');
+      expect(view['snapshot']()).toMatchObject({
+        path: '/home',
+        title: 'Home',
+        selection: [
+          { type: 'record', id: '1', label: 'App label' },
+          { type: 'record', id: '2', label: 'Second record' },
+        ],
+      });
+
+      // Chip Remove button clears items and path override.
+      expect(
+        view['acceptPrompt']({
+          prompt: 'Single item',
+          path: '/records',
+          items: [{ type: 'record', id: '9', label: 'Ninth' }],
+        }),
+      ).toBe(true);
+      await settle();
+      expect(root.textContent).toContain('1 item from the app: Ninth');
+      expect(root.textContent).toContain('about /records');
+      const removeButton = root.querySelector<HTMLButtonElement>(
+        '[aria-label="Remove items from the app"]',
+      );
+      if (!removeButton) throw new Error('Missing Remove items button');
+      removeButton.click();
+      await settle();
+      expect(root.textContent).not.toContain('from the app');
+      expect(view['snapshot']().path).toBe('/home');
+      expect(view['snapshot']().selection).toEqual([
+        { type: 'record', id: '1', label: 'App label' },
+        { type: 'record', id: '2', label: 'Second record' },
+      ]);
+    });
+
+    it('respects sharing toggle and context chip removal for prompt overrides and caps selection', async () => {
+      await start();
+      const app = frameApp(root);
+      const many = Array.from(
+        { length: SPACE_SELECTION_LIMITS.itemsMax },
+        (_, i) => ({ type: 'row', id: `${i}`, label: `Row ${i}` }),
+      );
+      app.notify('ptah/space/selection-changed', { items: many });
+      await settle();
+
+      const view = fixture.componentInstance;
+      view['acceptPrompt']({
+        prompt: 'Check overflow',
+        path: '/records',
+        items: [{ type: 'extra', id: '1', label: 'Extra' }],
+      });
+      await settle();
+
+      const snapshot = view['snapshot']();
+      expect(snapshot.selection).toHaveLength(SPACE_SELECTION_LIMITS.itemsMax);
+      expect(snapshot.selection).toContainEqual({
+        type: 'extra',
+        id: '1',
+        label: 'Extra',
+      });
+
+      const toggle = root.querySelector<HTMLInputElement>('[role="switch"]');
+      toggle?.click();
+      await settle();
+      expect(view['snapshot']().selection).toEqual([]);
+      expect(view['snapshot']().path).toBe('/home');
+      expect(root.textContent).not.toContain('from the app');
+      expect(root.textContent).not.toContain('about /records');
+
+      toggle?.click();
+      await settle();
+      expect(view['snapshot']().path).toBe('/records');
+      expect(root.textContent).toContain('1 item from the app: Extra');
+
+      const removeContext = root.querySelector<HTMLButtonElement>(
+        '[aria-label="Remove Space context chip"]',
+      );
+      removeContext?.click();
+      await settle();
+      expect(view['snapshot']().selection).toEqual([]);
+      expect(view['snapshot']().path).toBe('/home');
+      expect(root.textContent).not.toContain('from the app');
+      expect(root.textContent).not.toContain('about /records');
+    });
+
+    it('clears pending prompt items, path, and draftRequests on a new launch', async () => {
+      await start();
+      const view = fixture.componentInstance;
+      view['acceptPrompt']({
+        prompt: 'Before retry',
+        path: '/records',
+        items: [{ type: 'record', id: '1', label: 'First' }],
+      });
+      await settle();
+
+      const app = frameApp(root);
+      const retryPromise = view['retry']();
+      const teardown = app.lastOf('ui/resource-teardown');
+      app.send({ jsonrpc: '2.0', id: teardown?.id, result: {} });
+      await retryPromise;
+      await settle();
+
+      expect(view['promptItems']()).toEqual([]);
+      expect(view['promptPath']()).toBeNull();
+      expect(view['draftRequests']()).toEqual([]);
+      expect(view['snapshot']().path).toBe('/home');
+    });
+
+    it('queues back-to-back prompt requests before settle and keeps the last 20', async () => {
+      await start();
+      const view = fixture.componentInstance;
+      expect(view['acceptPrompt']({ prompt: 'First' })).toBe(true);
+      expect(view['acceptPrompt']({ prompt: 'Second' })).toBe(true);
+      await settle();
+
+      expect(stubDock().draftRequests()).toEqual([
+        { id: 1, text: 'First' },
+        { id: 2, text: 'Second' },
+      ]);
+
+      for (let i = 3; i <= 22; i++) {
+        view['acceptPrompt']({ prompt: `Entry ${i}` });
+      }
+      await settle();
+      const queue = stubDock().draftRequests();
+      expect(queue).toHaveLength(20);
+      expect(queue[0]).toEqual({ id: 3, text: 'Entry 3' });
+      expect(queue.at(-1)).toEqual({ id: 22, text: 'Entry 22' });
+    });
+
+    it('refuses prompt requests while the Space surface is hidden', async () => {
+      const active = signal(true);
+      TestBed.overrideProvider(SURFACE_ACTIVE, { useValue: active });
+      await start();
+      const view = fixture.componentInstance;
+      active.set(false);
+      await settle();
+
+      expect(view['acceptPrompt']({ prompt: 'Background prompt' })).toBe(false);
+      expect(view['dockOpen']()).toBe(false);
+      expect(view['draftRequests']()).toEqual([]);
+    });
+
+    it('preserves newer prompt items and path when an in-flight send completes', async () => {
+      await start();
+      const view = fixture.componentInstance;
+      view['acceptPrompt']({
+        prompt: 'Turn 1',
+        path: '/records',
+        items: [{ type: 'record', id: '1', label: 'First' }],
+      });
+      await settle();
+
+      stubDock().sendStarted.emit();
+
+      view['acceptPrompt']({
+        prompt: 'Turn 2',
+        path: '/other',
+        items: [{ type: 'record', id: '2', label: 'Second' }],
+      });
+      await settle();
+
+      stubDock().sent.emit();
+      await settle();
+
+      expect(view['promptItems']()).toEqual([
+        { type: 'record', id: '2', label: 'Second' },
+      ]);
+      expect(view['promptPath']()).toBe('/other');
+      expect(root.textContent).toContain('1 item from the app: Second');
+      expect(root.textContent).toContain('about /other');
+      expect(view['snapshot']()).toMatchObject({
+        path: '/other',
+        selection: [{ type: 'record', id: '2', label: 'Second' }],
+      });
+
+      stubDock().sendStarted.emit();
+      stubDock().sent.emit();
+      await settle();
+      expect(view['promptItems']()).toEqual([]);
+      expect(view['promptPath']()).toBeNull();
+    });
+
+    it('shows a removable path-only chip and clears promptPath on a different location report', async () => {
+      await start();
+      const app = frameApp(root);
+      const view = fixture.componentInstance;
+
+      expect(
+        view['acceptPrompt']({
+          prompt: 'About records',
+          path: '/records',
+        }),
+      ).toBe(true);
+      await settle();
+
+      expect(root.textContent).toContain('about /records');
+      expect(
+        [...root.querySelectorAll('#space-chat-dock bdi')].some(
+          (el) =>
+            el.textContent === '/records' &&
+            el.closest('p')?.textContent?.trim() === 'about /records',
+        ),
+      ).toBe(true);
+
+      app.notify('ptah/space/location-changed', {
+        path: '/home',
+        title: 'Home',
+      });
+      await settle();
+      expect(view['promptPath']()).toBe('/records');
+
+      app.notify('ptah/space/location-changed', {
+        path: '/other',
+        title: 'Other',
+      });
+      await settle();
+      expect(view['promptPath']()).toBeNull();
+      expect(view['snapshot']().path).toBe('/other');
+      expect(root.textContent).not.toContain('about /records');
+
+      view['acceptPrompt']({ prompt: 'Path again', path: '/records' });
+      await settle();
+      root
+        .querySelector<HTMLButtonElement>(
+          '[aria-label="Remove items from the app"]',
+        )
+        ?.click();
+      await settle();
+      expect(view['promptPath']()).toBeNull();
+      expect(root.textContent).not.toContain('about /records');
+    });
+
+    it('routes ui/message and ptah/space/submit-prompt through the frame bridge and announces chatOpen', async () => {
+      await start();
+      const app = frameApp(root);
+      const view = fixture.componentInstance;
+
+      app.request('bridge-msg-1', 'ui/message', {
+        role: 'user',
+        content: { type: 'text', text: 'Ask via bridge' },
+      });
+      await settle();
+
+      expect(app.reply('bridge-msg-1')).toMatchObject({
+        result: { delivered: true },
+      });
+      expect(view['dockOpen']()).toBe(true);
+      expect(stubDock().draftRequests()).toEqual([
+        { id: 1, text: 'Ask via bridge' },
+      ]);
+      expect(
+        app.lastOf('ui/notifications/host-context-changed')?.params,
+      ).toEqual({ chatOpen: true });
+
+      app.request('bridge-msg-2', 'ptah/space/submit-prompt', {
+        prompt: 'Explain row',
+        path: '/records',
+        items: [{ type: 'record', id: '1', label: 'First' }],
+      });
+      await settle();
+
+      expect(app.reply('bridge-msg-2')).toMatchObject({
+        result: { delivered: true },
+      });
+      expect(stubDock().draftRequests()).toEqual([
+        { id: 1, text: 'Ask via bridge' },
+        { id: 2, text: 'Explain row' },
+      ]);
+      expect(root.textContent).toContain('1 item from the app: First');
+      expect(root.textContent).toContain('about /records');
+    });
   });
 });
 

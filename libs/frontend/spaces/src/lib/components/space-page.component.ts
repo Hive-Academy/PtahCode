@@ -27,7 +27,10 @@ import type {
   SpaceOpenResult,
   SpaceSharedSnapshot,
 } from '@ptah-extension/shared';
-import type { SpaceBridgeErrorObject } from '@ptah-extension/shared/mcp-apps-contracts';
+import type {
+  SpaceBridgeErrorObject,
+  SpacePromptRequest,
+} from '@ptah-extension/shared/mcp-apps-contracts';
 import {
   SPACE_BRIDGE_ERROR,
   SPACE_SELECTION_LIMITS,
@@ -43,6 +46,7 @@ import {
 import { SpaceFrameHostComponent } from './space-frame-host.component';
 import { SpaceChatDockComponent } from './space-chat-dock.component';
 import { spaceMenuIcon } from './space-menu-icons';
+import { mergeSelection, type SelectionItem } from './space-selection-merge';
 
 type LanguageChoice = 'auto' | 'en' | 'ar';
 type ClosedState = 'offline' | 'unauthorized' | 'invalid';
@@ -193,6 +197,14 @@ export class SpacePageViewComponent implements OnInit {
   protected readonly currentPath = signal<string | null>(null);
   private readonly locationTitle = signal('');
   private readonly selection = signal<SpaceSharedSnapshot['selection']>([]);
+  protected readonly promptItems = signal<readonly SelectionItem[]>([]);
+  protected readonly promptPath = signal<string | null>(null);
+  protected readonly draftRequests = signal<
+    readonly { id: number; text: string }[]
+  >([]);
+  private nextDraftRequestId = 0;
+  private promptVersion = 0;
+  private sendVersion = 0;
   protected readonly dockOpen = signal(false);
   protected readonly dockMounted = signal(false);
   protected readonly sharing = signal(true);
@@ -201,7 +213,18 @@ export class SpacePageViewComponent implements OnInit {
   private navigationPath?: string;
   private navigationTimer?: ReturnType<typeof setTimeout>;
   protected readonly selectionLabels = computed(() =>
-    this.selection()
+    this.snapshot()
+      .selection.map(({ label }) => label)
+      .join('\n'),
+  );
+  protected readonly promptItemSummary = computed(() =>
+    this.promptItems()
+      .slice(0, 5)
+      .map(({ label }) => label)
+      .join(', '),
+  );
+  protected readonly promptItemLabels = computed(() =>
+    this.promptItems()
       .map(({ label }) => label)
       .join('\n'),
   );
@@ -234,14 +257,29 @@ export class SpacePageViewComponent implements OnInit {
     const state = this.state();
     return state.kind === 'ready' ? state.launch : null;
   });
-  protected readonly snapshot = computed<SpaceSharedSnapshot>(() => ({
-    space: { title: this.title(), origin: this.origin() },
-    path: this.currentPath() ?? '/',
-    title: (
-      this.locationTitle() || this.pageTitle(this.currentPath() ?? '/')
-    ).slice(0, SPACE_SELECTION_LIMITS.titleMax),
-    selection: this.sharing() && this.chipVisible() ? this.selection() : [],
-  }));
+  protected readonly snapshot = computed<SpaceSharedSnapshot>(() => {
+    const shareContext = this.sharing() && this.chipVisible();
+    const currentPath = this.currentPath() ?? '/';
+    const path = shareContext
+      ? (this.promptPath() ?? currentPath)
+      : currentPath;
+    const rawTitle =
+      path === currentPath
+        ? this.locationTitle() || this.pageTitle(currentPath)
+        : this.pageTitle(path);
+    return {
+      space: { title: this.title(), origin: this.origin() },
+      path,
+      title: rawTitle.slice(0, SPACE_SELECTION_LIMITS.titleMax),
+      selection: shareContext
+        ? mergeSelection(
+            this.selection(),
+            this.promptItems(),
+            SPACE_SELECTION_LIMITS.itemsMax,
+          )
+        : [],
+    };
+  });
   protected readonly hasCounts = computed(
     () => this.state().kind !== 'offline',
   );
@@ -363,6 +401,51 @@ export class SpacePageViewComponent implements OnInit {
     this.dockOpen.update((open) => !open);
   }
 
+  protected readonly acceptPrompt = (request: SpacePromptRequest): boolean => {
+    if (
+      this.leaving ||
+      this.closing ||
+      this.destroy.destroyed ||
+      !this.visible() ||
+      !this.launch()?.instanceId
+    ) {
+      return false;
+    }
+    this.dockMounted.set(true);
+    this.dockOpen.set(true);
+    this.draftRequests.update((queue) =>
+      [...queue, { id: ++this.nextDraftRequestId, text: request.prompt }].slice(
+        -20,
+      ),
+    );
+    if (request.items !== undefined) {
+      this.promptItems.set(
+        request.items.map(({ type, id, label }) => ({ type, id, label })),
+      );
+      this.promptVersion++;
+    }
+    if (request.path !== undefined) {
+      this.promptPath.set(request.path);
+      this.promptVersion++;
+    }
+    return true;
+  };
+
+  protected onSendStarted(): void {
+    this.sendVersion = this.promptVersion;
+  }
+
+  protected onPromptSent(): void {
+    if (this.promptVersion === this.sendVersion) {
+      this.clearPromptContext();
+    }
+  }
+
+  protected clearPromptContext(): void {
+    this.promptItems.set([]);
+    this.promptPath.set(null);
+  }
+
   private pageTitle(path: string): string {
     const item = this.groups()
       .flatMap((group) => group.items)
@@ -421,6 +504,9 @@ export class SpacePageViewComponent implements OnInit {
   protected async onReport(report: SpaceReport): Promise<void> {
     if (this.leaving || this.closing) return;
     if (report.kind === 'location') {
+      if (this.currentPath() !== report.path) {
+        this.promptPath.set(null);
+      }
       this.currentPath.set(report.path);
       this.locationTitle.set(report.title);
       if (this.navigationPath === report.path && this.navigationStatus()) {
@@ -588,6 +674,9 @@ export class SpacePageViewComponent implements OnInit {
       this.currentPath.set(currentPath);
       this.locationTitle.set('');
       this.selection.set([]);
+      this.promptItems.set([]);
+      this.promptPath.set(null);
+      this.draftRequests.set([]);
       this.sharing.set(true);
       this.chipVisible.set(true);
       this.dismissNavigationStatus();

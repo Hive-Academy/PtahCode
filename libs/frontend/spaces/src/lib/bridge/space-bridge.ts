@@ -13,6 +13,7 @@ import {
   SPACE_BRIDGE_PROTOCOL_VERSION,
   SPACE_BRIDGE_RATE,
   SPACE_HOST_EXTENSION,
+  SPACE_PROMPT_RATE,
   SpaceBridgeIdSchema,
   SpaceFloodMeter,
   SpaceNavigateParamsSchema,
@@ -26,6 +27,7 @@ import {
   type SpaceLocationChangedParams,
   type SpaceNavigateParams,
   type SpaceNavigateResult,
+  type SpacePromptRequest,
   type SpaceSelectionItem,
 } from '@ptah-extension/shared/mcp-apps-contracts';
 import type { SpaceHostContext } from './space-host-context';
@@ -76,6 +78,7 @@ export interface SpaceBridgeOptions {
   readonly now?: () => number;
   readonly onReport?: (report: SpaceReport) => void;
   readonly onAppError?: (error: SpaceBridgeErrorObject) => void;
+  readonly onPrompt?: (request: SpacePromptRequest) => boolean;
 }
 
 interface PendingRequest {
@@ -112,9 +115,11 @@ export class SpaceBridge {
   private readonly port: SpaceHostPort;
   private readonly onReport: SpaceBridgeOptions['onReport'];
   private readonly onAppError: SpaceBridgeOptions['onAppError'];
+  private readonly onPrompt: SpaceBridgeOptions['onPrompt'];
   private readonly onTeardown: (reason: SpaceTeardownReason) => void;
   private readonly origin: string;
   private readonly bucket: SpaceTokenBucket;
+  private readonly promptBucket: SpaceTokenBucket;
   private readonly flood: SpaceFloodMeter;
 
   private phase: 'new' | 'greeted' | 'open' | 'disposed' = 'new';
@@ -136,11 +141,16 @@ export class SpaceBridge {
     this.space = { host, spaceKey, instanceId, spaceId };
     this.onReport = options.onReport;
     this.onAppError = options.onAppError;
+    this.onPrompt = options.onPrompt;
     this.port = options.port;
     this.onTeardown = options.onTeardown;
     this.origin = spaceOrigin(host);
     this.bucket = new SpaceTokenBucket({
       ...SPACE_BRIDGE_RATE,
+      now: options.now,
+    });
+    this.promptBucket = new SpaceTokenBucket({
+      ...SPACE_PROMPT_RATE,
       now: options.now,
     });
     this.flood = new SpaceFloodMeter({
@@ -277,6 +287,10 @@ export class SpaceBridge {
       case 'ui/open-link':
         void this.openLink(id, (params as { url: string }).url);
         return;
+      case 'ui/message':
+      case 'ptah/space/submit-prompt':
+        this.submitPrompt(id, params as SpacePromptRequest);
+        return;
     }
   }
 
@@ -318,7 +332,7 @@ export class SpaceBridge {
     }
     this.phase = 'greeted';
     this.announced = this.context;
-    const { theme, locale, styleVariables } = this.context;
+    const { theme, locale, styleVariables, chatOpen } = this.context;
     const { clientWidth: width, clientHeight: height } = this.frame;
     this.reply(id, {
       protocolVersion: SPACE_BRIDGE_PROTOCOL_VERSION,
@@ -332,6 +346,7 @@ export class SpaceBridge {
       hostContext: {
         theme,
         locale,
+        chatOpen,
         timeZone: Intl.DateTimeFormat().resolvedOptions().timeZone,
         platform: 'desktop',
         displayMode: 'fullscreen',
@@ -366,18 +381,67 @@ export class SpaceBridge {
   }
 
   private announceContext(): void {
-    const { theme, locale, styleVariables } = this.context;
+    const { theme, locale, styleVariables, chatOpen } = this.context;
     const known = this.announced;
     this.announced = this.context;
     const changes = {
       ...(theme === known.theme ? {} : { theme }),
       ...(locale === known.locale ? {} : { locale }),
+      ...(chatOpen === known.chatOpen ? {} : { chatOpen }),
       ...(sameValues(styleVariables, known.styleVariables)
         ? {}
         : { styles: { variables: styleVariables } }),
     };
     if (Object.keys(changes).length > 0)
       this.notify('ui/notifications/host-context-changed', changes);
+  }
+
+  private submitPrompt(id: SpaceBridgeId, raw: SpacePromptRequest): void {
+    if (!this.promptBucket.tryTake()) {
+      this.replyError(id, {
+        code: SPACE_BRIDGE_ERROR.rateLimited,
+        message: 'rate limited',
+      });
+      return;
+    }
+    if (!this.onPrompt) {
+      this.replyError(id, {
+        code: SPACE_BRIDGE_ERROR.chatUnavailable,
+        message: 'Chat unavailable',
+      });
+      return;
+    }
+    const request: SpacePromptRequest = {
+      prompt: raw.prompt,
+      ...(raw.path !== undefined ? { path: raw.path } : {}),
+      ...(raw.items !== undefined
+        ? {
+            items: raw.items.map(({ type, id: itemId, label }) => ({
+              type,
+              id: itemId,
+              label,
+            })),
+          }
+        : {}),
+    };
+    let accepted: boolean;
+    try {
+      accepted = this.onPrompt(request);
+    } catch {
+      this.replyError(id, {
+        code: SPACE_BRIDGE_ERROR.internalError,
+        message: 'Internal error',
+      });
+      return;
+    }
+    if (accepted) {
+      this.reply(id, { delivered: true });
+    } else {
+      this.replyError(id, {
+        code: SPACE_BRIDGE_ERROR.chatUnavailable,
+        message: 'Chat unavailable',
+      });
+    }
   }
 
   private async forward(

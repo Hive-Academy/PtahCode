@@ -1,5 +1,6 @@
 /**
- * Spaces (issue 2016): the theme values that a Space frame gets
+ * Spaces (issue 2016): the host context values (theme, locale, style
+ * variables, and chat drawer state) that a Space frame gets
  * (`implementation-plan.md` 8).
  */
 
@@ -8,6 +9,7 @@ export interface SpaceHostContext {
   readonly locale: string;
   /** Standard style variables of the MCP Apps spec. */
   readonly styleVariables: Readonly<Record<string, string>>;
+  readonly chatOpen: boolean;
 }
 
 /** The only shell tokens that a frame can learn. */

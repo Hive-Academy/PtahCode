@@ -153,6 +153,8 @@
         [launch]="activeLaunch"
         [locale]="locale()"
         [visible]="visible()"
+        [chatOpen]="dockOpen()"
+        [promptSink]="acceptPrompt"
         (retry)="retry()"
         (reported)="onReport($event)"
         (appError)="onAppError($event)"
@@ -253,7 +255,13 @@
         [class.hidden]="!dockOpen()"
       >
         @if (dockMounted()) {
-          <ptah-space-chat-dock [instanceId]="id" [snapshot]="snapshot()">
+          <ptah-space-chat-dock
+            [instanceId]="id"
+            [snapshot]="snapshot()"
+            [draftRequests]="draftRequests()"
+            (sendStarted)="onSendStarted()"
+            (sent)="onPromptSent()"
+          >
             <div class="space-y-2">
               @if (chipVisible()) {
                 <div
@@ -278,7 +286,7 @@
                   </div>
                   <span
                     class="shrink-0 text-base-content-muted"
-                    [title]="sharing() ? selectionLabels() : ''"
+                    [title]="selectionLabels()"
                     >{{ snapshot().selection.length }} selected</span
                   >
                   <button
@@ -302,6 +310,46 @@
                 >
                   Share Space context
                 </button>
+              }
+              @if (
+                (promptItems().length > 0 || promptPath() !== null) &&
+                sharing() &&
+                chipVisible()
+              ) {
+                <div
+                  class="flex items-center gap-2 rounded-md border border-surface-border bg-surface-0 px-2 py-1.5 text-xs"
+                >
+                  <div class="min-w-0 flex-1">
+                    @if (promptItems().length) {
+                      <p
+                        class="truncate text-base-content-muted"
+                        [title]="promptItemLabels()"
+                      >
+                        {{ promptItems().length }}
+                        {{ promptItems().length === 1 ? 'item' : 'items' }} from
+                        the app: {{ promptItemSummary() }}
+                      </p>
+                    }
+                    @if (promptPath(); as path) {
+                      <p
+                        class="truncate text-base-content-muted"
+                        [title]="path"
+                      >
+                        about <bdi>{{ path }}</bdi>
+                      </p>
+                    }
+                  </div>
+                  <button
+                    type="button"
+                    ptahButton
+                    variant="ghost"
+                    size="sm"
+                    (click)="clearPromptContext()"
+                    aria-label="Remove items from the app"
+                  >
+                    Remove
+                  </button>
+                </div>
               }
               <label
                 class="flex w-fit cursor-pointer items-center gap-2 text-xs"

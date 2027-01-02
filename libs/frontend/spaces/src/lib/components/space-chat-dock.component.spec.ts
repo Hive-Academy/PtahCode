@@ -17,6 +17,7 @@ import {
 } from '@ptah-extension/chat-streaming';
 import { ClaudeRpcService } from '@ptah-extension/core';
 import type { SpaceSharedSnapshot } from '@ptah-extension/shared';
+import { SPACE_PROMPT_LIMITS } from '@ptah-extension/shared/mcp-apps-contracts';
 import { flush } from '../../testing/fake-space-host';
 import { SpaceChatDockComponent } from './space-chat-dock.component';
 
@@ -200,5 +201,204 @@ describe('Space chat dock', () => {
     });
     await expect(target.send('Fast prompt')).resolves.toBe(true);
     expect(target.isProcessing()).toBe(false);
+  });
+
+  it('fills an empty draft, appends after a blank line, and applies each request once', () => {
+    const { fixture } = setup();
+    const root = fixture.nativeElement as HTMLElement;
+    const field = root.querySelector('textarea');
+    if (!field) throw new Error('Missing composer');
+
+    fixture.componentRef.setInput('draftRequests', [
+      { id: 1, text: 'First from app' },
+    ]);
+    fixture.detectChanges();
+    expect(field.value).toBe('First from app');
+
+    fixture.componentRef.setInput('snapshot', RECORDS);
+    fixture.detectChanges();
+    expect(field.value).toBe('First from app');
+
+    field.value = 'My note\n\n';
+    field.dispatchEvent(new Event('input'));
+    fixture.detectChanges();
+
+    fixture.componentRef.setInput('draftRequests', [
+      { id: 1, text: 'First from app' },
+      { id: 2, text: 'Second from app' },
+    ]);
+    fixture.detectChanges();
+    expect(field.value).toBe('My note\n\nSecond from app');
+  });
+
+  it('applies back-to-back queued draft requests in order', () => {
+    const { fixture } = setup();
+    const root = fixture.nativeElement as HTMLElement;
+    const field = root.querySelector('textarea');
+    if (!field) throw new Error('Missing composer');
+
+    fixture.componentRef.setInput('draftRequests', [
+      { id: 1, text: 'First' },
+      { id: 2, text: 'Second' },
+    ]);
+    fixture.detectChanges();
+
+    expect(field.value).toBe('First\n\nSecond');
+    expect(root.querySelector('[role="status"]')?.textContent?.trim()).toBe(
+      'The app added more text to your message. Review it, then press Send.',
+    );
+  });
+
+  it('skips draft requests that exceed draftMax and reports that the message is full', () => {
+    const { fixture } = setup();
+    const root = fixture.nativeElement as HTMLElement;
+    const field = root.querySelector('textarea');
+    if (!field) throw new Error('Missing composer');
+
+    const nearLimit = 'a'.repeat(SPACE_PROMPT_LIMITS.draftMax - 4);
+    fixture.componentRef.setInput('draftRequests', [
+      { id: 1, text: nearLimit },
+      { id: 2, text: 'Exceeds' },
+    ]);
+    fixture.detectChanges();
+
+    expect(field.value).toBe(nearLimit);
+    expect(root.querySelector('[role="status"]')?.textContent?.trim()).toBe(
+      'The app tried to add more text, but your message is full.',
+    );
+  });
+
+  it('shows the app-draft status line without focusing the textarea and clears it on input', () => {
+    const { fixture } = setup();
+    const root = fixture.nativeElement as HTMLElement;
+    const field = root.querySelector('textarea');
+    if (!field) throw new Error('Missing composer');
+    const focus = jest.spyOn(field, 'focus');
+
+    const status = root.querySelector('[role="status"]');
+    expect(status).not.toBeNull();
+    expect(status?.textContent?.trim()).toBe('');
+
+    fixture.componentRef.setInput('draftRequests', [
+      { id: 1, text: 'Review this record' },
+    ]);
+    fixture.detectChanges();
+
+    expect(focus).not.toHaveBeenCalled();
+    expect(document.activeElement).not.toBe(field);
+    expect(status?.textContent?.trim()).toBe(
+      'The app added text to your message. Review it, then press Send.',
+    );
+
+    fixture.componentRef.setInput('draftRequests', [
+      { id: 1, text: 'Review this record' },
+      { id: 2, text: 'More detail' },
+    ]);
+    fixture.detectChanges();
+
+    expect(status?.textContent?.trim()).toBe(
+      'The app added more text to your message. Review it, then press Send.',
+    );
+
+    field.value = 'Review this record please';
+    field.dispatchEvent(new Event('input'));
+    fixture.detectChanges();
+
+    expect(root.querySelector('[role="status"]')).not.toBeNull();
+    expect(status?.textContent?.trim()).toBe('');
+  });
+
+  it('emits sent and clears the status line only after a successful send', async () => {
+    const { fixture, rpc } = setup();
+    const root = fixture.nativeElement as HTMLElement;
+    const sent = jest.fn();
+    fixture.componentInstance.sent.subscribe(sent);
+
+    fixture.componentRef.setInput('draftRequests', [
+      { id: 1, text: 'Ask about this' },
+    ]);
+    fixture.detectChanges();
+
+    rpc.mockResolvedValueOnce({ success: true, data: { ok: true } });
+    rpc.mockResolvedValueOnce({ success: false, error: 'refused' });
+    root
+      .querySelector('form')
+      ?.dispatchEvent(new Event('submit', { cancelable: true }));
+    await flush();
+    await fixture.whenStable();
+    fixture.detectChanges();
+
+    expect(sent).not.toHaveBeenCalled();
+    expect(root.querySelector('[role="status"]')?.textContent?.trim()).toBe(
+      'The app added text to your message. Review it, then press Send.',
+    );
+
+    rpc.mockResolvedValueOnce({
+      success: true,
+      data: { success: true, sessionId: SESSION_ID },
+    });
+    root
+      .querySelector('form')
+      ?.dispatchEvent(new Event('submit', { cancelable: true }));
+    await flush();
+    await fixture.whenStable();
+    fixture.detectChanges();
+
+    expect(sent).toHaveBeenCalledTimes(1);
+    expect(root.querySelector('[role="status"]')?.textContent?.trim()).toBe('');
+    expect(root.querySelector('textarea')?.value).toBe('');
+  });
+
+  it('strips only the sent prefix and preserves app text and status added while a send is in flight', async () => {
+    const { fixture, rpc, target } = setup();
+    const root = fixture.nativeElement as HTMLElement;
+    const field = root.querySelector('textarea');
+    if (!field) throw new Error('Missing composer');
+    const sendStarted = jest.fn();
+    const sent = jest.fn();
+    fixture.componentInstance.sendStarted.subscribe(sendStarted);
+    fixture.componentInstance.sent.subscribe(sent);
+
+    field.value = 'Turn 1';
+    field.dispatchEvent(new Event('input'));
+    fixture.detectChanges();
+
+    let finishChat!: (reply: {
+      success: true;
+      data: { success: true; settled: true; sessionId: string };
+    }) => void;
+    rpc.mockResolvedValueOnce({ success: true, data: { ok: true } });
+    rpc.mockReturnValueOnce(
+      new Promise((resolve) => {
+        finishChat = resolve;
+      }),
+    );
+
+    root
+      .querySelector('form')
+      ?.dispatchEvent(new Event('submit', { cancelable: true }));
+    expect(sendStarted).toHaveBeenCalledTimes(1);
+    expect(target.isProcessing()).toBe(true);
+    await flush();
+
+    fixture.componentRef.setInput('draftRequests', [
+      { id: 1, text: 'Turn 2 from app' },
+    ]);
+    fixture.detectChanges();
+    expect(field.value).toBe('Turn 1\n\nTurn 2 from app');
+
+    finishChat({
+      success: true,
+      data: { success: true, settled: true, sessionId: SESSION_ID },
+    });
+    await flush();
+    await fixture.whenStable();
+    fixture.detectChanges();
+
+    expect(field.value).toBe('Turn 2 from app');
+    expect(root.querySelector('[role="status"]')?.textContent?.trim()).toBe(
+      'The app added text to your message. Review it, then press Send.',
+    );
+    expect(sent).toHaveBeenCalledTimes(1);
   });
 });

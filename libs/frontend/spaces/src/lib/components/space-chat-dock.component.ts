@@ -4,9 +4,12 @@ import {
   Component,
   computed,
   DestroyRef,
+  effect,
   inject,
   input,
+  output,
   signal,
+  untracked,
   viewChild,
   type ElementRef,
 } from '@angular/core';
@@ -40,6 +43,7 @@ import type {
   SessionId,
   SpaceSharedSnapshot,
 } from '@ptah-extension/shared';
+import { SPACE_PROMPT_LIMITS } from '@ptah-extension/shared/mcp-apps-contracts';
 
 import { PtahButtonDirective, PtahTextareaDirective } from '@ptah-extension/ui';
 
@@ -105,6 +109,13 @@ type TranscriptItem =
         <p role="alert" class="text-sm text-error">{{ error() }}</p>
       }
       <ng-content />
+      <p
+        role="status"
+        class="text-xs text-base-content-muted"
+        [class.!mt-0]="!draftStatus()"
+      >
+        {{ draftStatus() }}
+      </p>
       <form class="flex items-end gap-2" (submit)="submit($event)">
         <textarea
           #composer
@@ -114,7 +125,7 @@ type TranscriptItem =
           aria-label="Message the Space agent"
           placeholder="Message the Space agent…"
           [value]="draft()"
-          (input)="draft.set(composer.value)"
+          (input)="onDraftInput(composer.value)"
           (keydown)="onComposerKeydown($event)"
         ></textarea>
         @if (isProcessing()) {
@@ -160,6 +171,11 @@ export class SpaceChatDockComponent {
 
   public readonly instanceId = input.required<string>();
   public readonly snapshot = input.required<SpaceSharedSnapshot>();
+  public readonly draftRequests = input<
+    readonly { id: number; text: string }[]
+  >([]);
+  public readonly sendStarted = output<void>();
+  public readonly sent = output<void>();
   protected readonly routingId = crypto.randomUUID();
   private readonly surfaceId = SurfaceId.create();
   private readonly streaming = signal(createEmptyStreamingState());
@@ -208,6 +224,25 @@ export class SpaceChatDockComponent {
   });
 
   protected readonly draft = signal('');
+  private readonly appDraftCount = signal(0);
+  private readonly draftFull = signal(false);
+  protected readonly draftStatus = computed(() => {
+    if (this.draftFull()) {
+      return 'The app tried to add more text, but your message is full.';
+    }
+    const count = this.appDraftCount();
+    if (count === 0) return '';
+    return count === 1
+      ? 'The app added text to your message. Review it, then press Send.'
+      : 'The app added more text to your message. Review it, then press Send.';
+  });
+  private lastAppliedDraftId = 0;
+
+  protected onDraftInput(value: string): void {
+    this.draft.set(value);
+    this.appDraftCount.set(0);
+    this.draftFull.set(false);
+  }
 
   protected onComposerKeydown(event: KeyboardEvent): void {
     if (event.key !== 'Enter' || event.shiftKey || event.isComposing) return;
@@ -220,7 +255,20 @@ export class SpaceChatDockComponent {
     const draft = this.draft();
     const prompt = draft.trim();
     if (!prompt || this.isProcessing()) return;
-    if ((await this.send(prompt)) && this.draft() === draft) this.draft.set('');
+    if (await this.send(prompt)) {
+      const current = this.draft();
+      const sent = draft.trimEnd();
+      if (current === draft) {
+        this.draft.set('');
+      } else if (current.startsWith(sent)) {
+        this.draft.set(current.slice(sent.length).replace(/^\s+/, ''));
+      }
+      if (!this.draft().trim()) {
+        this.appDraftCount.set(0);
+        this.draftFull.set(false);
+      }
+      this.sent.emit();
+    }
   }
 
   protected readonly items = computed(() => {
@@ -259,6 +307,27 @@ export class SpaceChatDockComponent {
   });
 
   public constructor() {
+    effect(() => {
+      const requests = this.draftRequests();
+      untracked(() => {
+        let current = this.draft();
+        for (const request of requests) {
+          if (request.id <= this.lastAppliedDraftId) continue;
+          this.lastAppliedDraftId = request.id;
+          const next = current.trim()
+            ? `${current.trimEnd()}\n\n${request.text}`
+            : request.text;
+          if (next.length > SPACE_PROMPT_LIMITS.draftMax) {
+            this.draftFull.set(true);
+            continue;
+          }
+          current = next;
+          this.draft.set(next);
+          this.draftFull.set(false);
+          this.appDraftCount.update((count) => count + 1);
+        }
+      });
+    });
     this.claims.claim(this.routingId, this.surfaceId);
     this.surfaces.register(
       this.surfaceId,
@@ -294,6 +363,7 @@ export class SpaceChatDockComponent {
     const tabId = this.routingId;
     const spaceInstanceId = this.instanceId();
     const spaceTurn = { spaceInstanceId, snapshot: this.snapshot() };
+    this.sendStarted.emit();
     const sessionId = this.sessionId();
     const clientMessageId = crypto.randomUUID();
     const turn = { key: clientMessageId, text: prompt, at: Date.now() };
