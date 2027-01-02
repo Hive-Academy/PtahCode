@@ -148,7 +148,11 @@ describe('wireSdkCallbacks — carry-over request ID tag (TASK_2026_865 R1)', ()
 
     expect(claimResolutionRequestId).toHaveBeenCalledWith(TAB_ID);
     expect(resolvedPayloads(h)).toEqual([
-      { tabId: TAB_ID, realSessionId: REAL_SESSION_ID, carryOverRequestId: REQUEST_ID },
+      {
+        tabId: TAB_ID,
+        realSessionId: REAL_SESSION_ID,
+        carryOverRequestId: REQUEST_ID,
+      },
     ]);
   });
 
@@ -156,7 +160,9 @@ describe('wireSdkCallbacks — carry-over request ID tag (TASK_2026_865 R1)', ()
     const h = buildHarness({
       withAgentProcessManager: false,
       withSubagentRegistry: false,
-      carryOverTags: { claimResolutionRequestId: jest.fn().mockReturnValue(undefined) },
+      carryOverTags: {
+        claimResolutionRequestId: jest.fn().mockReturnValue(undefined),
+      },
     });
 
     h.fireSessionIdResolved(TAB_ID, REAL_SESSION_ID);
@@ -916,9 +922,11 @@ describe('wireSdkCallbacks — agent notices (TASK_2026_2310)', () => {
       setCompactionStartCallback: jest.fn(),
       ...(withSetter
         ? {
-            setAgentNoticeCallback: jest.fn((cb: (event: AgentNoticeEvent) => void) => {
-              onNotice = cb;
-            }),
+            setAgentNoticeCallback: jest.fn(
+              (cb: (event: AgentNoticeEvent) => void) => {
+                onNotice = cb;
+              },
+            ),
           }
         : {}),
     };
@@ -948,22 +956,42 @@ describe('wireSdkCallbacks — agent notices (TASK_2026_2310)', () => {
       nextStep: 'review-live-agent',
     } as const;
 
-    onNotice?.({ kind: 'subagent-notice', sessionId: 's1', agentId: 'abc123', notice, text: 'Paused.' });
-    onNotice?.({ kind: 'subagent-notice', sessionId: 's1', agentId: 'abc123', notice: null, text: '' });
-    await flush();
-
-    expect(broadcastMessage).toHaveBeenNthCalledWith(1, 'agent-monitor:action-notice', {
+    onNotice?.({
+      kind: 'subagent-notice',
       sessionId: 's1',
       agentId: 'abc123',
       notice,
       text: 'Paused.',
     });
-    expect(broadcastMessage).toHaveBeenNthCalledWith(2, 'agent-monitor:action-notice', {
+    onNotice?.({
+      kind: 'subagent-notice',
       sessionId: 's1',
       agentId: 'abc123',
       notice: null,
       text: '',
     });
+    await flush();
+
+    expect(broadcastMessage).toHaveBeenNthCalledWith(
+      1,
+      'agent-monitor:action-notice',
+      {
+        sessionId: 's1',
+        agentId: 'abc123',
+        notice,
+        text: 'Paused.',
+      },
+    );
+    expect(broadcastMessage).toHaveBeenNthCalledWith(
+      2,
+      'agent-monitor:action-notice',
+      {
+        sessionId: 's1',
+        agentId: 'abc123',
+        notice: null,
+        text: '',
+      },
+    );
   });
 
   it('sends an overdue session notice as session:activity-overdue', async () => {
@@ -1010,5 +1038,69 @@ describe('wireSdkCallbacks — agent notices (TASK_2026_2310)', () => {
   it('wires nothing for an adapter without the setter', () => {
     const { onNotice } = wireNotices(jest.fn(), false);
     expect(onNotice).toBeUndefined();
+  });
+});
+
+describe('wireSdkCallbacks — compaction start broadcast', () => {
+  function wireCompaction(broadcastMessage: jest.Mock) {
+    let onStart:
+      | ((data: {
+          sessionId: string;
+          trigger: 'manual' | 'auto';
+          timestamp: number;
+          preTokens: number;
+          tabId?: string;
+        }) => void)
+      | undefined;
+    const sdkAdapter = {
+      setResultStatsCallback: jest.fn(),
+      setLiveStatsCallback: jest.fn(),
+      setSessionIdResolvedCallback: jest.fn(),
+      setCompactionStartCallback: jest.fn((cb: typeof onStart) => {
+        onStart = cb;
+      }),
+    };
+    const registry = new Map<symbol, unknown>([
+      [TOKENS.AGENT_ADAPTER, sdkAdapter],
+      [TOKENS.WEBVIEW_MANAGER, { broadcastMessage }],
+    ]);
+    wireSdkCallbacks(
+      {
+        isRegistered: (token: symbol) => registry.has(token),
+        resolve: (token: symbol) => registry.get(token),
+      } as unknown as DependencyContainer,
+      {
+        logger: createMockLogger() as unknown as Logger,
+        platform: 'electron',
+      },
+    );
+    if (!onStart) throw new Error('setCompactionStartCallback was never wired');
+    return onStart;
+  }
+
+  const data = {
+    sessionId: REAL_SESSION_ID,
+    trigger: 'manual' as const,
+    timestamp: 1_700_000_000_000,
+    preTokens: 1234,
+  };
+
+  it('sends the owning tab with the event so it cannot bind another tab', () => {
+    const broadcastMessage = jest.fn().mockResolvedValue(undefined);
+    wireCompaction(broadcastMessage)({ ...data, tabId: 'tab-7' });
+    expect(broadcastMessage).toHaveBeenCalledWith(
+      'chat:chunk',
+      expect.objectContaining({
+        sessionId: REAL_SESSION_ID,
+        tabId: 'tab-7',
+        event: expect.objectContaining({ eventType: 'compaction_start' }),
+      }),
+    );
+  });
+
+  it('sends no tab when the adapter does not know one', () => {
+    const broadcastMessage = jest.fn().mockResolvedValue(undefined);
+    wireCompaction(broadcastMessage)(data);
+    expect(broadcastMessage.mock.calls[0][1]).not.toHaveProperty('tabId');
   });
 });

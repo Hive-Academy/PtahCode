@@ -1,7 +1,9 @@
 import { z } from 'zod';
+import { MAX_IMAGE_SIZE_BYTES } from '@ptah-extension/shared';
 import { accessSync, constants, realpathSync, statSync } from 'node:fs';
 import { setTimeout as delay } from 'node:timers/promises';
 import { CodexStderrTail, redactCodexDiagnostics } from './codex-stderr-tail';
+import { CodexTurnTooLargeError } from './codex-turn-too-large-error';
 import { normalizeCodexHomeKey } from './codex-home-path';
 import {
   killProcessTree,
@@ -40,9 +42,40 @@ import {
   type CodexRequestResult,
 } from './codex-protocol-validator';
 
-const OUTBOUND_FRAME_BYTES = 1024 * 1024;
-const INBOUND_FRAME_BYTES = 16 * 1024 * 1024;
-const QUEUED_BYTES = 4 * OUTBOUND_FRAME_BYTES;
+/** Cheap starting size of the inbound frame buffer. */
+const INITIAL_FRAME_BUFFER_BYTES = 1024 * 1024;
+/** Images of the largest size the composer accepts that one turn must carry. */
+const TURN_IMAGE_COUNT = 4;
+/** Base64 text of one image at the composer's size limit. */
+const MAX_IMAGE_BASE64_BYTES = 4 * Math.ceil(MAX_IMAGE_SIZE_BYTES / 3);
+/**
+ * One outbound frame. A turn carries its images inline as base64. The composer
+ * limits each image (`MAX_IMAGE_SIZE_BYTES`) but not their number, so a frame
+ * fits four such images plus 4 MiB for the prompt and the turn fields. A turn
+ * above that is refused with a message before any write (`CodexTurnTooLargeError`).
+ */
+export const CODEX_OUTBOUND_FRAME_BYTES =
+  TURN_IMAGE_COUNT * MAX_IMAGE_BASE64_BYTES + 4 * 1024 * 1024;
+const OUTBOUND_FRAME_BYTES = CODEX_OUTBOUND_FRAME_BYTES;
+/**
+ * One inbound frame. Codex keeps user images inline (as data URLs) and returns
+ * a user message item with the same image parts (`ThreadItem.userMessage.content`
+ * is `UserInput[]`), so an accepted turn can come back at about its own size in
+ * `item/started` and `item/completed`. The limit is the outbound frame plus
+ * 8 MiB for the item fields and other text, so the echo of one accepted turn
+ * fits. The read buffer starts small, grows only for a frame that needs it, and
+ * returns to its start size.
+ * Not covered: a resume or history read that holds several image turns in one
+ * frame. That frame can still exceed the limit and ends the process.
+ */
+export const CODEX_INBOUND_FRAME_BYTES = OUTBOUND_FRAME_BYTES + 8 * 1024 * 1024;
+const INBOUND_FRAME_BYTES = CODEX_INBOUND_FRAME_BYTES;
+/**
+ * Bytes that may wait for the pipe: one largest frame plus 4 MiB of small
+ * frames behind it. A refused write tears the process down for every turn,
+ * so a small request behind a large turn must still fit.
+ */
+const QUEUED_BYTES = OUTBOUND_FRAME_BYTES + 4 * 1024 * 1024;
 const MAX_PENDING = 128;
 const MAX_BUFFERED_NOTIFICATIONS = 64;
 const MAX_UNKNOWN_NOTIFICATION_METHODS = 64;
@@ -50,6 +83,17 @@ const MAX_UNKNOWN_NOTIFICATION_METHODS = 64;
 export const CODEX_INITIALIZE_TIMEOUT_MS = 60_000;
 const REQUEST_TIMEOUT_MS = 30_000;
 type RequestMethod = Exclude<keyof typeof codexRequestSchemas, 'initialize'>;
+
+interface SerializedFrame {
+  readonly json: string;
+  readonly byteSize: number;
+}
+
+function serializeFrame(frame: unknown): SerializedFrame {
+  const json = JSON.stringify(frame);
+  return { json, byteSize: Buffer.byteLength(json) };
+}
+
 type ServerRequest = Extract<
   CodexProtocolFrame,
   { method: string; id: string | number }
@@ -212,7 +256,7 @@ export class CodexAppServerProcess {
   private lastOptionalRequestId = 0;
   private readonly pending = new Map<number, Pending>();
   private readonly approvals = new Map<string | number, Approval>();
-  private frameBuffer = Buffer.alloc(OUTBOUND_FRAME_BYTES);
+  private frameBuffer = Buffer.alloc(INITIAL_FRAME_BUFFER_BYTES);
   private frameBytes = 0;
   private queuedBytes = 0;
   private killTimer?: Timer;
@@ -479,8 +523,29 @@ export class CodexAppServerProcess {
       return Promise.reject(new Error('Codex request limit reached'));
     const optional = requestLocalTimeout || method === 'skills/list';
     const id = optional ? this.lastOptionalRequestId - 1 : this.nextId + 1;
-    // Reject invalid caller input without putting it on the wire or retaining a timer.
-    validateCodexFrame({ id, method, params });
+    const frame = { id, method, params };
+    validateCodexFrame(frame);
+    // Measure the exact JSON we will write, including the proposed ID, before
+    // registering the request. Only an oversized turn is a local refusal.
+    const serialized = serializeFrame(frame);
+    if (serialized.byteSize > CODEX_OUTBOUND_FRAME_BYTES) {
+      if (method !== 'turn/start' && method !== 'turn/steer') {
+        this.fail(
+          'Codex request write failed',
+          new Error('Codex outbound queue limit reached'),
+          method,
+        );
+        throw this.failure;
+      }
+      this.logger?.warn('Codex turn refused', {
+        method,
+        stage: 'frame',
+        byteSize: serialized.byteSize,
+        limitBytes: CODEX_OUTBOUND_FRAME_BYTES,
+        category: 'frame-too-large',
+      });
+      throw new CodexTurnTooLargeError('frame', CODEX_OUTBOUND_FRAME_BYTES);
+    }
     if (optional) this.lastOptionalRequestId = id;
     else this.nextId = id;
     return new Promise((resolve, reject) => {
@@ -500,7 +565,7 @@ export class CodexAppServerProcess {
       }, timeout);
       this.pending.set(id, { method, resolve, reject, timer });
       try {
-        this.write({ id, method, params });
+        this.writeSerialized(serialized);
       } catch (error) {
         this.fail('Codex request write failed', error, method);
       }
@@ -542,8 +607,8 @@ export class CodexAppServerProcess {
         // The frame is consumed; return a grown buffer to the cheap initial
         // size so one large response does not stay allocated for the process
         // lifetime. frameBytes is 0 here, so no partial frame is lost.
-        if (this.frameBuffer.length > OUTBOUND_FRAME_BYTES)
-          this.frameBuffer = Buffer.alloc(OUTBOUND_FRAME_BYTES);
+        if (this.frameBuffer.length > INITIAL_FRAME_BUFFER_BYTES)
+          this.frameBuffer = Buffer.alloc(INITIAL_FRAME_BUFFER_BYTES);
         if (typeof value === 'object' && value !== null) {
           if ('method' in value && typeof value.method === 'string')
             method = value.method;
@@ -764,13 +829,20 @@ export class CodexAppServerProcess {
   private write(frame: unknown, responseMethod?: string): void {
     this.assertOpen();
     validateCodexFrame(frame, responseMethod);
-    const bytes = Buffer.from(JSON.stringify(frame) + '\n');
+    this.writeSerialized(serializeFrame(frame), responseMethod);
+  }
+
+  private writeSerialized(
+    { json, byteSize }: SerializedFrame,
+    responseMethod?: string,
+  ): void {
+    this.assertOpen();
+    if (byteSize > OUTBOUND_FRAME_BYTES)
+      throw new Error('Codex outbound queue limit reached');
+    const bytes = Buffer.from(json + '\n');
     if (this.#activeSecret && bytes.includes(this.#activeSecret))
       throw new Error('codexApiConfigRejected');
-    if (
-      bytes.length - 1 > OUTBOUND_FRAME_BYTES ||
-      this.queuedBytes + bytes.length > QUEUED_BYTES
-    )
+    if (this.queuedBytes + bytes.length > QUEUED_BYTES)
       throw new Error('Codex outbound queue limit reached');
     if (!this.child?.stdin) throw new Error('Codex stdin unavailable');
     this.queuedBytes += bytes.length;

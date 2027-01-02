@@ -24,11 +24,11 @@ export interface CollectResult {
   next: ReconciliationCursor;
   more: boolean;
   /**
-   * Work this chunk cost against the pass byte budget. The import collectors
-   * report it: the JSONL ones (Grok, Kimi, Antigravity) as the bytes read, which
-   * covers a reset re-read from offset 0, and OpenCode as rows read times a
-   * per-row cost. A collector that omits it (Claude, Codex) is charged the bytes
-   * between its chunk start and `next.byteOffset`.
+   * Work charged against the pass byte budget. Grok, Kimi and Antigravity
+   * report bytes read, including reads from offset 0 after a reset. Codex
+   * counts all reads, including identity checks and backward recovery.
+   * OpenCode charges a per-row cost. Collectors that omit this field (Claude)
+   * are charged the bytes between the chunk start and `next.byteOffset`.
    */
   consumedBytes?: number;
   /** Records in this chunk that could not be parsed. */

@@ -196,12 +196,15 @@ const AGENT_CAPTION_LINGER_MS = 1200;
 const USER_CAPTION_LINGER_MS = 800;
 /** A final clip arrives from the worklet after endUtterance(); give it this long. */
 const FINAL_CLIP_TIMEOUT_MS = 1500;
+const LATE_CLIP_MESSAGE =
+  'The last words did not arrive in time and were left out.';
 const UNDO_WINDOW_MS = 6000;
 const PTT_MIN_HOLD_MS = 250;
 /** Hands-free clips shorter than the legacy 250 ms bar drop known STT cough/thud hallucinations. */
 const SHORT_CLIP_HALLUCINATION_MAX_MS = LEGACY_MIN_UTTERANCE_MS;
 
-type DroppedReason = 'short' | 'noise' | 'echo' | 'control' | 'acknowledgement';
+type DroppedReason =
+  'short' | 'noise' | 'echo' | 'control' | 'acknowledgement' | 'late';
 
 interface OverGroupInfo {
   readonly group: SpeechGroup | null;
@@ -342,6 +345,7 @@ export class VoiceSessionLoop {
   private readonly vadStartedClips = new WeakSet<PcmClip>();
   /** VAD ended an utterance whose clip the worklet has not returned yet. */
   private clipPending = false;
+  private ignoreClosingClip = false;
   private speechDetected = false;
   private pttPressedAt: number | null = null;
   private pttPressId: number | null = null;
@@ -963,6 +967,13 @@ export class VoiceSessionLoop {
     if (!this.active || this.outputMuted) return;
     const spoken = toSpokenText(text, 'status');
     if (spoken) this.enqueueSpoken(spoken, this.nextGroup(key));
+  }
+
+  /** Speech that is still open, or whose clip has not reached the draft yet. */
+  public get hasUnfinishedSpeech(): boolean {
+    return (
+      this.utteranceOpen || this.clipPending || this.finalClipWaiter !== null
+    );
   }
 
   /** True when a finished reply will be spoken aloud rather than only shown. */
@@ -2115,6 +2126,9 @@ export class VoiceSessionLoop {
     this.port.state.setCaptureOpen(false);
     this.utteranceOpen = false;
     this.clipPending = false;
+    this.ignoreClosingClip = false;
+    this.finalClipWaiter?.();
+    this.finalClipWaiter = null;
     this.speechDetected = false;
     this.invalidatePauseAndSnapshot();
     this.lastPauseStartedAt = null;
@@ -2205,6 +2219,9 @@ export class VoiceSessionLoop {
       this.utteranceOverPlayback = playing;
       this.utteranceOverPending = playing || this.playback.hasPending;
       this.utteranceClipVoicedMs = undefined;
+      // PcmCapture assigns a new id here and filters older worklet replies.
+      if (this.clipPending || this.finalClipWaiter) this.abandonClosingClip();
+      this.ignoreClosingClip = false;
       capture.beginUtterance();
       this.utteranceOpen = true;
       this.utteranceHadVadStart = true;
@@ -2263,14 +2280,13 @@ export class VoiceSessionLoop {
   }
 
   private onCaptureClip(clip: PcmClip | null, epoch: number): void {
+    if (epoch !== this.captureEpoch || this.ignoreClosingClip) return;
     const waiter = this.finalClipWaiter;
     this.finalClipWaiter = null;
     const hadVadStart = this.utteranceHadVadStart;
     this.utteranceHadVadStart = false;
-    if (epoch === this.captureEpoch) {
-      this.clipPending = false;
-    }
-    if (clip && epoch === this.captureEpoch) {
+    this.clipPending = false;
+    if (clip) {
       if (hadVadStart) this.vadStartedClips.add(clip);
       if (
         this.activeSnapshot &&
@@ -2306,7 +2322,7 @@ export class VoiceSessionLoop {
         this.hasExplicitContinueWindow()
       )
         this.scheduleAutoFinish();
-    } else if (!clip && !waiter && epoch === this.captureEpoch) {
+    } else if (!waiter) {
       this.rearmAutoFinish();
     }
     waiter?.();
@@ -2954,7 +2970,9 @@ export class VoiceSessionLoop {
             ? `Stopped. Say it again to send "${controlWord}".`
             : reason === 'acknowledgement'
               ? 'Ignored a short acknowledgement over playback.'
-              : 'No speech heard; clip was ignored.';
+              : reason === 'late'
+                ? LATE_CLIP_MESSAGE
+                : 'No speech heard; clip was ignored.';
     this.port.state.setToast({ message, tone: 'info' });
     if (reason === 'control') this.controlNotice = this.port.state.toast();
   }
@@ -3130,6 +3148,14 @@ export class VoiceSessionLoop {
     return keys;
   }
 
+  private abandonClosingClip(): void {
+    this.clipPending = false;
+    this.ignoreClosingClip = true;
+    this.utteranceHadVadStart = false;
+    this.finalClipWaiter?.();
+    this.finalClipWaiter = null;
+  }
+
   /** Ends an open utterance, or one VAD already ended, and waits (bounded) for its final clip. */
   private async closeUtterance(): Promise<void> {
     const capture = this.capture;
@@ -3143,12 +3169,16 @@ export class VoiceSessionLoop {
     let timer: ReturnType<typeof setTimeout> | null = null;
     const arrived = new Promise<void>((resolve) => {
       this.finalClipWaiter = resolve;
-      timer = setTimeout(resolve, FINAL_CLIP_TIMEOUT_MS);
+      timer = setTimeout(() => {
+        if (this.finalClipWaiter === resolve) {
+          this.abandonClosingClip();
+          this.notifyDroppedClip('late');
+        } else resolve();
+      }, FINAL_CLIP_TIMEOUT_MS);
     });
     if (ending) capture.endUtterance();
     await arrived;
     if (timer !== null) clearTimeout(timer);
-    this.finalClipWaiter = null;
   }
 
   private publishDraft(): void {
@@ -3256,7 +3286,12 @@ export class VoiceSessionLoop {
     const text = snapshot.text.trim();
     if (!text) {
       const toast = this.port.state.toast();
-      if (!auto && (toast === null || toast !== this.controlNotice))
+      // The notice of words left out explains the empty draft better.
+      if (
+        !auto &&
+        toast?.message !== LATE_CLIP_MESSAGE &&
+        (toast === null || toast !== this.controlNotice)
+      )
         this.port.state.setToast({
           message: 'Nothing to send yet.',
           tone: 'info',
@@ -3351,6 +3386,7 @@ export class VoiceSessionLoop {
   public cancelDraft(): void {
     this.draftRestoredAt = null;
     const snapshot = this.draft.snapshot();
+    if (this.clipPending || this.finalClipWaiter) this.abandonClosingClip();
     if (this.utteranceOpen && this.capture) {
       this.capture.discardUtterance();
       this.utteranceOpen = false;

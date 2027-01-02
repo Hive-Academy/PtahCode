@@ -1010,11 +1010,18 @@ describe('SessionRpcHandlers', () => {
         const h = makeHarness();
         const liveId = uuidForRow(30);
         const prunedId = uuidForRow(31);
+        const directId = uuidForRow(41);
+        const directPrunedId = uuidForRow(42);
         h.metadataStore.getForWorkspace.mockResolvedValue([
           makeMetadata({ sessionId: liveId, name: 'recent' }),
           makeMetadata({ sessionId: prunedId, name: 'Tribunal: council' }),
+          { ...makeMetadata({ sessionId: directId }), providerId: 'anthropic' },
+          {
+            ...makeMetadata({ sessionId: directPrunedId }),
+            providerId: 'anthropic',
+          },
         ]);
-        stubProjectsDir([liveId]);
+        stubProjectsDir([liveId, directId]);
         h.handlers.register();
 
         const result = await call<{
@@ -1027,6 +1034,160 @@ describe('SessionRpcHandlers', () => {
         expect(
           result.sessions.find((s) => s.id === prunedId)?.hasTranscript,
         ).toBe(false);
+        expect(
+          result.sessions.find((s) => s.id === directId)?.hasTranscript,
+        ).toBe(true);
+        expect(
+          result.sessions.find((s) => s.id === directPrunedId)?.hasTranscript,
+        ).toBe(false);
+      });
+
+      it.each([false, true])(
+        'reports only positive evidence while Claude is generating (file present: %s)',
+        async (present) => {
+          const h = makeHarness();
+          const row = { ...makeMetadata(), providerId: 'claude-cli' };
+          h.metadataStore.getForWorkspace.mockResolvedValue([row]);
+          h.turnState.get.mockReturnValue(
+            makeTurnState({ phase: 'generating', terminalReason: null }),
+          );
+          stubProjectsDir(present ? [row.sessionId] : []);
+          h.handlers.register();
+
+          const result = await call<{
+            sessions: Array<{ hasTranscript?: boolean }>;
+          }>(h, 'session:list', { workspacePath: WORKSPACE });
+
+          expect(result.sessions[0].hasTranscript).toBe(
+            present ? true : undefined,
+          );
+        },
+      );
+
+      it.each([false, true])(
+        'ignores Claude files for native runtimes (same ID present: %s)',
+        async (collision) => {
+          const h = makeHarness();
+          const codexId = uuidForRow(35);
+          const providerId = uuidForRow(36);
+          const claudeId = uuidForRow(38);
+          const nonClaude: SessionMetadata[] = [
+            {
+              ...makeMetadata({ sessionId: codexId }),
+              codexExecution: {
+                version: 1,
+                sessionId: SessionId.from(codexId),
+                runtime: 'codex-app-server',
+                providerId: 'openai-codex',
+                workspaceId: WORKSPACE,
+                codex: { normalizedHome: '/home/codex' },
+              },
+            },
+            {
+              ...makeMetadata({ sessionId: providerId }),
+              providerSessionExecution: {
+                version: 1,
+                sessionId: SessionId.from(providerId),
+                runtime: 'provider-session',
+                providerId: 'antigravity-cli',
+                workspaceId: WORKSPACE,
+                providerSession: { profile: 'antigravity' },
+              },
+            },
+            {
+              ...makeMetadata({ sessionId: uuidForRow(40) }),
+              codexThread: {
+                version: 1,
+                contextId: 'native-context',
+                processGeneration: 1,
+                workspaceId: WORKSPACE,
+                profileFingerprint: 'native-profile',
+                state: 'inactive',
+              },
+            },
+            {
+              ...makeMetadata({ sessionId: uuidForRow(41) }),
+              providerSessionThread: {
+                nativeSessionId: 'native-session',
+                processGeneration: 1,
+              },
+            },
+          ];
+          h.metadataStore.getForWorkspace.mockResolvedValue([
+            ...nonClaude,
+            makeMetadata({ sessionId: claudeId }),
+          ]);
+          const ids = nonClaude.map((row) => row.sessionId);
+          stubProjectsDir(collision ? ids : []);
+          h.handlers.register();
+
+          const result = await call<{
+            sessions: Array<{ id: string; hasTranscript?: boolean }>;
+          }>(h, 'session:list', { workspacePath: WORKSPACE });
+
+          const rows = new Map(result.sessions.map((row) => [row.id, row]));
+          expect(rows.get(claudeId)?.hasTranscript).toBe(false);
+          for (const id of ids) {
+            expect(rows.has(id)).toBe(true);
+            expect(rows.get(id)?.hasTranscript).toBeUndefined();
+          }
+        },
+      );
+
+      // Resume runs every row without a native binding on the Claude SDK,
+      // whatever its provider id now means to a new session.
+      it.each([
+        ['a proxy-era Codex row', 'openai-codex'],
+        ['a row whose custom provider was removed', 'removed-custom-provider'],
+      ])(
+        'reports the Claude transcript state of %s',
+        async (_label, providerId) => {
+          const h = makeHarness();
+          const keptId = uuidForRow(37);
+          const prunedId = uuidForRow(39);
+          h.metadataStore.getForWorkspace.mockResolvedValue([
+            { ...makeMetadata({ sessionId: keptId }), providerId },
+            { ...makeMetadata({ sessionId: prunedId }), providerId },
+          ]);
+          stubProjectsDir([keptId]);
+          h.handlers.register();
+
+          const result = await call<{
+            sessions: Array<{ id: string; hasTranscript?: boolean }>;
+          }>(h, 'session:list', { workspacePath: WORKSPACE });
+
+          expect(
+            result.sessions.map(({ id, hasTranscript }) => [id, hasTranscript]),
+          ).toEqual([
+            [keptId, true],
+            [prunedId, false],
+          ]);
+        },
+      );
+
+      it('skips Claude directory scans for a native-only page', async () => {
+        const h = makeHarness();
+        const row = makeMetadata();
+        h.metadataStore.getForWorkspace.mockResolvedValue([
+          {
+            ...row,
+            providerId: 'openai-codex',
+            codexExecution: {
+              version: 1,
+              sessionId: SessionId.from(row.sessionId),
+              runtime: 'codex-app-server',
+              providerId: 'openai-codex',
+              workspaceId: WORKSPACE,
+              codex: { normalizedHome: '/home/codex' },
+            },
+          },
+        ]);
+        stubProjectsDir([]);
+        h.handlers.register();
+
+        await call(h, 'session:list', { workspacePath: WORKSPACE });
+
+        expect(mockReaddir).not.toHaveBeenCalled();
       });
 
       it('indexes child transcripts from their recorded worktree while normal sessions stay in the workspace directory', async () => {
@@ -1290,6 +1451,32 @@ describe('SessionRpcHandlers', () => {
             expect.any(Object),
           );
         });
+
+        it.each(['openai-codex', 'removed-custom-provider'])(
+          'counts the Claude transcript of an unbound %s row',
+          async (providerId) => {
+            const h = makeHarness({
+              transcriptLines: [userPrompt('prompt'), assistant('reply')],
+            });
+            const id = uuidForRow(84);
+            h.metadataStore.getForWorkspace.mockResolvedValue([
+              { ...makeMetadata({ sessionId: id }), providerId },
+            ]);
+            stubProjectsDir([id]);
+            mockStat.mockResolvedValue(fileStats as never);
+            h.handlers.register();
+
+            await call<ListResult>(h, 'session:list', {
+              workspacePath: WORKSPACE,
+            });
+            await settleWarm();
+            const warm = await call<ListResult>(h, 'session:list', {
+              workspacePath: WORKSPACE,
+            });
+
+            expect(countOf(warm, id)).toBe(2);
+          },
+        );
 
         it('returns a cold page at once with 0 and never waits for the reader', async () => {
           const h = makeHarness();

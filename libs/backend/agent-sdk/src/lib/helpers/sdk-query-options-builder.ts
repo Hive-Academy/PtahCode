@@ -69,6 +69,7 @@ import {
   createSessionGatewayGate,
   gatewayServesPtah,
 } from './gateway-session-wiring';
+import { authWorkspaceOf } from './auth-workspace';
 import { MemoryPromptInjector } from './memory-prompt-injector';
 import { findDuplicateClaudeMdExcludes } from './claude-md-dedup';
 import { CodeSymbolPromptInjector } from './code-symbol-prompt-injector';
@@ -1857,14 +1858,15 @@ export class SdkQueryOptionsBuilder {
     // branch (`## Two env models`).
     let resolvedProviderEnv: ResolvedProviderEnv | null = null;
     if (!named) {
+      const authWorkspace =
+        authWorkspaceOf(sessionConfig) ?? sessionConfig.projectPath;
       const chatScope: AuthScope = {
         kind: 'chat-session',
         sessionId: String(sessionId),
-        workspacePath: sessionConfig.projectPath,
+        workspacePath: authWorkspace,
         providerId: this.authEnvProvider
-          ? this.authEnvProvider.resolveActiveAuthForPath(
-              sessionConfig.projectPath,
-            ).providerId
+          ? this.authEnvProvider.resolveActiveAuthForPath(authWorkspace)
+              .providerId
           : authEnvProviderId(authEnvOverride ?? {}),
       };
       assertSdkAuthProvider(chatScope.providerId);

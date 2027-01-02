@@ -59,6 +59,7 @@ import { ComposerTypeToExpandDirective } from './composer-type-to-expand.directi
 import {
   ComposerDraftStore,
   type ComposerDraft,
+  draftLeftAfterSend,
 } from '../../../services/composer-draft.store';
 import {
   AuthStateService,
@@ -218,6 +219,15 @@ let nextTrayId = 0;
           <button type="button" class="link" (click)="openCommandCenter()">
             Open Command Center
           </button>
+        </div>
+      }
+      @if (draftNotKept()) {
+        <div
+          role="status"
+          data-testid="chat-draft-not-kept"
+          class="text-xs text-base-content-muted px-2 pb-1.5"
+        >
+          This text will not be kept after a reload.
         </div>
       }
       @if (sessionFolderUnavailable(); as folderIssue) {
@@ -1052,6 +1062,12 @@ export class ChatInputComponent implements OnInit, OnDestroy {
     return tab != null && this.commandCenterSendLock.isHeld(tab.id);
   });
 
+  /** Remote client: the text of this tab is not kept for a reload. */
+  protected readonly draftNotKept = computed(() => {
+    const tab = this.resolvedTab();
+    return tab != null && this.draftStore.notKept().has(tab.id);
+  });
+
   protected readonly isCommandCenterTab = computed(() =>
     validCommandCenterOrigin(this.resolvedTab()?.commandCenterOrigin),
   );
@@ -1318,6 +1334,8 @@ export class ChatInputComponent implements OnInit, OnDestroy {
     if (kept.trim()) session.loop.editDraft(kept, { restored: true });
     if (text !== kept) {
       session.cancelledText = text;
+      this.syncVoiceDraft();
+      this.replaceDraft();
       if (kept.trim())
         session.store.setToast({
           message: 'New words discarded.',
@@ -1346,10 +1364,19 @@ export class ChatInputComponent implements OnInit, OnDestroy {
       // The loop forgets the words at a second cancel. Never replace words or
       // clips that arrived after the cancel.
       const { text, segments } = session.store.draft();
-      if (text.trim() || segments.some((s) => s.kind === 'clip')) return;
+      if (text.trim() || segments.some((s) => s.kind === 'clip')) {
+        // The composer shows the words only at the next render; a page that
+        // hides before that must still store them.
+        this.syncVoiceDraft();
+        this.saveDraft();
+        return;
+      }
     } else if (this._currentMessage() !== kept) return;
     session.loop.editDraft(session.cancelledText, { restored: true });
     session.store.setToast(null);
+    // Words come back: a plain save keeps the stored copy until the new write.
+    this.syncVoiceDraft();
+    this.saveDraft();
   }
 
   /** The voice shortcuts work anywhere on the page that shows the owning session. */
@@ -1541,11 +1568,18 @@ export class ChatInputComponent implements OnInit, OnDestroy {
           this.showComposerError(
             'Some of your speech could not be transcribed. Say it again or type it.',
           ),
-        dropAttachments: ({ files, images }) =>
-          this.attachments.restore(
-            this._selectedFiles().filter((file) => !files.includes(file)),
-            this._pastedImages().filter((image) => !images.includes(image)),
-          ),
+        dropAttachments: (sent) => {
+          const paths = new Set(sent.files.map((file) => file.path));
+          const ids = new Set(sent.images.map((image) => image.id));
+          const files = this._selectedFiles();
+          const images = this._pastedImages();
+          // Not `restore()`: that aborts an upload that still runs. A new list
+          // without a change would only save the draft again.
+          if (files.some((file) => paths.has(file.path)))
+            this._selectedFiles.set(files.filter((f) => !paths.has(f.path)));
+          if (images.some((image) => ids.has(image.id)))
+            this._pastedImages.set(images.filter((i) => !ids.has(i.id)));
+        },
       };
       onCleanup(this.voice.bindComposer(tabId, composer));
     });
@@ -1957,6 +1991,11 @@ export class ChatInputComponent implements OnInit, OnDestroy {
     files: ChatFile[];
     images: ComposerImage[];
   } | null = null;
+  /**
+   * The store revision of `draftTabId` that this composer last wrote or loaded.
+   * A higher one in the store means that another composer has saved since.
+   */
+  private syncedRevision = 0;
   readonly imageAttachmentError = this.attachments.error.asReadonly();
   readonly currentMessage = this._currentMessage.asReadonly();
   readonly selectedFiles = this._selectedFiles.asReadonly();
@@ -1989,7 +2028,10 @@ export class ChatInputComponent implements OnInit, OnDestroy {
    * and trigger detection lives in the directives.
    */
   handleInput(event: Event): void {
-    this._currentMessage.set((event.target as HTMLTextAreaElement).value);
+    const { value } = event.target as HTMLTextAreaElement;
+    this._currentMessage.set(value);
+    // Erased text leaves the browser storage now, not on the next render.
+    if (!value.trim()) this.saveDraft();
     this.syncVoiceDraft();
   }
 
@@ -2091,6 +2133,8 @@ export class ChatInputComponent implements OnInit, OnDestroy {
       files: this._selectedFiles(),
       images,
     };
+    const revision =
+      this.draftTabId === sendingTabId ? this.syncedRevision : null;
     // A double click, or Enter then a click, re-submits the unchanged draft
     // while its send is pending. An edited or other-tab draft still sends.
     for (const pending of this.sendsInFlight) {
@@ -2108,6 +2152,7 @@ export class ChatInputComponent implements OnInit, OnDestroy {
     const peerOpenAtSend = this.peerSendState.isOpen();
     const inFlight = { tabId: sendingTabId, draft: submitted };
     this.sendsInFlight.add(inFlight);
+    if (sendingTabId) this.draftStore.beginSend(sendingTabId, [submitted.text]);
 
     try {
       const sendAttachments = this.attachments.toSendOptions();
@@ -2129,29 +2174,11 @@ export class ChatInputComponent implements OnInit, OnDestroy {
       }
       // A failed send also clears: the sender keeps the prompt as the user's
       // bubble, so a kept draft would duplicate it on retry.
-      // Clear only what still holds the submitted draft: the sending tab's
-      // stored draft, and the composer while it shows that tab unchanged.
-      if (
-        sendingTabId &&
-        this.isSubmittedDraft(this.draftStore.get(sendingTabId), submitted)
-      ) {
-        this.draftStore.clear(sendingTabId);
-      }
-      if (
-        this.draftTabId === sendingTabId &&
-        this.isSubmittedDraft(
-          {
-            text: this._currentMessage(),
-            files: this._selectedFiles(),
-            images: this._pastedImages(),
-          },
-          submitted,
-        )
-      ) {
-        this._currentMessage.set('');
-        this.attachments.clear();
-        this.composerInput.resetTriggers();
-      }
+      // Only what was sent goes, from the draft of the sending tab and from
+      // every composer that shows that tab: a newer edit or attachment stays.
+      if (this.draftTabId === sendingTabId) this.dropSentDraft(submitted);
+      if (sendingTabId)
+        this.draftStore.settleSend(sendingTabId, submitted, revision);
       // The emptied `[value]` binding plus `field-sizing: content` shrink the
       // textarea back to its resting height — no manual height reset.
       // Phone: the tray closes after a send that went through, so the next
@@ -2177,6 +2204,7 @@ export class ChatInputComponent implements OnInit, OnDestroy {
       return false;
     } finally {
       this.sendsInFlight.delete(inFlight);
+      if (sendingTabId) this.draftStore.endSend(sendingTabId, [submitted.text]);
     }
   }
 
@@ -2250,9 +2278,13 @@ export class ChatInputComponent implements OnInit, OnDestroy {
     this.setupCompactComposer();
     this.draftTabId = this._sessionContext?.() ?? this.tabManager.activeTabId();
     if (this.draftTabId) this.restoreDraft(this.draftTabId);
-    const releaseDraftFlush = this.draftStore.registerLiveComposer((tabId) =>
-      this.liveDraftFor(tabId),
-    );
+    const releaseDraftFlush = this.draftStore.registerLiveComposer({
+      read: (tabId) => this.liveDraftFor(tabId),
+      dropSent: (tabId, submitted) => {
+        if (tabId === this.draftTabId) this.dropSentDraft(submitted);
+      },
+      saveEdit: () => this.saveDraft(),
+    });
     inject(DestroyRef).onDestroy(releaseDraftFlush);
     effect(() => {
       const tabId = this._sessionContext?.() ?? this.tabManager.activeTabId();
@@ -2328,7 +2360,16 @@ export class ChatInputComponent implements OnInit, OnDestroy {
     };
   }
 
-  private saveDraft(): void {
+  /** Saves after Cancel or Undo: the stored copy of the old words goes now. */
+  private replaceDraft(): void {
+    this.lastDraft = null;
+    this.saveDraft((tabId, draft) => this.draftStore.replaceText(tabId, draft));
+  }
+
+  private saveDraft(
+    write = (tabId: string, draft: ComposerDraft) =>
+      this.draftStore.save(tabId, draft),
+  ): void {
     if (!this.draftTabId) return;
     if (!this.tabManager.findTabByIdAcrossWorkspaces(this.draftTabId)) return;
     const text = this._currentMessage();
@@ -2341,15 +2382,10 @@ export class ChatInputComponent implements OnInit, OnDestroy {
     )
       return;
     this.lastDraft = { text, files, images };
-    if (!text && files.length === 0 && images.length === 0) {
+    if (!text && files.length === 0 && images.length === 0)
       this.draftStore.clear(this.draftTabId);
-      return;
-    }
-    this.draftStore.save(this.draftTabId, {
-      text,
-      files,
-      images,
-    });
+    else write(this.draftTabId, { text, files, images });
+    this.syncedRevision = this.draftStore.revisionOf(this.draftTabId);
   }
 
   /**
@@ -2375,7 +2411,8 @@ ${current}`
   }
 
   private restoreDraft(tabId: string): void {
-    const draft = this.draftStore.get(tabId);
+    const draft = this.draftStore.restoreFor(tabId);
+    this.syncedRevision = this.draftStore.revisionOf(tabId);
     this._currentMessage.set(draft?.text ?? '');
     this.attachments.restore(draft?.files ?? [], draft?.images ?? []);
     this.lastDraft = {
@@ -2383,6 +2420,36 @@ ${current}`
       files: this._selectedFiles(),
       images: this._pastedImages(),
     };
+  }
+
+  /** The local fields follow the same rule as `ComposerDraftStore.settleSend`. */
+  private dropSentDraft(submitted: ComposerDraft): void {
+    const shown = {
+      text: this._currentMessage(),
+      files: this._selectedFiles(),
+      images: this._pastedImages(),
+    };
+    const left = draftLeftAfterSend(shown, submitted);
+    if (left === shown) return;
+    const ownsStored =
+      this.draftTabId !== null &&
+      this.draftStore.revisionOf(this.draftTabId) === this.syncedRevision;
+    this._currentMessage.set('');
+    if (left) {
+      // Not `restore()`: that aborts an upload that still runs.
+      this._selectedFiles.set(left.files);
+      this._pastedImages.set(left.images);
+    } else this.attachments.clear();
+    // The stored draft is this composer's own: store what is left of it. Else
+    // it is a newer edit of another composer, which no save may replace now.
+    if (ownsStored) this.saveDraft();
+    else
+      this.lastDraft = {
+        text: '',
+        files: this._selectedFiles(),
+        images: this._pastedImages(),
+      };
+    this.composerInput.resetTriggers();
   }
 
   /** The same text and the same file and image lists (by reference). */

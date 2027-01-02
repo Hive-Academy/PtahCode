@@ -24,6 +24,7 @@ import { startUntilAdmitted } from '../codex-app-server/codex-chat-admission';
 import type { NativeChatAdapter } from '../codex-app-server/routing-agent-adapter';
 import type { SessionApprovalRouter } from '../codex-app-server/session-approval-router';
 import type { SessionTurnStateRegistry } from '../helpers/session-turn-state.registry';
+import type { SessionEndCallbackRegistry } from '../helpers/session-end-callback-registry';
 import type { SessionIdResolvedCallbackRegistry } from '../helpers/session-id-resolved-callback-registry';
 import { SessionAdmissionRefusedError } from '../errors/session-admission-refused.error';
 import type { RestoredChildLimit } from '../permission/restore-child-limit';
@@ -124,6 +125,10 @@ export class ProviderSessionChatAdapter implements NativeChatAdapter {
       SessionIdResolvedCallbackRegistry,
       'notifyAll'
     >,
+    private readonly sessionEndRegistry?: Pick<
+      SessionEndCallbackRegistry,
+      'notifyAll'
+    >,
   ) {
     this.controls = new ProviderSessionSessionControls({
       sessions: this.sessions,
@@ -134,6 +139,15 @@ export class ProviderSessionChatAdapter implements NativeChatAdapter {
       acquire: (session) => this.live(session),
       turnDependencies: () => this.turnDeps,
       onIdle: (session) => this.drain(session),
+      ended: (session, cause) => {
+        // The Pi host announces the end itself when its session is released.
+        if (session.prepared.seed.profile === 'pi') return;
+        this.sessionEndRegistry?.notifyAll({
+          sessionId: session.id,
+          workspaceRoot: session.prepared.seed.workspacePath,
+          cause,
+        });
+      },
       onStop: (session) => {
         session.preAdmissionAbort?.abort();
         this.followUps.noteStop(session);
@@ -185,8 +199,22 @@ export class ProviderSessionChatAdapter implements NativeChatAdapter {
         if (!session.closing && this.sessions.get(session.id) === session)
           this.ports.setTabId?.(session.id, session.tabId);
       },
-      onIdle: (session) => this.drain(session),
+      onIdle: (session, activity) => {
+        if (activity) this.recordActivity(session.id);
+        this.drain(session);
+      },
     };
+  }
+
+  /** Never delays or fails a turn. */
+  private recordActivity(id: SessionId): void {
+    void this.ports.identity.recordActivity?.(id).catch((error: unknown) => {
+      // degradation-audit: reported - logged; only the time in the chat list is older.
+      this.ports.logger.warn(
+        '[ProviderSessionChatAdapter] Chat activity was not recorded.',
+        { error: error instanceof Error ? error.message : String(error) },
+      );
+    });
   }
 
   get providerId() {
@@ -937,8 +965,10 @@ export class ProviderSessionChatAdapter implements NativeChatAdapter {
   interruptCurrentTurn(id: SessionId): Promise<boolean> {
     return this.controls.interruptCurrentTurn(id);
   }
-  interruptSession(id: SessionId, cause?: SessionEndCause): Promise<void> {
-    return this.controls.interruptSession(id, cause);
+  interruptSession(
+    ...[id, cause, options]: Parameters<IAgentAdapter['interruptSession']>
+  ): Promise<void> {
+    return this.controls.interruptSession(id, cause, options);
   }
   executeSlashCommand(
     ...args: Parameters<IAgentAdapter['executeSlashCommand']>

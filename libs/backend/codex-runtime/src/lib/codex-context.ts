@@ -2,12 +2,14 @@ import type { SpawnedProcessHandle } from '@ptah-extension/platform-core';
 import { z } from 'zod';
 import { isCodexSpawnRefusal } from './codex-spawn-gate';
 import { CodexContextStateError } from './codex-context-state-error';
+import { CodexTurnTooLargeError } from './codex-turn-too-large-error';
 import {
   CodexApiOpenError,
   CodexAppServerProcess,
   CodexHomeMismatchError,
   CodexRequestRejectedError,
   CodexUnsupportedMethodError,
+  CODEX_OUTBOUND_FRAME_BYTES,
   type CodexAppServerHandlers,
 } from './codex-app-server-process';
 import {
@@ -55,6 +57,17 @@ import type {
   CodexTurnSettings,
   CodexUserInputAnswer,
 } from './codex-runtime.types';
+
+/** Reserve space for turn metadata before checking the complete frame. */
+const CODEX_MAX_TURN_INPUT_BYTES = CODEX_OUTBOUND_FRAME_BYTES - 256 * 1024;
+
+function isTurnRefusal(error: unknown): boolean {
+  return (
+    error instanceof CodexTurnTooLargeError ||
+    error instanceof CodexRequestRejectedError ||
+    error instanceof CodexUnsupportedMethodError
+  );
+}
 
 export interface CodexRuntimeOptions {
   readonly spawner: IProcessSpawner;
@@ -313,10 +326,7 @@ class RuntimeContext implements CodexContext {
               this.followUps.delete(handle);
               if (this.state === 'closed' || signal.aborted) return;
               void this.steer({ text }).catch((error: unknown) => {
-                if (
-                  error instanceof CodexRequestRejectedError ||
-                  error instanceof CodexUnsupportedMethodError
-                ) {
+                if (isTurnRefusal(error)) {
                   this.emitFollowUpRejected(turnId);
                 } else this.onFailure();
               });
@@ -1431,18 +1441,19 @@ class RuntimeContext implements CodexContext {
 
   private wireInput(
     input: CodexTurnInput,
-    initial = false,
+    method: 'turn/start' | 'turn/steer',
   ): CodexRequestParams<'turn/start'>['input'] {
     if (input.signal?.aborted) throw new Error('Codex turn aborted');
     if (typeof input.text !== 'string') throw new Error('Invalid Codex input');
+    const initial = method === 'turn/start' && !this.sentInitialInput;
     const text =
       initial &&
       this.profile.enhancedPrompt &&
       this.profile.enhancedPrompt !== input.text
         ? `${this.profile.enhancedPrompt}\n\n${input.text}`
         : input.text;
-    return [
-      { type: 'text', text },
+    const items = [
+      { type: 'text' as const, text },
       ...(input.skill ? [input.skill] : []),
       ...(input.attachments ?? (initial ? this.profile.attachments : [])).map(
         (attachment) =>
@@ -1458,6 +1469,24 @@ class RuntimeContext implements CodexContext {
               },
       ),
     ];
+    // Give input-specific guidance before the process checks the whole frame.
+    const wireBytes = Buffer.byteLength(JSON.stringify(items));
+    if (wireBytes > CODEX_MAX_TURN_INPUT_BYTES) {
+      const imageBytes = items.reduce(
+        (sum, item) => (item.type === 'image' ? sum + item.url.length : sum),
+        0,
+      );
+      const category = imageBytes > wireBytes / 2 ? 'images' : 'text';
+      this.options.logger.warn('Codex turn refused', {
+        method,
+        stage: 'input',
+        byteSize: wireBytes,
+        limitBytes: CODEX_MAX_TURN_INPUT_BYTES,
+        category,
+      });
+      throw new CodexTurnTooLargeError(category, CODEX_MAX_TURN_INPUT_BYTES);
+    }
+    return items;
   }
 
   private async start(
@@ -1470,7 +1499,7 @@ class RuntimeContext implements CodexContext {
       : this.levelPolicy;
     const params = codexRequestSchemas['turn/start'].params.parse({
       threadId: this.identity.threadId,
-      input: this.wireInput(input, !this.sentInitialInput),
+      input: this.wireInput(input, 'turn/start'),
       ...(this.settings.model === undefined
         ? {}
         : { model: this.settings.model }),
@@ -1520,6 +1549,8 @@ class RuntimeContext implements CodexContext {
       network: levelPolicy.sandboxPolicy.networkAccess,
     });
     const previousWirePermissionLevel = this.wirePermissionLevel;
+    const previousTurnController = this.turnController;
+    const previousTurnRevision = this.turnRevision;
     this.activeTurnPermissionLevel = level;
     this.state = 'running';
     this.turnController = new AbortController();
@@ -1561,11 +1592,8 @@ class RuntimeContext implements CodexContext {
         revision: this.turnRevision,
       };
     } catch (error) {
-      if (
-        error instanceof CodexRequestRejectedError ||
-        error instanceof CodexUnsupportedMethodError
-      ) {
-        if (!this.activeTurn) {
+      if (isTurnRefusal(error)) {
+        if (!this.activeTurn && !this.isClosed()) {
           // The rejected turn never ran, so later usage must not use its model.
           if (params.model)
             this.translator.restoreThreadModel(
@@ -1573,6 +1601,9 @@ class RuntimeContext implements CodexContext {
               previousThreadModel,
             );
           this.wirePermissionLevel = previousWirePermissionLevel;
+          this.turnController.abort();
+          this.turnController = previousTurnController;
+          this.turnRevision = previousTurnRevision;
           this.state = 'idle';
           this.activeTurnPermissionLevel = undefined;
         }
@@ -1623,7 +1654,7 @@ class RuntimeContext implements CodexContext {
         const steered = await this.process.request('turn/steer', {
           threadId: this.identity.threadId,
           expectedTurnId: turnId,
-          input: this.wireInput({ text }),
+          input: this.wireInput({ text }, 'turn/steer'),
         });
         if (steered.turnId !== turnId) {
           this.warnDenialFeedback('failed', kind);
@@ -1839,7 +1870,7 @@ class RuntimeContext implements CodexContext {
       if (this.state !== 'running' || !this.activeTurn)
         throw new Error('Codex turn cannot be steered');
       const activeTurnId = this.activeTurn;
-      const wireInput = this.wireInput(input);
+      const wireInput = this.wireInput(input, 'turn/steer');
       if (this.requiresAdmission) {
         await this.requireChatPayer();
         if (input.signal?.aborted) throw new Error('Codex turn aborted');
@@ -1868,11 +1899,7 @@ class RuntimeContext implements CodexContext {
           revision: this.turnRevision,
         };
       } catch (error) {
-        if (
-          error instanceof CodexRequestRejectedError ||
-          error instanceof CodexUnsupportedMethodError
-        )
-          throw error;
+        if (isTurnRefusal(error)) throw error;
         this.onFailure();
         throw new Error('Codex steer failed');
       }

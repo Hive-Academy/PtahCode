@@ -162,6 +162,7 @@ export {
   CODEX_INITIALIZE_TIMEOUT_MS,
 } from './lib/codex-app-server-process';
 export { CodexPreTurnConfigRejectedError } from './lib/codex-runtime';
+export { CodexTurnTooLargeError } from './lib/codex-turn-too-large-error';
 export {
   type CodexChildBudgetObserver,
   type CodexChildBudgetPort,

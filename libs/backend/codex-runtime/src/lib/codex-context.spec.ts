@@ -1,7 +1,10 @@
 import { codexRequestSchemas } from './codex-protocol-validator';
 import { childEventParent } from './codex-context';
 import { RuntimeContext } from './codex-context';
-import { CodexRequestRejectedError } from './codex-app-server-process';
+import {
+  CODEX_OUTBOUND_FRAME_BYTES,
+  CodexRequestRejectedError,
+} from './codex-app-server-process';
 import { CodexEventTranslator } from './codex-event-translator';
 import {
   assertCodexSpawnAllowed,
@@ -2079,6 +2082,84 @@ describe('CodexContext thread frame boundary', () => {
       await context.close();
     },
   );
+
+  it('sends four images of the composer size limit and refuses a turn above the frame limit', async () => {
+    const { context, request, logger } = apiFixture();
+    await context.open(undefined);
+    logger.warn.mockClear();
+    const image = {
+      type: 'image' as const,
+      mediaType: 'image/png',
+      // 5 MB decoded is about 7 MB of base64.
+      data: 'A'.repeat(Math.ceil((5 * 1024 * 1024) / 3) * 4),
+    };
+    // Five such images do not fit in one frame. The turn is refused before
+    // any write, so the shared process is not torn down.
+    await expect(
+      context.startTurn({
+        text: 'five',
+        attachments: [image, image, image, image, image],
+      }),
+    ).rejects.toMatchObject({
+      name: 'CodexTurnTooLargeError',
+      reason: 'images',
+      message: expect.stringContaining('fewer or smaller images'),
+    });
+    const text = 'x'.repeat(33 * 1024 * 1024);
+    await expect(context.startTurn({ text })).rejects.toMatchObject({
+      name: 'CodexTurnTooLargeError',
+      reason: 'text',
+    });
+    expect(request.mock.calls.map(([name]) => name)).toEqual(['thread/start']);
+    await context.startTurn({
+      text: 'four',
+      attachments: [image, image, image, image],
+    });
+    await expect(context.steer({ text }, 'turn')).rejects.toMatchObject({
+      name: 'CodexTurnTooLargeError',
+      reason: 'text',
+    });
+    expect(request.mock.calls.map(([name]) => name)).toEqual([
+      'thread/start',
+      'turn/start',
+    ]);
+    // Count the ASCII payloads separately to avoid serializing large copies.
+    const imageBytes =
+      Buffer.byteLength(
+        JSON.stringify([
+          { type: 'text', text: 'five' },
+          ...Array.from({ length: 5 }, () => ({
+            type: 'image',
+            url: 'data:image/png;base64,',
+          })),
+        ]),
+      ) +
+      5 * image.data.length;
+    const textBytes =
+      Buffer.byteLength(JSON.stringify([{ type: 'text', text: '' }])) +
+      text.length;
+    const inputWarning = (
+      method: string,
+      category: string,
+      byteSize: number,
+    ) => [
+      'Codex turn refused',
+      {
+        method,
+        stage: 'input',
+        category,
+        byteSize,
+        limitBytes: CODEX_OUTBOUND_FRAME_BYTES - 256 * 1024,
+      },
+    ];
+    expect(JSON.stringify(logger.warn.mock.calls).length).toBeLessThan(1024);
+    expect(logger.warn.mock.calls).toStrictEqual([
+      inputWarning('turn/start', 'images', imageBytes),
+      inputWarning('turn/start', 'text', textBytes),
+      inputWarning('turn/steer', 'text', textBytes),
+    ]);
+    await context.close();
+  });
 
   it.each([true, false])(
     'refuses provider fallback before persisting (resume %s)',

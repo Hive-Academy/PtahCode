@@ -44,6 +44,7 @@ import {
   type LiveChatSession,
   type LiveChatSessionResolver,
   type IOutputChannel,
+  type ISessionOrganizationRecorder,
   type IWorkspaceProvider,
 } from '@ptah-extension/platform-core';
 import {
@@ -60,6 +61,7 @@ import {
   hasUndeliveredQuietNote,
   hasUndeliveredWakingCompletion,
   SessionChildRegistry,
+  type SessionChildRecord,
 } from './session-child.registry';
 import { bindAdoptedChildOwner } from './bind-adopted-child-owner';
 import type {
@@ -266,6 +268,9 @@ export class SessionHandoffService
     sessionEnds: SessionEndCallbackRegistry | null = null,
     @inject(PLATFORM_TOKENS.LIVE_CHAT_SESSION_RESOLVER, { isOptional: true })
     private readonly liveChatSessions?: LiveChatSessionResolver,
+    /** Absent (no SQLite) → the sidebar keeps no parent to correct. */
+    @inject(PLATFORM_TOKENS.SESSION_ORGANIZATION_RECORDER, { isOptional: true })
+    private readonly organizationRecorder: ISessionOrganizationRecorder | null = null,
   ) {
     this.watchdogRecovery = new HandoffWatchdogRecovery({
       findSuccessor: async (id) =>
@@ -1845,10 +1850,37 @@ export class SessionHandoffService
     if (pending.committed) this.commitPendingChain(tabId, pending);
   }
 
+  /** Runs only for a kept adoption whose successor SDK id is known. */
   private bindAdoptedChildren(tabId: string, sdkId: string): void {
     for (const child of this.registry.childrenOf([tabId])) {
-      if (child.parentSessionId === tabId)
-        this.registry.reparent(child.childSessionId, tabId, sdkId);
+      if (child.parentSessionId !== tabId || child.parentSdkSessionId === sdkId)
+        continue;
+      if (this.registry.reparent(child.childSessionId, tabId, sdkId))
+        this.recordAdoptedParent(child, sdkId);
+    }
+  }
+
+  /**
+   * The sidebar groups by the stored parent, so the adoption must reach it. A
+   * child without its own confirmed SDK id is skipped: the spawner stores it
+   * with the new parent when that id binds.
+   */
+  private recordAdoptedParent(
+    child: SessionChildRecord,
+    parentSessionId: string,
+  ): void {
+    if (!child.sdkSessionId || child.sdkSessionIdInferred) return;
+    try {
+      this.organizationRecorder?.recordLineage({
+        sessionId: child.sdkSessionId,
+        workspaceRootHint: child.workspaceRoot,
+        parentSessionId,
+        startedBy: 'agent',
+      });
+    } catch (error: unknown) {
+      // degradation-audit: reported - the recorder never throws by contract; a
+      // faulty one must not break a handoff that already succeeded.
+      this.reportError('handoff child lineage not recorded', error);
     }
   }
 

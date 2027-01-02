@@ -212,6 +212,8 @@ function safeFailureReason(
 
 const NOTE = {
   turnChanged: 'The turn changed. It stays queued for the next turn.',
+  turnTooLarge:
+    'Too large to send now. It stays queued. Shorten the message or use smaller images.',
   unsupported: 'Send now is not available for this session.',
   sessionEnded: 'The session ended.',
   steerFailed: 'Could not send it now. It stays queued.',
@@ -1327,6 +1329,8 @@ export class FollowUpQueueService {
       switch (data.code) {
         case 'TURN_CHANGED':
           return this.noteFor(entry, NOTE.turnChanged);
+        case 'TURN_TOO_LARGE':
+          return this.noteFor(entry, NOTE.turnTooLarge);
         case 'UNSUPPORTED':
           return this.noteFor(entry, NOTE.unsupported);
         case 'INTERRUPT_FAILED':
