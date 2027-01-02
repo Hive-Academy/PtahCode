@@ -88,6 +88,84 @@ test('outside path and junction escape are refused', () => {
   assert.throws(() => validateDirectory(path.join(base, '.nx', 'workspace-data'), worktreesRoot));
   assert.throws(() => validateDirectory(directory('gone'), worktreesRoot));
 });
+test('both pools read all slots and light holders protect directories and daemons', () => {
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'stale-nx-lock-'));
+  try {
+    fs.mkdirSync(path.join(tmp, 'light'));
+    const holders = [];
+    for (const pool of [tmp, path.join(tmp, 'light')]) {
+      for (const name of ['holder.json', 'holder-1.json']) {
+        const holder = { pid: 20 + holders.length, childPid: 30 + holders.length, worktree: root('gone') };
+        holders.push(holder);
+        fs.writeFileSync(path.join(pool, name), JSON.stringify(holder));
+      }
+    }
+    const failures = [];
+    const locks = readLocks(failures, tmp);
+    assert.deepEqual(locks.map((h) => h.pid).sort(), holders.map((h) => h.pid).sort());
+    assert.deepEqual(failures, []);
+    for (const holder of locks.filter((h) => h.pid >= 22)) {
+      for (const pid of [holder.pid, holder.childPid]) {
+        const processes = [{ pid, command: 'node' }, daemon(root('gone'), 55)];
+        assert.equal(classifyWith({ processes }).length, 2);
+        assert.deepEqual(classifyWith({ locks: [holder], processes }), []);
+      }
+    }
+  } finally { fs.rmSync(tmp, { recursive: true, force: true }); }
+});
+test('missing root and optional light pools stay missing without failures', () => {
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'stale-nx-lock-'));
+  try {
+    const failures = [];
+    assert.deepEqual(readLocks(failures, path.join(tmp, 'missing'), { notice: () => undefined }), []);
+    fs.writeFileSync(path.join(tmp, 'holder.json'), JSON.stringify({ pid: 22, worktree: root('gone') }));
+    assert.equal(readLocks(failures, tmp).length, 1);
+    assert.deepEqual(failures, []);
+    assert.deepEqual(fs.readdirSync(tmp), ['holder.json']);
+  } finally { fs.rmSync(tmp, { recursive: true, force: true }); }
+});
+test('malformed light holders and invalid pools fail closed', () => {
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'stale-nx-lock-'));
+  try {
+    const light = path.join(tmp, 'light');
+    fs.mkdirSync(light);
+    fs.writeFileSync(path.join(light, 'holder.json'), '{');
+    fs.writeFileSync(path.join(light, 'holder-1.json'), JSON.stringify({ pid: '22', worktree: root('gone') }));
+    const failures = [];
+    assert.deepEqual(readLocks(failures, tmp), []);
+    assert.equal(failures.length, 2);
+    assert.equal(exitStatus(failures), 1);
+    for (const failure of failures) assert.ok(failure.includes(light));
+    const invalid = path.join(tmp, 'invalid');
+    fs.mkdirSync(invalid);
+    fs.writeFileSync(path.join(invalid, 'light'), 'not a directory');
+    for (const pool of [invalid, path.join(invalid, 'light')]) {
+      const errors = [];
+      assert.deepEqual(readLocks(errors, pool), []);
+      assert.equal(exitStatus(errors), 1);
+    }
+  } finally { fs.rmSync(tmp, { recursive: true, force: true }); }
+});
+test('inaccessible root or light pools and holders are failures', (t) => {
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'stale-nx-lock-'));
+  try {
+    const light = path.join(tmp, 'light');
+    fs.mkdirSync(light);
+    fs.writeFileSync(path.join(light, 'holder.json'), '{}');
+    for (const [method, target] of [['lstatSync', tmp], ['lstatSync', light], ['readdirSync', tmp], ['readdirSync', light], ['readFileSync', path.join(light, 'holder.json')]]) {
+      const original = fs[method];
+      const mocked = t.mock.method(fs, method, (file, ...args) => {
+        if (file === target) throw Object.assign(new Error('access denied'), { code: 'EACCES' });
+        return original(file, ...args);
+      });
+      const failures = [];
+      readLocks(failures, tmp);
+      assert.equal(exitStatus(failures), 1);
+      assert.match(failures.join(' '), /access denied/);
+      mocked.mock.restore();
+    }
+  } finally { t.mock.restoreAll(); fs.rmSync(tmp, { recursive: true, force: true }); }
+});
 test('exact daemon stops; sibling-prefix and unattributable processes do not', () => {
   const exact = daemon(root('wt'));
   const sibling = daemon(root('wt-long'));

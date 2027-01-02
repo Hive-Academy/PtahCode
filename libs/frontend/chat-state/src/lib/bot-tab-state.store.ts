@@ -5,11 +5,15 @@ import type { BotConversation } from '@ptah-extension/shared';
 /** Why a bot takes no messages. */
 export type BotUnavailableReason = 'disabled' | 'archived' | 'deleted';
 
-/** What a composer submitted. The lists are compared by reference. */
+/** What a composer submitted. Each list entry is compared by reference. */
 export interface SubmittedBotDraft {
   readonly text: string;
   readonly files: readonly unknown[];
   readonly images: readonly unknown[];
+}
+
+function sameItems(a: readonly unknown[], b: readonly unknown[]): boolean {
+  return a.length === b.length && a.every((item, index) => item === b[index]);
 }
 
 interface BotTabRecord {
@@ -169,8 +173,8 @@ export class BotTabStateStore {
       (entry) =>
         entry.tabId === tabId &&
         entry.draft.text === draft.text &&
-        entry.draft.files === draft.files &&
-        entry.draft.images === draft.images,
+        sameItems(entry.draft.files, draft.files) &&
+        sameItems(entry.draft.images, draft.images),
     );
   }
 

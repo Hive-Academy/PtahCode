@@ -5,6 +5,7 @@ import type {
   PhaseSkillV1,
   TurnStopCause,
 } from '@ptah-extension/shared';
+import { authWorkspaceOf } from './helpers/auth-workspace';
 import { namedAccountRefusal } from './helpers/session-lifecycle/session-query-executor.service';
 import * as path from 'path';
 import * as os from 'os';
@@ -1363,6 +1364,7 @@ export class SdkAgentAdapter implements IAgentAdapter {
     readonly runtime?: string;
     readonly providerProfile?: ProviderProfile;
     readonly storedMetadata?: SessionMetadata | null;
+    readonly workspaceId?: string;
     readonly projectPath?: string;
   }): void {
     if (input.runtime !== undefined && input.runtime !== 'claude-sdk') {
@@ -1386,10 +1388,16 @@ export class SdkAgentAdapter implements IAgentAdapter {
         `Bot session stored runtime '${nativeExecution.runtime}' is unsupported; only 'claude-sdk' is supported.`,
       );
     }
-    if (!input.providerProfile && input.projectPath) {
-      const activeAuth = this.authManager.resolveActiveAuthForPath(
-        input.projectPath,
-      );
+    // The same workspace as the query, or the check and the run can disagree.
+    const authWorkspace = authWorkspaceOf({
+      workspaceId:
+        blankToUndefined(input.workspaceId) ??
+        blankToUndefined(input.storedMetadata?.workspaceId),
+      projectPath: input.projectPath,
+    });
+    if (!input.providerProfile && authWorkspace) {
+      const activeAuth =
+        this.authManager.resolveActiveAuthForPath(authWorkspace);
       const activeProviderId = blankToUndefined(activeAuth?.providerId);
       if (
         activeProviderId &&
@@ -1408,6 +1416,7 @@ export class SdkAgentAdapter implements IAgentAdapter {
     readonly storedMetadata?: SessionMetadata | null;
     readonly runtime?: string;
     readonly providerProfile?: ProviderProfile;
+    readonly workspaceId?: string;
     readonly projectPath?: string;
     readonly routingId?: string;
     readonly sessionId?: string;
@@ -1577,6 +1586,7 @@ export class SdkAgentAdapter implements IAgentAdapter {
       hasExplicitBotId: config.botId !== undefined,
       runtime: config.runtime,
       providerProfile,
+      workspaceId: config.workspaceId,
       projectPath: config.projectPath,
       routingId: tabId,
       sessionId: tabId,
@@ -2095,6 +2105,10 @@ export class SdkAgentAdapter implements IAgentAdapter {
         hasExplicitBotId: config?.botId !== undefined,
         runtime: config?.runtime,
         providerProfile: config?.providerProfile,
+        // The live query already runs in the workspace of its own record.
+        workspaceId:
+          (existingSession.config && authWorkspaceOf(existingSession.config)) ??
+          config?.workspaceId,
         projectPath: config?.projectPath,
         routingId: config?.tabId ?? (sessionId as string),
         sessionId: sessionId as string,
@@ -2166,6 +2180,7 @@ export class SdkAgentAdapter implements IAgentAdapter {
       storedMetadata,
       runtime: config?.runtime,
       providerProfile: config?.providerProfile,
+      workspaceId: config?.workspaceId,
       projectPath: config?.projectPath,
       routingId: config?.tabId ?? (sessionId as string),
       sessionId: sessionId as string,
@@ -2264,8 +2279,14 @@ export class SdkAgentAdapter implements IAgentAdapter {
         config?.pluginConfigAncestorRoots,
       );
     const { checkBeforeDispatch, ...configWithoutCheck } = config ?? {};
+    // The caller names the folder the session runs in. Its provider belongs to
+    // the workspace it is stored under, as at the start.
+    const workspaceId =
+      blankToUndefined(config?.workspaceId) ??
+      blankToUndefined(storedMetadata?.workspaceId);
     const sessionConfigWithProfileModel = {
       ...configWithoutCheck,
+      ...(workspaceId ? { workspaceId } : {}),
       ...(botAdmission.botId ? { botId: botAdmission.botId } : {}),
       pluginConfigAncestorRoots,
       ...(providerProfile ? { model: providerProfile.model } : {}),
@@ -3233,9 +3254,18 @@ export class SdkAgentAdapter implements IAgentAdapter {
       ? slashPhase.data
       : this.phaseBySession.get(sessionId as string);
     const slashBotId = sessionBotId(slashMetadata);
+    const slashWorkspaceId = blankToUndefined(sessionConfig?.workspaceId)
+      ? undefined
+      : blankToUndefined(slashMetadata?.workspaceId);
     const slashSessionConfig =
-      slashBotId && !sessionConfig?.botId
-        ? { ...sessionConfig, botId: slashBotId }
+      slashWorkspaceId || (slashBotId && !sessionConfig?.botId)
+        ? {
+            ...sessionConfig,
+            ...(slashWorkspaceId ? { workspaceId: slashWorkspaceId } : {}),
+            ...(slashBotId && !sessionConfig?.botId
+              ? { botId: slashBotId }
+              : {}),
+          }
         : sessionConfig;
     const {
       sdkQuery,

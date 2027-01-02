@@ -32,6 +32,9 @@ const pairHtml = read(join(ASSETS, 'pair.html'));
 const constantsTs = read(join(LIB, 'remote-access.constants.ts'));
 const framesTs = read(join(LIB, 'ws', 'frames.ts'));
 const portsTs = read(join(LIB, 'ports.ts'));
+const draftStorageTs = read(
+  join(REPO, 'libs/frontend/chat/src/lib/services', 'remote-draft-storage.ts'),
+);
 
 /** Evaluates `const NAME = <literal>;` from an asset (test fixture only). */
 function readLiteral(source: string, name: string): unknown {
@@ -96,6 +99,18 @@ describe('remote access browser asset parity', () => {
       expect(framesTs).toContain(`v: ${String(version)};`);
     });
 
+    it('repeats the draft key prefix of the renderer', () => {
+      expect(readLiteral(bridgeJs, 'DRAFTS_KEY_PREFIX')).toBe(
+        readLiteral(draftStorageTs, 'REMOTE_DRAFTS_KEY_PREFIX'),
+      );
+    });
+
+    it('shares the token key with the draft storage of the renderer', () => {
+      expect(
+        readLiteral(draftStorageTs, 'REMOTE_DEVICE_TOKEN_STORAGE_KEY'),
+      ).toBe(BROWSER_STORAGE_KEYS.token);
+    });
+
     it('repeats MESSAGE_TYPES.REMOTE_RECONNECTED', () => {
       expect(readLiteral(bridgeJs, 'RECONNECT_MESSAGE_TYPE')).toBe(
         MESSAGE_TYPES.REMOTE_RECONNECTED,
@@ -108,7 +123,22 @@ describe('remote access browser asset parity', () => {
     });
   });
 
+  it.each([
+    ['bridge.js', bridgeJs],
+    ['pair.js', pairJs],
+  ])('%s repeats the pairing id key of the renderer', (_name, source) => {
+    expect(readLiteral(source, 'PAIRING_ID_KEY')).toBe(
+      readLiteral(draftStorageTs, 'REMOTE_PAIRING_ID_STORAGE_KEY'),
+    );
+  });
+
   describe('pair.js and pair.html', () => {
+    it('repeats the draft key prefix of the renderer', () => {
+      expect(readLiteral(pairJs, 'DRAFTS_KEY_PREFIX')).toBe(
+        readLiteral(draftStorageTs, 'REMOTE_DRAFTS_KEY_PREFIX'),
+      );
+    });
+
     it('repeats the token storage key', () => {
       expect(readLiteral(pairJs, 'STORAGE_KEYS')).toEqual({
         token: BROWSER_STORAGE_KEYS.token,

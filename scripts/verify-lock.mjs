@@ -1,4 +1,4 @@
-// Machine-wide FIFO counting lock for heavy checks (scripts/verify.mjs,
+// Machine-wide FIFO counting lock for heavy and light checks (scripts/verify.mjs,
 // .husky/pre-push).
 //
 // Several agent sessions and worktrees share one developer machine, and too
@@ -17,6 +17,7 @@
 //   queue/<seq>.json   one ticket per waiter. Tickets sort by creation time.
 //   queue/<seq>.json.passed
 //                      marks that a later waiter went past that ticket.
+//   light/             independent two-slot pool, with the same layout.
 //   On POSIX the default folder is 0700 and the files are 0600: entries hold
 //   task text and worktree paths.
 //
@@ -58,11 +59,16 @@
 // During rollout, older multi-slot copies of this script neither write
 // markers nor drain, so a pass by such a copy does not count.
 //
-// Memory gate: when at least one slot is held, a waiter also needs
-// os.freemem() >= PTAH_VERIFY_MIN_FREE_GB, and the newest holder must have run
-// for PTAH_VERIFY_SETTLE_SEC (a run's memory climbs after it starts, so free memory right
-// after an admission says little). An empty lock always admits the waiter, so
-// a lone run never starves. Old clients ignore the gate for slot 0.
+// Memory gate: the default floor is 12 GiB, plus a reserve for each holder
+// younger than 30 seconds (4 GiB heavy, 2 GiB light). Vacant slots in the
+// opposite pool also reserve memory: their holders can start between our
+// snapshot and publication. This deliberately includes slots with no ticket
+// yet. Explicit PTAH_VERIFY_SETTLE_SEC applies only to heavy holders/admissions;
+// the default is zero. When both pools are empty, the oldest eligible ticket
+// starts even without free memory. Under pressure, the oldest overdue ticket
+// across both pools that its own pool can start (so only memory holds it) stops
+// newer opposite-pool starts until it can progress.
+// Old clients ignore these gates, but retain their existing paths and format.
 //
 // Limit of the mixed-version period: an old client checks a nested call's
 // token (PTAH_VERIFY_LOCK_TOKEN) against slot 0 only. If a new holder in slot 1
@@ -92,9 +98,11 @@ const POLL_MS = 1000;
 const TICKET_TTL_MS = 5 * 60_000;
 const UNREADABLE_GRACE_MS = 30_000;
 const DEFAULT_MAX_AGE_MIN = 120;
-const DEFAULT_SLOTS = 2;
-const DEFAULT_MIN_FREE_GB = 5;
-const DEFAULT_SETTLE_SEC = 30;
+const DEFAULT_SLOTS = 3;
+const LIGHT_SLOTS = 2;
+const DEFAULT_MIN_FREE_GB = 12;
+const DEFAULT_SETTLE_SEC = 0;
+const RESERVE_MS = 30_000;
 const DEFAULT_MAX_WAIT_SEC = 600;
 const GB = 1024 ** 3;
 // Marks tickets and holders of this (multi-slot) version. See the header.
@@ -217,7 +225,7 @@ export function resolveLockDir({
 // Resolved once, so a process never changes folders and the notice prints once.
 let resolvedDefault;
 
-export function lockPaths({ create = false } = {}) {
+export function lockPaths({ create = false, light = false } = {}) {
   let dir;
   if (process.env.PTAH_VERIFY_LOCK_DIR) dir = resolveLockDir();
   else {
@@ -225,6 +233,7 @@ export function lockPaths({ create = false } = {}) {
       resolvedDefault = resolveLockDir({ create });
     dir = resolvedDefault;
   }
+  if (light) dir = path.join(dir, 'light');
   return {
     dir,
     holder: path.join(dir, 'holder.json'),
@@ -248,8 +257,8 @@ export function prepareLockDir(
     fs.chmodSync(dir, DIR_MODE);
 }
 
-export function slotFile(slot) {
-  const { dir, holder } = lockPaths();
+export function slotFile(slot, light = false) {
+  const { dir, holder } = lockPaths({ light });
   return slot === 0 ? holder : path.join(dir, `holder-${slot}.json`);
 }
 
@@ -261,10 +270,12 @@ function envNumber(name) {
   return Number.isFinite(value) && value >= 0 ? value : null;
 }
 
-/** Number of slots: PTAH_VERIFY_SLOTS, an integer >= 1 (default 2). */
+/** Heavy slots: PTAH_VERIFY_SLOTS, an integer >= 1, default and hard cap 3. */
 export function slotCount() {
   const value = envNumber('PTAH_VERIFY_SLOTS');
-  return Number.isInteger(value) && value >= 1 ? value : DEFAULT_SLOTS;
+  return Number.isInteger(value) && value >= 1
+    ? Math.min(value, DEFAULT_SLOTS)
+    : DEFAULT_SLOTS;
 }
 
 /** Free memory a waiter needs for a slot while another slot is held. */
@@ -417,8 +428,8 @@ export function staleReason(holder, now = Date.now()) {
 }
 
 /** The holder of one slot, null when it is free. */
-export function readHolder(slot = 0) {
-  const file = slotFile(slot);
+export function readHolder(slot = 0, light = false) {
+  const file = slotFile(slot, light);
   for (let attempt = 0; ; attempt++) {
     const result = inspect(file);
     if (result.status === 'ok') return result.value;
@@ -441,9 +452,9 @@ export function readHolder(slot = 0) {
  * Returns null when the lock directory exists but cannot be listed: an empty
  * list would wrongly admit a waiter past the memory gate.
  */
-export function readHolders() {
+export function readHolders(light = false) {
   // Outside the try: an unusable folder must fail, not read as "wait".
-  const { dir } = lockPaths();
+  const { dir } = lockPaths({ light });
   let names;
   try {
     names = fs.readdirSync(dir);
@@ -457,7 +468,7 @@ export function readHolders() {
     .sort((a, b) => a - b);
   const held = [];
   for (const slot of slots) {
-    const holder = readHolder(slot);
+    const holder = readHolder(slot, light);
     if (holder) held.push({ slot, holder });
   }
   return held;
@@ -480,8 +491,8 @@ function holderFile(file, token) {
 }
 
 /** Records the PID of the command the holder runs. See staleReason(). */
-export function recordChild(entry, childPid, slot = 0) {
-  const file = holderFile(slotFile(slot), entry.token);
+export function recordChild(entry, childPid, slot = 0, light = false) {
+  const file = holderFile(slotFile(slot, light), entry.token);
   const current = readJson(file);
   if (!current || current.token !== entry.token) return;
   writeAtomic(file, JSON.stringify({ ...current, childPid }, null, 2));
@@ -491,8 +502,8 @@ export function recordChild(entry, childPid, slot = 0) {
  * Live tickets in FIFO order. Removes tickets of dead or silent waiters.
  * A ticket that cannot be read right now keeps its place in the queue.
  */
-export function readQueue(now = Date.now()) {
-  const { queue } = lockPaths();
+export function readQueue(now = Date.now(), light = false) {
+  const { queue } = lockPaths({ light });
   let all;
   try {
     all = new Set(fs.readdirSync(queue));
@@ -557,7 +568,13 @@ function writeExclusive(target, data) {
 function putBack(file, data) {
   if (writeExclusive(file, data)) return;
   let slot = 0;
-  while (!writeExclusive(slotFile(slot), data)) slot++;
+  // Stay in the original pool, including when a race displaced a light holder.
+  const candidate = () =>
+    path.join(
+      path.dirname(file),
+      slot === 0 ? 'holder.json' : `holder-${slot}.json`,
+    );
+  while (!writeExclusive(candidate(), data)) slot++;
 }
 
 /**
@@ -589,8 +606,8 @@ function removeSlot(file, isTarget) {
  * `expected === null` means we judged a corrupt file: if it parses now, a
  * holder replaced it meanwhile.
  */
-export function breakStale(slot, expected) {
-  removeSlot(slotFile(slot), (current) =>
+export function breakStale(slot, expected, light = false) {
+  removeSlot(slotFile(slot, light), (current) =>
     expected
       ? !current || current.token === expected.token
       : !(current && typeof current.pid === 'number'),
@@ -641,12 +658,15 @@ export function drainingTicket({
  * ticket `ticketName` took a slot. Best effort. A marker for a ticket that is
  * gone meanwhile is deleted by the next readQueue().
  */
-export function markPassed({ queue, ticketName, slots }) {
+export function markPassed({ queue, ticketName, slots, light = false }) {
   const position = queue.findIndex((t) => t.name === ticketName);
   for (const ticket of queue.slice(0, Math.max(position, 0))) {
     if (!(ticket.slots < slots) || ticket.passed) continue;
     try {
-      const marker = path.join(lockPaths().queue, ticket.name + PASSED);
+      const marker = path.join(
+        lockPaths({ light }).queue,
+        ticket.name + PASSED,
+      );
       fs.writeFileSync(marker, '', { mode: FILE_MODE });
     } catch {
       // The next run that passes this ticket marks it.
@@ -657,10 +677,59 @@ export function markPassed({ queue, ticketName, slots }) {
 /** Why no slot is free for a waiter with the limit `slots`. */
 function slotWait(holders, slots) {
   const busy = holders.map((h) => h.slot).sort((a, b) => a - b);
-  const total = Math.max(DEFAULT_SLOTS, slots, busy.at(-1) + 1);
+  // Report the requested pool limit (and displaced slots), not the default.
+  // Retain the historical two-slot diagnostic for a one-slot waiter.
+  const total = Math.max(2, slots, busy.at(-1) + 1);
   const alone =
     slots === 1 ? '; this check starts only when no other check runs' : '';
   return `waiting for a slot: ${busy.length > 1 ? 'slots' : 'slot'} ${busy.join(', ')} busy, ${holders.length} of ${total} slots held${alone}`;
+}
+
+const poolCap = (light) => (light ? LIGHT_SLOTS : DEFAULT_SLOTS);
+const startReserve = (light) => (light ? 2 : 4) * GB;
+
+function youngReserve(holders, light, now) {
+  return (
+    holders.filter(
+      ({ holder }) =>
+        holder.unreadable ||
+        !Number.isFinite(holder.startedAt) ||
+        now - holder.startedAt < RESERVE_MS,
+    ).length * startReserve(light)
+  );
+}
+
+// A total order shared by both pools, independent of the asking pool or locale.
+// Heavy wins an exact timestamp/name tie. Never compare random holder tokens.
+function ticketOrder(a, b) {
+  return (
+    a.startedAt - b.startedAt ||
+    (a.name < b.name ? -1 : a.name > b.name ? 1 : 0) ||
+    Number(a.light) - Number(b.light)
+  );
+}
+
+/**
+ * Whether only memory (or settle) can hold back the queued `ticket`: its own
+ * pool has a slot it may take and no drain stops it. FIFO order is ignored: a
+ * ticket behind a memory waiter waits for memory too.
+ */
+function fitsOwnPool({ ticket, queue, holders, light, maxWait, now }) {
+  const cap = poolCap(light);
+  if (holders.length >= cap) return false;
+  const occupied = new Set(holders.map((h) => h.slot));
+  const free = [...Array(cap).keys()].filter((slot) => !occupied.has(slot));
+  const index = queue.findIndex((t) => t.name === ticket.name);
+  return (
+    canTakeNow(ticket, index, free, holders.length) &&
+    !drainingTicket({
+      tickets: queue.slice(0, index),
+      holders,
+      slots: Math.min(ticket.slots ?? cap, cap),
+      maxWait: ticket.maxWait ?? maxWait,
+      now,
+    })
+  );
 }
 
 /**
@@ -671,13 +740,19 @@ export function admission({
   ticketName,
   queue,
   holders,
-  slots = slotCount(),
+  light = false,
+  otherHolders = [],
+  otherQueue = [],
+  slots = light ? LIGHT_SLOTS : slotCount(),
   freeBytes = freeMemory(),
   minFree = minFreeBytes(),
   settle = settleMs(),
   maxWait = maxWaitMs(),
   now = Date.now(),
 }) {
+  slots = Math.min(slots, poolCap(light));
+  if (!holders || !otherHolders)
+    return { wait: 'waiting: the lock directory cannot be read' };
   const occupied = new Set(holders.map((h) => h.slot));
   const free = [];
   for (let slot = 0; slot < slots; slot++)
@@ -711,12 +786,86 @@ export function admission({
   const ahead = before.find((t, i) => canTakeNow(t, i, free, holders.length));
   if (ahead) return { wait: `waiting on queued ${describe(ahead)}` };
 
-  if (holders.length) {
-    if (freeBytes < minFree) {
-      return {
-        wait: `waiting for memory: ${formatGb(freeBytes)} free, a second run needs ${formatGb(minFree)} (held by ${heldBy})`,
-      };
+  const allTickets = [
+    ...queue.map((t) => ({ ...t, light })),
+    ...otherQueue.map((t) => ({ ...t, light: !light })),
+  ]
+    .filter((t) => !t.unreadable && Number.isFinite(t.startedAt))
+    .sort(ticketOrder);
+  const ownTicket = { ...queue[position], light };
+  const held = holders.length + otherHolders.length;
+  if (!held) {
+    // Serialize only the low-memory escape hatch. With enough headroom for
+    // concurrent opposite starts, independent pools need not wait on each other.
+    const oldest = allTickets[0];
+    if (
+      oldest &&
+      oldest.light !== light &&
+      ticketOrder(oldest, ownTicket) < 0
+    ) {
+      const otherMinFree =
+        Number.isFinite(oldest.minFree) && oldest.minFree >= 0
+          ? oldest.minFree
+          : minFree;
+      const needed = minFree + poolCap(!light) * startReserve(!light);
+      const otherNeeded = otherMinFree + poolCap(light) * startReserve(light);
+      if (freeBytes < Math.max(needed, otherNeeded))
+        return {
+          wait: `waiting on queued ${describe(oldest)} in the other pool`,
+        };
     }
+    return { take: free[0] };
+  }
+
+  const reserve =
+    youngReserve(holders, light, now) + youngReserve(otherHolders, !light, now);
+  const needed =
+    minFree +
+    reserve +
+    Math.max(0, poolCap(!light) - otherHolders.length) * startReserve(!light);
+  // A ticket that its own pool stops must not pause the other pool.
+  const oldestOverdue = allTickets.find(
+    (t) =>
+      now - t.startedAt >=
+        (Number.isFinite(t.maxWait)
+          ? t.maxWait
+          : DEFAULT_MAX_WAIT_SEC * 1000) &&
+      fitsOwnPool({
+        ticket: t,
+        queue: t.light === light ? queue : otherQueue,
+        holders: t.light === light ? holders : otherHolders,
+        light: t.light,
+        maxWait,
+        now,
+      }),
+  );
+  // Use the overdue waiter's floor: callers can have different environment
+  // overrides. Legacy tickets lack this field, so retain our floor as fallback.
+  const otherMinFree =
+    Number.isFinite(oldestOverdue?.minFree) && oldestOverdue.minFree >= 0
+      ? oldestOverdue.minFree
+      : minFree;
+  const otherNeeded =
+    otherMinFree +
+    reserve +
+    Math.max(0, poolCap(light) - holders.length) * startReserve(light);
+  if (
+    freeBytes < Math.max(needed, otherNeeded) &&
+    oldestOverdue &&
+    oldestOverdue.light !== light &&
+    ticketOrder(oldestOverdue, ownTicket) < 0
+  ) {
+    return {
+      wait: `waiting: the lock drains for overdue ${describe(oldestOverdue)} in the other pool`,
+    };
+  }
+
+  if (freeBytes < needed) {
+    return {
+      wait: `waiting for memory: ${formatGb(freeBytes)} free, another run needs ${formatGb(needed)} including startup reserves (held by ${heldBy})`,
+    };
+  }
+  if (!light && holders.length) {
     const newest = Math.max(
       ...holders.map((h) => (h.holder.unreadable ? 0 : h.holder.startedAt)),
     );
@@ -734,20 +883,39 @@ const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 /**
  * Waits for a slot and takes it. Returns `{ entry, slot, release, reentrant }`.
  * `onWait(message)` receives progress lines for the user.
+ * `light` selects the independent two-slot pool (default false). An inherited
+ * heavy token covers either class; a light token covers light only and throws
+ * for heavy work. A reentrant caller must not record a child or release its
+ * parent's holder; its returned release is a no-op.
  */
-export async function acquire({ task, worktree, onWait = () => {} }) {
-  const paths = lockPaths({ create: true });
+export async function acquire({
+  task,
+  worktree,
+  onWait = () => {},
+  light = false,
+}) {
+  const paths = lockPaths({ create: true, light });
   const inherited = process.env[TOKEN_ENV];
   if (inherited) {
     // An unreadable directory or slot file may hide the parent's slot. Wait
     // until it reads, or this nested call would queue for a second slot.
-    let holders = readHolders();
-    while (!holders || holders.some((h) => h.holder.reason === 'read')) {
-      onWait('waiting: the lock files cannot be read to check our token');
-      await sleep(POLL_MS);
-      holders = readHolders();
+    const inheritedHolder = async (pool) => {
+      let holders = readHolders(pool);
+      while (!holders || holders.some((h) => h.holder.reason === 'read')) {
+        onWait('waiting: the lock files cannot be read to check our token');
+        await sleep(POLL_MS);
+        holders = readHolders(pool);
+      }
+      return holders.find((h) => h.holder.token === inherited);
+    };
+    // A heavy parent already budgets any nested check. A light parent cannot
+    // authorize heavy work, and queuing it could wait on its own parent forever.
+    let held = await inheritedHolder(false);
+    if (!held) {
+      held = await inheritedHolder(true);
+      if (held && !light)
+        throw new Error('a heavy check cannot run inside a light verify lock');
     }
-    const held = holders.find((h) => h.holder.token === inherited);
     if (held) {
       // A parent (e.g. the pre-push hook) already holds a slot for us.
       return {
@@ -767,8 +935,9 @@ export async function acquire({ task, worktree, onWait = () => {} }) {
     token: randomBytes(12).toString('hex'),
     startedAt: Date.now(),
     format: FORMAT,
-    slots: slotCount(),
+    slots: light ? LIGHT_SLOTS : slotCount(),
     maxWait: maxWaitMs(),
+    minFree: minFreeBytes(),
   };
   const ticketName = `${String(Date.now()).padStart(15, '0')}-${String(process.pid).padStart(8, '0')}.json`;
   const ticketFile = path.join(paths.queue, ticketName);
@@ -799,8 +968,8 @@ export async function acquire({ task, worktree, onWait = () => {} }) {
       writeAtomic(ticketFile, ticketData);
     }
 
-    const queue = readQueue();
-    const holders = readHolders();
+    const queue = readQueue(Date.now(), light);
+    const holders = readHolders(light);
     if (!holders) {
       report('waiting: the lock directory cannot be read');
       await sleep(POLL_MS);
@@ -818,14 +987,29 @@ export async function acquire({ task, worktree, onWait = () => {} }) {
         report(
           `stale slot ${h.slot} (${h.reason}): ${describe(h.holder)}. Taking over.`,
         );
-        breakStale(h.slot, h.holder.unreadable ? null : h.holder);
+        breakStale(h.slot, h.holder.unreadable ? null : h.holder, light);
       }
       // If the rename failed, do not spin.
       await sleep(POLL_MS / 10);
       continue;
     }
 
-    const decision = admission({ ticketName, queue, holders });
+    // The other pool owns stale takeover. Ignore stale entries for memory and
+    // empty-lock progress, but never rename or remove them from this pool.
+    // Read its queue first: a ticket disappearing during admission must be
+    // followed by a holder read, not mistaken for an entirely empty pool.
+    const otherQueue = readQueue(Date.now(), !light);
+    const otherHolders =
+      readHolders(!light)?.filter((h) => !staleReason(h.holder)) ?? null;
+    const decision = admission({
+      ticketName,
+      queue,
+      holders,
+      light,
+      otherQueue,
+      otherHolders,
+      minFree: entry.minFree,
+    });
     if ('wait' in decision) {
       report(decision.wait);
       await sleep(POLL_MS);
@@ -834,17 +1018,44 @@ export async function acquire({ task, worktree, onWait = () => {} }) {
 
     const slot = decision.take;
     entry.startedAt = Date.now();
-    if (writeExclusive(slotFile(slot), JSON.stringify(entry, null, 2))) {
-      leaveQueue();
-      process.removeListener('exit', leaveQueue);
-      const file = slotFile(slot);
+    if (writeExclusive(slotFile(slot, light), JSON.stringify(entry, null, 2))) {
+      const file = slotFile(slot, light);
       const release = () =>
         removeSlot(
           holderFile(file, entry.token),
           (current) => current?.token === entry.token,
         );
       process.once('exit', release);
-      markPassed({ queue, ticketName, slots: entry.slots });
+      if (!holders.length && !otherHolders.length) {
+        // The other pool can publish after our empty snapshot. Keep our ticket
+        // until the escape hatch is validated; if both contenders roll back,
+        // their intact tickets impose a deterministic order on the next poll.
+        const currentQueue = readQueue(Date.now(), !light);
+        const currentHolders =
+          readHolders(!light)?.filter((h) => !staleReason(h.holder)) ?? null;
+        const checked =
+          !currentHolders || currentHolders.some((h) => h.holder.unreadable)
+            ? { wait: 'waiting: the opposite lock files cannot be read' }
+            : admission({
+                ticketName,
+                queue,
+                holders,
+                light,
+                otherQueue: currentQueue,
+                otherHolders: currentHolders,
+                minFree: entry.minFree,
+              });
+        if ('wait' in checked) {
+          release();
+          process.removeListener('exit', release);
+          report(checked.wait);
+          await sleep(POLL_MS);
+          continue;
+        }
+      }
+      leaveQueue();
+      process.removeListener('exit', leaveQueue);
+      markPassed({ queue, ticketName, slots: entry.slots, light });
       return { entry, slot, release, reentrant: false };
     }
     // Another process took the slot first. Do not spin.

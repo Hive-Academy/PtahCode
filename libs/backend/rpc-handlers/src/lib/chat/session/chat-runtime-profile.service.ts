@@ -79,6 +79,22 @@ export async function resolveClaudeExecution(
 }
 
 /**
+ * The stored native runtime binding, unresolved. A session without one runs on
+ * the Claude SDK, whatever its provider id is.
+ */
+export function storedNativeBinding(
+  metadata:
+    | {
+        codexExecution?: SessionRuntimeIdentity;
+        providerSessionExecution?: SessionRuntimeIdentity;
+      }
+    | null
+    | undefined,
+): SessionRuntimeIdentity | undefined {
+  return metadata?.codexExecution ?? metadata?.providerSessionExecution;
+}
+
+/**
  * Existing sessions without native metadata (Codex or provider session)
  * retain their Claude runtime.
  */
@@ -98,8 +114,7 @@ export function storedChatRuntimeIdentity(
     | undefined,
   workspaceId: string,
 ): SessionRuntimeIdentity {
-  const identity =
-    metadata?.codexExecution ?? metadata?.providerSessionExecution;
+  const identity = storedNativeBinding(metadata);
   if (!identity) {
     return legacyClaudeSessionRuntimeIdentity({
       sessionId,

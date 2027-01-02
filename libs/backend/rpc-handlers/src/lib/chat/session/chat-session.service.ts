@@ -5615,6 +5615,9 @@ export class ChatSessionService {
       });
       // During cold admission the stream can still point at the previous
       // tab. Only the renderer knows which view closed and which remain.
+      // Of the provider sessions, only a shared non-Pi one keeps its turn:
+      // the views still bound to it get its stream. Every other close or reset
+      // goes on to the interrupt below.
       if (
         (cause === 'tab-close' || params.source === 'tab-reset') &&
         params.tabId &&
@@ -5653,7 +5656,15 @@ export class ChatSessionService {
       // to the composer, FIFO.
       withdrawn =
         (await this.followUpQueue?.withdrawAllForStop(sessionId)) ?? [];
-      await this.sdkAdapter.interruptSession(sessionId, cause);
+      // While another view shows the session, Codex and provider adapters
+      // interrupt the turn and keep the session.
+      if (cause === 'tab-close' && params.stillDisplayed === true) {
+        await this.sdkAdapter.interruptSession(sessionId, cause, {
+          stillDisplayed: true,
+        });
+      } else {
+        await this.sdkAdapter.interruptSession(sessionId, cause);
+      }
       // The query can end on its own during the awaits above and keep its level.
       if (
         (cause === 'tab-close' || cause === 'workspace-close') &&

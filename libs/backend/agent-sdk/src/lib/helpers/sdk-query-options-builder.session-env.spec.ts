@@ -10,7 +10,10 @@ import {
   type ResolvedProviderEnv,
 } from '@ptah-extension/shared';
 import { SDK_TOKENS } from '../di/tokens';
-import { fakeClaudeProviderEnvResolver, fakeProviderEnvResolver } from '../auth/testing/fake-provider-env-resolver';
+import {
+  fakeClaudeProviderEnvResolver,
+  fakeProviderEnvResolver,
+} from '../auth/testing/fake-provider-env-resolver';
 import type { IProviderEnvResolver } from '../auth/provider-env-resolver.port';
 import type { IAuthEnvProvider } from '../auth-env.port';
 import { SdkQueryOptionsBuilder } from './sdk-query-options-builder';
@@ -95,7 +98,11 @@ const SESSION_ENVS: Record<string, ResolvedProviderEnv> = {
   },
 };
 
-function buildFor(builder: SdkQueryOptionsBuilder, sessionId: string) {
+function buildFor(
+  builder: SdkQueryOptionsBuilder,
+  sessionId: string,
+  folders: Partial<AISessionConfig> = {},
+) {
   return builder.build({
     userMessageStream: (async function* () {
       // Intentionally empty.
@@ -106,6 +113,7 @@ function buildFor(builder: SdkQueryOptionsBuilder, sessionId: string) {
       model: 'claude-sonnet-4',
       projectPath: 'D:/repo',
       tabId: `tab-${sessionId}`,
+      ...folders,
     } as AISessionConfig,
   });
 }
@@ -133,7 +141,9 @@ describe('SdkQueryOptionsBuilder — session-scoped env (B14b)', () => {
     release[0]();
     const [direct, proxy] = await pending;
 
-    expect(direct.options.env?.['ANTHROPIC_API_KEY']).toBe('key-direct-session');
+    expect(direct.options.env?.['ANTHROPIC_API_KEY']).toBe(
+      'key-direct-session',
+    );
     expect(direct.options.env?.['ANTHROPIC_BASE_URL']).toBeUndefined();
     expect(direct.options.env?.['ANTHROPIC_AUTH_TOKEN']).toBeUndefined();
     expect(direct.options.settingSources).toContain('user');
@@ -214,9 +224,9 @@ describe('required provider env resolver (B14b, Moderate #2)', () => {
     expect(() =>
       childWith(RUNNER_REQUIRED, false).resolve(SdkQueryRunner),
     ).toThrow();
-    expect(childWith(RUNNER_REQUIRED, true).resolve(SdkQueryRunner)).toBeInstanceOf(
-      SdkQueryRunner,
-    );
+    expect(
+      childWith(RUNNER_REQUIRED, true).resolve(SdkQueryRunner),
+    ).toBeInstanceOf(SdkQueryRunner);
   });
 });
 
@@ -225,26 +235,65 @@ describe('SdkQueryOptionsBuilder — chat scope provider id', () => {
     ['claudeCli', 'claude-cli'],
     ['apiKey', 'anthropic'],
     ['thirdParty', 'sakana'],
-  ])('resolves %s for the session workspace as %s', async (method, expected) => {
-    // agent-sdk must not import auth-providers (module boundary), so this reader
-    // mirrors `ActiveProviderResolver.toActiveAuth` with the shared connection-id helper.
-    const resolveActiveAuthForPath = jest.fn((_path: string) => ({
-      authMethod: method,
-      providerId:
-        method === 'apiKey' || method === 'claudeCli'
-          ? claudeConnectionProviderId(method)
-          : 'sakana',
-    }));
-    const active = { resolveActiveAuthForPath };
-    const readKey = jest.fn(() => 'stored-key');
-    const resolver = fakeClaudeProviderEnvResolver(readKey);
+  ])(
+    'resolves %s for the session workspace as %s',
+    async (method, expected) => {
+      // agent-sdk must not import auth-providers (module boundary), so this reader
+      // mirrors `ActiveProviderResolver.toActiveAuth` with the shared connection-id helper.
+      const resolveActiveAuthForPath = jest.fn((_path: string) => ({
+        authMethod: method,
+        providerId:
+          method === 'apiKey' || method === 'claudeCli'
+            ? claudeConnectionProviderId(method)
+            : 'sakana',
+      }));
+      const active = { resolveActiveAuthForPath };
+      const readKey = jest.fn(() => 'stored-key');
+      const resolver = fakeClaudeProviderEnvResolver(readKey);
 
-    const { options } = await buildFor(makeBuilder(resolver, active), 'session-auth');
+      const { options } = await buildFor(
+        makeBuilder(resolver, active),
+        'session-auth',
+      );
 
-    expect(resolveActiveAuthForPath).toHaveBeenCalledWith('D:/repo');
-    expect(resolver.scopes.map(scope => scope.providerId)).toEqual([expected]);
-    expect(readKey).toHaveBeenCalledTimes(method === 'apiKey' ? 1 : 0);
-    expect(options.env?.['ANTHROPIC_API_KEY']).toBe(method === 'apiKey' ? 'stored-key' : undefined);
-    expect(options.env?.['ANTHROPIC_AUTH_TOKEN']).toBeUndefined();
+      expect(resolveActiveAuthForPath).toHaveBeenCalledWith('D:/repo');
+      expect(resolver.scopes.map((scope) => scope.providerId)).toEqual([
+        expected,
+      ]);
+      expect(readKey).toHaveBeenCalledTimes(method === 'apiKey' ? 1 : 0);
+      expect(options.env?.['ANTHROPIC_API_KEY']).toBe(
+        method === 'apiKey' ? 'stored-key' : undefined,
+      );
+      expect(options.env?.['ANTHROPIC_AUTH_TOKEN']).toBeUndefined();
+    },
+  );
+
+  it('uses the provider of the workspace, not of the worktree the chat runs in', async () => {
+    // A worktree has no provider setting: its path gives the global default.
+    const resolveActiveAuthForPath = jest.fn((path: string) =>
+      path === 'D:/repo'
+        ? { authMethod: 'claudeCli', providerId: 'claude-cli' }
+        : { authMethod: 'thirdParty', providerId: 'openai-codex' },
+    );
+    const resolver = fakeClaudeProviderEnvResolver(() => 'stored-key');
+    const builder = makeBuilder(resolver, { resolveActiveAuthForPath });
+    const worktree = 'D:/repo/.claude-worktrees/child';
+
+    const { options } = await buildFor(builder, 'session-child', {
+      workspaceId: 'D:/repo',
+      projectPath: worktree,
+    });
+
+    expect(options.cwd).toBe(worktree);
+    expect(resolver.scopes).toEqual([
+      expect.objectContaining({
+        workspacePath: 'D:/repo',
+        providerId: 'claude-cli',
+      }),
+    ]);
+    // Without a workspace the folder decides, as before.
+    await expect(
+      buildFor(builder, 'session-folder', { projectPath: worktree }),
+    ).rejects.toThrow('native Codex runtime');
   });
 });
