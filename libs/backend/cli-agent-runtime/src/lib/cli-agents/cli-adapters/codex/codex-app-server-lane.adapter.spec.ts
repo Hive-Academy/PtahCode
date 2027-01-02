@@ -4,6 +4,8 @@ import { homedir } from 'node:os';
 import { join, resolve } from 'node:path';
 import {
   assertCodexApiExecutableSupported,
+  assertCodexSpawnAllowed,
+  bindCodexSpawnGate,
   buildCodexExecutionProfile,
   CodexPreTurnConfigRejectedError,
   CodexUnsupportedMethodError,
@@ -419,6 +421,16 @@ async function terminal(
   await Promise.resolve();
 }
 
+/** A launch check that refuses once `grant.active` is set. */
+function grantCheck() {
+  const grant = { active: false };
+  const refusal = new Error('desktop grant active');
+  const checkLaunch = jest.fn(() => {
+    if (grant.active) throw refusal;
+  });
+  return { grant, refusal, checkLaunch };
+}
+
 describe('explicit Codex provider binding', () => {
   const secret = 'SENTINEL_KEY_9f8a7b';
   const selected = {
@@ -444,8 +456,11 @@ describe('explicit Codex provider binding', () => {
   });
   afterEach(() => jest.restoreAllMocks());
 
-  function setup(provider: 'openai-codex' | 'codex-api' = 'codex-api') {
-    const h = harness();
+  function setup(
+    provider: 'openai-codex' | 'codex-api' = 'codex-api',
+    configure?: Parameters<typeof harness>[0],
+  ) {
+    const h = harness(configure);
     const credential = {
       revision: 3,
       materializeEnv: jest.fn(() => ({ PTAH_CODEX_API_KEY: secret })),
@@ -463,12 +478,10 @@ describe('explicit Codex provider binding', () => {
       lane: { ...input, identity: { ...input.identity, providerId: provider } },
       paths,
     });
-    jest
-      .mocked(h.binary.resolve)
-      .mockResolvedValue({
-        ...selected,
-        selection: { selected, bundledFallback },
-      });
+    jest.mocked(h.binary.resolve).mockResolvedValue({
+      ...selected,
+      selection: { selected, bundledFallback },
+    });
     h.profiles.usageRefForHome = jest.fn();
     const probe = jest.spyOn(h.runtime, 'probeAccount');
     return {
@@ -649,6 +662,622 @@ describe('explicit Codex provider binding', () => {
     },
   );
 
+  it.each(['startTurn', 'steer'] as const)(
+    'rechecks a Codex API grant after queued admission for %s',
+    async (method) => {
+      const g = grantCheck();
+      Object.assign(g.refusal, { code: 'DESKTOP_GRANT_ACTIVE' });
+      const { h, adapter } = setup('codex-api');
+      const handle = await adapter.runSdk(
+        options({ checkLaunch: g.checkLaunch }),
+      );
+      if (method === 'startTurn') {
+        await terminal(h.context);
+        await handle.done;
+      } else {
+        await new Promise<void>((resolve) => setImmediate(resolve));
+      }
+      let release!: () => void;
+      const admission = new Promise<void>((resolve) => {
+        release = resolve;
+      });
+      let entered!: () => void;
+      const queued = new Promise<void>((resolve) => {
+        entered = resolve;
+      });
+      const submit = h.context[method].bind(h.context);
+      jest.spyOn(h.context, method).mockImplementationOnce(async (input) => {
+        entered();
+        await admission;
+        expect(input.beforeSubmit).toEqual(expect.any(Function));
+        input.beforeSubmit?.();
+        return submit(input);
+      });
+      const request =
+        method === 'steer'
+          ? handle.steer?.('queued')
+          : handle.continue?.('queued').then((turn) => turn.done);
+      const refused = expect(request).rejects.toMatchObject({
+        code: 'DESKTOP_GRANT_ACTIVE',
+      });
+      await queued;
+      g.grant.active = true;
+      release();
+      await refused;
+      expect(h.context.inputs).toHaveLength(1);
+      expect(h.context.close).not.toHaveBeenCalled();
+      expect(handle.supportsContinuation?.()).toBe(true);
+      g.grant.active = false;
+      if (method === 'steer') {
+        await handle.steer?.('retry');
+        await terminal(h.context);
+        await handle.done;
+      } else {
+        const next = await handle.continue?.('retry');
+        await terminal(h.context, 'turn-2');
+        await expect(next?.done).resolves.toBe(0);
+      }
+      expect(h.context.inputs).toHaveLength(2);
+      handle.abort.abort();
+    },
+  );
+
+  /** Turns the grant on during the account read of the dispatch. */
+  function grantOnDispatchRead(
+    context: FakeContext,
+    grant: { active: boolean },
+  ): void {
+    const mode =
+      context.identity.providerId === 'codex-api' ? 'api-key' : 'subscription';
+    context.readBillingMode
+      .mockImplementationOnce(async () => mode)
+      .mockImplementationOnce(async () => {
+        grant.active = true;
+        return mode;
+      });
+  }
+
+  it.each(['openai-codex', 'codex-api'] as const)(
+    'starts no turn when the grant starts during the account read of the first %s dispatch',
+    async (provider) => {
+      const g = grantCheck();
+      const { h, adapter } = setup(provider, (context) =>
+        grantOnDispatchRead(context, g.grant),
+      );
+      const handle = await adapter.runSdk(
+        options({ checkLaunch: g.checkLaunch }),
+      );
+      const segments: CliOutputSegment[] = [];
+      handle.onSegment?.((segment) => segments.push(segment));
+      await expect(handle.done).rejects.toBe(g.refusal);
+      expect(h.context.inputs).toHaveLength(0);
+      expect(h.context.close).toHaveBeenCalled();
+      expect(segments).toContainEqual({
+        type: 'error',
+        content: 'desktop grant active',
+      });
+      expect(segments).not.toContainEqual({
+        type: 'error',
+        content: 'Codex lane turn failed to start.',
+      });
+    },
+  );
+
+  it.each(['openai-codex', 'codex-api'] as const)(
+    'keeps the refusal when the grant starts before the %s fallback open of the first turn',
+    async (provider) => {
+      const g = grantCheck();
+      const { h, adapter } = setup(provider, (context, attempt) => {
+        if (attempt === 1)
+          jest.spyOn(context, 'startTurn').mockImplementationOnce(async () => {
+            g.grant.active = true;
+            throw new CodexUnsupportedMethodError(
+              'turn/start',
+              '0.170.0',
+              'installed',
+            );
+          });
+      });
+      h.runtime.openFallback = jest.fn(
+        async (profile) => new FakeContext(profile),
+      );
+      const handle = await adapter.runSdk(
+        options({ checkLaunch: g.checkLaunch }),
+      );
+      const segments: CliOutputSegment[] = [];
+      handle.onSegment?.((segment) => segments.push(segment));
+      await expect(handle.done).rejects.toBe(g.refusal);
+      expect(h.runtime.openFallback).not.toHaveBeenCalled();
+      expect(segments).toContainEqual({
+        type: 'error',
+        content: 'desktop grant active',
+      });
+    },
+  );
+
+  it.each(['openai-codex', 'codex-api'] as const)(
+    'keeps a launched %s lane live when the grant starts before the fallback open of a later turn',
+    async (provider) => {
+      const g = grantCheck();
+      const { h, adapter } = setup(provider);
+      h.runtime.openFallback = jest.fn(
+        async (profile) => new FakeContext(profile),
+      );
+      const handle = await adapter.runSdk(
+        options({ checkLaunch: g.checkLaunch }),
+      );
+      await terminal(h.context);
+      await handle.done;
+      jest.spyOn(h.context, 'startTurn').mockImplementationOnce(async () => {
+        g.grant.active = true;
+        throw new CodexUnsupportedMethodError(
+          'turn/start',
+          '0.170.0',
+          'installed',
+        );
+      });
+      const segments: CliOutputSegment[] = [];
+      handle.onSegment?.((segment) => segments.push(segment));
+      const held = await handle.continue?.('held while the agent controls');
+      await expect(held?.done).rejects.toBe(g.refusal);
+      // Nothing started and nothing closed: the message can wait on the lane.
+      expect(h.runtime.openFallback).not.toHaveBeenCalled();
+      expect(h.context.close).not.toHaveBeenCalled();
+      expect(segments).not.toContainEqual(
+        expect.objectContaining({ type: 'error' }),
+      );
+
+      // The same lane takes the message once the grant ends.
+      g.grant.active = false;
+      const retried = await handle.continue?.('held while the agent controls');
+      await terminal(h.context, 'turn-2');
+      await expect(retried?.done).resolves.toBe(0);
+      expect(h.context.inputs).toHaveLength(2);
+      expect(h.context.close).not.toHaveBeenCalled();
+    },
+  );
+
+  it.each(['openai-codex', 'codex-api'] as const)(
+    'starts no later %s turn when the grant starts during its account read, and keeps the lane live',
+    async (provider) => {
+      const g = grantCheck();
+      const { h, adapter } = setup(provider);
+      const handle = await adapter.runSdk(
+        options({ checkLaunch: g.checkLaunch }),
+      );
+      await terminal(h.context);
+      await handle.done;
+      // The account read of this turn's dispatch is where the grant starts.
+      h.context.readBillingMode.mockImplementationOnce(async () => {
+        g.grant.active = true;
+        return provider === 'codex-api' ? 'api-key' : 'subscription';
+      });
+      const segments: CliOutputSegment[] = [];
+      handle.onSegment?.((segment) => segments.push(segment));
+      const held = await handle.continue?.('held while the agent controls');
+      await expect(held?.done).rejects.toBe(g.refusal);
+      // The turn was never sent, and the live context stays open.
+      expect(h.context.inputs).toHaveLength(1);
+      expect(h.context.close).not.toHaveBeenCalled();
+      expect(segments).not.toContainEqual(
+        expect.objectContaining({ type: 'error' }),
+      );
+    },
+  );
+
+  it.each(['openai-codex', 'codex-api'] as const)(
+    'runs no later %s compaction when the grant starts during its account read, and keeps the lane live',
+    async (provider) => {
+      const g = grantCheck();
+      const { h, adapter } = setup(provider);
+      const handle = await adapter.runSdk(
+        options({ checkLaunch: g.checkLaunch }),
+      );
+      await terminal(h.context);
+      await handle.done;
+      const compact = jest.spyOn(h.context, 'compact');
+      h.context.readBillingMode.mockImplementationOnce(async () => {
+        g.grant.active = true;
+        return provider === 'codex-api' ? 'api-key' : 'subscription';
+      });
+      const held = await handle.continue?.('/compact');
+      await expect(held?.done).rejects.toBe(g.refusal);
+      expect(compact).not.toHaveBeenCalled();
+      expect(h.context.close).not.toHaveBeenCalled();
+    },
+  );
+
+  describe('refusal of the host spawn gate', () => {
+    const hostRefusal = () =>
+      Object.assign(new Error('desktop grant active'), {
+        errorCode: 'DESKTOP_GRANT_ACTIVE',
+      });
+
+    it.each(['openai-codex', 'codex-api'] as const)(
+      'keeps the refusal of a %s lane open that the gate stops before beforeSpawn',
+      async (provider) => {
+        const { h, adapter } = setup(provider);
+        const refusal = hostRefusal();
+        const release = bindCodexSpawnGate(() => {
+          throw refusal;
+        });
+        h.runtime.open = jest.fn(async () => {
+          assertCodexSpawnAllowed();
+          throw new Error('Codex context could not be opened');
+        });
+        try {
+          await expect(adapter.runSdk(options())).rejects.toBe(refusal);
+        } finally {
+          release();
+        }
+      },
+    );
+
+    it.each(['openai-codex'] as const)(
+      'keeps the refusal of the account probe of a %s lane that the gate stops',
+      async (provider) => {
+        const { h, adapter } = setup(provider);
+        const refusal = hostRefusal();
+        h.runtime.probeAccount = jest.fn(async () => ({
+          source: 'provider-cli' as const,
+          checkedAt: 1,
+          status: 'unavailable' as const,
+          stage: 'start' as const,
+          refusal,
+        }));
+        await expect(adapter.runSdk(options())).rejects.toBe(refusal);
+        expect(h.runtime.open).not.toHaveBeenCalled();
+      },
+    );
+
+    it.each(['openai-codex', 'codex-api'] as const)(
+      'keeps the refusal of a %s stopped-lane catalog read',
+      async (provider) => {
+        const { h, adapter } = setup(provider);
+        const refusal = hostRefusal();
+        const release = bindCodexSpawnGate(() => {
+          throw refusal;
+        });
+        h.runtime.openCatalog = jest.fn(async () => {
+          assertCodexSpawnAllowed();
+          throw new Error('Codex context could not be opened');
+        });
+        try {
+          await expect(adapter.stoppedLaneCatalog()).rejects.toBe(refusal);
+        } finally {
+          release();
+        }
+      },
+    );
+
+    it('shows the real open error after a held turn, and does not hold the message again', async () => {
+      const g = grantCheck();
+      const { h, adapter } = setup('openai-codex');
+      h.runtime.openFallback = jest.fn(async () => {
+        throw new Error('bundled Codex is missing');
+      });
+      const handle = await adapter.runSdk(
+        options({ checkLaunch: g.checkLaunch }),
+      );
+      await terminal(h.context);
+      await handle.done;
+      const unsupported = () =>
+        new CodexUnsupportedMethodError('turn/start', '0.170.0', 'installed');
+      jest
+        .spyOn(h.context, 'startTurn')
+        .mockImplementationOnce(async () => {
+          g.grant.active = true;
+          throw unsupported();
+        })
+        .mockRejectedValueOnce(unsupported());
+      const held = await handle.continue?.('held');
+      await expect(held?.done).rejects.toBe(g.refusal);
+      expect(h.runtime.openFallback).not.toHaveBeenCalled();
+
+      // The grant ends. The open now fails for its own reason, and that reason
+      // reaches the caller instead of the old refusal.
+      g.grant.active = false;
+      const next = await handle.continue?.('held');
+      await expect(next?.done).rejects.toThrow('bundled Codex is missing');
+      expect(h.runtime.openFallback).toHaveBeenCalledTimes(1);
+      // A real failure is not a held turn: no reopen waits for the next turn.
+      const after = await handle.continue?.('again').catch(() => undefined);
+      await after?.done.catch(() => undefined);
+      expect(h.runtime.openFallback).toHaveBeenCalledTimes(1);
+    });
+
+    it.each(['openai-codex', 'codex-api'] as const)(
+      'keeps a launched %s lane usable when the grant starts during the reopen of a later turn',
+      async (provider) => {
+        const g = grantCheck();
+        const { h, adapter } = setup(provider);
+        let reopened: FakeContext | undefined;
+        let calls = 0;
+        h.runtime.openFallback = jest.fn(async (profile, identity, ...rest) => {
+          calls += 1;
+          const options = rest.at(-1) as { beforeSpawn?: () => void };
+          // The grant starts after the check before the open and stops the spawn.
+          if (calls === 1) g.grant.active = true;
+          options.beforeSpawn?.();
+          reopened = new FakeContext(profile, identity);
+          return reopened;
+        });
+        const handle = await adapter.runSdk(
+          options({ checkLaunch: g.checkLaunch }),
+        );
+        await terminal(h.context);
+        await handle.done;
+        jest
+          .spyOn(h.context, 'startTurn')
+          .mockRejectedValueOnce(
+            new CodexUnsupportedMethodError(
+              'turn/start',
+              '0.170.0',
+              'installed',
+            ),
+          );
+        const held = await handle.continue?.('held');
+        await expect(held?.done).rejects.toBe(g.refusal);
+        expect(handle.supportsContinuation?.()).toBe(true);
+
+        // The grant ends: the next turn opens the thread again and runs.
+        g.grant.active = false;
+        const next = await handle.continue?.('held');
+        if (!reopened) throw new Error('The thread was not reopened');
+        await terminal(reopened, 'turn-1');
+        await expect(next?.done).resolves.toBe(0);
+        expect(reopened.inputs).toHaveLength(1);
+        expect(calls).toBe(2);
+      },
+    );
+
+    /**
+     * A launched lane whose reopen after a failed turn start a grant refused,
+     * so the next operation has to open the thread again first.
+     */
+    async function pendingReopenLane(
+      onReopen?: (context: FakeContext, beforeSpawn?: () => void) => unknown,
+    ) {
+      const g = grantCheck();
+      const { h, adapter } = setup('openai-codex');
+      let reopened: FakeContext | undefined;
+      let calls = 0;
+      h.runtime.openFallback = jest.fn(async (profile, identity, ...rest) => {
+        calls += 1;
+        const options = rest.at(-1) as { beforeSpawn?: () => void };
+        if (calls === 1) g.grant.active = true;
+        options.beforeSpawn?.();
+        reopened = new FakeContext(profile, identity);
+        await onReopen?.(reopened, options.beforeSpawn);
+        return reopened;
+      });
+      const handle = await adapter.runSdk(
+        options({ checkLaunch: g.checkLaunch }),
+      );
+      await terminal(h.context);
+      await handle.done;
+      jest
+        .spyOn(h.context, 'startTurn')
+        .mockRejectedValueOnce(
+          new CodexUnsupportedMethodError('turn/start', '0.170.0', 'installed'),
+        );
+      const held = await handle.continue?.('held');
+      await expect(held?.done).rejects.toBe(g.refusal);
+      const reopenedContext = (): FakeContext => {
+        if (!reopened) throw new Error('The thread was not reopened');
+        return reopened;
+      };
+      return { g, h, handle, reopenedContext, opens: () => calls };
+    }
+
+    it.each([false, true])(
+      'shares overlapping pending reopens and retries after refusal (%s)',
+      async (refuse) => {
+        let release!: () => void;
+        const waiting = new Promise<void>((resolve) => {
+          release = resolve;
+        });
+        let entered!: () => void;
+        const opening = new Promise<void>((resolve) => {
+          entered = resolve;
+        });
+        let attempts = 0;
+        const { g, handle, reopenedContext, opens } = await pendingReopenLane(
+          async (_context, beforeSpawn) => {
+            attempts += 1;
+            if (attempts !== 1) return;
+            entered();
+            await waiting;
+            if (refuse) {
+              g.grant.active = true;
+              // Register the refusal through the same launch check as a spawn.
+              beforeSpawn?.();
+            }
+          },
+        );
+        g.grant.active = false;
+        const pumps = jest.spyOn(FakeContext.prototype, 'events');
+        const before = opens();
+        const catalog = handle.listTurnOptions?.();
+        await opening;
+        const next = await handle.continue?.('overlapping');
+        // Let the continuation reach ensureOpen while the catalog is opening.
+        await new Promise<void>((resolve) => setImmediate(resolve));
+        expect(opens()).toBe(before + 1);
+        if (refuse) {
+          const catalogRefused = expect(catalog).rejects.toBe(g.refusal);
+          const turnRefused = expect(next?.done).rejects.toBe(g.refusal);
+          release();
+          await Promise.all([catalogRefused, turnRefused]);
+          expect(pumps).not.toHaveBeenCalled();
+          expect(handle.supportsContinuation?.()).toBe(true);
+          g.grant.active = false;
+          await handle.listTurnOptions?.();
+          expect(opens()).toBe(before + 2);
+        } else {
+          release();
+          await catalog;
+          await terminal(reopenedContext());
+          await expect(next?.done).resolves.toBe(0);
+        }
+        expect(pumps).toHaveBeenCalledTimes(1);
+        handle.abort.abort();
+      },
+    );
+
+    it('opens a lane with a pending reopen again for /compact instead of closing it', async () => {
+      const { g, handle, reopenedContext } = await pendingReopenLane();
+
+      // The reopen is still refused: /compact keeps the lane, as a turn does.
+      const refused = await handle.continue?.('/compact');
+      await expect(refused?.done).rejects.toBe(g.refusal);
+      expect(handle.supportsContinuation?.()).toBe(true);
+
+      // The grant ends: /compact opens the thread again, then compacts it.
+      g.grant.active = false;
+      const compacted = await handle.continue?.('/compact');
+      await expect(compacted?.done).resolves.toBe(0);
+      expect(reopenedContext().close).not.toHaveBeenCalled();
+      expect(handle.supportsContinuation?.()).toBe(true);
+    });
+
+    it('opens a lane with a pending reopen again for a skill command', async () => {
+      const skill = {
+        type: 'skill',
+        name: 'session-handoff',
+        path: '/skills/session-handoff/SKILL.md',
+      } as const;
+      const { g, handle, reopenedContext } = await pendingReopenLane(
+        (context) => context.resolveSkillCommand.mockResolvedValue(skill),
+      );
+      // The lookup that needs the reopen is refused by `continue()` itself.
+      await expect(handle.continue?.('/session-handoff go')).rejects.toBe(
+        g.refusal,
+      );
+      expect(handle.supportsContinuation?.()).toBe(true);
+
+      g.grant.active = false;
+      await handle.continue?.('/session-handoff go');
+      expect(reopenedContext().resolveSkillCommand).toHaveBeenCalled();
+      expect(reopenedContext().inputs.at(-1)).toMatchObject({ skill });
+    });
+
+    it('opens a lane with a pending reopen again for a model or effort change', async () => {
+      const { g, handle, reopenedContext } = await pendingReopenLane();
+      await expect(handle.applyTurnSettings?.({ model: 'gpt-x' })).rejects.toBe(
+        g.refusal,
+      );
+      expect(handle.supportsContinuation?.()).toBe(true);
+
+      g.grant.active = false;
+      const update = jest.spyOn(FakeContext.prototype, 'updateNextTurn');
+      await expect(
+        handle.applyTurnSettings?.({ model: 'gpt-x' }),
+      ).resolves.toMatchObject({ model: 'gpt-x', appliesAt: 'next-turn' });
+      expect(update).toHaveBeenCalledWith({ model: 'gpt-x' });
+      expect(reopenedContext()).toBeDefined();
+    });
+
+    it('opens a lane with a pending reopen again for the turn options', async () => {
+      const { g, handle, opens } = await pendingReopenLane();
+      await expect(handle.listTurnOptions?.()).rejects.toBe(g.refusal);
+      expect(handle.supportsContinuation?.()).toBe(true);
+      const attempts = opens();
+
+      g.grant.active = false;
+      await expect(handle.listTurnOptions?.()).resolves.toMatchObject({
+        commands: expect.any(Array),
+      });
+      expect(opens()).toBe(attempts + 1);
+    });
+  });
+
+  it.each(['openai-codex', 'codex-api'] as const)(
+    'checks the grant again right before the %s App Server spawns and keeps the refusal',
+    async (provider) => {
+      const g = grantCheck();
+      const { h, adapter } = setup(provider);
+      let spawned = false;
+      h.runtime.open = jest.fn(async (...args) => {
+        const beforeSpawn = args[6]?.beforeSpawn;
+        expect(beforeSpawn).toEqual(expect.any(Function));
+        // The runtime awaits (executable selection, admission) after the
+        // check of the adapter; the grant starts in that window.
+        await Promise.resolve();
+        g.grant.active = true;
+        try {
+          beforeSpawn?.();
+          spawned = true;
+        } catch {
+          // The runtime reports its own open error, not the refusal.
+        }
+        throw new Error('Codex context could not be opened');
+      });
+      await expect(
+        adapter.runSdk(options({ checkLaunch: g.checkLaunch })),
+      ).rejects.toBe(g.refusal);
+      expect(spawned).toBe(false);
+    },
+  );
+
+  it.each(['openai-codex', 'codex-api'] as const)(
+    'checks the grant before a respawn of a %s lane that already launched',
+    async (provider) => {
+      const g = grantCheck();
+      const { h, adapter } = setup(provider);
+      const handle = await adapter.runSdk(
+        options({ checkLaunch: g.checkLaunch }),
+      );
+      await terminal(h.context);
+      await handle.done;
+      const beforeSpawn = jest.mocked(h.runtime.open).mock.calls[0]?.[6]
+        ?.beforeSpawn;
+      expect(beforeSpawn).toEqual(expect.any(Function));
+
+      // The lane launched with no grant: its later spawn passes.
+      expect(() => beforeSpawn?.()).not.toThrow();
+      g.grant.active = true;
+      expect(() => beforeSpawn?.()).toThrow(g.refusal);
+    },
+  );
+
+  it.each(['openai-codex', 'codex-api'] as const)(
+    'closes the context when the grant starts before the first %s compaction of a resume',
+    async (provider) => {
+      const g = grantCheck();
+      let compact: jest.SpyInstance | undefined;
+      const { h, adapter } = setup(provider, (context, attempt) => {
+        if (attempt !== 2) return;
+        compact = jest.spyOn(context, 'compact');
+        grantOnDispatchRead(context, g.grant);
+      });
+      const first = await adapter.runSdk(options());
+      await terminal(h.context);
+      await first.done;
+      first.abort.abort();
+
+      const resumed = await adapter.runSdk(
+        options({
+          resumeSessionId: 'thread-1',
+          task: '/compact',
+          checkLaunch: g.checkLaunch,
+        }),
+      );
+      const segments: CliOutputSegment[] = [];
+      resumed.onSegment?.((segment) => segments.push(segment));
+      await expect(resumed.done).rejects.toBe(g.refusal);
+      expect(h.contexts).toHaveLength(2);
+      expect(compact).toBeDefined();
+      expect(compact).not.toHaveBeenCalled();
+      expect(h.context.inputs).toHaveLength(0);
+      expect(h.context.close).toHaveBeenCalledTimes(1);
+      expect(segments).toContainEqual({
+        type: 'error',
+        content: 'desktop grant active',
+      });
+    },
+  );
+
   it('closes the lane on revocation before a continuation reaches the child', async () => {
     const { h, adapter, source } = setup();
     const handle = await adapter.runSdk(options());
@@ -739,6 +1368,49 @@ describe('explicit Codex provider binding', () => {
 });
 
 describe('CodexAppServerLaneAdapter', () => {
+  it('opens no runtime when the launch check throws after the setup awaits', async () => {
+    const h = harness();
+    const refusal = new Error('launch refused');
+    await expect(
+      h.adapter.runSdk(
+        options({
+          checkLaunch: () => {
+            throw refusal;
+          },
+        }),
+      ),
+    ).rejects.toBe(refusal);
+    expect(h.binary.resolve).toHaveBeenCalledTimes(1);
+    expect(h.runtime.open).not.toHaveBeenCalled();
+  });
+
+  it('starts no turn when the grant starts during the Ptah catalog wait', async () => {
+    const h = harness();
+    const g = grantCheck();
+    const probe = {
+      get: jest.fn(() => undefined),
+      waitFor: jest.fn(async () => undefined),
+      waitForCatalog: jest.fn(async () => {
+        g.grant.active = true;
+        return {
+          agentId: 'lane-1',
+          port: 51820,
+          method: 'tools/list' as const,
+          time: Date.now(),
+        };
+      }),
+    };
+    await expect(
+      h.adapter.runSdk(
+        options({ attachmentProbe: probe, checkLaunch: g.checkLaunch }),
+      ),
+    ).rejects.toBe(g.refusal);
+    expect(h.runtime.open).toHaveBeenCalledTimes(1);
+    expect(h.context.inputs).toHaveLength(0);
+    expect(h.context.close).toHaveBeenCalledTimes(1);
+    expect(h.writers.has('thread-1')).toBe(false);
+  });
+
   it('opens the current executable when Codex moved after its detection', async () => {
     const h = harness();
     const handle = await h.adapter.runSdk(
@@ -1971,7 +2643,10 @@ describe('CodexAppServerLaneAdapter', () => {
     await new Promise((resolve) => setImmediate(resolve));
     const steer = jest.spyOn(h.context, 'steer');
     await expect(handle.steer?.('follow up')).resolves.toBeUndefined();
-    expect(steer).toHaveBeenCalledWith({ text: 'follow up' }, 'turn-1');
+    expect(steer).toHaveBeenCalledWith(
+      { text: 'follow up', beforeSubmit: expect.any(Function) },
+      'turn-1',
+    );
     expect(h.context.inputs.at(-1)?.text).toBe('follow up');
     expect(handle.queueForNextTurn).toBeDefined();
     jest.spyOn(h.context, 'steer').mockResolvedValueOnce({
@@ -1982,6 +2657,27 @@ describe('CodexAppServerLaneAdapter', () => {
     await expect(handle.steer?.('stale')).rejects.toThrow(
       'Codex active turn changed',
     );
+    await terminal(h.context);
+    await handle.done;
+    handle.abort.abort();
+  });
+
+  it('refuses a steer during a grant and sends nothing', async () => {
+    const g = grantCheck();
+    const h = harness();
+    const handle = await h.adapter.runSdk(
+      options({ checkLaunch: g.checkLaunch }),
+    );
+    for (let tick = 0; tick < 20 && h.context.inputs.length === 0; tick += 1)
+      await new Promise((resolve) => setImmediate(resolve));
+    await new Promise((resolve) => setImmediate(resolve));
+    const steer = jest.spyOn(h.context, 'steer');
+    g.grant.active = true;
+    await expect(handle.steer?.('follow up')).rejects.toBe(g.refusal);
+    expect(steer).not.toHaveBeenCalled();
+    g.grant.active = false;
+    await expect(handle.steer?.('follow up')).resolves.toBeUndefined();
+    expect(steer).toHaveBeenCalledTimes(1);
     await terminal(h.context);
     await handle.done;
     handle.abort.abort();
@@ -2002,6 +2698,30 @@ describe('CodexAppServerLaneAdapter', () => {
     expect(h.context.inputs.at(-1)?.text).toContain('continue work');
     await terminal(h.context, 'turn-2');
     await next?.done;
+    handle.abort.abort();
+  });
+
+  it('keeps a budget warning for the next turn when a grant refuses the turn', async () => {
+    const g = grantCheck();
+    const h = harness();
+    const handle = await h.adapter.runSdk(
+      options({ checkLaunch: g.checkLaunch }),
+    );
+    await terminal(h.context);
+    await handle.done;
+    handle.queueForNextTurn?.('Budget warning: prepare a handoff.');
+    // The grant refuses the turn at its dispatch.
+    g.grant.active = true;
+    const refused = await handle.continue?.('held work');
+    await expect(refused?.done).rejects.toBe(g.refusal);
+
+    g.grant.active = false;
+    const next = await handle.continue?.('held work');
+    expect(h.context.inputs.at(-1)?.text).toContain(
+      'Budget warning: prepare a handoff.',
+    );
+    await terminal(h.context, 'turn-2');
+    await expect(next?.done).resolves.toBe(0);
     handle.abort.abort();
   });
 
@@ -2505,6 +3225,25 @@ describe('CodexAppServerLaneAdapter', () => {
     });
   });
 
+  it('does not report credentials as unusable when the host gate refuses the check', async () => {
+    const h = harness();
+    const release = bindCodexSpawnGate(() => {
+      throw new Error('desktop grant active');
+    });
+    try {
+      jest.mocked(h.credentials.check).mockImplementation(async () => {
+        assertCodexSpawnAllowed();
+        return 'fresh';
+      });
+      await expect(h.adapter.ensureTokensFresh()).resolves.toBe(false);
+      expect(h.logger.warn).not.toHaveBeenCalledWith(expect.any(String), {
+        status: 'unreadable',
+      });
+    } finally {
+      release();
+    }
+  });
+
   it('starts a new bundled thread and moves its writer when a fresh first turn lacks a method', async () => {
     const h = harness((context, attempt) => {
       if (attempt === 1)
@@ -2540,6 +3279,7 @@ describe('CodexAppServerLaneAdapter', () => {
       'turn/start',
       undefined,
       new Map([['mcp.ptah.authorization', MCP_TOKEN]]),
+      { beforeSpawn: expect.any(Function) },
     );
     expect(h.context.close).toHaveBeenCalledTimes(1);
     expect(handle.getSessionId?.()).toBe('thread-2');
@@ -2586,6 +3326,7 @@ describe('CodexAppServerLaneAdapter', () => {
       'turn/start',
       undefined,
       new Map([['mcp.ptah.authorization', MCP_TOKEN]]),
+      { beforeSpawn: expect.any(Function) },
     );
     expect(h.writers.has('thread-1')).toBe(true);
     if (!bundled) throw new Error('Bundled context was not opened');
@@ -2632,6 +3373,7 @@ describe('CodexAppServerLaneAdapter', () => {
       '/bin/codex',
       undefined,
       new Map([['mcp.ptah.authorization', MCP_TOKEN]]),
+      { beforeSpawn: expect.any(Function) },
     );
     await terminal(h.context);
     await handle.done;
@@ -3177,6 +3919,7 @@ describe('CodexAppServerLaneAdapter lane turn input (B7)', () => {
     await handle.steer?.('look', { images: [image] });
     expect(h.context.inputs.at(-1)).toEqual({
       text: 'look',
+      beforeSubmit: expect.any(Function),
       attachments: [
         { type: 'image', data: image.data, mediaType: 'image/png' },
       ],

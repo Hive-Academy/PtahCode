@@ -50,7 +50,11 @@ import {
   SPAWN_REPLY_DEADLINE_MS,
 } from '../mcp-core/agent-spawn-deadline';
 import type { IOutputChannel } from '@ptah-extension/platform-core';
-import type { Logger } from '@ptah-extension/vscode-core';
+import {
+  desktopApprovalGuard,
+  RpcUserError,
+  type Logger,
+} from '@ptah-extension/vscode-core';
 import type { CliDetectionResult } from '@ptah-extension/shared';
 import type {
   MCPRequest,
@@ -166,6 +170,36 @@ function toolError(
       structuredContent: { ptah_code: ptahCode, ...extra },
     },
   };
+}
+
+/**
+ * The refusal of a call while an agent holds the desktop, or null when the
+ * call may run. `guardName` is the name of the same tool on the in-process
+ * server, so both surfaces refuse the same calls. With no `guardName` the
+ * tool has no class, and during a grant it is refused (fail closed). The
+ * grant state lives in the process that holds the desktop grant; a server
+ * process that never binds it refuses nothing here.
+ */
+export function desktopGrantRefusal(
+  request: MCPRequest,
+  tool: string,
+  guardName: string | undefined,
+  args: unknown,
+): MCPResponse | null {
+  try {
+    if (guardName === undefined) {
+      desktopApprovalGuard.assertClassified(false);
+    } else {
+      desktopApprovalGuard.assert(guardName, args);
+    }
+    return null;
+  } catch (error: unknown) {
+    if (!(error instanceof RpcUserError)) throw error;
+    return toolError(request, error.message, 'mcp_tool_failed', {
+      tool,
+      error_code: error.errorCode,
+    });
+  }
 }
 
 /** Budget-step diagnostics go to the dispatcher's logger at warn. */
@@ -475,6 +509,13 @@ export class AgentToolDispatcher {
     request: MCPRequest,
     args: unknown,
   ): Promise<MCPResponse> {
+    const refusal = desktopGrantRefusal(
+      request,
+      'agent_spawn',
+      'ptah_agent_spawn',
+      args,
+    );
+    if (refusal) return refusal;
     const parsed = parseArgs(AgentSpawnArgsSchema, args);
     if (!parsed.ok) {
       return toolError(
@@ -962,6 +1003,13 @@ export class AgentToolDispatcher {
     request: MCPRequest,
     args: unknown,
   ): Promise<MCPResponse> {
+    const refusal = desktopGrantRefusal(
+      request,
+      'agent_message',
+      'ptah_agent_message',
+      args,
+    );
+    if (refusal) return refusal;
     // The SAME schema the HTTP surface validates.
     const parsed = parseArgs(AgentMessageArgsSchema, args);
     if (!parsed.ok) {

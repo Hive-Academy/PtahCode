@@ -244,6 +244,8 @@ export class CodexSelectionSnapshot implements CodexSelectionSnapshotPort {
   private selection?: CodexSelection;
   private generation = 0;
   private readonly fallbackByInstalled = new WeakMap<CodexExecutableSelection, CodexExecutableSelection>();
+  /** The fallback that an earlier call activated, so a repeated call (a reopen that a grant held) gets the same one. */
+  private readonly activatedFallback = new WeakMap<CodexExecutableSelection, CodexExecutableSelection>();
   // Keyed by canonical path + reported version: another executable, or a new
   // build at the same path, is probed again instead of inheriting the mark.
   private readonly unsupportedInstalled = new Map<string, string>();
@@ -282,6 +284,8 @@ export class CodexSelectionSnapshot implements CodexSelectionSnapshotPort {
       } };
   }
   async activateFallback(failed: CodexExecutableSelection, method?: string): Promise<CodexExecutableSelection> {
+    const activated = this.activatedFallback.get(failed);
+    if (activated) return activated;
     const wasCurrent = this.selection?.selected === failed;
     if (failed.source === 'installed') this.markUnsupported(failed, method ?? 'unknown');
     const bundledFallback = this.fallbackByInstalled.get(failed);
@@ -290,6 +294,7 @@ export class CodexSelectionSnapshot implements CodexSelectionSnapshotPort {
     this.fallbackByInstalled.delete(failed);
     const fallback = { ...bundledFallback,
       reason: `Installed Codex ${failed.version} lacks required method ${method ?? 'unknown'}; using bundled Codex ${bundledFallback.version}.` };
+    this.activatedFallback.set(failed, fallback);
     if (wasCurrent)
       this.selection = { selected: fallback };
     return fallback;

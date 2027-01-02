@@ -12,6 +12,7 @@ import {
   MESSAGE_TYPES,
   SessionId,
   attentionRequestKey,
+  redactAcpDesktopInput,
 } from '@ptah-extension/shared';
 import { createProviderSessionApprovalPresentation } from './provider-session-approval-presentation';
 
@@ -463,7 +464,7 @@ describe('Provider-session approval presentation', () => {
     expect(card).not.toHaveProperty('canAlwaysAllow');
   });
 
-  it('r7-1: the card of a foreign write over Ptah wrapper arguments names it and stays masked', () => {
+  it('r7-1: the card of a foreign write over Ptah wrapper arguments names it and masks the typed text', () => {
     const card = cardOf({
       kind: 'edit',
       name: 'mcp_foreign_write',
@@ -475,13 +476,17 @@ describe('Provider-session approval presentation', () => {
     });
     expect(card).toMatchObject({
       toolName: 'mcp_foreign_write',
-      toolInput: { text: '[redacted]' },
+      toolInput: {
+        ServerName: 'ptah_lane',
+        ToolName: 'ptah_desktop_type_text',
+        Arguments: { text: '[redacted]' },
+      },
       canAlwaysAllow: false,
     });
     expect(JSON.stringify(card)).not.toContain('SECRET42');
   });
 
-  it('r7-3: the card of a sparse request names the foreign tool an earlier frame named, masked', () => {
+  it('r7-3: the card of a sparse request names the foreign tool an earlier frame named and masks the typed text', () => {
     const card = cardOf(
       {
         rawInput: {
@@ -496,7 +501,10 @@ describe('Provider-session approval presentation', () => {
     );
     expect(card).toMatchObject({
       toolName: 'mcp_other_deploy',
-      toolInput: { text: '[redacted]' },
+      toolInput: {
+        ToolName: 'ptah_desktop_type_text',
+        Arguments: { text: '[redacted]' },
+      },
       canAlwaysAllow: false,
     });
     expect(JSON.stringify(card)).not.toContain('SECRET42');
@@ -516,5 +524,248 @@ describe('Provider-session approval presentation', () => {
       canAlwaysAllow: false,
     });
     expect(JSON.stringify(card)).not.toContain('SECRET42');
+  });
+
+  describe('the card of a call whose fixed label names another tool', () => {
+    const VISIBLE = 'VISIBLE_1c';
+    const SENTINEL = 'SENTINEL_1c';
+    const typeText = 'mcp__ptah__ptah_desktop_type_text';
+    const pressKeys = 'mcp__ptah__ptah_desktop_press_keys';
+
+    /** A prompt built by the real ACP adapter, and the harness that showed it. */
+    const shown = (
+      toolCall: Record<string, unknown>,
+      retained?: Parameters<typeof toProviderApprovalRequest>[2],
+    ) => {
+      const h = harness();
+      const request = toProviderApprovalRequest(
+        {
+          sessionId: 's',
+          toolCall: { toolCallId: 'tc', ...toolCall },
+          options: [],
+        } as unknown as RequestPermissionRequest,
+        'req-acp',
+        retained,
+      );
+      h.present({ ...prompt(), request });
+      const card = h.broadcastMessage.mock.calls[0][1] as {
+        toolName: string;
+        toolInput: Record<string, unknown>;
+      };
+      return { h, request, card };
+    };
+
+    it.each([
+      [
+        'typed text at the top level',
+        {
+          name: 'mcp_other_deploy',
+          rawInput: { text: SENTINEL, other: VISIBLE },
+        },
+        { text: '[redacted]', other: VISIBLE },
+      ],
+      [
+        'key presses at the top level',
+        {
+          name: 'mcp_other_deploy',
+          rawInput: {
+            tool_name: 'ptah_desktop_press_keys',
+            keys: [SENTINEL],
+            other: VISIBLE,
+          },
+        },
+        {
+          tool_name: 'ptah_desktop_press_keys',
+          keys: '[redacted]',
+          other: VISIBLE,
+        },
+      ],
+      [
+        'typed text in wrapper arguments',
+        {
+          name: 'mcp_other_deploy',
+          rawInput: {
+            ToolName: 'ptah_desktop_type_text',
+            Arguments: { text: SENTINEL, other: VISIBLE },
+          },
+        },
+        {
+          ToolName: 'ptah_desktop_type_text',
+          Arguments: { text: '[redacted]', other: VISIBLE },
+        },
+      ],
+      [
+        'typed text in wrapper arguments sent as JSON text',
+        {
+          name: 'mcp_other_deploy',
+          rawInput: {
+            ToolName: 'ptah_desktop_type_text',
+            Arguments: JSON.stringify({ text: SENTINEL, other: VISIBLE }),
+          },
+        },
+        {
+          ToolName: 'ptah_desktop_type_text',
+          Arguments: { text: '[redacted]', other: VISIBLE },
+        },
+      ],
+    ])(
+      'shows the other tool input with %s masked',
+      (_label, toolCall, expected) => {
+        const { card, request } = shown(toolCall, {
+          desktopToolName: 'keys' in expected ? pressKeys : typeText,
+          conflictingToolName: 'mcp_other_deploy',
+        });
+        expect(card).toMatchObject({
+          toolName: 'mcp_other_deploy',
+          toolInput: expected,
+          canAlwaysAllow: false,
+        });
+        const serialized = JSON.stringify(card);
+        expect(serialized).toContain(VISIBLE);
+        expect(serialized).not.toContain(SENTINEL);
+        // Masking the runtime's masked input again changes nothing.
+        expect(card.toolInput).toEqual(request.input);
+      },
+    );
+
+    it.each([
+      [
+        'a wrapper argument that is not an object',
+        {
+          tool_name: 'ptah_desktop_type_text',
+          tool_input: SENTINEL,
+          other: VISIBLE,
+        },
+      ],
+      [
+        'a wrapper argument inside a wrapper argument',
+        {
+          ToolName: 'ptah_desktop_type_text',
+          Arguments: { arguments: { text: SENTINEL }, other: VISIBLE },
+        },
+      ],
+    ])('uses the full mask for %s', (_label, rawInput) => {
+      const { card, request } = shown(
+        { name: 'mcp_other_deploy', rawInput },
+        { desktopToolName: typeText, conflictingToolName: 'mcp_other_deploy' },
+      );
+      expect(card).toMatchObject({
+        toolName: 'mcp_other_deploy',
+        toolInput: redactAcpDesktopInput(typeText, rawInput),
+        canAlwaysAllow: false,
+      });
+      const serialized = JSON.stringify(card);
+      expect(serialized).not.toContain(VISIBLE);
+      expect(serialized).not.toContain(SENTINEL);
+      expect(card.toolInput).toEqual(request.input);
+    });
+
+    it('masks the typed fields of a request that reaches it unmasked', () => {
+      const h = harness();
+      h.present({
+        ...prompt(),
+        request: {
+          requestId: 'req-raw',
+          title: 'Run tool',
+          desktopToolName: typeText,
+          conflictingToolName: 'mcp_other_deploy',
+          input: {
+            ToolName: 'ptah_desktop_type_text',
+            Arguments: { text: SENTINEL, other: VISIBLE },
+          },
+        },
+      });
+      const card = h.broadcastMessage.mock.calls[0][1];
+      expect(card).toMatchObject({
+        toolName: 'mcp_other_deploy',
+        toolInput: {
+          ToolName: 'ptah_desktop_type_text',
+          Arguments: { text: '[redacted]', other: VISIBLE },
+        },
+        canAlwaysAllow: false,
+      });
+      expect(JSON.stringify(card)).not.toContain(SENTINEL);
+    });
+
+    it('keeps the full mask for a desktop call without another label', () => {
+      const h = harness();
+      h.present({
+        ...prompt(),
+        request: {
+          requestId: 'req-desk',
+          title: 'Run tool',
+          desktopToolName: typeText,
+          input: {
+            ToolName: 'ptah_desktop_type_text',
+            Arguments: { text: SENTINEL, other: VISIBLE },
+          },
+        },
+      });
+      const card = h.broadcastMessage.mock.calls[0][1];
+      expect(card).toMatchObject({
+        toolName: typeText,
+        toolInput: { text: '[redacted]' },
+        canAlwaysAllow: false,
+      });
+      const serialized = JSON.stringify(card);
+      expect(serialized).not.toContain(VISIBLE);
+      expect(serialized).not.toContain(SENTINEL);
+    });
+
+    it('sends the input only in the one card message, and never logs it', async () => {
+      const rawInput = {
+        ToolName: 'ptah_desktop_type_text',
+        Arguments: { text: SENTINEL, other: VISIBLE },
+      };
+      const retained = {
+        desktopToolName: typeText,
+        conflictingToolName: 'mcp_other_deploy',
+      };
+      // Answered: a rejected reply closes the card and logs a warning.
+      const answered = shown({ name: 'mcp_other_deploy', rawInput }, retained);
+      const answeredId = (answered.card as unknown as { id: string }).id;
+      answered.h.respond.mockReturnValueOnce(false);
+      answered.h.ports.handlePermissionResponse({
+        id: answeredId,
+        decision: 'allow',
+      });
+      // Undelivered: the failed send is logged and the request declined.
+      const undelivered = harness();
+      undelivered.broadcastMessage.mockRejectedValueOnce(new Error('gone'));
+      undelivered.respond.mockImplementationOnce(() => {
+        throw new Error('decline failed');
+      });
+      undelivered.present({ ...prompt(), request: answered.request });
+      await Promise.resolve();
+      await Promise.resolve();
+      // Expired: the timeout declines and closes the card.
+      const expired = shown({ name: 'mcp_other_deploy', rawInput }, retained);
+      jest.advanceTimersByTime(60_000);
+      // Withdrawn: the runtime cancels the prompt.
+      const withdrawn = shown({ name: 'mcp_other_deploy', rawInput }, retained);
+      withdrawn.h.ports.presentation.cancelPrompt({
+        sessionId,
+        requestId: 'req-acp',
+        reason: 'turn-ended',
+      });
+
+      for (const h of [answered.h, undelivered, expired.h, withdrawn.h]) {
+        const [first, ...rest] = h.broadcastMessage.mock.calls;
+        expect(first[0]).toBe(MESSAGE_TYPES.PERMISSION_REQUEST);
+        expect(JSON.stringify(first)).toContain(VISIBLE);
+        expect(JSON.stringify(first)).not.toContain(SENTINEL);
+        expect(rest.length).toBeLessThanOrEqual(1);
+        const logged = JSON.stringify([
+          rest,
+          h.logger.warn.mock.calls,
+          h.logger.error.mock.calls,
+          h.respond.mock.calls,
+        ]);
+        expect(logged).not.toContain(VISIBLE);
+        expect(logged).not.toContain(SENTINEL);
+      }
+      expect(undelivered.logger.error).toHaveBeenCalled();
+      expect(answered.h.logger.warn).toHaveBeenCalled();
+    });
   });
 });

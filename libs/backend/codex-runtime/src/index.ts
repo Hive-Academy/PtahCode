@@ -57,6 +57,11 @@ export type {
 export { CODEX_RUNTIME_TOKENS } from './lib/di/tokens';
 export { CodexRuntime, type CodexOpenOptions } from './lib/codex-runtime';
 export {
+  assertCodexSpawnAllowed,
+  bindCodexSpawnGate,
+  isCodexSpawnRefusal,
+} from './lib/codex-spawn-gate';
+export {
   CODEX_DEFAULT_AUTO_COMPACT_TOKENS,
   type CodexThreadLimits,
 } from './lib/codex-thread-limits';

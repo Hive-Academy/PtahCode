@@ -954,6 +954,10 @@ export class OpencodeCliAdapter implements CliAdapter {
       // Prompt is a positional arg; keep it LAST.
       args.push(prompt);
       assertCommandLineWithinLimit(spawnDescriptor.command, args);
+      // Every turn spawns a child: the host launch check runs right before it,
+      // with no await in between. A grant that began after the manager's check
+      // refuses the turn here.
+      options.checkLaunch?.();
       const settleModel = (code: number): number => {
         // A failed turn drops its unchecked model (M3); an aborted one proves nothing.
         if (

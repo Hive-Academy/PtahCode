@@ -1,11 +1,18 @@
 import type { Logger } from '@ptah-extension/vscode-core';
 import type { CodexChatSession } from './codex-chat-turn-stream';
+import { isCodexSpawnRefusal } from '@ptah-extension/codex-runtime';
 import { CodexChatAdapterError } from './codex-chat-adapter-error';
 import { SessionAdmissionRefusedError } from '../errors/session-admission-refused.error';
-import type { QueuedFollowUpSnapshot, SteerQueuedFollowUpResult } from '@ptah-extension/shared';
+import type {
+  QueuedFollowUpSnapshot,
+  SteerQueuedFollowUpResult,
+} from '@ptah-extension/shared';
 
 const MAX_PEER_MESSAGES = 32;
-type QueueSession = Pick<CodexChatSession, 'busy' | 'blocked' | 'closing' | 'abort'>;
+type QueueSession = Pick<
+  CodexChatSession,
+  'busy' | 'blocked' | 'closing' | 'abort'
+>;
 
 interface PeerMessage {
   run(): Promise<void>;
@@ -17,7 +24,10 @@ interface PeerMessage {
   idle: boolean;
   followUp?: QueuedFollowUpSnapshot;
   threadId?: string;
-  state?: (state: 'delivered' | 'withdrawn' | 'failed' | 'steered', reason?: string) => void;
+  state?: (
+    state: 'delivered' | 'withdrawn' | 'failed' | 'steered',
+    reason?: string,
+  ) => void;
   steering?: boolean;
 }
 
@@ -25,12 +35,23 @@ interface PeerMessage {
 export class CodexChatPeerQueue {
   private readonly queued = new Map<QueueSession, PeerMessage[]>();
   private readonly active = new Map<QueueSession, PeerMessage>();
-  private readonly receipts = new WeakMap<QueueSession, Map<string, { fingerprint: string; state: 'queued' | 'delivered' | 'withdrawn' | 'failed' | 'steered' }>>();
+  private readonly receipts = new WeakMap<
+    QueueSession,
+    Map<
+      string,
+      {
+        fingerprint: string;
+        state: 'queued' | 'delivered' | 'withdrawn' | 'failed' | 'steered';
+      }
+    >
+  >();
 
   constructor(private readonly logger: Logger) {}
 
   hasPending(session: QueueSession): boolean {
-    return this.active.has(session) || (this.queued.get(session)?.length ?? 0) > 0;
+    return (
+      this.active.has(session) || (this.queued.get(session)?.length ?? 0) > 0
+    );
   }
 
   /**
@@ -55,12 +76,28 @@ export class CodexChatPeerQueue {
   ): { accepted: boolean; admitted?: Promise<void> } {
     if (session.closing || session.abort.signal.aborted)
       throw new CodexChatAdapterError('unavailable', 'followUp');
-    const receipts = this.receipts.get(session) ?? new Map<string, { fingerprint: string; state: 'queued' | 'delivered' | 'withdrawn' | 'failed' | 'steered' }>();
+    const receipts =
+      this.receipts.get(session) ??
+      new Map<
+        string,
+        {
+          fingerprint: string;
+          state: 'queued' | 'delivered' | 'withdrawn' | 'failed' | 'steered';
+        }
+      >();
     this.receipts.set(session, receipts);
-    const fingerprint = JSON.stringify([snapshot.content, snapshot.files ?? [], snapshot.images ?? []]);
+    const fingerprint = JSON.stringify([
+      snapshot.content,
+      snapshot.files ?? [],
+      snapshot.images ?? [],
+    ]);
     const existing = receipts.get(snapshot.clientMessageId);
     if (existing) {
-      if (existing.fingerprint !== fingerprint || existing.state === 'withdrawn' || existing.state === 'failed')
+      if (
+        existing.fingerprint !== fingerprint ||
+        existing.state === 'withdrawn' ||
+        existing.state === 'failed'
+      )
         throw new CodexChatAdapterError('unavailable', 'FOLLOW_UP_ID_CONFLICT');
       return { accepted: false };
     }
@@ -76,12 +113,20 @@ export class CodexChatPeerQueue {
     // Held entries have no waiting caller after enqueue returns.
     // degradation-audit: reported - a rejected admission reaches the user through the entry's state callback.
     void admitted.catch(() => undefined);
-    pending.push({ run, resolve: resolveAdmission, reject: rejectAdmission,
-      admitted: false, idle: false, admissionId: undefined, followUp: snapshot,
-      threadId, state: (next, reason) => {
+    pending.push({
+      run,
+      resolve: resolveAdmission,
+      reject: rejectAdmission,
+      admitted: false,
+      idle: false,
+      admissionId: undefined,
+      followUp: snapshot,
+      threadId,
+      state: (next, reason) => {
         receipts.get(snapshot.clientMessageId)!.state = next;
         state(next, reason);
-      } });
+      },
+    });
     this.queued.set(session, pending);
     receipts.set(snapshot.clientMessageId, { fingerprint, state: 'queued' });
     this.startNext(session);
@@ -90,12 +135,16 @@ export class CodexChatPeerQueue {
 
   listFollowUps(session: QueueSession): readonly QueuedFollowUpSnapshot[] {
     return (this.queued.get(session) ?? []).flatMap((entry) =>
-      entry.followUp && !entry.steering ? [entry.followUp] : []);
+      entry.followUp && !entry.steering ? [entry.followUp] : [],
+    );
   }
 
   withdrawFollowUp(session: QueueSession, clientMessageId: string): boolean {
     const pending = this.queued.get(session);
-    const index = pending?.findIndex((entry) => entry.followUp?.clientMessageId === clientMessageId) ?? -1;
+    const index =
+      pending?.findIndex(
+        (entry) => entry.followUp?.clientMessageId === clientMessageId,
+      ) ?? -1;
     if (!pending || index < 0 || pending[index].steering) return false;
     const [entry] = pending.splice(index, 1);
     entry.state?.('withdrawn');
@@ -105,14 +154,19 @@ export class CodexChatPeerQueue {
   async steerFollowUp(
     session: QueueSession,
     clientMessageId: string,
-    steer: (snapshot: QueuedFollowUpSnapshot) => Promise<SteerQueuedFollowUpResult>,
+    steer: (
+      snapshot: QueuedFollowUpSnapshot,
+    ) => Promise<SteerQueuedFollowUpResult>,
   ): Promise<SteerQueuedFollowUpResult> {
     const entry = this.findQueued(session, clientMessageId);
     if (!entry || entry.steering) return { ok: false, code: 'NOT_QUEUED' };
     entry.steering = true;
     try {
       const result = await steer(entry.followUp!);
-      if ((result.ok || result.code === 'DELIVERY_UNCERTAIN') && this.findQueued(session, clientMessageId) === entry) {
+      if (
+        (result.ok || result.code === 'DELIVERY_UNCERTAIN') &&
+        this.findQueued(session, clientMessageId) === entry
+      ) {
         const pending = this.queued.get(session)!;
         pending.splice(pending.indexOf(entry), 1);
         entry.state?.(result.ok ? 'steered' : 'delivered');
@@ -124,8 +178,13 @@ export class CodexChatPeerQueue {
     }
   }
 
-  private findQueued(session: QueueSession, id: string): PeerMessage | undefined {
-    return this.queued.get(session)?.find((entry) => entry.followUp?.clientMessageId === id);
+  private findQueued(
+    session: QueueSession,
+    id: string,
+  ): PeerMessage | undefined {
+    return this.queued
+      .get(session)
+      ?.find((entry) => entry.followUp?.clientMessageId === id);
   }
 
   /**
@@ -139,21 +198,38 @@ export class CodexChatPeerQueue {
     onQueued?: () => void,
   ): Promise<void> {
     if (session.closing || session.abort.signal.aborted) {
-      return Promise.reject(admissionId
-        ? new SessionAdmissionRefusedError('session-ended', admissionId)
-        : new CodexChatAdapterError('unavailable', 'peerMessage'));
+      return Promise.reject(
+        admissionId
+          ? new SessionAdmissionRefusedError('session-ended', admissionId)
+          : new CodexChatAdapterError('unavailable', 'peerMessage'),
+      );
     }
-    if (admissionId && (session.busy || session.blocked || this.hasPending(session)))
-      return Promise.reject(new SessionAdmissionRefusedError('busy', admissionId));
+    if (
+      admissionId &&
+      (session.busy || session.blocked || this.hasPending(session))
+    )
+      return Promise.reject(
+        new SessionAdmissionRefusedError('busy', admissionId),
+      );
     const pending = this.queued.get(session) ?? [];
     if (pending.length + Number(this.active.has(session)) >= MAX_PEER_MESSAGES)
-      return Promise.reject(admissionId
-        ? new SessionAdmissionRefusedError('busy', admissionId)
-        : new CodexChatAdapterError('busy', 'peerQueueFull'));
+      return Promise.reject(
+        admissionId
+          ? new SessionAdmissionRefusedError('busy', admissionId)
+          : new CodexChatAdapterError('busy', 'peerQueueFull'),
+      );
 
     let entry!: PeerMessage;
     const result = new Promise<void>((resolve, reject) => {
-      entry = { run, resolve, reject, admitted: false, idle: false, admissionId, onQueued };
+      entry = {
+        run,
+        resolve,
+        reject,
+        admitted: false,
+        idle: false,
+        admissionId,
+        onQueued,
+      };
     });
     pending.push(entry);
     this.queued.set(session, pending);
@@ -206,7 +282,10 @@ export class CodexChatPeerQueue {
         error,
       );
       entry.reject(error);
-      entry.state?.('failed', 'Session ended before the follow-up was delivered.');
+      entry.state?.(
+        'failed',
+        'Session ended before the follow-up was delivered.',
+      );
     }
   }
 
@@ -225,52 +304,69 @@ export class CodexChatPeerQueue {
       return;
     }
     this.active.set(session, entry);
-    void Promise.resolve().then(() => {
-      if (this.active.get(session) !== entry) return;
-      return entry.run();
-    }).then(
-      () => {
+    void Promise.resolve()
+      .then(() => {
         if (this.active.get(session) !== entry) return;
-        entry.admitted = true;
-        entry.resolve();
-        entry.state?.('delivered');
-        if (entry.idle || !session.busy) this.finish(session, entry);
-      },
-      (error: unknown) => {
-        if (this.active.get(session) !== entry) return;
-        if (
-          error instanceof CodexChatAdapterError &&
-          error.code === 'busy' && error.operation === 'turn' &&
-          !entry.admissionId &&
-          !session.closing && !session.abort.signal.aborted
-        ) {
-          // A non-queue turn claimed busy after this entry was selected.
-          // Restore the head and wait for that turn's release notification.
-          this.active.delete(session);
-          entry.idle = false;
-          this.queued.get(session)?.unshift(entry);
-          this.startNext(session);
-          this.reportHeld(session, entry);
-          return;
-        }
-        entry.admitted = true;
-        if (entry.admissionId && error instanceof CodexChatAdapterError &&
+        return entry.run();
+      })
+      .then(
+        () => {
+          if (this.active.get(session) !== entry) return;
+          entry.admitted = true;
+          entry.resolve();
+          entry.state?.('delivered');
+          if (entry.idle || !session.busy) this.finish(session, entry);
+        },
+        (error: unknown) => {
+          if (this.active.get(session) !== entry) return;
+          if (
+            error instanceof CodexChatAdapterError &&
+            error.code === 'busy' &&
             error.operation === 'turn' &&
-            (error.code === 'busy' || error.code === 'unavailable')) {
-          entry.reject(new SessionAdmissionRefusedError(
-            session.closing || session.abort.signal.aborted ? 'session-ended' : 'busy',
-            entry.admissionId,
-            { cause: error },
-          ));
-        } else {
-          entry.reject(error instanceof CodexChatAdapterError
-            ? error
-            : new CodexChatAdapterError('runtime-failed', 'peerMessage', { cause: error }));
-        }
-        entry.state?.('failed', 'The follow-up could not be delivered.');
-        if (entry.idle || !session.busy) this.finish(session, entry);
-      },
-    );
+            !entry.admissionId &&
+            !session.closing &&
+            !session.abort.signal.aborted
+          ) {
+            // A non-queue turn claimed busy after this entry was selected.
+            // Restore the head and wait for that turn's release notification.
+            this.active.delete(session);
+            entry.idle = false;
+            this.queued.get(session)?.unshift(entry);
+            this.startNext(session);
+            this.reportHeld(session, entry);
+            return;
+          }
+          entry.admitted = true;
+          if (
+            entry.admissionId &&
+            error instanceof CodexChatAdapterError &&
+            error.operation === 'turn' &&
+            (error.code === 'busy' || error.code === 'unavailable')
+          ) {
+            entry.reject(
+              new SessionAdmissionRefusedError(
+                session.closing || session.abort.signal.aborted
+                  ? 'session-ended'
+                  : 'busy',
+                entry.admissionId,
+                { cause: error },
+              ),
+            );
+          } else {
+            // A desktop-grant spawn refusal keeps its own code for the caller.
+            entry.reject(
+              error instanceof CodexChatAdapterError ||
+                isCodexSpawnRefusal(error)
+                ? error
+                : new CodexChatAdapterError('runtime-failed', 'peerMessage', {
+                    cause: error,
+                  }),
+            );
+          }
+          entry.state?.('failed', 'The follow-up could not be delivered.');
+          if (entry.idle || !session.busy) this.finish(session, entry);
+        },
+      );
   }
 
   private finish(session: QueueSession, entry: PeerMessage): void {

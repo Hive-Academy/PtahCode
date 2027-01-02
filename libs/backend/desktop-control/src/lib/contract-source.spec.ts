@@ -169,10 +169,14 @@ describe('desktop-control contract and source invariants', () => {
         true,
       );
       for (const spec of collectModuleImports(sourceFile)) {
+        const isAuditNodeBuiltin =
+          path.basename(file) === 'desktop-audit-log.ts' &&
+          (spec === 'node:fs' || spec === 'node:path');
         const allowed =
           spec === '@ptah-extension/desktop-control-contracts' ||
           spec.startsWith('./') ||
-          spec.startsWith('../');
+          spec.startsWith('../') ||
+          isAuditNodeBuiltin;
         expect({ file, spec, allowed }).toEqual({
           file,
           spec,

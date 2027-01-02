@@ -16,6 +16,7 @@ import {
   CodexRequestRejectedError,
   CodexTurnTooLargeError,
   isCodexResumeProfileChangedError,
+  isCodexSpawnRefusal,
   type ApprovalSink,
   type CodexContext,
   type CodexExecutionProfile,
@@ -855,7 +856,12 @@ export class CodexChatAdapter implements NativeChatAdapter {
         ? await startUntilAdmitted(firstTurn)
         : firstTurn();
     } catch (error) {
-      const failure = admissionRejected ? error : this.failure(error, 'open');
+      // A host spawn-gate refusal (DESKTOP_GRANT_ACTIVE) passes unchanged so
+      // the caller keeps its refusal code and message.
+      const failure =
+        admissionRejected || isCodexSpawnRefusal(error)
+          ? error
+          : this.failure(error, 'open');
       // A closed tab can have ended this session already, and the same thread
       // can have resumed since. That session and its state are not ours.
       const owned = !session || this.sessions.get(session.id) === session;
@@ -993,7 +999,10 @@ export class CodexChatAdapter implements NativeChatAdapter {
         );
         if (!signal.aborted && matches() && billing?.billingMode === mode)
           return billing;
-      } catch {
+      } catch (error: unknown) {
+        // A host spawn-gate refusal carries no credential detail; it passes
+        // unchanged so the caller keeps DESKTOP_GRANT_ACTIVE.
+        if (isCodexSpawnRefusal(error)) throw error;
         // Never forward credential-service errors to the stream or logger.
       }
     }
@@ -1469,6 +1478,8 @@ export class CodexChatAdapter implements NativeChatAdapter {
         await session.context.steer({ text }, activeTurnId);
         return;
       } catch (error: unknown) {
+        // A host spawn-gate refusal passes unchanged, with its own code.
+        if (isCodexSpawnRefusal(error)) throw error;
         // Only a finished turn moves the answer to a new turn. Other refusals
         // reach the caller, which shows the failure notice.
         if (
@@ -1901,6 +1912,9 @@ export class CodexChatAdapter implements NativeChatAdapter {
           }
           return { ok: true };
         } catch (error: unknown) {
+          // A host spawn-gate refusal comes before any write. Throwing keeps
+          // the follow-up queued, and the caller gets the refusal's own code.
+          if (isCodexSpawnRefusal(error)) throw error;
           if (error instanceof CodexRequestRejectedError)
             return { ok: false, code: 'TURN_CHANGED' };
           // Nothing was written. Keep the queued input and explain the limit.
@@ -2037,6 +2051,7 @@ export class CodexChatAdapter implements NativeChatAdapter {
     try {
       return await action();
     } catch (error) {
+      if (isCodexSpawnRefusal(error)) throw error;
       throw this.failure(error, operation);
     }
   }

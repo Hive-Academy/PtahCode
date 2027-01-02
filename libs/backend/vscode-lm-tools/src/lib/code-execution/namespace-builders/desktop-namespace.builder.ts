@@ -3,14 +3,17 @@
  *
  * Host-neutral desktop control integration for AI agent access.
  * Delegates to a platform `DesktopControlPort` when provided, or falls back
- * to `DesktopControlService` backed by `NullDesktopBackend`.
+ * to `DesktopControlService` backed by `NullDesktopBackend` behind a closed
+ * grant gate.
  */
 import type {
   DesktopControlPort,
   DesktopPlatform,
 } from '@ptah-extension/desktop-control-contracts';
 import {
+  CapabilityFirstDesktopPort,
   DesktopControlService,
+  DesktopGrantService,
   NullDesktopBackend,
   normalizePlatform,
 } from '@ptah-extension/desktop-control';
@@ -31,15 +34,33 @@ function resolveHostPlatform(): DesktopPlatform {
 }
 
 /**
+ * A host without a desktop port gets the null backend behind a gate that no
+ * grant can open: the arbiter has no approval guard, and nobody asks it.
+ */
+function buildFallbackPort(): DesktopControlPort {
+  const backend = new NullDesktopBackend();
+  const auditLog = { append: () => Promise.resolve() };
+  const closed = new DesktopGrantService({
+    backend,
+    auditLog,
+    approvalGuardProbe: { isReady: () => false },
+  });
+  return new CapabilityFirstDesktopPort(
+    new DesktopControlService(backend, resolveHostPlatform(), closed.asGate(), {
+      auditLog,
+      getSessionGeneration: (session) => closed.getSessionGeneration(session),
+    }),
+  );
+}
+
+/**
  * Build the `ptah.desktop` namespace as a plain object literal.
  * Returns a class-free surface delegating to the resolved `DesktopControlPort`.
  */
 export function buildDesktopNamespace(
   deps: DesktopNamespaceDependencies = {},
 ): DesktopNamespace {
-  const port: DesktopControlPort =
-    deps.capabilities ??
-    new DesktopControlService(new NullDesktopBackend(), resolveHostPlatform());
+  const port: DesktopControlPort = deps.capabilities ?? buildFallbackPort();
 
   return {
     getCapabilities: () => port.getCapabilities(),

@@ -161,3 +161,4 @@ export * from './lib/tool-guidance/tool-call-summary';
 export * from './lib/types/rpc-bot-drafts.schemas';
 export * from './lib/types/rpc-bot-drafts.types';
 export * from './lib/desktop-control-redaction';
+export * from './lib/desktop-grant-activity';

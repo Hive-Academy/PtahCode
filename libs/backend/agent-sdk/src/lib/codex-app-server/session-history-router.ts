@@ -1,9 +1,13 @@
 import {
+  isCodexSpawnRefusal,
   normalizeCodexWorkspaceKey,
   type CodexHistoryReader,
   type CodexSessionHistory,
 } from '@ptah-extension/codex-runtime';
-import type { SessionMetadata, SessionMetadataStore } from '../session-metadata-store';
+import type {
+  SessionMetadata,
+  SessionMetadataStore,
+} from '../session-metadata-store';
 import type {
   CarryOverReadOptions,
   SessionHistoryReaderService,
@@ -17,7 +21,9 @@ import {
 import { projectProviderSessionCarryOverTranscript } from './provider-session-carry-over-projector';
 
 /** Turn and page caps of one bounded native carry-over read. */
-export type NativeCarryOverBound = Parameters<CodexHistoryReader['readHistoryTail']>[2];
+export type NativeCarryOverBound = Parameters<
+  CodexHistoryReader['readHistoryTail']
+>[2];
 
 export interface NativeSessionHistoryPort {
   /** Read the complete snapshot using execution.sessionId when the context mapping is absent. */
@@ -34,11 +40,17 @@ export interface NativeSessionHistoryPort {
  * A provider-session history snapshot, already projected to the events and
  * stats the renderer replays (the host projects native replay; A6).
  */
-export type ProviderSessionHistory = Pick<SessionHistoryReadResult, 'events' | 'stats'>;
+export type ProviderSessionHistory = Pick<
+  SessionHistoryReadResult,
+  'events' | 'stats'
+>;
 
 /** Host port reading a provider session's native replay by chat session id. */
 export interface ProviderSessionHistoryPort {
-  read(sessionId: string, signal?: AbortSignal): Promise<ProviderSessionHistory>;
+  read(
+    sessionId: string,
+    signal?: AbortSignal,
+  ): Promise<ProviderSessionHistory>;
 }
 
 /** Caller options of a full history read; `signal` reaches native ports that take one. */
@@ -59,13 +71,14 @@ export type SessionHistoryReadResult = Awaited<
 >;
 
 export type SessionHistoryRouteErrorCode =
-  | 'nativePortUnavailable'
-  | 'invalidNativeIdentity'
-  | 'nativeReadFailed';
+  'nativePortUnavailable' | 'invalidNativeIdentity' | 'nativeReadFailed';
 
 /** Public errors contain no session metadata, home path, or protocol payload. */
 export class SessionHistoryRouteError extends Error {
-  constructor(readonly code: SessionHistoryRouteErrorCode, cause?: unknown) {
+  constructor(
+    readonly code: SessionHistoryRouteErrorCode,
+    cause?: unknown,
+  ) {
     super(
       code === 'nativePortUnavailable'
         ? 'Session history is unavailable in this host.'
@@ -98,11 +111,10 @@ export class SessionHistoryRouter {
       SessionHistoryReaderService,
       'readSessionHistory' | 'readSessionEvents' | 'readCarryOverTranscript'
     >,
-    private readonly getNative: () => NativeSessionHistoryPort | null | undefined,
+    private readonly getNative: () =>
+      NativeSessionHistoryPort | null | undefined,
     private readonly getProviderSessions: () =>
-      | ProviderSessionHistoryPort
-      | null
-      | undefined = () => undefined,
+      ProviderSessionHistoryPort | null | undefined = () => undefined,
   ) {}
 
   async readSessionHistory(
@@ -130,9 +142,11 @@ export class SessionHistoryRouter {
     options?: { readonly signal?: AbortSignal },
   ): Promise<SessionHistoryReadResult['events']> {
     const session = await this.nativeSession(sessionId, workspacePath);
-    if (!session) return this.getLegacy().readSessionEvents(sessionId, workspacePath);
+    if (!session)
+      return this.getLegacy().readSessionEvents(sessionId, workspacePath);
     if (session.kind === 'provider-session')
-      return (await this.providerSessionHistory(sessionId, options?.signal)).events;
+      return (await this.providerSessionHistory(sessionId, options?.signal))
+        .events;
     const snapshot = await this.nativeHistory(session.metadata);
     return this.projectHistory(sessionId, snapshot).events;
   }
@@ -151,7 +165,11 @@ export class SessionHistoryRouter {
   ): Promise<CarryOverTranscript> {
     const session = await this.nativeSession(sessionId, workspacePath);
     if (!session)
-      return this.getLegacy().readCarryOverTranscript(sessionId, workspacePath, options);
+      return this.getLegacy().readCarryOverTranscript(
+        sessionId,
+        workspacePath,
+        options,
+      );
     if (session.kind === 'provider-session') {
       const { events } = await this.providerSessionHistory(
         sessionId,
@@ -193,7 +211,10 @@ export class SessionHistoryRouter {
       // workspace must be that workspace, as the Codex thread mapping is.
       let workspaceKey: string;
       try {
-        workspaceKey = normalizeCodexWorkspaceKey(workspacePath, process.platform);
+        workspaceKey = normalizeCodexWorkspaceKey(
+          workspacePath,
+          process.platform,
+        );
       } catch (error: unknown) {
         throw new SessionHistoryRouteError('invalidNativeIdentity', error);
       }
@@ -237,10 +258,11 @@ export class SessionHistoryRouter {
     }
   }
 
-  private async nativeHistory(session: SessionMetadata): Promise<CodexSessionHistory> {
+  private async nativeHistory(
+    session: SessionMetadata,
+  ): Promise<CodexSessionHistory> {
     const native = this.getNative();
-    if (!native)
-      throw new SessionHistoryRouteError('nativePortUnavailable');
+    if (!native) throw new SessionHistoryRouteError('nativePortUnavailable');
     return this.collapseNativeErrors(() => native.readHistory(session));
   }
 
@@ -253,7 +275,9 @@ export class SessionHistoryRouter {
     const readTail = native?.readHistoryTail;
     if (!native || typeof readTail !== 'function')
       throw new SessionHistoryRouteError('nativePortUnavailable');
-    return this.collapseNativeErrors(() => readTail.call(native, session, bound, signal));
+    return this.collapseNativeErrors(() =>
+      readTail.call(native, session, bound, signal),
+    );
   }
 
   private async collapseNativeErrors<T>(read: () => Promise<T>): Promise<T> {
@@ -264,6 +288,9 @@ export class SessionHistoryRouter {
       // collapsed here so a host cannot expose paths or protocol payloads.
       if (error instanceof Error && error.name === 'ElectronCodexHistoryError')
         throw error;
+      // A refusal of the host spawn gate (DESKTOP_GRANT_ACTIVE) carries no
+      // path or payload; it passes so the caller keeps the refusal code.
+      if (isCodexSpawnRefusal(error)) throw error;
       throw new SessionHistoryRouteError('nativeReadFailed', error);
     }
   }

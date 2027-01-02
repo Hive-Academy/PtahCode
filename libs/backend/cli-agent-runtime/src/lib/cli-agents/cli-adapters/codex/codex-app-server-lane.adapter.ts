@@ -3,6 +3,7 @@ import {
   assertCodexApiExecutableSupported,
   buildCodexExecutionProfile,
   codexQuotaExhausted,
+  isCodexSpawnRefusal,
   resolveCodexHome,
   CodexPreTurnConfigRejectedError,
   CodexUnsupportedMethodError,
@@ -454,13 +455,23 @@ export class CodexAppServerLaneAdapter implements CliAdapter {
     binary?: CodexLaneBinary,
   ): Promise<boolean> {
     let status: Awaited<ReturnType<CodexLaneCredentialProbe['check']>>;
+    let refused = false;
     try {
       status = this.credentials
         ? await this.credentials.check(home)
         : await this.readAccountStatus(home, binary);
-    } catch {
+    } catch (error: unknown) {
       // degradation-audit: reported - the unreadable status is logged below.
+      refused = isCodexSpawnRefusal(error);
       status = 'unreadable';
+    }
+    // A host gate refusal is no verdict on the credentials: say so, and do
+    // not log them as unusable.
+    if (refused) {
+      this.logger.debug(
+        '[CodexAppServerLaneAdapter] Credential check refused by the host spawn gate',
+      );
+      return false;
     }
     if (status === 'stale' || status === 'unreadable')
       this.logger.warn(
@@ -489,6 +500,8 @@ export class CodexAppServerLaneAdapter implements CliAdapter {
         ? 'fresh'
         : 'unreadable';
     if (result.status === 'signed-out') return 'missing';
+    // The host gate refused the probe: a grant, not an unreadable account.
+    if (result.status === 'unavailable' && result.refusal) throw result.refusal;
     return 'unreadable';
   }
 
@@ -539,6 +552,7 @@ export class CodexAppServerLaneAdapter implements CliAdapter {
       };
     } catch (error: unknown) {
       // degradation-audit: reported - logged here and rethrown to the caller.
+      if (isCodexSpawnRefusal(error)) throw error;
       if (this.providerId === 'codex-api') throw apiFailure(error);
       this.logger.warn(
         '[CodexAppServerLaneAdapter] Codex model catalog failed',
@@ -565,10 +579,13 @@ export class CodexAppServerLaneAdapter implements CliAdapter {
     let result: CodexAccountProbeResult;
     try {
       result = await this.runtime.probeAccount(binaryPath, home, selection);
-    } catch {
+    } catch (error: unknown) {
       // degradation-audit: reported - never expose native probe errors to the lane.
+      if (isCodexSpawnRefusal(error)) throw error;
       throw new Error('Codex lane account unavailable.');
     }
+    // The host gate refused the probe process: a grant, not an account problem.
+    if (result.status === 'unavailable' && result.refusal) throw result.refusal;
     if (result.status === 'signed-out')
       throw new Error(
         'Codex is not signed in. Sign in to Codex before starting a lane.',
@@ -714,9 +731,16 @@ export class CodexAppServerLaneAdapter implements CliAdapter {
         { warningCount: userServers.warnings.length },
       );
     const launch = isApi ? await this.apiLaunch(binary) : undefined;
-    const openOptions: [CodexOpenOptions?] = launch
-      ? [{ apiCredential: launch.apiCredential }]
-      : [];
+    // `beforeSpawn` runs the launch check right before the App Server process
+    // spawns, after the runtime's own awaits (executable selection, admission).
+    // It is not limited to the first turn: a later open of a lane that already
+    // launched (a fallback open) spawns a process too, and a grant refuses it.
+    const openOptions: [CodexOpenOptions] = [
+      {
+        ...(launch ? { apiCredential: launch.apiCredential } : {}),
+        beforeSpawn: () => checkSpawn(),
+      },
+    ];
     // The WRITE_DAC probe runs in parallel with the runtime startup. openContext
     // waits for its outcome before it persists an identity or starts a turn.
     // The rejection is captured as a value, so an early startup failure cannot
@@ -892,6 +916,8 @@ export class CodexAppServerLaneAdapter implements CliAdapter {
       try {
         return await dispatch(current);
       } catch (error) {
+        // A launch refusal keeps its own error for every provider.
+        if (isLaunchRefusal(error)) throw error;
         if (
           error instanceof CodexUnsupportedMethodError &&
           error.method === 'turn/start'
@@ -900,6 +926,37 @@ export class CodexAppServerLaneAdapter implements CliAdapter {
         throw apiFailure(error);
       }
     };
+    /** The launch refusal, kept as it is through the failure paths below. */
+    let launchRefusal: unknown;
+    /** Set once the first turn started; later turns are not a launch. */
+    let launched = false;
+    /**
+     * The spawn check: the host launch check, run right before each App Server
+     * process of this lane spawns, also after the first turn (a respawn).
+     * `checkLaunch` below is the same check, but only up to the first turn.
+     */
+    const checkSpawn = (): void => {
+      try {
+        options.checkLaunch?.();
+      } catch (error: unknown) {
+        launchRefusal = error;
+        throw error;
+      }
+    };
+    /**
+     * The launch check. It runs before each runtime open up to the first turn,
+     * including the fallback open of that turn, and right before the first
+     * turn is dispatched. A later turn is not a launch.
+     */
+    const checkLaunch = (): void => {
+      if (launched) return;
+      checkSpawn();
+    };
+    // The host gate runs before the spawner that calls `beforeSpawn`, so its
+    // refusal never passes through `checkSpawn`; it is a refusal all the same.
+    const isLaunchRefusal = (error: unknown): boolean =>
+      (launchRefusal !== undefined && error === launchRefusal) ||
+      isCodexSpawnRefusal(error);
     const openContext = async (
       identity: CodexThreadIdentity | undefined,
       fallbackMethod?: string,
@@ -925,6 +982,14 @@ export class CodexAppServerLaneAdapter implements CliAdapter {
           },
         });
       }
+      // No await between this check and the runtime open below. A refusal
+      // takes the failure path of the first open. The runtime open awaits
+      // (executable selection, admission) after this check, so it calls
+      // `beforeSpawn` right before the process spawns, and the check before
+      // the first dispatch covers the rest.
+      // A refusal of an earlier open is not the cause of this open's error.
+      launchRefusal = undefined;
+      checkLaunch();
       const opening =
         fallbackMethod && this.runtime.openFallback
           ? this.runtime.openFallback(
@@ -959,7 +1024,13 @@ export class CodexAppServerLaneAdapter implements CliAdapter {
         },
         () => undefined,
       );
-      context = await withCodexLaneStartupTimeout(opening, abort);
+      try {
+        context = await withCodexLaneStartupTimeout(opening, abort);
+      } catch (error: unknown) {
+        // The runtime reports a refusal at the spawn as its own open error.
+        // The lane keeps the refusal, with its own message, for every provider.
+        throw launchRefusal !== undefined ? launchRefusal : error;
+      }
       if (abort.signal.aborted) {
         await closeContext(context);
         throw new Error('Codex lane aborted during startup');
@@ -1084,13 +1155,16 @@ export class CodexAppServerLaneAdapter implements CliAdapter {
         try {
           await retryConfig(error);
         } catch (retryError: unknown) {
-          emit({
-            type: 'error',
-            content: 'Codex rejected the essential lane configuration.',
-          });
+          const refused = isLaunchRefusal(retryError);
+          if (!refused)
+            emit({
+              type: 'error',
+              content: 'Codex rejected the essential lane configuration.',
+            });
           await close();
           if (resume && this.writers.get(resume.threadId) === reservation)
             this.writers.delete(resume.threadId);
+          if (refused) throw retryError;
           // Drop the rejected key and any nested diagnostics from the retry.
           if (isApi) throw apiFailure(error);
           throw new Error('Codex rejected the essential lane configuration.', {
@@ -1101,7 +1175,11 @@ export class CodexAppServerLaneAdapter implements CliAdapter {
         await close();
         if (resume && this.writers.get(resume.threadId) === reservation)
           this.writers.delete(resume.threadId);
-        if (isApi && !(error instanceof CodexLaneResumeIdentityError))
+        if (
+          isApi &&
+          !isLaunchRefusal(error) &&
+          !(error instanceof CodexLaneResumeIdentityError)
+        )
           throw apiFailure(error);
         throw error;
       }
@@ -1165,6 +1243,9 @@ export class CodexAppServerLaneAdapter implements CliAdapter {
       return { model, effort, efforts: efforts ?? { provenance: 'unknown' } };
     };
     let fallbackUsed = false;
+    /** Set when a grant refused the reopen after a failed turn start; the next turn reopens. */
+    let pendingReopen:
+      { identity: CodexThreadIdentity | undefined; method: string } | undefined;
     const processEvent = (event: CodexRuntimeEvent): void => {
       if (
         event.type === 'approvalRequested' ||
@@ -1254,6 +1335,25 @@ export class CodexAppServerLaneAdapter implements CliAdapter {
     };
     void pump(opened, eventAbort.signal);
     const nextTurnWarnings: string[] = [];
+    /**
+     * Opens the thread again when a grant refused the reopen of an earlier
+     * turn. Every operation that needs the live context calls it first, with
+     * the same check as any open; a refusal keeps the pending reopen. Callers
+     * await it only while a reopen is pending, so the normal path adds no
+     * async hop before `turn/start`.
+     */
+    let reopening: Promise<void> | undefined;
+    const ensureOpen = (): Promise<void> => {
+      if (!pendingReopen) return Promise.resolve();
+      const again = pendingReopen;
+      return (reopening ??= (async () => {
+        opened = await openContext(again.identity, again.method);
+        pendingReopen = undefined;
+        void pump(opened, eventAbort.signal);
+      })().finally(() => {
+        reopening = undefined;
+      }));
+    };
     const runTurn = (
       text: string,
       onStarted?: () => void,
@@ -1264,28 +1364,30 @@ export class CodexAppServerLaneAdapter implements CliAdapter {
       if (active || starting)
         return Promise.reject(new Error('Codex lane turn is already active'));
       starting = true;
-      if (nextTurnWarnings.length > 0) {
-        this.logger.debug(
-          '[CodexAppServerLaneAdapter] Budget warning injected',
-          {
-            warningId: 'agent-budget-warning',
-          },
-        );
-        text = `${nextTurnWarnings.splice(0).join('\n\n')}\n\n${text}`;
-      }
+      // The warnings leave the queue only once the turn has started: a turn
+      // that a grant refuses keeps them for the next try.
+      const injected = nextTurnWarnings.length;
+      if (injected > 0) text = `${nextTurnWarnings.join('\n\n')}\n\n${text}`;
       return new Promise<number>((resolve, reject) => {
         const start = async (): Promise<void> => {
           try {
+            // The account read awaits, so the check runs in the dispatch
+            // itself and again after queued runtime admission. It covers a later
+            // turn on a live context: a grant that began during the read
+            // refuses the turn.
             const startTurn = () =>
-              requireLiveAccount(opened, () =>
-                opened.startTurn({
+              requireLiveAccount(opened, () => {
+                checkSpawn();
+                return opened.startTurn({
                   text,
                   signal: abort.signal,
+                  beforeSubmit: checkSpawn,
                   ...(attachments && { attachments }),
                   ...(skill && { skill }),
-                }),
-              );
+                });
+              });
             let receipt: CodexTurnReceipt;
+            if (pendingReopen) await ensureOpen();
             try {
               receipt = await withCodexLaneStartupTimeout(startTurn(), abort);
             } catch (error: unknown) {
@@ -1297,6 +1399,9 @@ export class CodexAppServerLaneAdapter implements CliAdapter {
                 binary.source !== 'installed'
               )
                 throw error;
+              // Check before the live context is closed: a refusal then leaves
+              // the lane on its live context, ready for a later turn.
+              checkSpawn();
               fallbackUsed = true;
               const previous = opened;
               context = undefined;
@@ -1304,14 +1409,33 @@ export class CodexAppServerLaneAdapter implements CliAdapter {
               await closeContext(previous);
               eventAbort = new AbortController();
               pending.length = 0;
-              opened = await openContext(
-                hasTurnHistory ? previous.identity : undefined,
-                error.method,
-              );
+              const reopenIdentity = hasTurnHistory
+                ? previous.identity
+                : undefined;
+              try {
+                opened = await openContext(reopenIdentity, error.method);
+              } catch (reopenError: unknown) {
+                // The live context is gone. A grant refusal keeps the lane:
+                // the next turn opens the thread again.
+                if (launched && isLaunchRefusal(reopenError))
+                  pendingReopen = {
+                    identity: reopenIdentity,
+                    method: error.method,
+                  };
+                throw reopenError;
+              }
               void pump(opened, eventAbort.signal);
               receipt = await withCodexLaneStartupTimeout(startTurn(), abort);
             }
             hasTurnHistory = true;
+            launched = true;
+            if (injected > 0) {
+              nextTurnWarnings.splice(0, injected);
+              this.logger.debug(
+                '[CodexAppServerLaneAdapter] Budget warning injected',
+                { warningId: 'agent-budget-warning' },
+              );
+            }
             // Cleared in the same synchronous step that registers the turn.
             starting = false;
             if (closed) {
@@ -1333,17 +1457,28 @@ export class CodexAppServerLaneAdapter implements CliAdapter {
             for (const event of pending.splice(0)) processEvent(event);
           } catch (error: unknown) {
             starting = false;
-            emit({
-              type: 'error',
-              content: 'Codex lane turn failed to start.',
-            });
-            await close();
+            // A launch refusal keeps its own message and error.
+            const refused = isLaunchRefusal(error);
+            // A later turn that a grant refused is held, not failed: the lane
+            // stays live and the caller keeps the message for after the grant.
+            if (!(refused && launched)) {
+              emit({
+                type: 'error',
+                content:
+                  refused && error instanceof Error
+                    ? error.message
+                    : 'Codex lane turn failed to start.',
+              });
+              await close();
+            }
             reject(
-              isApi
-                ? apiFailure(error)
-                : error instanceof Error
-                  ? error
-                  : new Error('Codex lane turn failed'),
+              refused
+                ? error
+                : isApi
+                  ? apiFailure(error)
+                  : error instanceof Error
+                    ? error
+                    : new Error('Codex lane turn failed'),
             );
           }
         };
@@ -1365,6 +1500,8 @@ export class CodexAppServerLaneAdapter implements CliAdapter {
         ? Date.now() + CODEX_FIRST_TURN_SKILL_READINESS_MS
         : undefined;
       const lookup = async (): Promise<CodexTurnInput['skill']> => {
+        // Before the try: a grant refusal keeps its own text.
+        if (pendingReopen) await ensureOpen();
         try {
           return await opened.resolveSkillCommand?.(message, {
             forceReload: true,
@@ -1426,8 +1563,25 @@ export class CodexAppServerLaneAdapter implements CliAdapter {
     const runCompact = async (): Promise<number> => {
       compacting = true;
       try {
-        await requireLiveAccount(opened, () => opened.compact());
+        if (pendingReopen) await ensureOpen();
+        // Every compact runs the check after the account read, the first one
+        // and each later one.
+        await requireLiveAccount(opened, () => {
+          checkSpawn();
+          return opened.compact();
+        });
+        launched = true;
         return 0;
+      } catch (error: unknown) {
+        // A refused first compact closes the context like a refused turn.
+        // A refused reopen has no live context to close; the lane keeps it.
+        // A refused later compact leaves the live lane open.
+        if (isLaunchRefusal(error) && !pendingReopen && !launched) {
+          if (error instanceof Error)
+            emit({ type: 'error', content: error.message });
+          await close();
+        }
+        throw error;
       } finally {
         compacting = false;
       }
@@ -1459,6 +1613,9 @@ export class CodexAppServerLaneAdapter implements CliAdapter {
       // The last point before the first dispatch: a stopped lane starts no turn.
       if (abort.signal.aborted || closed)
         throw new Error('Codex lane aborted before its first turn');
+      // The runtime open, the catalog wait and the skill lookup awaited after
+      // the check before the open.
+      checkLaunch();
     } catch (error) {
       await close();
       releaseReservation();
@@ -1503,7 +1660,12 @@ export class CodexAppServerLaneAdapter implements CliAdapter {
     ): Promise<LaneTurnSettingsResult> => {
       const field = settings.model !== undefined ? 'model' : 'reasoningEffort';
       const { model, reasoningEffort: effort } = settings;
-      if (closed || !context)
+      if (closed)
+        throw new LaneTurnSettingRefusal(field, 'The Codex lane has ended.');
+      // A grant refusal of the reopen keeps its identity: the host can hold
+      // the message that carries the setting instead of failing it.
+      if (pendingReopen) await ensureOpen();
+      if (!context)
         throw new LaneTurnSettingRefusal(field, 'The Codex lane has ended.');
       if (effort !== undefined && validatedEffort(effort) === undefined)
         throw new LaneTurnSettingRefusal(
@@ -1543,7 +1705,9 @@ export class CodexAppServerLaneAdapter implements CliAdapter {
       };
     };
     const listTurnOptions = async (): Promise<LaneTurnOptionsCatalog> => {
-      if (closed || !context) throw new Error('Codex lane is closed');
+      if (closed) throw new Error('Codex lane is closed');
+      if (pendingReopen) await ensureOpen();
+      if (!context) throw new Error('Codex lane is closed');
       const [modelResult, skills] = await Promise.allSettled([
         readModelCatalog(context),
         listCodexLaneSkills(context),
@@ -1694,9 +1858,13 @@ export class CodexAppServerLaneAdapter implements CliAdapter {
         const receipt = await requireLiveAccount(source, () => {
           if (active?.receipt.turnId !== expectedTurnId)
             throw new Error('Codex active turn changed');
+          // As for a turn: a grant that began during the awaits above
+          // refuses the steer. The callback also covers runtime admission.
+          checkSpawn();
           return source.steer(
             {
               text: message,
+              beforeSubmit: checkSpawn,
               ...(attachments && { attachments }),
               ...(skill && { skill }),
             },

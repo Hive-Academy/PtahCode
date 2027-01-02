@@ -1198,6 +1198,8 @@ export class ClaudeNamedLaneAdmission {
   private boundaryUnproved = false;
   private phase: ClaudeLaneLaunchDiagnostic['phase'] = 'admission';
   private step?: ClaudeLaneLaunchStep;
+  /** The launch check of `launch`; it also runs before each later turn. */
+  private checkLaunch?: () => void;
   private interrupt?: ClaudeLaneLaunchDiagnostic['interrupt'];
   private personalLogin?: ClaudePersonalLoginCheck;
   private readonly onAbort = (): void => {
@@ -1264,14 +1266,21 @@ export class ClaudeNamedLaneAdmission {
     if (this.disposed || this.abort.signal.aborted) throw claudeLaneRefusal();
   }
 
+  /**
+   * `checkLaunch` runs synchronously right before `queryFn` starts the child,
+   * with no await in between. Its throw leaves no child and propagates as it
+   * is, so the caller can tell a launch refusal from a lane refusal.
+   */
   private open(
     queryFn: LaneQueryFunction,
     prompt: AsyncIterable<SDKUserMessage>,
     options: Options,
+    checkLaunch?: () => void,
   ): NonNullable<ClaudeNamedLaneAdmission['child']> {
     this.assertOpen();
     const spawn = options.spawnClaudeCodeProcess;
     if (!spawn) throw claudeLaneRefusal();
+    checkLaunch?.();
     let exited = false;
     let resolve!: () => void;
     const terminated = new Promise<void>((done) => {
@@ -1424,7 +1433,12 @@ export class ClaudeNamedLaneAdmission {
     );
   }
 
-  async bootstrap(queryFn: LaneQueryFunction, options: Options): Promise<void> {
+  /** `checkLaunch` runs right before the bootstrap child starts; see `open`. */
+  async bootstrap(
+    queryFn: LaneQueryFunction,
+    options: Options,
+    checkLaunch?: () => void,
+  ): Promise<void> {
     this.stopEpoch = this.persistence.onAuthEpochChanged((changed) => {
       if (
         changed.routeFingerprint === this.route.routeFingerprint &&
@@ -1443,7 +1457,7 @@ export class ClaudeNamedLaneAdmission {
     const gate = createNamedAccountPromptGate(this.abort.signal);
     this.gates.push(gate);
     this.step = 'open';
-    const child = this.open(queryFn, gate.prompt, options);
+    const child = this.open(queryFn, gate.prompt, options, checkLaunch);
     this.identity = await this.readIdentity();
     // Refuse an unproved identity before any binding is committed or any
     // prompt is sent, including on a fresh lane with no stored binding.
@@ -1484,6 +1498,11 @@ export class ClaudeNamedLaneAdmission {
     }
   }
 
+  /**
+   * `checkLaunch` runs right before the final child starts (see `open`) and
+   * again right before the task prompt is released, because the identity
+   * read between the two awaits.
+   */
   async launch(
     queryFn: LaneQueryFunction,
     options: Options,
@@ -1493,7 +1512,9 @@ export class ClaudeNamedLaneAdmission {
       reference: LaneAccountReference,
       sdkSessionId: string,
     ) => Promise<void>,
+    checkLaunch?: () => void,
   ): Promise<void> {
+    this.checkLaunch = checkLaunch;
     await this.checkBoundary(options, 'final');
     const gate = createNamedAccountPromptGate(this.abort.signal);
     this.gates.push(gate);
@@ -1521,6 +1542,7 @@ export class ClaudeNamedLaneAdmission {
       queryFn,
       prompt,
       withNamedAccountToolGate(options, toolAdmitted),
+      checkLaunch,
     );
     if (!this.sameIdentity(await this.readIdentity()))
       throw claudeLaneRefusal('identity-unproved');
@@ -1528,6 +1550,8 @@ export class ClaudeNamedLaneAdmission {
     // user message (D68): release the first turn now; nothing is forwarded
     // and no tool runs until init is verified below.
     this.step = 'released';
+    // No await between this check and the release of the first turn.
+    checkLaunch?.();
     this.releasedTurn = this.userTurn(
       { content: firstTurn.message },
       firstTurn.sessionId,
@@ -1660,6 +1684,15 @@ export class ClaudeNamedLaneAdmission {
   async enqueue(turn: PromptTurn, sessionId?: string): Promise<void> {
     try {
       await this.validateTurn();
+    } catch (error: unknown) {
+      await this.dispose();
+      throw claudeLaneRefusal(claudeLaneRefusalCode(error));
+    }
+    // A launch refusal (a desktop grant) keeps its own error and leaves the
+    // lane open: the turn is not sent, and a later turn may pass. No await
+    // between this check and the push.
+    this.checkLaunch?.();
+    try {
       this.step = 'gate';
       const gate = this.gates[this.gates.length - 1];
       if (

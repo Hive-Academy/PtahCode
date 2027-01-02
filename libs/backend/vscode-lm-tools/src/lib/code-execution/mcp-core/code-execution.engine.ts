@@ -32,6 +32,7 @@ import {
   runInSandbox,
 } from './sandbox-process';
 import { isUnavailableNamespace } from '../unavailable-namespace';
+import { assertDesktopGrantApiCall } from './desktop-grant-api-policy';
 import { resolveSandboxRuntimeWithin } from './sandbox-runtime';
 import {
   MAX_PATH_CHARS,
@@ -239,6 +240,11 @@ function createBridge(
           ok: false,
           error: `ptah.${dottedPath} is not a function`,
         });
+      }
+      // The one host entry of every call: the desktop grant check runs here.
+      // A namespace that could not start only reports its failure.
+      if (!isUnavailableNamespace(receiver)) {
+        assertDesktopGrantApiCall(dottedPath, args);
       }
       const value = await inRunContext(() =>
         runAsSandboxCall(() =>

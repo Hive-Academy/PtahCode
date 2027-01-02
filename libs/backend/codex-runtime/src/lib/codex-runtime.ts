@@ -17,6 +17,7 @@ import {
   applyCodexThreadLimits,
   type CodexThreadLimits,
 } from './codex-thread-limits';
+import { isCodexSpawnRefusal } from './codex-spawn-gate';
 import { CodexResumeProfileChangedError } from './codex-resume-profile-error';
 import {
   CodexSessionHistoryError,
@@ -92,6 +93,12 @@ export interface CodexOpenOptions {
   readonly preserveTurnSettings?: boolean;
   readonly signal?: AbortSignal;
   readonly apiCredential?: CodexApiLaunchCredentialPort;
+  /**
+   * Runs right before each App Server process spawns, with no await between
+   * the call and the spawn. A throw stops the spawn and fails the open. The
+   * caller uses it for a check that must hold at the moment of the spawn.
+   */
+  readonly beforeSpawn?: () => void;
   /** Usage limits of a chat or gateway thread; never part of the fingerprint. */
   readonly threadLimits?: CodexThreadLimits;
 }
@@ -284,7 +291,13 @@ export class CodexRuntime implements RuntimePort, CodexHistoryReader {
   >();
   private closed = false;
 
-  constructor(private readonly options: RuntimeOptions) {}
+  private readonly options: RuntimeOptions;
+
+  constructor(options: RuntimeOptions) {
+    // The host spawn gate runs inside `CodexAppServerProcess`, so every process
+    // of this runtime (open, catalog, history, respawn) is gated there once.
+    this.options = options;
+  }
 
   async readHistory(
     profile: CodexExecutionProfile,
@@ -386,6 +399,8 @@ export class CodexRuntime implements RuntimePort, CodexHistoryReader {
         },
       );
     } catch (error) {
+      // A grant refusal keeps its own code; it is not a process failure.
+      if (isCodexSpawnRefusal(error)) throw error;
       throw CodexSessionHistoryError.from(error);
     } finally {
       await process.close();
@@ -506,6 +521,7 @@ export class CodexRuntime implements RuntimePort, CodexHistoryReader {
         spawner: {
           spawnProcess: (request) => {
             this.assertOpen(signal);
+            options?.beforeSpawn?.();
             const child = this.options.spawner.spawnProcess(request);
             try {
               this.options.onProcessAcquired?.(context.exited);
@@ -586,6 +602,8 @@ export class CodexRuntime implements RuntimePort, CodexHistoryReader {
         observer?.dispose();
         this.observers.delete(profile.contextId);
         this.assertOpen(signal);
+        // A grant refusal keeps its own code through the open and API rewraps.
+        if (isCodexSpawnRefusal(error)) throw error;
         if (
           error instanceof CodexUnsupportedMethodError &&
           executable.source === 'installed' &&

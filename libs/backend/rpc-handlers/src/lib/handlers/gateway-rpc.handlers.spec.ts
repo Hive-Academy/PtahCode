@@ -501,6 +501,109 @@ describe('GatewayRpcHandlers', () => {
     });
   });
 
+  describe('gateway:blockBinding', () => {
+    function bindingWithStatus(status: string) {
+      return {
+        id: 'b1',
+        platform: 'telegram',
+        externalChatId: 'chat-1',
+        allowListId: null,
+        displayName: null,
+        approvalStatus: status,
+        ptahSessionId: null,
+        workspaceRoot: null,
+        pairingCode: null,
+        createdAt: 1,
+        approvedAt: null,
+        lastActiveAt: null,
+      };
+    }
+
+    function block(
+      rpc: MockRpcHandler,
+      params: Record<string, unknown>,
+      correlationId: string,
+    ) {
+      return rpc.handleMessage({
+        method: 'gateway:blockBinding',
+        params,
+        correlationId,
+      });
+    }
+
+    it('defaults to rejected when no status is given', async () => {
+      const { rpc, gateway } = buildSuite();
+      (gateway.setBindingStatus as jest.Mock).mockReturnValue(
+        bindingWithStatus('rejected'),
+      );
+
+      const response = await block(rpc, { bindingId: 'b1' }, 'blk-1');
+
+      expect(gateway.setBindingStatus).toHaveBeenCalledWith('b1', 'rejected');
+      expect(response.success).toBe(true);
+      expect(
+        (response.data as { binding: { approvalStatus: string } }).binding
+          .approvalStatus,
+      ).toBe('rejected');
+    });
+
+    it('accepts an explicit rejected status', async () => {
+      const { rpc, gateway } = buildSuite();
+      (gateway.setBindingStatus as jest.Mock).mockReturnValue(
+        bindingWithStatus('rejected'),
+      );
+
+      const response = await block(
+        rpc,
+        { bindingId: 'b1', status: 'rejected' },
+        'blk-2',
+      );
+
+      expect(gateway.setBindingStatus).toHaveBeenCalledWith('b1', 'rejected');
+      expect(response.success).toBe(true);
+    });
+
+    it('accepts an explicit revoked status', async () => {
+      const { rpc, gateway } = buildSuite();
+      (gateway.setBindingStatus as jest.Mock).mockReturnValue(
+        bindingWithStatus('revoked'),
+      );
+
+      const response = await block(
+        rpc,
+        { bindingId: 'b1', status: 'revoked' },
+        'blk-3',
+      );
+
+      expect(gateway.setBindingStatus).toHaveBeenCalledWith('b1', 'revoked');
+      expect(response.success).toBe(true);
+    });
+
+    it.each<[string, unknown]>([
+      ['an unknown string', 'paused'],
+      ['approved', 'approved'],
+      ['pending', 'pending'],
+      ['a number', 1],
+      ['null', null],
+      ['an object', { value: 'revoked' }],
+    ])(
+      'refuses %s as status without changing the binding',
+      async (_label, status) => {
+        const { rpc, gateway } = buildSuite();
+
+        const response = await block(
+          rpc,
+          { bindingId: 'b1', status },
+          'blk-refused',
+        );
+
+        expect(gateway.setBindingStatus).not.toHaveBeenCalled();
+        expect(response.success).toBe(false);
+        expect(response.error).toMatch(/'rejected' or 'revoked'/);
+      },
+    );
+  });
+
   describe('GATEWAY_SESSION_ATTACHED / DETACHED emission', () => {
     it('bridges session-attached / session-detached gateway events to webview pushes', async () => {
       const logger = {

@@ -14,6 +14,10 @@ import type {
   CodexLoginMode,
   CodexLoginState,
 } from '@ptah-extension/shared';
+import {
+  assertCodexSpawnAllowed,
+  isCodexSpawnRefusal,
+} from '@ptah-extension/codex-runtime';
 import type { Logger } from '@ptah-extension/vscode-core';
 import {
   httpsUrlCandidates,
@@ -71,7 +75,10 @@ export interface CodexLoginServiceDeps {
   readonly fileExists?: (path: string) => Promise<boolean>;
   readonly killTree?: (pid: number) => Promise<void>;
   /** Absent only in a harness that does not exercise the API-key login path. */
-  readonly apiKeyLogin?: Pick<CodexAccountLoginClient, 'loginWithApiKey' | 'logout'>;
+  readonly apiKeyLogin?: Pick<
+    CodexAccountLoginClient,
+    'loginWithApiKey' | 'logout'
+  >;
 }
 
 const API_KEY_LOGIN_UNAVAILABLE = 'Codex API-key sign-in is unavailable.';
@@ -202,7 +209,8 @@ export class CodexLoginService implements ICodexLoginService {
     if (!this.deps.apiKeyLogin)
       return { success: false, error: API_KEY_LOGIN_UNAVAILABLE };
     const result = await this.deps.apiKeyLogin.logout(home);
-    if (!result.ok) return { success: false, error: API_KEY_LOGIN_ERRORS[result.stage] };
+    if (!result.ok)
+      return { success: false, error: API_KEY_LOGIN_ERRORS[result.stage] };
     this.deps.codexAuth.clearCache();
     return { success: true };
   }
@@ -217,6 +225,7 @@ export class CodexLoginService implements ICodexLoginService {
       if (attempt.settled) return attempt.state;
       selected = true;
       attempt.codexHome = env['CODEX_HOME'];
+      assertCodexSpawnAllowed();
       const child = this.deps.spawner.spawnProcess({
         command: selection.selected.path,
         args:
@@ -242,6 +251,9 @@ export class CodexLoginService implements ICodexLoginService {
       return attempt.state;
     } catch (error: unknown) {
       if (attempt.settled) return attempt.state;
+      // A host gate refusal says why: it is not a failure to start the CLI.
+      if (isCodexSpawnRefusal(error) && error instanceof Error)
+        return this.fail(attempt, 'spawn-failed', undefined, error.message);
       this.deps.logger.warn(
         `[CodexLogin] Start failed (${error instanceof Error ? error.name : 'unknown'})`,
       );
@@ -261,7 +273,8 @@ export class CodexLoginService implements ICodexLoginService {
         name.startsWith('ANTHROPIC_') ||
         name === 'OPENAI_API_KEY' ||
         name === 'CODEX_API_KEY'
-      ) continue;
+      )
+        continue;
       env[key] = value;
     }
     env['NO_COLOR'] = '1';
@@ -453,12 +466,13 @@ export class CodexLoginService implements ICodexLoginService {
     attempt: Attempt,
     code: CodexLoginErrorCode,
     exitCode?: number | null,
+    message?: string,
   ): CodexLoginState {
     return this.settle(attempt, {
       ...attempt.state,
       status: 'failed',
       errorCode: code,
-      error: ERROR_COPY[code],
+      error: message ?? ERROR_COPY[code],
       ...(exitCode !== undefined ? { exitCode } : {}),
     });
   }

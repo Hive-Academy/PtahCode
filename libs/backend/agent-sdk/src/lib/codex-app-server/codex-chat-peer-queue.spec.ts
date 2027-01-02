@@ -1,12 +1,19 @@
 import 'reflect-metadata';
 import { Logger } from '@ptah-extension/vscode-core';
+import {
+  assertCodexSpawnAllowed,
+  bindCodexSpawnGate,
+} from '@ptah-extension/codex-runtime';
 import { createMockLogger } from '@ptah-extension/shared/testing';
 import { CodexChatAdapterError } from './codex-chat-adapter-error';
 import { CodexChatPeerQueue } from './codex-chat-peer-queue';
 import { SessionAdmissionRefusedError } from '../errors/session-admission-refused.error';
 
 function setup() {
-  const logger: Logger = Object.assign(Object.create(Logger.prototype), createMockLogger());
+  const logger: Logger = Object.assign(
+    Object.create(Logger.prototype),
+    createMockLogger(),
+  );
   const session = { busy: false, blocked: false, abort: new AbortController() };
   return { queue: new CodexChatPeerQueue(logger), session };
 }
@@ -15,10 +22,20 @@ describe('CodexChatPeerQueue', () => {
   it('settles an immediately started follow-up only after admission', async () => {
     const { queue, session } = setup();
     let admit!: () => void;
-    const run = jest.fn(() => new Promise<void>((resolve) => { admit = resolve; }));
+    const run = jest.fn(
+      () =>
+        new Promise<void>((resolve) => {
+          admit = resolve;
+        }),
+    );
     const states: string[] = [];
-    const receipt = queue.enqueueFollowUp(session, 'thread',
-      { clientMessageId: 'now', content: 'text' }, run, (state) => states.push(state));
+    const receipt = queue.enqueueFollowUp(
+      session,
+      'thread',
+      { clientMessageId: 'now', content: 'text' },
+      run,
+      (state) => states.push(state),
+    );
     expect(receipt.accepted).toBe(true);
     expect(queue.listFollowUps(session)).toEqual([]);
     await Promise.resolve();
@@ -31,17 +48,30 @@ describe('CodexChatPeerQueue', () => {
 
   it('rejects an immediately started follow-up when admission fails', async () => {
     const { queue, session } = setup();
-    const receipt = queue.enqueueFollowUp(session, 'thread',
+    const receipt = queue.enqueueFollowUp(
+      session,
+      'thread',
       { clientMessageId: 'now', content: 'text' },
-      async () => { throw new CodexChatAdapterError('unavailable', 'followUp'); },
-      () => undefined);
-    await expect(receipt.admitted).rejects.toMatchObject({ code: 'unavailable' });
+      async () => {
+        throw new CodexChatAdapterError('unavailable', 'followUp');
+      },
+      () => undefined,
+    );
+    await expect(receipt.admitted).rejects.toMatchObject({
+      code: 'unavailable',
+    });
   });
   it('rejects an ID reused with changed content or after withdrawal', () => {
     const { queue, session } = setup();
     session.busy = true;
-    const add = (content: string) => queue.enqueueFollowUp(session, 'thread',
-      { clientMessageId: 'same', content }, async () => undefined, () => undefined);
+    const add = (content: string) =>
+      queue.enqueueFollowUp(
+        session,
+        'thread',
+        { clientMessageId: 'same', content },
+        async () => undefined,
+        () => undefined,
+      );
     expect(add('first').accepted).toBe(true);
     expect(add('first').accepted).toBe(false);
     expect(() => add('changed')).toThrow('FOLLOW_UP_ID_CONFLICT');
@@ -54,10 +84,19 @@ describe('CodexChatPeerQueue', () => {
     session.busy = true;
     const run = jest.fn(async () => undefined);
     const states: string[] = [];
-    queue.enqueueFollowUp(session, 'thread', { clientMessageId: 'one', content: 'text' },
-      run, (state) => states.push(state));
-    expect(await queue.steerFollowUp(session, 'one', async () => ({ ok: false, code: 'DELIVERY_UNCERTAIN' })))
-      .toEqual({ ok: false, code: 'DELIVERY_UNCERTAIN' });
+    queue.enqueueFollowUp(
+      session,
+      'thread',
+      { clientMessageId: 'one', content: 'text' },
+      run,
+      (state) => states.push(state),
+    );
+    expect(
+      await queue.steerFollowUp(session, 'one', async () => ({
+        ok: false,
+        code: 'DELIVERY_UNCERTAIN',
+      })),
+    ).toEqual({ ok: false, code: 'DELIVERY_UNCERTAIN' });
     session.busy = false;
     queue.onIdle(session);
     await new Promise<void>((resolve) => setImmediate(resolve));
@@ -69,14 +108,23 @@ describe('CodexChatPeerQueue', () => {
     session.busy = true;
     const states: string[] = [];
     const started: string[] = [];
-    const add = (id: string) => queue.enqueueFollowUp(session, 'thread',
-      { clientMessageId: id, content: id },
-      async () => { started.push(id); session.busy = true; },
-      (state) => states.push(`${id}:${state}`));
+    const add = (id: string) =>
+      queue.enqueueFollowUp(
+        session,
+        'thread',
+        { clientMessageId: id, content: id },
+        async () => {
+          started.push(id);
+          session.busy = true;
+        },
+        (state) => states.push(`${id}:${state}`),
+      );
     expect(add('one').accepted).toBe(true);
     expect(add('two').accepted).toBe(true);
     expect(add('one').accepted).toBe(false);
-    expect(queue.listFollowUps(session).map((item) => item.clientMessageId)).toEqual(['one', 'two']);
+    expect(
+      queue.listFollowUps(session).map((item) => item.clientMessageId),
+    ).toEqual(['one', 'two']);
     expect(started).toEqual([]);
     session.busy = false;
     queue.onIdle(session);
@@ -94,12 +142,22 @@ describe('CodexChatPeerQueue', () => {
     const { queue, session } = setup();
     session.busy = true;
     const states: string[] = [];
-    const add = (id: string) => queue.enqueueFollowUp(session, 'thread',
-      { clientMessageId: id, content: id }, async () => { session.busy = true; },
-      (state) => states.push(`${id}:${state}`));
-    add('one'); add('two'); add('three');
+    const add = (id: string) =>
+      queue.enqueueFollowUp(
+        session,
+        'thread',
+        { clientMessageId: id, content: id },
+        async () => {
+          session.busy = true;
+        },
+        (state) => states.push(`${id}:${state}`),
+      );
+    add('one');
+    add('two');
+    add('three');
     expect(queue.withdrawFollowUp(session, 'two')).toBe(true);
-    session.busy = false; queue.onIdle(session);
+    session.busy = false;
+    queue.onIdle(session);
     await new Promise<void>((resolve) => setImmediate(resolve));
     expect(queue.withdrawFollowUp(session, 'one')).toBe(false);
     queue.rejectPending(session);
@@ -110,14 +168,29 @@ describe('CodexChatPeerQueue', () => {
     const { queue, session } = setup();
     session.busy = true;
     const states: string[] = [];
-    for (const id of ['one', 'two']) queue.enqueueFollowUp(session, 'thread',
-      { clientMessageId: id, content: id }, async () => undefined,
-      (state) => states.push(`${id}:${state}`));
-    expect(await queue.steerFollowUp(session, 'one', async () => ({ ok: false, code: 'TURN_CHANGED' })))
-      .toEqual({ ok: false, code: 'TURN_CHANGED' });
-    expect(queue.listFollowUps(session).map((item) => item.clientMessageId)).toEqual(['one', 'two']);
-    expect(await queue.steerFollowUp(session, 'one', async () => ({ ok: true }))).toEqual({ ok: true });
-    expect(queue.listFollowUps(session).map((item) => item.clientMessageId)).toEqual(['two']);
+    for (const id of ['one', 'two'])
+      queue.enqueueFollowUp(
+        session,
+        'thread',
+        { clientMessageId: id, content: id },
+        async () => undefined,
+        (state) => states.push(`${id}:${state}`),
+      );
+    expect(
+      await queue.steerFollowUp(session, 'one', async () => ({
+        ok: false,
+        code: 'TURN_CHANGED',
+      })),
+    ).toEqual({ ok: false, code: 'TURN_CHANGED' });
+    expect(
+      queue.listFollowUps(session).map((item) => item.clientMessageId),
+    ).toEqual(['one', 'two']);
+    expect(
+      await queue.steerFollowUp(session, 'one', async () => ({ ok: true })),
+    ).toEqual({ ok: true });
+    expect(
+      queue.listFollowUps(session).map((item) => item.clientMessageId),
+    ).toEqual(['two']);
     expect(states).toEqual(['one:steered']);
   });
   it('refuses a reserved require-idle peer when the session ends before admission', async () => {
@@ -134,9 +207,13 @@ describe('CodexChatPeerQueue', () => {
 
   it('refuses a require-idle peer when another turn wins the start race', async () => {
     const { queue, session } = setup();
-    const send = queue.send(session, async () => {
-      throw new CodexChatAdapterError('busy', 'turn');
-    }, 'session-1');
+    const send = queue.send(
+      session,
+      async () => {
+        throw new CodexChatAdapterError('busy', 'turn');
+      },
+      'session-1',
+    );
     session.busy = true;
     await expect(send).rejects.toBeInstanceOf(SessionAdmissionRefusedError);
     await expect(send).rejects.toMatchObject({ reason: 'busy' });
@@ -319,8 +396,18 @@ describe('CodexChatPeerQueue', () => {
     const { queue, session } = setup();
     const firstQueued = jest.fn();
     const secondQueued = jest.fn();
-    const first = queue.send(session, async () => undefined, undefined, firstQueued);
-    const second = queue.send(session, async () => undefined, undefined, secondQueued);
+    const first = queue.send(
+      session,
+      async () => undefined,
+      undefined,
+      firstQueued,
+    );
+    const second = queue.send(
+      session,
+      async () => undefined,
+      undefined,
+      secondQueued,
+    );
     expect(firstQueued).not.toHaveBeenCalled();
     expect(secondQueued).toHaveBeenCalledTimes(1);
     await Promise.all([first, second]);
@@ -351,10 +438,11 @@ describe('CodexChatPeerQueue', () => {
     const { queue, session } = setup();
     session.busy = true;
     const started: string[] = [];
-    const send = (name: string) => queue.send(session, async () => {
-      started.push(name);
-      session.busy = true;
-    });
+    const send = (name: string) =>
+      queue.send(session, async () => {
+        started.push(name);
+        session.busy = true;
+      });
     const first = send('first');
     const second = send('second');
     expect(started).toEqual([]);
@@ -373,7 +461,9 @@ describe('CodexChatPeerQueue', () => {
   it('keeps a held peer when its onQueued callback throws', async () => {
     const { queue, session } = setup();
     session.busy = true;
-    const onQueued = jest.fn(() => { throw new Error('callback failed'); });
+    const onQueued = jest.fn(() => {
+      throw new Error('callback failed');
+    });
     const run = jest.fn(async () => undefined);
     const send = queue.send(session, run, undefined, onQueued);
     expect(onQueued).toHaveBeenCalledTimes(1);
@@ -383,5 +473,58 @@ describe('CodexChatPeerQueue', () => {
     queue.onIdle(session);
     await expect(send).resolves.toBeUndefined();
     expect(run).toHaveBeenCalledTimes(1);
+  });
+  describe('a held follow-up whose turn start fails', () => {
+    const refusal = new Error('Codex is off in desktop control');
+    let unbind: () => void;
+    beforeEach(() => {
+      unbind = bindCodexSpawnGate(() => {
+        throw refusal;
+      });
+    });
+    afterEach(() => unbind());
+
+    function hold(run: () => Promise<void>) {
+      const { queue, session } = setup();
+      session.busy = true;
+      const states: string[] = [];
+      const receipt = queue.enqueueFollowUp(
+        session,
+        'thread',
+        { clientMessageId: 'held', content: 'text' },
+        run,
+        (state) => states.push(state),
+      );
+      expect(receipt.accepted).toBe(true);
+      session.busy = false;
+      queue.onIdle(session);
+      return { receipt, states };
+    }
+
+    it('rejects with the original spawn refusal and marks the follow-up failed', async () => {
+      const { receipt, states } = hold(async () => {
+        assertCodexSpawnAllowed();
+      });
+      await expect(receipt.admitted).rejects.toBe(refusal);
+      expect(states).toEqual(['failed']);
+    });
+
+    it('still wraps any other error as runtime-failed', async () => {
+      const cause = new Error('process exited');
+      const { receipt, states } = hold(async () => {
+        throw cause;
+      });
+      const error: unknown = await receipt.admitted?.then(
+        () => undefined,
+        (e: unknown) => e,
+      );
+      expect(error).toBeInstanceOf(CodexChatAdapterError);
+      expect(error).toMatchObject({
+        code: 'runtime-failed',
+        operation: 'peerMessage',
+      });
+      expect((error as CodexChatAdapterError).cause).toBe(cause);
+      expect(states).toEqual(['failed']);
+    });
   });
 });

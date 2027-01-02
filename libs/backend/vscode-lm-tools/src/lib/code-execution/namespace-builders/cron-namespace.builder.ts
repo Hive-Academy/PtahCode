@@ -13,6 +13,7 @@
  * construction: a host that registers the scheduler after the API builder
  * would otherwise hold `undefined` for the life of the process.
  */
+import { desktopApprovalGuard } from '@ptah-extension/vscode-core';
 import { isUnavailableNamespace } from '../unavailable-namespace';
 import {
   CronJobValidationError,
@@ -343,8 +344,11 @@ export function buildCronNamespace(
           : notFound(args.id);
       }),
 
-    create: (args) =>
-      withService((service) => {
+    create: async (args) => {
+      // Same guard and error as the `ptah_cron_*` tools: a job runs an agent
+      // prompt later, so no job changes while an agent holds the desktop.
+      desktopApprovalGuard.assert('ptah_cron_create', args);
+      return withService((service) => {
         // Never fall back to a user creator: the job would lose its
         // "created by an agent" provenance.
         const sessionId = deps.getSessionId();
@@ -377,10 +381,12 @@ export function buildCronNamespace(
           nextFire: view.nextFire,
           job: view,
         };
-      }),
+      });
+    },
 
-    update: (args) =>
-      withService((service) => {
+    update: async (args) => {
+      desktopApprovalGuard.assert('ptah_cron_update', args);
+      return withService((service) => {
         const current = service.get(args.id);
         if (!current) return notFound(args.id);
         // Check the expression that the job has after this call: a supplied
@@ -410,10 +416,13 @@ export function buildCronNamespace(
           ...(args.model !== undefined ? { model: args.model } : {}),
         });
         return { status: 'ok' as const, job: toJobView(job, false) };
-      }),
+      });
+    },
 
-    toggle: (args) =>
-      withService((service) => {
+    toggle: async (args) => {
+      // Turning a job off passes: it only lowers what agents can do.
+      desktopApprovalGuard.assert('ptah_cron_toggle', args);
+      return withService((service) => {
         const current = service.get(args.id);
         if (!current) return notFound(args.id);
         if (args.enabled) {
@@ -422,7 +431,8 @@ export function buildCronNamespace(
         }
         const job = service.toggle(args.id, args.enabled);
         return { status: 'ok' as const, job: toJobView(job, false) };
-      }),
+      });
+    },
 
     delete: (args) =>
       withService((service) =>
@@ -431,8 +441,9 @@ export function buildCronNamespace(
           : notFound(args.id),
       ),
 
-    runNow: (args) =>
-      withService(async (service) => {
+    runNow: async (args) => {
+      desktopApprovalGuard.assert('ptah_cron_run_now', args);
+      return withService(async (service) => {
         if (!service.get(args.id)) return notFound(args.id);
         const run = await service.runNow(args.id);
         return run
@@ -442,7 +453,8 @@ export function buildCronNamespace(
               reason:
                 'The scheduler did not start a run for this job. Call ptah_cron_runs to see its latest runs.',
             };
-      }),
+      });
+    },
 
     runs: (args) =>
       withService((service) => {

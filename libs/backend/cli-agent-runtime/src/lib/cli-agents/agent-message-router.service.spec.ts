@@ -12,17 +12,28 @@ jest.mock('tsyringe', () => ({
   inject: () => () => undefined,
 }));
 
+/** The grant state of the guard fake: `active` makes the launch check throw. */
+const mockGrant = { active: false };
+
 jest.mock('@ptah-extension/vscode-core', () => ({
   TOKENS: {
     LOGGER: Symbol('LOGGER'),
     CLI_DETECTION_SERVICE: Symbol('CLI_DETECTION_SERVICE'),
   },
   Logger: class {},
+  desktopApprovalGuard: {
+    isGrantActive: () => mockGrant.active,
+    assertAtLaunch: () => {
+      if (mockGrant.active)
+        throw new Error('An agent controls the desktop, so Ptah refused this.');
+    },
+  },
 }));
 
 import {
   AgentMessageRouter,
   AgentInterruptedDeliveryError,
+  AgentLanePausedError,
   DELIVERABLE_REPORT_QUEUE_DETAIL,
   MAX_PENDING_MESSAGES,
   type ContinuationDispatcher,
@@ -398,7 +409,43 @@ describe('AgentMessageRouter', () => {
       expect(dispatcher.continueConversation).toHaveBeenCalledWith(
         AGENT_ID,
         'redirect',
+        expect.any(String),
       );
+    });
+
+    it('leaves the running turn alone when a desktop grant starts before the interrupt', async () => {
+      const router = new AgentMessageRouter(logger, createDetection());
+      const interrupt = jest.fn().mockResolvedValue(undefined);
+      const tracked = createRecord({
+        currentTurnDone: Promise.resolve(1),
+        sdkHandle: {
+          supportsInterrupt: () => true,
+          interrupt,
+          supportsContinuation: () => true,
+          continue: jest.fn(),
+        } as unknown as SdkHandle,
+      });
+      const dispatcher = createDispatcher();
+      mockGrant.active = true;
+      try {
+        const outcome = await router.route(
+          AGENT_ID,
+          tracked,
+          'redirect',
+          dispatcher,
+          'now',
+          undefined,
+          true,
+        );
+        expect(outcome).toMatchObject({
+          mode: 'unsupported',
+          reasonCode: 'delivery-refused',
+        });
+      } finally {
+        mockGrant.active = false;
+      }
+      expect(interrupt).not.toHaveBeenCalled();
+      expect(dispatcher.continueConversation).not.toHaveBeenCalled();
     });
 
     it('reports lost partial work when the resume itself fails', async () => {
@@ -610,6 +657,7 @@ describe('AgentMessageRouter', () => {
       expect(dispatcher.continueConversation).toHaveBeenCalledWith(
         AGENT_ID,
         'immediate',
+        expect.any(String),
       );
       expect(
         router.messageStatus(AGENT_ID, tracked, queued.messageId ?? ''),
@@ -1096,6 +1144,78 @@ describe('AgentMessageRouter durable flush (dispatch journal)', () => {
     });
   });
 
+  describe('while an agent controls the desktop', () => {
+    afterEach(() => {
+      mockGrant.active = false;
+    });
+
+    it('keeps every queued message pending with its body, and delivers them after the grant', async () => {
+      const router = new AgentMessageRouter(logger, createDetection());
+      const tracked = continuableRecord();
+      await queue(router, tracked, 'first', 'env-1');
+      await queue(router, tracked, 'second', 'env-2');
+      await queue(router, tracked, 'third', 'env-3');
+      const dispatcher = createDispatcher();
+
+      mockGrant.active = true;
+      await router.flushPending(AGENT_ID, tracked, dispatcher);
+      await router.flushPending(AGENT_ID, tracked, dispatcher);
+
+      expect(dispatcher.continueConversation).not.toHaveBeenCalled();
+      expect(tracked.pendingMessages.map((entry) => entry.text)).toEqual([
+        'first',
+        'second',
+        'third',
+      ]);
+      for (const id of ['env-1', 'env-2', 'env-3']) {
+        expect(router.messageStatus(AGENT_ID, tracked, id)).toEqual({
+          status: 'pending',
+        });
+      }
+
+      mockGrant.active = false;
+      for (let i = 0; i < 3; i++) {
+        await router.flushPending(AGENT_ID, tracked, dispatcher);
+      }
+      expect(
+        dispatcher.continueConversation.mock.calls.map((call) => call[1]),
+      ).toEqual(['first', 'second', 'third']);
+      expect(tracked.pendingMessages).toEqual([]);
+      for (const id of ['env-1', 'env-2', 'env-3']) {
+        expect(router.messageStatus(AGENT_ID, tracked, id)).toEqual({
+          status: 'delivered',
+        });
+      }
+    });
+
+    it('puts the entry back, undelivered, when a grant starts after the check', async () => {
+      const router = new AgentMessageRouter(logger, createDetection());
+      const tracked = continuableRecord();
+      await queue(router, tracked, 'first', 'env-1');
+      await queue(router, tracked, 'second', 'env-2');
+      const refusal = Object.assign(new Error('refused'), {
+        errorCode: 'DESKTOP_GRANT_ACTIVE',
+      });
+      const dispatcher = createDispatcher(() => {
+        mockGrant.active = true;
+        return Promise.reject(refusal);
+      });
+
+      await router.flushPending(AGENT_ID, tracked, dispatcher);
+
+      expect(dispatcher.continueConversation).toHaveBeenCalledTimes(1);
+      expect(tracked.pendingMessages.map((entry) => entry.text)).toEqual([
+        'first',
+        'second',
+      ]);
+      for (const id of ['env-1', 'env-2']) {
+        expect(router.messageStatus(AGENT_ID, tracked, id)).toEqual({
+          status: 'pending',
+        });
+      }
+    });
+  });
+
   it('offers the next queued entry at once after a permanent rejection', async () => {
     const router = new AgentMessageRouter(
       logger,
@@ -1393,6 +1513,46 @@ describe('AgentMessageRouter turn input and raw body', () => {
     );
   });
 
+  it('queues the message when a grant starts while the interrupt settles', async () => {
+    const router = new AgentMessageRouter(createLogger(), createDetection());
+    const tracked = continuable();
+    tracked.sdkHandle = {
+      ...tracked.sdkHandle,
+      supportsInterrupt: () => true,
+      interrupt: async () => {
+        tracked.info = { ...tracked.info, status: 'completed' };
+      },
+    } as SdkHandle;
+    const dispatcher = createDispatcher(() => {
+      mockGrant.active = true;
+      return Promise.reject(
+        Object.assign(new Error('refused'), {
+          errorCode: 'DESKTOP_GRANT_ACTIVE',
+        }),
+      );
+    });
+    try {
+      const outcome = await router.route(
+        AGENT_ID,
+        tracked,
+        'formatted',
+        dispatcher,
+        'now',
+        'env-3',
+        true,
+      );
+      expect(outcome.mode).toBe('queue-next-turn');
+      expect(tracked.pendingMessages.map((entry) => entry.text)).toEqual([
+        'formatted',
+      ]);
+      expect(router.messageStatus(AGENT_ID, tracked, 'env-3')).toEqual({
+        status: 'pending',
+      });
+    } finally {
+      mockGrant.active = false;
+    }
+  });
+
   it('passes turn and rawBody on interrupt-resume', async () => {
     const router = new AgentMessageRouter(createLogger(), createDetection());
     const tracked = continuable();
@@ -1418,7 +1578,7 @@ describe('AgentMessageRouter turn input and raw body', () => {
     expect(dispatcher.continueConversation).toHaveBeenCalledWith(
       AGENT_ID,
       'formatted',
-      undefined,
+      expect.any(String),
       turn,
       rawBody,
     );
@@ -1525,6 +1685,150 @@ describe('AgentMessageRouter turn input and raw body', () => {
           continue: jest.fn(),
         } as unknown as SdkHandle,
       });
+
+    it('reports a message the manager held after accepting it as queued, without an echo', async () => {
+      const router = new AgentMessageRouter(createLogger(), createDetection());
+      const tracked = idleRecord();
+      tracked.info = { ...tracked.info, cliSessionId: 's1' };
+      // The manager accepted the turn, a grant refused it after the start,
+      // and the router put the message back in the queue.
+      const dispatcher = echoDispatcher(async () => {
+        expect(router.holdRefusedTurn(AGENT_ID, tracked, 'env-9')).toBe(true);
+      });
+      const outcome = await router.route(
+        AGENT_ID,
+        tracked,
+        'hello',
+        dispatcher,
+        'queue',
+        'env-9',
+        false,
+        { rawBody: 'hello', echo: 'hello' },
+      );
+      expect(outcome).toMatchObject({
+        mode: 'queue-next-turn',
+        messageId: 'env-9',
+      });
+      expect(tracked.pendingMessages.map((entry) => entry.messageId)).toEqual([
+        'env-9',
+      ]);
+      expect(dispatcher.recordAgentNote).not.toHaveBeenCalled();
+    });
+
+    it.each(['before', 'after'] as const)(
+      'keeps A recoverable when B and C reject busy and A is held %s their catches',
+      async (timing) => {
+        const router = new AgentMessageRouter(
+          createLogger(),
+          createDetection(),
+        );
+        const tracked = idleRecord();
+        tracked.info = { ...tracked.info, cliSessionId: 's1' };
+        let acceptFirst: () => void = () => undefined;
+        const dispatcher = echoDispatcher();
+        dispatcher.continueConversation
+          .mockImplementationOnce(
+            () => new Promise<void>((resolve) => (acceptFirst = resolve)),
+          )
+          .mockImplementationOnce(() => Promise.reject(new Error('busy')))
+          .mockImplementationOnce(() => Promise.reject(new Error('busy')));
+        const first = router.route(
+          AGENT_ID,
+          tracked,
+          'one',
+          dispatcher,
+          'queue',
+          'env-1',
+          false,
+          { rawBody: 'one', echo: 'one' },
+        );
+        const second = router.route(
+          AGENT_ID,
+          tracked,
+          'two',
+          dispatcher,
+          'queue',
+          'env-2',
+        );
+        const third = router.route(
+          AGENT_ID,
+          tracked,
+          'three',
+          dispatcher,
+          'queue',
+          'env-3',
+        );
+        if (timing === 'before')
+          expect(router.holdRefusedTurn(AGENT_ID, tracked, 'env-1')).toBe(true);
+        expect((await second).mode).toBe('unsupported');
+        expect((await third).mode).toBe('unsupported');
+        if (timing === 'after')
+          expect(router.holdRefusedTurn(AGENT_ID, tracked, 'env-1')).toBe(true);
+        acceptFirst();
+        expect(await first).toMatchObject({
+          mode: 'queue-next-turn',
+          messageId: 'env-1',
+        });
+        for (const id of ['env-1', 'env-2', 'env-3'])
+          expect(router.holdRefusedTurn(AGENT_ID, tracked, id)).toBe(false);
+        expect(tracked.pendingMessages).toEqual([
+          expect.objectContaining({
+            messageId: 'env-1',
+            text: 'one',
+            rawBody: 'one',
+            echo: 'one',
+          }),
+        ]);
+        expect(dispatcher.recordAgentNote).not.toHaveBeenCalled();
+        await router.flushPending(AGENT_ID, tracked, dispatcher);
+        expect(tracked.pendingMessages).toEqual([]);
+        expect(dispatcher.recordAgentNote).toHaveBeenCalledTimes(1);
+      },
+    );
+
+    it.each(['stop', 'expiry'] as const)(
+      'does not restore pending direct deliveries after %s',
+      async (cleanup) => {
+        const router = new AgentMessageRouter(
+          createLogger(),
+          createDetection(),
+        );
+        const tracked = idleRecord();
+        tracked.info = { ...tracked.info, cliSessionId: 's1' };
+        let accept: () => void = () => undefined;
+        const dispatcher = echoDispatcher(
+          () => new Promise<void>((resolve) => (accept = resolve)),
+        );
+        const delivery = router.route(
+          AGENT_ID,
+          tracked,
+          'one',
+          dispatcher,
+          'queue',
+          'env-1',
+        );
+        if (cleanup === 'stop') router.discardPending(AGENT_ID, tracked);
+        else router.forgetAgent(AGENT_ID);
+        expect(router.holdRefusedTurn(AGENT_ID, tracked, 'env-1')).toBe(false);
+        accept();
+        await delivery;
+        expect(router.holdRefusedTurn(AGENT_ID, tracked, 'env-1')).toBe(false);
+        expect(tracked.pendingMessages).toEqual([]);
+      },
+    );
+
+    it('retains only the latest accepted direct delivery after settlement', async () => {
+      const router = new AgentMessageRouter(createLogger(), createDetection());
+      const tracked = idleRecord();
+      tracked.info = { ...tracked.info, cliSessionId: 's1' };
+      const dispatcher = echoDispatcher();
+      for (const id of ['env-1', 'env-2', 'env-3'])
+        await router.route(AGENT_ID, tracked, id, dispatcher, 'queue', id);
+      expect(router.holdRefusedTurn(AGENT_ID, tracked, 'env-1')).toBe(false);
+      expect(router.holdRefusedTurn(AGENT_ID, tracked, 'env-2')).toBe(false);
+      expect(router.holdRefusedTurn(AGENT_ID, tracked, 'env-3')).toBe(true);
+      expect(router.holdRefusedTurn(AGENT_ID, tracked, 'env-3')).toBe(false);
+    });
 
     it('echoes the body of a delivered new turn as a user segment', async () => {
       const router = new AgentMessageRouter(createLogger(), createDetection());
@@ -1666,4 +1970,186 @@ describe('AgentMessageRouter turn input and raw body', () => {
       );
     });
   });
+});
+
+describe('grant-held dispatch regressions', () => {
+  const refusal = () =>
+    Object.assign(new Error('Desktop grant refused the turn'), {
+      errorCode: 'DESKTOP_GRANT_ACTIVE',
+    });
+  const idle = () =>
+    createRecord({
+      info: { ...createRecord().info, status: 'completed' },
+      sdkHandle: {
+        supportsContinuation: () => true,
+        continue: jest.fn(),
+      } as unknown as SdkHandle,
+    });
+
+  afterEach(() => {
+    mockGrant.active = false;
+  });
+
+  it('LUXR- retries a preflight refusal that arrives after the grant ended', async () => {
+    const router = new AgentMessageRouter(createLogger(), createDetection());
+    const tracked = idle();
+    const dispatcher = createDispatcher();
+    dispatcher.continueConversation.mockRejectedValueOnce(refusal());
+    const outcome = await router.route(
+      AGENT_ID,
+      tracked,
+      'hello',
+      dispatcher,
+      'queue',
+      'late',
+    );
+    await Promise.resolve();
+    expect(outcome.mode).toBe('queue-next-turn');
+    expect(outcome.detail).toContain('being offered again now');
+    expect(dispatcher.continueConversation).toHaveBeenCalledTimes(2);
+    expect(tracked.pendingMessages).toEqual([]);
+  });
+
+  it.each(['queue', 'now'] as const)(
+    'LUXSA records the hold before immediate %s redispatch and echoes once',
+    async (delivery) => {
+      const router = new AgentMessageRouter(createLogger(), createDetection());
+      const tracked = idle();
+      if (delivery === 'now') {
+        tracked.info.status = 'running';
+        tracked.sdkHandle = {
+          ...tracked.sdkHandle,
+          supportsInterrupt: () => true,
+          interrupt: async () => {
+            tracked.info.status = 'completed';
+          },
+        } as SdkHandle;
+      }
+      const dispatcher = createDispatcher();
+      dispatcher.recordAgentNote = jest.fn();
+      dispatcher.continueConversation.mockImplementationOnce(async () => {
+        expect(router.holdRefusedTurn(AGENT_ID, tracked, 'immediate')).toBe(
+          true,
+        );
+        // Manager settlement offers the message before the direct call returns.
+        await router.flushPending(AGENT_ID, tracked, dispatcher);
+      });
+      const outcome = await router.route(
+        AGENT_ID,
+        tracked,
+        'hello',
+        dispatcher,
+        delivery,
+        'immediate',
+        true,
+        { echo: 'hello' },
+      );
+      expect(outcome).toMatchObject({
+        mode: 'queue-next-turn',
+        messageId: 'immediate',
+      });
+      expect(outcome.detail).not.toContain('position 0');
+      expect(outcome.detail).toContain('being offered again now');
+      expect(outcome.detail).not.toContain('once the agent stops');
+      if (delivery === 'now') {
+        expect(outcome.partialTurnLost).toBe(true);
+        expect(outcome.detail).toContain('turn was interrupted');
+        expect(outcome.detail).toContain('partial work was discarded');
+      } else {
+        expect(outcome.partialTurnLost).toBeUndefined();
+      }
+      expect(dispatcher.continueConversation).toHaveBeenCalledTimes(2);
+      expect(dispatcher.recordAgentNote).toHaveBeenCalledTimes(1);
+      expect(tracked.pendingMessages).toEqual([]);
+    },
+  );
+
+  it('reports discarded work when the manager holds an interrupted turn under an active grant', async () => {
+    const router = new AgentMessageRouter(createLogger(), createDetection());
+    const tracked = idle();
+    tracked.info.status = 'running';
+    tracked.sdkHandle = {
+      ...tracked.sdkHandle,
+      supportsInterrupt: () => true,
+      interrupt: async () => {
+        tracked.info.status = 'completed';
+      },
+    } as SdkHandle;
+    const dispatcher = createDispatcher();
+    dispatcher.continueConversation.mockImplementationOnce(async () => {
+      mockGrant.active = true;
+      expect(router.holdRefusedTurn(AGENT_ID, tracked, 'held-interrupt')).toBe(
+        true,
+      );
+    });
+    const outcome = await router.route(
+      AGENT_ID,
+      tracked,
+      'replacement',
+      dispatcher,
+      'now',
+      'held-interrupt',
+      true,
+    );
+    expect(outcome).toMatchObject({
+      mode: 'queue-next-turn',
+      partialTurnLost: true,
+    });
+    expect(outcome.detail).toContain('turn was interrupted');
+    expect(outcome.detail).toContain('partial work was discarded');
+    expect(outcome.detail).toContain(
+      'dispatches once the agent stops controlling the desktop',
+    );
+    expect(outcome.detail).not.toContain('being offered again now');
+    expect(dispatcher.continueConversation).toHaveBeenCalledTimes(1);
+    expect(tracked.pendingMessages).toHaveLength(1);
+  });
+
+  it.each(['grant', 'pause'] as const)(
+    'LUXR5 keeps a full-queue %s refusal retryable and reports the interrupted turn',
+    async (reason) => {
+      const router = new AgentMessageRouter(createLogger(), createDetection());
+      const tracked = idle();
+      tracked.info.status = 'running';
+      tracked.sdkHandle = {
+        ...tracked.sdkHandle,
+        supportsInterrupt: () => true,
+        interrupt: async () => {
+          tracked.info.status = 'completed';
+        },
+      } as SdkHandle;
+      tracked.pendingMessages = Array.from(
+        { length: MAX_PENDING_MESSAGES },
+        (_, i) => ({
+          messageId: `queued-${i}`,
+          cliSessionId: 'session-1',
+          text: `body-${i}`,
+        }),
+      );
+      const original = [...tracked.pendingMessages];
+      const dispatcher = createDispatcher(async () => {
+        // Prevent the final drain for either refusal; the queue must remain intact.
+        mockGrant.active = true;
+        throw reason === 'grant'
+          ? refusal()
+          : new AgentLanePausedError('paused');
+      });
+      const outcome = await router.route(
+        AGENT_ID,
+        tracked,
+        'retry this body',
+        dispatcher,
+        'now',
+        'full',
+        true,
+      );
+      expect(outcome).toMatchObject({
+        mode: 'unsupported',
+        reasonCode: 'queue-full',
+        partialTurnLost: true,
+      });
+      expect(outcome.detail).toContain('turn was interrupted');
+      expect(tracked.pendingMessages).toEqual(original);
+    },
+  );
 });

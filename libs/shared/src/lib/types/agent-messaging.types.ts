@@ -126,11 +126,7 @@ export const LANE_TURN_MAX_IMAGES = 8;
 export const LANE_TURN_MAX_FILES = 32;
 
 export type AgentMessageAckState =
-  | 'pending'
-  | 'read'
-  | 'acted'
-  | 'rejected'
-  | 'unavailable';
+  'pending' | 'read' | 'acted' | 'rejected' | 'unavailable';
 
 export type AgentMessageReasonCode =
   | 'host-restarted'
@@ -245,6 +241,8 @@ export interface AgentDeliveryReceipt {
  * words the caller (often a model) can act on.
  */
 export interface AgentMessageOutcome {
+  /** The running turn was interrupted even if the new message remains retryable. */
+  readonly partialTurnLost?: boolean;
   readonly mode: AgentMessagingMode;
   readonly detail?: string;
   /** Stable refusal reason; safe to persist or send across host boundaries. */

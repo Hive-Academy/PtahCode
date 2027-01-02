@@ -2,17 +2,52 @@ import type {
   DesktopBackend,
   DesktopCapabilities,
   DesktopControlPort,
+  DesktopOperation,
   MonitorInfo,
   Result,
+  SessionHandle,
 } from '@ptah-extension/desktop-control-contracts';
 import {
   DESKTOP_OPERATIONS,
   DesktopControlService,
+  DesktopGrantService,
   NullDesktopBackend,
   deriveMonitorId,
   toSessionHandle,
 } from '@ptah-extension/desktop-control';
 import { buildDesktopNamespace } from './desktop-namespace.builder';
+
+/** The service with a grant of both classes for `session`, on fakes only. */
+function createGrantedService(
+  backend: DesktopBackend,
+  session: SessionHandle,
+  onBackendFailure?: (operation: DesktopOperation) => unknown,
+): DesktopControlService {
+  const auditLog = { append: async () => undefined };
+  const source = { kind: 'desktop' } as const;
+  const classes = ['capture', 'input'] as const;
+  const grant = new DesktopGrantService({
+    backend,
+    auditLog,
+    approvalGuardProbe: { isReady: () => true },
+  });
+  const challenge = grant.requestChallenge(
+    { session, sessionGeneration: 1, classes },
+    source,
+  );
+  if (!challenge.ok) throw new Error(challenge.refusal.reason);
+  const { challengeId, epoch } = challenge.value;
+  const consent = grant.answerChallenge(
+    { challengeId, epoch, session, sessionGeneration: 1, classes },
+    source,
+  );
+  if (!consent.ok) throw new Error(consent.refusal.reason);
+  return new DesktopControlService(backend, 'linux', grant.asGate(), {
+    auditLog,
+    getSessionGeneration: (handle) => grant.getSessionGeneration(handle),
+    ...(onBackendFailure ? { onBackendFailure } : {}),
+  });
+}
 
 describe('buildDesktopNamespace', () => {
   it('returns a plain object literal with NullDesktopBackend fallback when no capabilities are provided', async () => {
@@ -110,14 +145,23 @@ describe('buildDesktopNamespace', () => {
       drag: jest.fn(async () => ({ ok: true as const, value: undefined })),
       pressKeys: jest.fn(async () => ({ ok: true as const, value: undefined })),
       typeText: jest.fn(async () => ({ ok: true as const, value: undefined })),
+      readActiveWindow: jest.fn(async () => ({
+        ok: true as const,
+        value: { title: 'Window', application: 'App' },
+      })),
+      closeSession: jest.fn(async () => ({
+        ok: true as const,
+        value: undefined,
+      })),
+      drainInput: jest.fn(async () => ({
+        ok: true as const,
+        value: undefined,
+      })),
     };
 
-    const service: DesktopControlPort = new DesktopControlService(
-      backend,
-      'linux',
-    );
-    const ns = buildDesktopNamespace({ capabilities: service });
     const session = toSessionHandle('session-2');
+    const service: DesktopControlPort = createGrantedService(backend, session);
+    const ns = buildDesktopNamespace({ capabilities: service });
 
     const caps: DesktopCapabilities = await ns.getCapabilities();
     expect(caps.platform).toBe('linux');

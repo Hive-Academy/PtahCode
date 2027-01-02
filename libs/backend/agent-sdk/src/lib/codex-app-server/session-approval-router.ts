@@ -93,8 +93,10 @@ export class SessionApprovalRouter {
     if (!owner || owner.kind !== reply.kind) return false;
     if (owner.kind === 'claude' && reply.kind === 'claude') {
       if (reply.response.id !== address.requestId) return false;
-      this.owners.delete(key);
+      // The handler can refuse the answer by throwing (an agent controls the
+      // desktop). The owner stays then, so a later answer still finds it.
       this.claude.handleResponse(address.requestId, reply.response);
+      if (this.owners.get(key) === owner) this.owners.delete(key);
       return true;
     }
     if (owner.kind === 'codex' && reply.kind === 'codex') {
@@ -104,7 +106,10 @@ export class SessionApprovalRouter {
       this.owners.delete(key);
       return true;
     }
-    if (owner.kind === 'provider-session' && reply.kind === 'provider-session') {
+    if (
+      owner.kind === 'provider-session' &&
+      reply.kind === 'provider-session'
+    ) {
       const response = reply.response;
       if (!this.correlates(address, owner.sink, response)) return false;
       if (!owner.sink.respond(response)) return false;

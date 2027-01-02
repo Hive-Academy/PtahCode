@@ -6,17 +6,25 @@ import type {
   DesktopBackend,
   DesktopControlPort,
   DesktopOperation,
+  DesktopGrantStatus,
   DesktopPlatform,
   Result,
 } from '@ptah-extension/desktop-control-contracts';
 import {
   DESKTOP_OPERATIONS,
-  DesktopControlService,
+  CapabilityFirstDesktopPort,
+  DesktopGrantService,
   NullDesktopBackend,
   formatUnsupportedReason,
   toSessionHandle,
 } from '@ptah-extension/desktop-control';
-import { createElectronDesktopControl } from './electron-desktop-control';
+import {
+  approvalRefusalReason,
+  createElectronDesktopControl as createControl,
+  notifyApprovalGuardOnGrantEnd,
+  refusesApprovals,
+  type ElectronDesktopControl,
+} from './electron-desktop-control';
 
 function createNullBackendWithOverrides(
   overrides: Partial<DesktopBackend>,
@@ -35,6 +43,9 @@ function createNullBackendWithOverrides(
     drag: (session, params, monitors) => base.drag(session, params, monitors),
     pressKeys: (session, params) => base.pressKeys(session, params),
     typeText: (session, params) => base.typeText(session, params),
+    readActiveWindow: () => base.readActiveWindow(),
+    closeSession: (session) => base.closeSession(session),
+    drainInput: (session) => base.drainInput(session),
     ...overrides,
   };
 }
@@ -75,10 +86,61 @@ async function invokeDesktopOperation(
   }
 }
 
+/** Builds the adapter with fakes for the guard and the audit writer. */
+function createControlWithFakes(
+  options: {
+    platform?: string;
+    backend?: DesktopBackend;
+    logger?: { warn: jest.Mock };
+  } = {},
+): ElectronDesktopControl & {
+  readonly grantActive: () => boolean;
+  readonly refusalReason: () => string | undefined;
+  /** Records each `notifyGrantEnded` call of the fake approval guard. */
+  readonly notifyGrantEnded: jest.Mock;
+} {
+  const notifyGrantEnded = jest.fn();
+  let isActive: () => boolean = () => false;
+  let reason: (() => string) | undefined;
+  const control = createControl({
+    platform: options.platform,
+    backend: options.backend,
+    logger: { warn: options.logger?.warn ?? jest.fn() },
+    approvalGuard: {
+      isReady: () => true,
+      bindGrantActivity: (probe, refusalReason) => {
+        isActive = probe;
+        reason = refusalReason;
+        return () => undefined;
+      },
+      onRefused: () => () => undefined,
+      notifyGrantEnded,
+    },
+    auditLog: { append: async () => undefined },
+  });
+  return {
+    ...control,
+    grantActive: () => isActive(),
+    refusalReason: () => reason?.(),
+    notifyGrantEnded,
+  };
+}
+
+/** The port of the adapter. No consent card is answered: none can open. */
+function createElectronDesktopControl(
+  options: {
+    platform?: string;
+    backend?: DesktopBackend;
+    logger?: { warn: jest.Mock };
+  } = {},
+): DesktopControlPort {
+  return createControlWithFakes(options).port;
+}
+
 describe('ElectronDesktopControl', () => {
-  it('uses the real DesktopControlService and imports nothing from electron', () => {
+  it('checks the capability first and imports nothing from electron', () => {
     const port = createElectronDesktopControl({ platform: 'linux' });
-    expect(port).toBeInstanceOf(DesktopControlService);
+    expect(port).toBeInstanceOf(CapabilityFirstDesktopPort);
 
     const source = fs.readFileSync(
       path.join(__dirname, 'electron-desktop-control.ts'),
@@ -194,122 +256,184 @@ describe('ElectronDesktopControl', () => {
     }
   });
 
-  it('logs only the operation name at warn on backend failure, redacts sentinels, and recovers on subsequent calls', async () => {
-    const sentinel = 'SECRET42';
-    const sentinelB64 = Buffer.from(sentinel, 'utf8').toString('base64');
+  it('refuses a supported operation without a grant, opens no challenge and never reaches the backend', async () => {
     const warn = jest.fn();
-
-    let shouldThrow = true;
-    const flakyBackend = createNullBackendWithOverrides({
+    const click = jest.fn(async (): Promise<BackendResult<void>> => ({
+      ok: true,
+      value: undefined,
+    }));
+    const typeText = jest.fn(async (): Promise<BackendResult<void>> => ({
+      ok: true,
+      value: undefined,
+    }));
+    const backend = createNullBackendWithOverrides({
       getCapabilities: async () => {
         const caps: Partial<Record<DesktopOperation, BackendCapability>> = {};
         for (const op of DESKTOP_OPERATIONS) {
-          caps[op] = 'no-backend';
+          caps[op] = true;
         }
-        caps.click = true;
         return caps as Readonly<Record<DesktopOperation, BackendCapability>>;
       },
-      click: async (): Promise<BackendResult<void>> => {
-        if (shouldThrow) {
-          const err = new Error(`${sentinel} ${sentinelB64}`);
-          err.name = `Err_${sentinel}`;
-          throw err;
-        }
-        return { ok: true, value: undefined };
-      },
+      click,
+      typeText,
     });
-
-    const port = createElectronDesktopControl({
+    const control = createControlWithFakes({
       platform: 'linux',
       logger: { warn },
-      backend: flakyBackend,
+      backend,
     });
-    const session = toSessionHandle('session-recovery');
+    const session = toSessionHandle('session-without-grant');
 
-    const failed = await port.click(session, {
-      button: 'left',
-      clickCount: 1,
-    });
-    expect(failed).toEqual({
-      ok: false,
-      error: {
-        code: 'backend-failure',
-        operation: 'click',
-        message: expect.any(String),
-      },
-    });
+    for (const result of [
+      await control.port.click(session, { button: 'left', clickCount: 1 }),
+      await control.port.typeText(session, { text: 'hello' }),
+    ]) {
+      expect(result.ok).toBe(false);
+      if (!result.ok) {
+        expect(result.error.code).toBe('consent-required');
+      }
+    }
+    expect(click).not.toHaveBeenCalled();
+    expect(typeText).not.toHaveBeenCalled();
+    expect(warn).not.toHaveBeenCalled();
+    expect(control.getState()).toMatchObject({ status: 'idle', classes: [] });
+    expect(control.getState().challengeId).toBeUndefined();
+    expect(control.grantActive()).toBe(false);
+  });
+});
 
-    expect(warn).toHaveBeenCalledTimes(1);
-    expect(warn).toHaveBeenCalledWith(expect.any(String), {
-      operation: 'click',
-    });
-    const loggedText = JSON.stringify(warn.mock.calls);
-    expect(loggedText).not.toContain(sentinel);
-    expect(loggedText).not.toContain(sentinelB64);
+describe('createElectronDesktopControl session generation', () => {
+  afterEach(() => jest.restoreAllMocks());
 
-    shouldThrow = false;
-    const recovered = await port.click(session, {
-      button: 'left',
-      clickCount: 1,
+  it('runs an operation after a second consent of the same session', async () => {
+    // The adapter does not expose its grant, so take it from the gate it builds.
+    const asGate = jest.spyOn(DesktopGrantService.prototype, 'asGate');
+    const typeText = jest.fn(async (): Promise<BackendResult<void>> => ({
+      ok: true,
+      value: undefined,
+    }));
+    const { port } = createControlWithFakes({
+      platform: 'linux',
+      backend: createNullBackendWithOverrides({
+        getCapabilities: async () => {
+          const caps: Partial<Record<DesktopOperation, BackendCapability>> = {};
+          for (const op of DESKTOP_OPERATIONS) caps[op] = true;
+          return caps as Readonly<Record<DesktopOperation, BackendCapability>>;
+        },
+        closeSession: async () => ({ ok: true, value: undefined }),
+        typeText,
+      }),
     });
-    expect(recovered).toEqual({ ok: true, value: undefined });
+    const grant = asGate.mock.contexts[0] as DesktopGrantService;
+    const session = toSessionHandle('session-consented-twice');
+    const source = { kind: 'desktop' } as const;
+    const classes = ['input'] as const;
+
+    for (const sessionGeneration of [1, 2]) {
+      const challenge = grant.requestChallenge(
+        { session, sessionGeneration, classes },
+        source,
+      );
+      if (!challenge.ok) throw new Error(challenge.refusal.reason);
+      const { challengeId, epoch } = challenge.value;
+      const consent = grant.answerChallenge(
+        { challengeId, epoch, session, sessionGeneration, classes },
+        source,
+      );
+      if (!consent.ok) throw new Error(consent.refusal.reason);
+      expect(await port.typeText(session, { text: 'hello' })).toMatchObject({
+        ok: true,
+      });
+      await grant.revoke('user-stop');
+    }
+    expect(typeText).toHaveBeenCalledTimes(2);
+  });
+});
+
+describe('createElectronDesktopControl grant end', () => {
+  afterEach(() => jest.restoreAllMocks());
+
+  it('tells the approval guard when a grant created by the adapter ends', () => {
+    let listener: ((state: { status: DesktopGrantStatus }) => void) | undefined;
+    jest
+      .spyOn(DesktopGrantService.prototype, 'onStateChange')
+      .mockImplementation((next) => {
+        listener = next as typeof listener;
+        return () => undefined;
+      });
+    const control = createControlWithFakes({ platform: 'linux' });
+    // The adapter subscribes to the grant it created.
+    expect(listener).toBeDefined();
+    listener?.({ status: 'challenge' });
+    listener?.({ status: 'granted' });
+    expect(control.notifyGrantEnded).not.toHaveBeenCalled();
+    listener?.({ status: 'idle' });
+    expect(control.notifyGrantEnded).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe('refusesApprovals', () => {
+  it.each([
+    ['challenge', true],
+    ['granted', true],
+    ['handoff', true],
+    ['revoking', true],
+    ['idle', false],
+  ] as const)(
+    'refuses approvals in %s: %s (a consent request counts as activity)',
+    (status, refused) => {
+      expect(refusesApprovals(status)).toBe(refused);
+    },
+  );
+});
+
+describe('approvalRefusalReason', () => {
+  it('asks for a restart when desktop control did not stop cleanly', () => {
+    expect(approvalRefusalReason({ recoveryHint: 'restart-required' })).toBe(
+      'restart-required',
+    );
+    expect(approvalRefusalReason({})).toBe('grant-active');
   });
 
-  it('consumes rejections from an async logger.warn and recovers on subsequent calls', async () => {
-    const sentinel = 'SECRET42';
-    const warn = jest.fn(async () => {
-      throw new Error(`async-logger-${sentinel}`);
-    });
+  it('binds the reason with the grant activity', () => {
+    expect(createControlWithFakes().refusalReason()).toBe('grant-active');
+  });
+});
 
-    let shouldThrow = true;
-    const flakyBackend = createNullBackendWithOverrides({
-      getCapabilities: async () => {
-        const caps: Partial<Record<DesktopOperation, BackendCapability>> = {};
-        for (const op of DESKTOP_OPERATIONS) {
-          caps[op] = 'no-backend';
-        }
-        caps.click = true;
-        return caps as Readonly<Record<DesktopOperation, BackendCapability>>;
+describe('notifyApprovalGuardOnGrantEnd', () => {
+  function setup() {
+    let listener: ((state: { status: DesktopGrantStatus }) => void) | undefined;
+    const notifyGrantEnded = jest.fn();
+    const unsubscribe = jest.fn();
+    notifyApprovalGuardOnGrantEnd(
+      {
+        onStateChange: (next) => {
+          listener = next as typeof listener;
+          return unsubscribe;
+        },
       },
-      click: async (): Promise<BackendResult<void>> => {
-        if (shouldThrow) {
-          throw new Error(`backend-${sentinel}`);
-        }
-        return { ok: true, value: undefined };
-      },
-    });
+      { notifyGrantEnded },
+    );
+    return {
+      emit: (status: DesktopGrantStatus) => listener?.({ status }),
+      notifyGrantEnded,
+    };
+  }
 
-    const port = createElectronDesktopControl({
-      platform: 'linux',
-      logger: { warn },
-      backend: flakyBackend,
-    });
-    const session = toSessionHandle('async-logger-recovery');
+  it('notifies once when a refusing state changes to idle', () => {
+    const { emit, notifyGrantEnded } = setup();
+    emit('challenge');
+    emit('granted');
+    expect(notifyGrantEnded).not.toHaveBeenCalled();
+    emit('idle');
+    expect(notifyGrantEnded).toHaveBeenCalledTimes(1);
+    emit('idle');
+    expect(notifyGrantEnded).toHaveBeenCalledTimes(1);
+  });
 
-    const failed = await port.click(session, {
-      button: 'left',
-      clickCount: 1,
-    });
-    await new Promise<void>((resolve) => setImmediate(resolve));
-
-    expect(failed).toEqual({
-      ok: false,
-      error: {
-        code: 'backend-failure',
-        operation: 'click',
-        message: expect.any(String),
-      },
-    });
-    expect(warn).toHaveBeenCalledTimes(1);
-    expect(warn).toHaveBeenCalledWith(expect.any(String), {
-      operation: 'click',
-    });
-
-    shouldThrow = false;
-    const recovered = await port.click(session, {
-      button: 'left',
-      clickCount: 1,
-    });
-    expect(recovered).toEqual({ ok: true, value: undefined });
+  it('does not notify for a state that never refused', () => {
+    const { emit, notifyGrantEnded } = setup();
+    emit('idle');
+    expect(notifyGrantEnded).not.toHaveBeenCalled();
   });
 });

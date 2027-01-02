@@ -505,6 +505,18 @@ export class CursorCliAdapter implements CliAdapter {
 
     /** Model the next send carries (`applyTurnSettings`, per send). */
     let sendModel: string | undefined;
+    /** True once the first send started; later turns are not a launch. */
+    let launched = false;
+    /** The launch refusal, reported as it is rather than as an SDK error. */
+    let launchRefusal: unknown;
+    const checkLaunch = (): void => {
+      try {
+        options.checkLaunch?.();
+      } catch (error: unknown) {
+        launchRefusal = error;
+        throw error;
+      }
+    };
     const runTurn = async (
       prompt: string,
       images: LaneTurnContent['images'] = [],
@@ -562,6 +574,8 @@ export class CursorCliAdapter implements CliAdapter {
             };
           }
 
+          // The key read and the SDK load awaited after runSdk returned.
+          if (!launched) checkLaunch();
           agent = options.resumeSessionId
             ? await sdk.Agent.resume(options.resumeSessionId, agentOptions)
             : await sdk.Agent.create(agentOptions);
@@ -573,6 +587,21 @@ export class CursorCliAdapter implements CliAdapter {
           return 1;
         }
 
+        if (!launched) {
+          // Agent creation awaited after the check above.
+          try {
+            checkLaunch();
+          } catch (error: unknown) {
+            agent.close();
+            agent = undefined;
+            throw error;
+          }
+          launched = true;
+        } else {
+          // A later turn awaited the key read above: a grant that began
+          // meanwhile refuses the send. The agent stays open.
+          checkLaunch();
+        }
         const run = await agent.send(
           images.length > 0
             ? {
@@ -660,6 +689,16 @@ export class CursorCliAdapter implements CliAdapter {
         if (abortController.signal.aborted) {
           return 1;
         }
+        if (launchRefusal !== undefined && error === launchRefusal) {
+          // A later turn ran nothing: `done` rejects with the refusal so the
+          // manager puts the message back, as it does for the other lanes.
+          if (launched) throw error;
+          const message =
+            error instanceof Error ? error.message : String(error);
+          output.emit(`\n${message}\n`);
+          segment.emit({ type: 'error', content: message });
+          return 1;
+        }
         // 551: the SDK error text can echo the request and carry the key, so
         // the log detail and the streamed summary both get the redacted text.
         const errorMessage = redactSecrets(
@@ -686,14 +725,16 @@ export class CursorCliAdapter implements CliAdapter {
     ): Promise<number> => {
       const turn = runTurn(prompt, images);
       activeTurn = turn;
-      void turn.finally(() => {
+      const clearSlots = (): void => {
         // Only the newest turn clears the slots — an older turn settling after
         // a follow-up already started must not erase the live run.
         if (activeTurn === turn) {
           activeTurn = undefined;
           activeRun = undefined;
         }
-      });
+      };
+      // The caller owns a rejection of `turn`; this branch must not add one.
+      turn.then(clearSlots, clearSlots);
       return turn;
     };
 

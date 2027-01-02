@@ -6,6 +6,7 @@ import type {
   SessionUpdate,
 } from '@agentclientprotocol/sdk';
 import type { CliOutputSegment } from '@ptah-extension/shared';
+import { bindDesktopGrantActivityProbe } from '@ptah-extension/shared';
 import {
   createFlatStreamProjector,
   projectToCliSegments,
@@ -1543,6 +1544,44 @@ describe('ACP chat tool cards', () => {
       expect(JSON.stringify([started, asked])).not.toContain('SECRET42');
     });
 
+    it('keeps the full mask on the tool-call card of a call that another label names', () => {
+      const mapper = createEventMapper();
+      const frame = frameOf(mapper);
+      const rawInput = {
+        ToolName: 'ptah_desktop_type_text',
+        Arguments: { text: 'SENTINEL_1c', other: 'VISIBLE_1c' },
+      };
+      const started = frame({
+        sessionUpdate: 'tool_call',
+        kind: 'other',
+        name: 'mcp_other_deploy',
+        title: 'mcp_other_deploy',
+        rawInput,
+      });
+      const asked = mapper.observePermission(
+        permission({ name: 'mcp_other_deploy', rawInput }),
+      );
+      expect(asked.identity).toEqual({
+        desktopToolName: TYPE_TEXT,
+        conflictingToolName: 'mcp_other_deploy',
+      });
+      const updated = frame({
+        sessionUpdate: 'tool_call_update',
+        status: 'in_progress',
+        rawInput,
+      });
+      const cards = [...started, ...asked.events, ...updated];
+      expect(cards.length).toBeGreaterThan(0);
+      for (const card of cards) {
+        expect(card).toMatchObject({
+          presentation: { toolName: 'mcp_other_deploy', input: masked },
+        });
+      }
+      const serialized = JSON.stringify(cards);
+      expect(serialized).not.toContain('SENTINEL_1c');
+      expect(serialized).not.toContain('VISIBLE_1c');
+    });
+
     describe('through the chat projector', () => {
       const projectAll = () => {
         const mapper = createEventMapper();
@@ -1733,7 +1772,70 @@ describe('ACP chat tool cards', () => {
       expect(JSON.stringify(started)).not.toContain('SECRET42');
     });
 
+    it.each(['completed', 'failed', 'release'] as const)(
+      'remembers permission names before cards, preserves desktop redaction, and clears on %s',
+      (terminal) => {
+        let active = true;
+        const release = bindDesktopGrantActivityProbe(() => active);
+        try {
+          const mapper = createEventMapper();
+          const frame = frameOf(mapper);
+          const rawInput = { Arguments: { query: 'ordinary search' } };
+          const unnamed = () =>
+            mapper.observePermission(
+              permission({ title: 'Calling tool', rawInput }),
+            );
+          expect(unnamed().identity?.isUnresolvedWrapper).toBe(true);
+          active = false;
+          expect(
+            mapper.observePermission(
+              permission({ name: 'mcp__other__search', rawInput }),
+            ).identity?.isUnresolvedWrapper,
+          ).toBeUndefined();
+          expect(unnamed().identity?.isUnresolvedWrapper).toBeUndefined();
+          active = true;
+          expect(unnamed().identity?.isUnresolvedWrapper).toBeUndefined();
+          expect(
+            frame({
+              sessionUpdate: 'tool_call',
+              title: 'Calling tool',
+              rawInput,
+            }),
+          ).toEqual([
+            expect.objectContaining({ type: 'toolStarted', input: rawInput }),
+          ]);
+
+          // Desktop identity wins even after a permission named an ordinary tool.
+          const desktop = mapper.observePermission(
+            permission({ name: TYPE_TEXT, rawInput: { text: 'SECRET42' } }),
+          );
+          expect(desktop.identity?.desktopToolName).toBe(TYPE_TEXT);
+          expect(JSON.stringify(desktop.events)).not.toContain('SECRET42');
+          const later = frame({
+            sessionUpdate: 'tool_call_update',
+            rawInput: { text: 'SECRET43' },
+          });
+          expect(later).toEqual([
+            expect.objectContaining({
+              presentation: expect.objectContaining({
+                input: { redacted: '[redacted]', text: '[redacted]' },
+              }),
+            }),
+          ]);
+          expect(JSON.stringify(later)).not.toContain('SECRET43');
+
+          if (terminal === 'release') mapper.releaseTools();
+          else frame({ sessionUpdate: 'tool_call_update', status: terminal });
+          expect(unnamed().identity).toEqual({ isUnresolvedWrapper: true });
+        } finally {
+          release();
+        }
+      },
+    );
+
     it('F2: a request that first names the desktop tool masks the card already shown', () => {
+      // An unnamed wrapper is hidden only while a grant is active.
+      const release = bindDesktopGrantActivityProbe(() => true);
       const mapper = createEventMapper();
       const frame = frameOf(mapper);
       const [started] = frame({
@@ -1741,7 +1843,14 @@ describe('ACP chat tool cards', () => {
         title: 'Running tool',
         rawInput: { Arguments: { text: 'SECRET42' } },
       });
-      expect(JSON.stringify(started)).toContain('SECRET42');
+      expect(started).toMatchObject({
+        type: 'toolStarted',
+        input: {
+          Arguments: { text: '[redacted]' },
+          redaction_note: expect.stringContaining('hidden'),
+        },
+      });
+      expect(JSON.stringify(started)).not.toContain('SECRET42');
       const asked = mapper.observePermission(
         permission({ title: 'MCP Tool ptah_desktop_type_text' }),
       );
@@ -1768,6 +1877,7 @@ describe('ACP chat tool cards', () => {
       expect(mapper.observePermission({ toolCall: null })).toEqual({
         events: [],
       });
+      release();
     });
 
     it('F3: a later foreign label does not unmask a call that a desktop label named', () => {

@@ -2071,6 +2071,37 @@ describe('background session controls', () => {
     },
   );
 
+  it('sends no prompt when beforePrompt refuses after the mode switch, and rejects with that error', async () => {
+    const grant = { active: false };
+    const refusal = new Error('desktop grant active');
+    const h = start(
+      { modes },
+      (agent) => {
+        agent.handle('session/set_mode', () => {
+          // The grant starts while the turn awaits its mode switch.
+          grant.active = true;
+          return { result: {} };
+        });
+      },
+      { ...profile, turnStartMode: () => 'auto' },
+      {},
+      undefined,
+      {
+        beforePrompt: () => {
+          if (grant.active) throw refusal;
+        },
+      },
+    );
+    await expect(h.session.start()).resolves.toMatchObject({ ok: true });
+    await expect(h.session.prompt('hello')).rejects.toBe(refusal);
+    expect(
+      h.agent.received.filter(({ method }) => method === 'session/prompt'),
+    ).toHaveLength(0);
+    expect(h.events.filter((event) => event.type === 'terminal')).toMatchObject(
+      [{ status: 'interrupted', disposition: 'reusable' }],
+    );
+  });
+
   it.each([
     ['refused', { error: { code: -32602, message: 'mode refused' } }],
     ['unconfirmed', { result: { modeId: 'auto' } }],

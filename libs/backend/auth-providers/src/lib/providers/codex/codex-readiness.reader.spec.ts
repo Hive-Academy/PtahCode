@@ -79,9 +79,15 @@ describe('CodexReadinessReader', () => {
     const next = reader.read();
     priorSignIn.resolve('signed-out');
 
-    await expect(prior).resolves.toMatchObject({ signIn: { outcome: 'signed-out' } });
-    await expect(next).resolves.toMatchObject({ signIn: { outcome: 'signed-in' } });
-    await expect(reader.read()).resolves.toMatchObject({ signIn: { outcome: 'signed-in' } });
+    await expect(prior).resolves.toMatchObject({
+      signIn: { outcome: 'signed-out' },
+    });
+    await expect(next).resolves.toMatchObject({
+      signIn: { outcome: 'signed-in' },
+    });
+    await expect(reader.read()).resolves.toMatchObject({
+      signIn: { outcome: 'signed-in' },
+    });
     expect(signIn).toHaveBeenCalledTimes(2);
   });
 
@@ -255,8 +261,32 @@ describe('CodexReadinessReader', () => {
       );
       expect((await reader.read()).signIn).toEqual({
         outcome: 'unreadable',
-        });
+      });
       expect(signIn).not.toHaveBeenCalled();
+    });
+
+    it('does not cache an answer of a refused spawn', async () => {
+      const refusal = Object.assign(new Error('Desktop control is active.'), {
+        errorCode: 'DESKTOP_GRANT_ACTIVE',
+      });
+      const { reader, account } = accountSetup(async () =>
+        probed({ status: 'unavailable', stage: 'start', refusal }),
+      );
+      expect((await reader.read()).signIn).toEqual({ outcome: 'unreadable' });
+      account.mockImplementationOnce(async () =>
+        probed({ status: 'signed-in' }),
+      );
+      expect((await reader.read()).signIn).toEqual({ outcome: 'signed-in' });
+      expect(account).toHaveBeenCalledTimes(2);
+    });
+
+    it('caches an unreadable answer without a refusal', async () => {
+      const { reader, account } = accountSetup(async () =>
+        probed({ status: 'unavailable', stage: 'start' }),
+      );
+      await reader.read();
+      await reader.read();
+      expect(account).toHaveBeenCalledTimes(1);
     });
 
     it('checks an explicitly empty home before asking the App Server', async () => {

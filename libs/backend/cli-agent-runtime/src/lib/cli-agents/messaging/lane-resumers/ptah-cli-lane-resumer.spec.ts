@@ -7,7 +7,8 @@ import {
   type AgentProcessInfo,
   type SpawnAgentResult,
 } from '@ptah-extension/shared';
-import type { Logger } from '@ptah-extension/vscode-core';
+import { desktopApprovalGuard, type Logger } from '@ptah-extension/vscode-core';
+import { LaneTurnInputRefusal } from '../../cli-adapters/cli-adapter.interface';
 import type { SdkHandle } from '../../cli-adapters';
 import type { PtahCliRegistry } from '../../../ptah-cli/ptah-cli-registry';
 import { manifestFixture } from '../../testing/manifest.fixture';
@@ -67,6 +68,7 @@ function harness(
       startedAt: spawned.startedAt,
     })),
     assertSpawnActive: jest.fn(),
+    assertSpawnNotStopped: jest.fn(),
     failSpawn: jest.fn(),
     laneToolGateFor: jest.fn(() => laneToolGate),
     spawnFromSdkHandle: jest.fn(async () => spawned),
@@ -345,6 +347,17 @@ describe('PtahCliLaneResumer', () => {
     expect(h.registry.spawnAgent).not.toHaveBeenCalled();
   });
 
+  it('passes the refusal of a desktop grant through, not as a failed spawn', async () => {
+    const h = harness();
+    const refusal = Object.assign(new Error('An agent controls the desktop.'), {
+      errorCode: 'DESKTOP_GRANT_ACTIVE',
+    });
+    jest.mocked(h.manager.prepareSdkHandleSpawn).mockRejectedValueOnce(refusal);
+
+    await expect(h.resumer.resume(info, 'continue')).rejects.toBe(refusal);
+    expect(h.registry.spawnAgent).not.toHaveBeenCalled();
+  });
+
   it('raises LaneResumeError for a registry refusal', async () => {
     const h = harness();
     h.registry.spawnAgent = jest.fn(async () => ({
@@ -592,6 +605,36 @@ describe('PtahCliLaneResumer with a real process manager', () => {
     expect(h.credentials.revokeSubject).toHaveBeenCalledWith(
       h.spawnAgent.mock.calls[0]?.[2]?.agentId,
     );
+  });
+
+  describe('while a desktop grant is active', () => {
+    let releaseGrant: () => void = () => undefined;
+    beforeEach(() => {
+      releaseGrant = desktopApprovalGuard.bindGrantActivity(() => true);
+    });
+    afterEach(() => releaseGrant());
+
+    it('reports a turn input refusal of setup, not the grant refusal', async () => {
+      h.setup.mockRejectedValueOnce(
+        new LaneTurnInputRefusal('Images are not supported'),
+      );
+
+      await expect(h.resumer.resume(h.lane, 'continue')).rejects.toMatchObject({
+        name: 'LaneResumeError',
+        code: 'turn-input-refused',
+      });
+      expect(h.sendQuery).not.toHaveBeenCalled();
+      expect(live()).toEqual([]);
+    });
+
+    it('refuses the SDK query at launch when setup succeeds, with the grant refusal as it is', async () => {
+      await expect(h.resumer.resume(h.lane, 'continue')).rejects.toMatchObject({
+        name: 'RpcUserError',
+        errorCode: 'DESKTOP_GRANT_ACTIVE',
+      });
+      expect(h.sendQuery).not.toHaveBeenCalled();
+      expect(live()).toEqual([]);
+    });
   });
 
   it('keeps an account refusal of the resume gate typed and leaves no record', async () => {

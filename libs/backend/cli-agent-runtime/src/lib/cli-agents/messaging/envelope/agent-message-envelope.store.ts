@@ -24,7 +24,10 @@ import {
   type NewEnvelope,
 } from './agent-message-envelope.schema';
 import { projectAgentMessageEnvelope } from './agent-message-envelope.projection';
-import { LEGACY_RECEIPT_KEY, parseLegacyReceipts } from './legacy-receipt-migration';
+import {
+  LEGACY_RECEIPT_KEY,
+  parseLegacyReceipts,
+} from './legacy-receipt-migration';
 
 const RETENTION_MS = 7 * 24 * 60 * 60 * 1000;
 const MAX_UNDELIVERED_PER_LINEAGE = 32;
@@ -33,11 +36,24 @@ const MAX_BODY_RECORDS = 2_048;
 const MAX_BODYLESS = 256;
 const MAX_BODYLESS_PER_AGENT = 64;
 /** States `markDispatching` may leave; anything else was decided elsewhere. */
-const DISPATCHABLE: readonly AgentMessageEnvelopeState[] = ['not-started', 'blocked-retryable'];
+const DISPATCHABLE: readonly AgentMessageEnvelopeState[] = [
+  'not-started',
+  'blocked-retryable',
+];
 /** States after which nothing more is delivered for an envelope on its own. */
-const TERMINAL = new Set<AgentMessageEnvelopeState>(['settled', 'cancelled', 'failed', 'expired']);
+const TERMINAL = new Set<AgentMessageEnvelopeState>([
+  'settled',
+  'cancelled',
+  'failed',
+  'expired',
+]);
 const UNDELIVERED = new Set<AgentMessageEnvelopeState>([
-  'not-started', 'dispatching', 'blocked-retryable', 'outcome-unknown', 'failed', 'expired',
+  'not-started',
+  'dispatching',
+  'blocked-retryable',
+  'outcome-unknown',
+  'failed',
+  'expired',
 ]);
 
 /**
@@ -52,8 +68,12 @@ export function isSendTimeRefusal(envelope: {
   readonly bodyStored?: true;
   readonly everDispatched?: boolean;
 }): boolean {
-  return envelope.state === 'failed' && envelope.mode === 'unsupported' &&
-    !hasStoredBody(envelope) && envelope.everDispatched !== true;
+  return (
+    envelope.state === 'failed' &&
+    envelope.mode === 'unsupported' &&
+    !hasStoredBody(envelope) &&
+    envelope.everDispatched !== true
+  );
 }
 
 /**
@@ -68,8 +88,10 @@ export function isBodylessTerminal(envelope: {
   readonly bodyBytes?: number;
   readonly bodyStored?: true;
 }): boolean {
-  return (envelope.state === 'failed' || envelope.state === 'expired') &&
-    !hasStoredBody(envelope);
+  return (
+    (envelope.state === 'failed' || envelope.state === 'expired') &&
+    !hasStoredBody(envelope)
+  );
 }
 
 export interface AgentMessagePersistence {
@@ -102,7 +124,9 @@ export class AgentMessageBodyUnavailableError extends Error {
 }
 
 export class AgentMessageValidationError extends Error {
-  constructor(readonly code: 'body-too-large' | 'idempotency-key-requires-identity') {
+  constructor(
+    readonly code: 'body-too-large' | 'idempotency-key-requires-identity',
+  ) {
     super(code);
     this.name = 'AgentMessageValidationError';
   }
@@ -143,7 +167,10 @@ export class AgentMessageEnvelopeStore {
       // Degradation: unavailable receipt storage must not disable new live messaging.
       // Keep the records already restored: clearing them would make the next
       // persist overwrite the durable index with only new envelopes.
-      this.logger?.error('[AgentMessageEnvelopeStore] Restore failed', this.error(error));
+      this.logger?.error(
+        '[AgentMessageEnvelopeStore] Restore failed',
+        this.error(error),
+      );
     });
   }
 
@@ -176,16 +203,23 @@ export class AgentMessageEnvelopeStore {
       await this.pruneExpiredLocked();
       const duplicate = this.findDuplicate(input);
       if (duplicate) return { envelope: duplicate, deduplicated: true };
-      if (input.sender.kind === 'parent' && !('sessionId' in input.sender && input.sender.sessionId) &&
-        input.idempotencyKey)
-        throw new AgentMessageValidationError('idempotency-key-requires-identity');
+      if (
+        input.sender.kind === 'parent' &&
+        !('sessionId' in input.sender && input.sender.sessionId) &&
+        input.idempotencyKey
+      )
+        throw new AgentMessageValidationError(
+          'idempotency-key-requires-identity',
+        );
       this.validateBody(input, body);
       this.checkCapacity(input, body !== undefined);
       const now = this.clock();
       const refusal = body === undefined && isSendTimeRefusal(input);
       const envelope = AgentMessageEnvelopeSchema.parse({
         ...input,
-        ...(refusal && input.terminalAt === undefined ? { terminalAt: now } : {}),
+        ...(refusal && input.terminalAt === undefined
+          ? { terminalAt: now }
+          : {}),
         id: input.id ?? randomUUID(),
         state: input.state ?? 'not-started',
         createdAt: input.createdAt ?? now,
@@ -196,17 +230,23 @@ export class AgentMessageEnvelopeStore {
       });
       if (body !== undefined) {
         try {
-          await this.storage.update(`${AGENT_MESSAGE_BODY_PREFIX}${envelope.id}`, {
-            text: body,
-            envelopeId: envelope.id,
-            targetAgentId: envelope.targetAgentId,
-            ...(envelope.parentSessionId
-              ? { parentSessionId: envelope.parentSessionId } : {}),
-            createdAt: envelope.createdAt,
-          });
+          await this.storage.update(
+            `${AGENT_MESSAGE_BODY_PREFIX}${envelope.id}`,
+            {
+              text: body,
+              envelopeId: envelope.id,
+              targetAgentId: envelope.targetAgentId,
+              ...(envelope.parentSessionId
+                ? { parentSessionId: envelope.parentSessionId }
+                : {}),
+              createdAt: envelope.createdAt,
+            },
+          );
         } catch (error: unknown) {
           // Fail closed: no envelope is indexed or held in memory without its body.
-          throw new AgentMessageStorageError('storage-unavailable', undefined, { cause: error });
+          throw new AgentMessageStorageError('storage-unavailable', undefined, {
+            cause: error,
+          });
         }
       }
       const previous = this.envelopes.get(envelope.id);
@@ -216,7 +256,9 @@ export class AgentMessageEnvelopeStore {
       } catch (error: unknown) {
         if (previous) this.envelopes.set(envelope.id, previous);
         else this.envelopes.delete(envelope.id);
-        throw new AgentMessageStorageError('storage-unavailable', undefined, { cause: error });
+        throw new AgentMessageStorageError('storage-unavailable', undefined, {
+          cause: error,
+        });
       }
       this.emit(envelope);
       return { envelope, deduplicated: false };
@@ -241,12 +283,21 @@ export class AgentMessageEnvelopeStore {
         this.storage.get<unknown>(`${AGENT_MESSAGE_BODY_PREFIX}${id}`),
       );
       if (!parsed.success) {
-        this.logger?.warn('[AgentMessageEnvelopeStore] Stored body is missing or malformed', { id });
+        this.logger?.warn(
+          '[AgentMessageEnvelopeStore] Stored body is missing or malformed',
+          { id },
+        );
         return undefined;
       }
       // The body key must belong to this index entry; a mismatch is never delivered.
-      if (parsed.data.envelopeId !== id || parsed.data.targetAgentId !== envelope.targetAgentId) {
-        this.logger?.warn('[AgentMessageEnvelopeStore] Stored body does not match its envelope', { id });
+      if (
+        parsed.data.envelopeId !== id ||
+        parsed.data.targetAgentId !== envelope.targetAgentId
+      ) {
+        this.logger?.warn(
+          '[AgentMessageEnvelopeStore] Stored body does not match its envelope',
+          { id },
+        );
         return undefined;
       }
       return parsed.data.text;
@@ -259,7 +310,9 @@ export class AgentMessageEnvelopeStore {
     expect?: readonly AgentMessageEnvelopeState[],
   ): Promise<AgentMessageEnvelope | undefined> {
     await this.ready;
-    return this.serialize(() => this.transitionLocked(id, patch, expect, false));
+    return this.serialize(() =>
+      this.transitionLocked(id, patch, expect, false),
+    );
   }
 
   /**
@@ -281,11 +334,17 @@ export class AgentMessageEnvelopeStore {
       if (!current) return undefined;
       const patch = decide(current);
       if (!patch) return current;
-      const next = AgentMessageEnvelopeSchema.parse({ ...current, ...patch, updatedAt: this.clock() });
+      const next = AgentMessageEnvelopeSchema.parse({
+        ...current,
+        ...patch,
+        updatedAt: this.clock(),
+      });
       try {
         await this.persistReplacementLocked(next);
       } catch (error: unknown) {
-        throw new AgentMessageStorageError('storage-unavailable', undefined, { cause: error });
+        throw new AgentMessageStorageError('storage-unavailable', undefined, {
+          cause: error,
+        });
       }
       this.emit(next);
       return next;
@@ -312,18 +371,51 @@ export class AgentMessageEnvelopeStore {
       if (!fromStates.includes(existing.state) || limitBlocked) {
         throw new AgentMessageDispatchWithdrawnError(id, existing.state);
       }
-      const next = await this.transitionLocked(id, {
-        state: 'dispatching',
-        reason: undefined,
-        attemptId: randomUUID(),
-        everDispatched: true,
-        attemptCount: existing.attemptCount + 1,
-        nextRetryAt: undefined,
-        ...(marker.rawDelivery ? { rawDelivery: marker.rawDelivery } : {}),
-      }, fromStates, true);
+      const next = await this.transitionLocked(
+        id,
+        {
+          state: 'dispatching',
+          reason: undefined,
+          attemptId: randomUUID(),
+          everDispatched: true,
+          attemptCount: existing.attemptCount + 1,
+          nextRetryAt: undefined,
+          ...(marker.rawDelivery ? { rawDelivery: marker.rawDelivery } : {}),
+        },
+        fromStates,
+        true,
+      );
       if (!next || next.state !== 'dispatching')
         throw new AgentMessageStorageError('storage-unavailable');
       return next;
+    });
+  }
+
+  /**
+   * A desktop grant refused the turn of this message and the lane ran nothing:
+   * back to `not-started`. Only a `dispatching` envelope, or a `started` one of
+   * `turnSeq`, goes back; a decision made elsewhere (cancel, settle, a newer
+   * attempt) is left alone. It runs in call order under the store lock, so a
+   * `markDispatching` called after it sees `not-started`.
+   */
+  async markHeld(id: string, turnSeq?: number): Promise<void> {
+    await this.ready;
+    await this.serialize(async () => {
+      const existing = this.envelopes.get(id);
+      const held =
+        existing?.state === 'dispatching' ||
+        (existing?.state === 'started' &&
+          turnSeq !== undefined &&
+          existing.turnSeq === turnSeq);
+      if (!existing || !held) return;
+      const next = await this.transitionLocked(
+        id,
+        { state: 'not-started', turnSeq: undefined, maybeDelivered: undefined },
+        [existing.state],
+        true,
+      );
+      if (!next || next.state !== 'not-started')
+        throw new AgentMessageStorageError('storage-unavailable');
     });
   }
 
@@ -335,24 +427,37 @@ export class AgentMessageEnvelopeStore {
     await this.ready;
     return this.serialize(async () => {
       await this.pruneExpiredLocked();
-      return [...this.envelopes.values()].filter((envelope) =>
-        (!filter.targetAgentId || envelope.targetAgentId === filter.targetAgentId) &&
-        (!filter.parentSessionId || envelope.parentSessionId === filter.parentSessionId) &&
-        (!filter.states || filter.states.includes(envelope.state)));
+      return [...this.envelopes.values()].filter(
+        (envelope) =>
+          (!filter.targetAgentId ||
+            envelope.targetAgentId === filter.targetAgentId) &&
+          (!filter.parentSessionId ||
+            envelope.parentSessionId === filter.parentSessionId) &&
+          (!filter.states || filter.states.includes(envelope.state)),
+      );
     });
   }
 
   async purgeByParent(parentSessionId: string): Promise<number> {
     await this.ready;
     return this.serialize(async () => {
-      const targets = [...this.envelopes.values()].filter((envelope) =>
-        envelope.parentSessionId === parentSessionId && UNDELIVERED.has(envelope.state) &&
-        envelope.state !== 'dispatching');
+      const targets = [...this.envelopes.values()].filter(
+        (envelope) =>
+          envelope.parentSessionId === parentSessionId &&
+          UNDELIVERED.has(envelope.state) &&
+          envelope.state !== 'dispatching',
+      );
       let count = 0;
       for (const envelope of targets) {
-        const next = await this.transitionLocked(envelope.id, {
-          state: 'cancelled', reason: 'parent-session-deleted',
-        }, undefined, true);
+        const next = await this.transitionLocked(
+          envelope.id,
+          {
+            state: 'cancelled',
+            reason: 'parent-session-deleted',
+          },
+          undefined,
+          true,
+        );
         if (next) count++;
       }
       return count;
@@ -366,7 +471,11 @@ export class AgentMessageEnvelopeStore {
   private async restore(): Promise<void> {
     const stored = this.storage.get<unknown>(AGENT_MESSAGE_ENVELOPE_INDEX_KEY);
     const index = AgentMessageEnvelopeIndexSchema.safeParse(stored);
-    const records = index.success ? index.data.records : Array.isArray(stored) ? stored : [];
+    const records = index.success
+      ? index.data.records
+      : Array.isArray(stored)
+        ? stored
+        : [];
     let malformed = 0;
     for (const record of records) {
       const parsed = AgentMessageEnvelopeSchema.safeParse(record);
@@ -376,48 +485,77 @@ export class AgentMessageEnvelopeStore {
       }
       this.envelopes.set(parsed.data.id, this.restoredEnvelope(parsed.data));
     }
-    const legacy = parseLegacyReceipts(this.storage.get<unknown>(LEGACY_RECEIPT_KEY));
+    const legacy = parseLegacyReceipts(
+      this.storage.get<unknown>(LEGACY_RECEIPT_KEY),
+    );
     for (const envelope of legacy) this.envelopes.set(envelope.id, envelope);
     await this.reindexOrphans();
     await this.pruneExpiredLocked();
     await this.persistLocked();
-    if (legacy.length > 0 || this.storage.get<unknown>(LEGACY_RECEIPT_KEY) !== undefined)
+    if (
+      legacy.length > 0 ||
+      this.storage.get<unknown>(LEGACY_RECEIPT_KEY) !== undefined
+    )
       await this.storage.update(LEGACY_RECEIPT_KEY, undefined);
     if (malformed > 0)
-      this.logger?.warn('[AgentMessageEnvelopeStore] Dropped malformed envelope records', {
-        malformed,
-      });
+      this.logger?.warn(
+        '[AgentMessageEnvelopeStore] Dropped malformed envelope records',
+        {
+          malformed,
+        },
+      );
   }
 
-  private restoredEnvelope(envelope: AgentMessageEnvelope): AgentMessageEnvelope {
+  private restoredEnvelope(
+    envelope: AgentMessageEnvelope,
+  ): AgentMessageEnvelope {
     const now = this.clock();
-    if (envelope.state === 'not-started') return {
-      ...envelope, state: 'blocked-retryable', reason: 'awaiting-resume', updatedAt: now,
-    };
-    if (envelope.state === 'dispatching') return {
-      ...envelope, state: 'outcome-unknown', reason: 'dispatch-interrupted', updatedAt: now,
-    };
+    if (envelope.state === 'not-started')
+      return {
+        ...envelope,
+        state: 'blocked-retryable',
+        reason: 'awaiting-resume',
+        updatedAt: now,
+      };
+    if (envelope.state === 'dispatching')
+      return {
+        ...envelope,
+        state: 'outcome-unknown',
+        reason: 'dispatch-interrupted',
+        updatedAt: now,
+      };
     // A `started` record was accepted by its adapter, including one written before acks existed.
-    if (envelope.state === 'started') return {
-      ...envelope, state: 'outcome-unknown', reason: 'host-restarted', maybeDelivered: true, updatedAt: now,
-    };
+    if (envelope.state === 'started')
+      return {
+        ...envelope,
+        state: 'outcome-unknown',
+        reason: 'host-restarted',
+        maybeDelivered: true,
+        updatedAt: now,
+      };
     return envelope;
   }
 
   private async reindexOrphans(): Promise<void> {
     for (const key of this.storage.keys?.() ?? []) {
       if (!key.startsWith(AGENT_MESSAGE_BODY_PREFIX)) continue;
-      const parsed = AgentMessageBodySchema.safeParse(this.storage.get<unknown>(key));
-      if (!parsed.success || this.envelopes.has(parsed.data.envelopeId)) continue;
+      const parsed = AgentMessageBodySchema.safeParse(
+        this.storage.get<unknown>(key),
+      );
+      if (!parsed.success || this.envelopes.has(parsed.data.envelopeId))
+        continue;
       const body = parsed.data;
       // An empty body belonged to an image-only message, whose images lived only
       // in memory: without them there is nothing to deliver. Drop the record so
       // it can never go out as a header-only turn.
       if (body.text === '') {
         if (await this.deleteBodyLocked(body.envelopeId))
-          this.logger?.warn('[AgentMessageEnvelopeStore] Dropped an orphaned image-only body', {
-            id: body.envelopeId,
-          });
+          this.logger?.warn(
+            '[AgentMessageEnvelopeStore] Dropped an orphaned image-only body',
+            {
+              id: body.envelopeId,
+            },
+          );
         continue;
       }
       const now = this.clock();
@@ -425,7 +563,9 @@ export class AgentMessageEnvelopeStore {
         id: body.envelopeId,
         targetAgentId: body.targetAgentId,
         laneLineageId: body.targetAgentId,
-        ...(body.parentSessionId ? { parentSessionId: body.parentSessionId } : {}),
+        ...(body.parentSessionId
+          ? { parentSessionId: body.parentSessionId }
+          : {}),
         sender: { kind: 'user' },
         senderKey: 'user',
         state: 'failed',
@@ -443,16 +583,19 @@ export class AgentMessageEnvelopeStore {
 
   private findDuplicate(input: NewEnvelope): AgentMessageEnvelope | undefined {
     if (!input.idempotencyKey) return undefined;
-    return [...this.envelopes.values()].find((envelope) =>
-      envelope.senderKey === input.senderKey &&
-      envelope.laneLineageId === input.laneLineageId &&
-      envelope.idempotencyKey === input.idempotencyKey);
+    return [...this.envelopes.values()].find(
+      (envelope) =>
+        envelope.senderKey === input.senderKey &&
+        envelope.laneLineageId === input.laneLineageId &&
+        envelope.idempotencyKey === input.idempotencyKey,
+    );
   }
 
   private validateBody(input: NewEnvelope, body: string | undefined): void {
-    const cap = input.sender.kind === 'lane'
-      ? AGENT_LANE_MESSAGE_MAX_CHARS
-      : AGENT_MESSAGE_MAX_CHARS;
+    const cap =
+      input.sender.kind === 'lane'
+        ? AGENT_LANE_MESSAGE_MAX_CHARS
+        : AGENT_MESSAGE_MAX_CHARS;
     if (body !== undefined && body.length > cap)
       throw new AgentMessageValidationError('body-too-large');
   }
@@ -460,23 +603,37 @@ export class AgentMessageEnvelopeStore {
   private checkCapacity(input: NewEnvelope, hasBody: boolean): void {
     const bodyless = !hasBody && isBodylessTerminal(input);
     if (!bodyless && UNDELIVERED.has(input.state ?? 'not-started')) {
-      const undelivered = [...this.envelopes.values()].filter((envelope) =>
-        UNDELIVERED.has(envelope.state) && !isBodylessTerminal(envelope));
-      const lineage = undelivered.filter((envelope) =>
-        envelope.laneLineageId === input.laneLineageId);
-      if (lineage.length >= MAX_UNDELIVERED_PER_LINEAGE || undelivered.length >= MAX_UNDELIVERED)
+      const undelivered = [...this.envelopes.values()].filter(
+        (envelope) =>
+          UNDELIVERED.has(envelope.state) && !isBodylessTerminal(envelope),
+      );
+      const lineage = undelivered.filter(
+        (envelope) => envelope.laneLineageId === input.laneLineageId,
+      );
+      if (
+        lineage.length >= MAX_UNDELIVERED_PER_LINEAGE ||
+        undelivered.length >= MAX_UNDELIVERED
+      )
         throw new AgentMessageStorageError('queue-full');
     }
     if (!hasBody) return;
-    const bodies = [...this.envelopes.values()].filter((envelope) =>
-      hasStoredBody(envelope) &&
-      (UNDELIVERED.has(envelope.state) || envelope.state === 'settled'));
+    const bodies = [...this.envelopes.values()].filter(
+      (envelope) =>
+        hasStoredBody(envelope) &&
+        (UNDELIVERED.has(envelope.state) || envelope.state === 'settled'),
+    );
     if (bodies.length < MAX_BODY_RECORDS) return;
-    const nextCapacityAt = Math.min(...bodies.filter((envelope) =>
-      envelope.state === 'settled' && envelope.terminalAt !== undefined)
-      .map((envelope) => (envelope.terminalAt ?? 0) + RETENTION_MS));
+    const nextCapacityAt = Math.min(
+      ...bodies
+        .filter(
+          (envelope) =>
+            envelope.state === 'settled' && envelope.terminalAt !== undefined,
+        )
+        .map((envelope) => (envelope.terminalAt ?? 0) + RETENTION_MS),
+    );
     throw new AgentMessageStorageError(
-      'storage-capacity', Number.isFinite(nextCapacityAt) ? nextCapacityAt : undefined,
+      'storage-capacity',
+      Number.isFinite(nextCapacityAt) ? nextCapacityAt : undefined,
     );
   }
 
@@ -490,17 +647,25 @@ export class AgentMessageEnvelopeStore {
     const existing = this.envelopes.get(id);
     if (!existing) return undefined;
     if (expect && !expect.includes(existing.state)) {
-      this.logger?.debug('[AgentMessageEnvelopeStore] Ignored unexpected transition', {
-        id, state: existing.state,
-      });
+      this.logger?.debug(
+        '[AgentMessageEnvelopeStore] Ignored unexpected transition',
+        {
+          id,
+          state: existing.state,
+        },
+      );
       return existing;
     }
-    if (existing.state === 'settled' || existing.state === 'cancelled') return existing;
+    if (existing.state === 'settled' || existing.state === 'cancelled')
+      return existing;
     const state = patch.state ?? existing.state;
     if (state === 'started' && !(patch.turnSeq ?? existing.turnSeq))
       throw new Error('A started envelope requires turnSeq.');
-    if (state === 'settled' &&
-      (existing.state !== 'started' || existing.turnSeq !== (patch.turnSeq ?? existing.turnSeq)))
+    if (
+      state === 'settled' &&
+      (existing.state !== 'started' ||
+        existing.turnSeq !== (patch.turnSeq ?? existing.turnSeq))
+    )
       throw new Error('An envelope settles only its started turn.');
     const now = this.clock();
     const next = AgentMessageEnvelopeSchema.parse({
@@ -510,43 +675,56 @@ export class AgentMessageEnvelopeStore {
       ...(patch.bodyBytes === 0 ? { bodyStored: undefined } : {}),
       updatedAt: now,
       ...((state === 'settled' || state === 'cancelled') && !patch.terminalAt
-        ? { terminalAt: now } : {}),
+        ? { terminalAt: now }
+        : {}),
     });
     try {
       await this.persistReplacementLocked(next);
     } catch (error: unknown) {
-      if (strict) throw new AgentMessageStorageError('storage-unavailable', undefined, {
-        cause: error,
-      });
-      this.logger?.error('[AgentMessageEnvelopeStore] Transition persist failed; retrying once',
-        this.error(error));
+      if (strict)
+        throw new AgentMessageStorageError('storage-unavailable', undefined, {
+          cause: error,
+        });
+      this.logger?.error(
+        '[AgentMessageEnvelopeStore] Transition persist failed; retrying once',
+        this.error(error),
+      );
       try {
         await this.persistReplacementLocked(next);
       } catch (retryError: unknown) {
         // Degradation: memory rolls back to disk when both transition writes fail.
-        this.logger?.error('[AgentMessageEnvelopeStore] Transition rolled back',
-          this.error(retryError));
+        this.logger?.error(
+          '[AgentMessageEnvelopeStore] Transition rolled back',
+          this.error(retryError),
+        );
         return existing;
       }
     }
     if (next.state === 'cancelled' && hasStoredBody(existing)) {
       try {
-        await this.storage.update(`${AGENT_MESSAGE_BODY_PREFIX}${id}`, undefined);
+        await this.storage.update(
+          `${AGENT_MESSAGE_BODY_PREFIX}${id}`,
+          undefined,
+        );
         const withoutBody = { ...next, bodyBytes: 0, bodyStored: undefined };
         await this.persistReplacementLocked(withoutBody);
         this.emit(withoutBody);
         return withoutBody;
       } catch (error: unknown) {
         // Degradation: a cancelled body delete is retried by a later retention pass.
-        this.logger?.error('[AgentMessageEnvelopeStore] Cancelled body delete failed',
-          this.error(error));
+        this.logger?.error(
+          '[AgentMessageEnvelopeStore] Cancelled body delete failed',
+          this.error(error),
+        );
       }
     }
     this.emit(next, existing);
     return next;
   }
 
-  private async persistReplacementLocked(next: AgentMessageEnvelope): Promise<void> {
+  private async persistReplacementLocked(
+    next: AgentMessageEnvelope,
+  ): Promise<void> {
     const previous = this.envelopes.get(next.id);
     this.envelopes.set(next.id, next);
     try {
@@ -564,33 +742,52 @@ export class AgentMessageEnvelopeStore {
     for (const [id, envelope] of [...this.envelopes]) {
       const bodyless = isBodylessTerminal(envelope);
       // A body-less terminal record written without terminalAt expires from its last update.
-      const terminalAt = envelope.terminalAt ?? (bodyless ? envelope.updatedAt : undefined);
-      const expiry = terminalAt === undefined ? undefined : terminalAt + RETENTION_MS;
+      const terminalAt =
+        envelope.terminalAt ?? (bodyless ? envelope.updatedAt : undefined);
+      const expiry =
+        terminalAt === undefined ? undefined : terminalAt + RETENTION_MS;
       if (envelope.state === 'cancelled' && hasStoredBody(envelope)) {
         if (!(await this.deleteBodyLocked(id))) continue;
-        this.envelopes.set(id, { ...envelope, bodyBytes: 0, bodyStored: undefined });
+        this.envelopes.set(id, {
+          ...envelope,
+          bodyBytes: 0,
+          bodyStored: undefined,
+        });
         changed = true;
       }
-      if (expiry !== undefined && now >= expiry &&
-        (envelope.state === 'settled' || envelope.state === 'cancelled' || bodyless)) {
+      if (
+        expiry !== undefined &&
+        now >= expiry &&
+        (envelope.state === 'settled' ||
+          envelope.state === 'cancelled' ||
+          bodyless)
+      ) {
         // A body-less failed record may still have an unreadable body key; drop it too.
-        if ((hasStoredBody(envelope) || (bodyless && !isSendTimeRefusal(envelope))) &&
-          !(await this.deleteBodyLocked(id))) continue;
+        if (
+          (hasStoredBody(envelope) ||
+            (bodyless && !isSendTimeRefusal(envelope))) &&
+          !(await this.deleteBodyLocked(id))
+        )
+          continue;
         this.envelopes.delete(id);
         changed = true;
       }
     }
-    const bodyless = [...this.envelopes.values()].filter((envelope) =>
-      !hasStoredBody(envelope) &&
-      (envelope.state === 'cancelled' || isBodylessTerminal(envelope)));
+    const bodyless = [...this.envelopes.values()].filter(
+      (envelope) =>
+        !hasStoredBody(envelope) &&
+        (envelope.state === 'cancelled' || isBodylessTerminal(envelope)),
+    );
     const remove = new Set<string>();
     const global = bodyless.sort((a, b) => b.updatedAt - a.updatedAt);
     for (const envelope of global.slice(MAX_BODYLESS)) remove.add(envelope.id);
     const agents = new Set(bodyless.map((envelope) => envelope.targetAgentId));
     for (const agentId of agents) {
-      const records = bodyless.filter((envelope) => envelope.targetAgentId === agentId)
+      const records = bodyless
+        .filter((envelope) => envelope.targetAgentId === agentId)
         .sort((a, b) => b.updatedAt - a.updatedAt);
-      for (const envelope of records.slice(MAX_BODYLESS_PER_AGENT)) remove.add(envelope.id);
+      for (const envelope of records.slice(MAX_BODYLESS_PER_AGENT))
+        remove.add(envelope.id);
     }
     for (const id of remove) {
       this.envelopes.delete(id);
@@ -609,8 +806,10 @@ export class AgentMessageEnvelopeStore {
       return true;
     } catch (error: unknown) {
       // Degradation: the record is kept and the next retention pass retries the delete.
-      this.logger?.error('[AgentMessageEnvelopeStore] Retention body delete failed; will retry',
-        this.error(error));
+      this.logger?.error(
+        '[AgentMessageEnvelopeStore] Retention body delete failed; will retry',
+        this.error(error),
+      );
       return false;
     }
   }
@@ -623,16 +822,26 @@ export class AgentMessageEnvelopeStore {
   }
 
   /** `previous` is the record the transition replaced; only a transition passes it. */
-  private emit(envelope: AgentMessageEnvelope, previous?: AgentMessageEnvelope): void {
+  private emit(
+    envelope: AgentMessageEnvelope,
+    previous?: AgentMessageEnvelope,
+  ): void {
     try {
       this.sink?.changed(this.toReceipt(envelope));
     } catch (error: unknown) {
       // Degradation: a push sink cannot reverse a durable envelope transition.
-      this.logger?.error('[AgentMessageEnvelopeStore] Receipt sink failed', this.error(error));
+      this.logger?.error(
+        '[AgentMessageEnvelopeStore] Receipt sink failed',
+        this.error(error),
+      );
     }
-    const event: keyof AgentMessageEnvelopeListener | undefined = TERMINAL.has(envelope.state)
+    const event: keyof AgentMessageEnvelopeListener | undefined = TERMINAL.has(
+      envelope.state,
+    )
       ? 'terminal'
-      : previous && TERMINAL.has(previous.state) ? 'reopened' : undefined;
+      : previous && TERMINAL.has(previous.state)
+        ? 'reopened'
+        : undefined;
     if (!event) return;
     // A snapshot: a listener that unsubscribes (itself or another) mid-dispatch is safe.
     for (const listener of [...this.listeners]) {
@@ -640,19 +849,26 @@ export class AgentMessageEnvelopeStore {
         listener[event]?.(envelope);
       } catch (error: unknown) {
         // Degradation: a release hook cannot reverse a durable envelope transition.
-        this.logger?.error(`[AgentMessageEnvelopeStore] Envelope ${event} listener failed`,
-          this.error(error));
+        this.logger?.error(
+          `[AgentMessageEnvelopeStore] Envelope ${event} listener failed`,
+          this.error(error),
+        );
       }
     }
   }
 
   private serialize<T>(operation: () => Promise<T>): Promise<T> {
     const result = this.chain.then(operation);
-    this.chain = result.then(() => undefined, () => undefined);
+    this.chain = result.then(
+      () => undefined,
+      () => undefined,
+    );
     return result;
   }
 
   private error(error: unknown): Error {
-    return error instanceof Error ? error : new Error('Agent message storage operation failed');
+    return error instanceof Error
+      ? error
+      : new Error('Agent message storage operation failed');
   }
 }

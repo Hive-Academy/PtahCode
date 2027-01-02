@@ -24,11 +24,14 @@ import type {
   ProviderApprovalRequest,
   ProviderApprovalSink,
 } from '@ptah-extension/provider-session-contracts';
-import { redactAcpDesktopInput } from '@ptah-extension/shared';
 import {
-  acpDesktopIdentityOfFrames,
-  type AcpDesktopCallIdentity,
-} from './acp-desktop-call-identities';
+  extractAcpMcpArguments,
+  isUnresolvedAcpWrapper,
+  maskAcpDesktopFields,
+  maskAcpWrapperArguments,
+  redactAcpDesktopInput,
+} from '@ptah-extension/shared';
+import { acpDesktopIdentityOfFrames } from './acp-desktop-call-identities';
 import {
   cancelledResponse,
   firstOptionIdOfKind,
@@ -37,8 +40,11 @@ import {
   toolTitleOf,
 } from './acp-permission-policy';
 import { isRecord } from './acp-session-helpers';
+import type { AcpPermissionCallIdentity } from './acp-session-update-mapper';
 
 const FALLBACK_TITLE = 'a tool call';
+/** The desktop tool whose mask an input gets that no field mask can read. */
+const TYPED_TEXT_TOOL = 'mcp__ptah__ptah_desktop_type_text';
 
 /** The option kinds tried for a decision, in order. */
 const KIND_LADDER: Readonly<
@@ -61,33 +67,47 @@ export interface AcpApprovalOutcome {
  * The neutral request a sink is shown. Never throws. `callIdentity` is what
  * all frames of the call, this request included, said about it (a request
  * may omit the tool an earlier frame named); without it the request is read
- * alone by the same rule. A fixed MCP label of another tool is shown as the
- * operation that an accept authorizes; the typed fields stay masked whenever
- * any frame named a desktop tool.
+ * alone by the same rule. When any frame named a desktop tool, the input is
+ * masked: a call whose fixed MCP label names another tool
+ * (`conflictingToolName`) keeps that tool's input with only the desktop typed
+ * fields (`text`, `keys`) masked, through {@link maskAcpDesktopFields}, which
+ * falls back to the full mask for an input it cannot mask field by field;
+ * any other desktop call gets the full mask of {@link redactAcpDesktopInput}.
+ * While a desktop grant is active, wrapper arguments of a tool that no frame
+ * named yet may be typed text too: their values are hidden and the keys, the
+ * tool name and the other fields stay readable, with a note that says why.
+ * With no grant the input is shown as it came.
  */
 export function toProviderApprovalRequest(
   request: RequestPermissionRequest,
   requestId: string,
-  callIdentity?: AcpDesktopCallIdentity,
+  callIdentity?: AcpPermissionCallIdentity,
 ): ProviderApprovalRequest {
   const toolCall: unknown = isRecord(request) ? request.toolCall : undefined;
   const call = isRecord(toolCall) ? toolCall : {};
   const rawTitle = toolTitleOf(request);
   const callName = typeof call['name'] === 'string' ? call['name'] : undefined;
+  const rawInput: unknown = call['rawInput'];
+  const labels = { title: rawTitle, name: callName, input: rawInput };
   const {
     desktopToolName: desktopIdentity,
     conflictingToolName: conflictingTool,
-  } =
-    callIdentity ??
-    acpDesktopIdentityOfFrames({
-      title: rawTitle,
-      name: callName,
-      input: call['rawInput'],
-    });
-  const hasRawInput = call['rawInput'] !== undefined;
-  const safeInput = desktopIdentity
-    ? redactAcpDesktopInput(desktopIdentity, call['rawInput'])
-    : call['rawInput'];
+  } = callIdentity ?? acpDesktopIdentityOfFrames(labels);
+  const isUnresolvedWrapper = callIdentity
+    ? callIdentity.isUnresolvedWrapper === true
+    : isUnresolvedAcpWrapper(labels);
+  const hasRawInput = rawInput !== undefined;
+  const safeInput = !desktopIdentity
+    ? isUnresolvedWrapper
+      ? (maskAcpWrapperArguments(rawInput) ??
+        maskAcpDesktopFields(
+          TYPED_TEXT_TOOL,
+          extractAcpMcpArguments(rawInput) ?? rawInput,
+        ))
+      : rawInput
+    : conflictingTool
+      ? maskAcpDesktopFields(desktopIdentity, rawInput)
+      : redactAcpDesktopInput(desktopIdentity, rawInput);
   return {
     requestId,
     ...(typeof call['toolCallId'] === 'string'

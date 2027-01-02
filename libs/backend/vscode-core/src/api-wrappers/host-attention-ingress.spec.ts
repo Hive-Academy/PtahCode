@@ -8,19 +8,26 @@ import { MESSAGE_TYPES } from '@ptah-extension/shared';
 
 jest.mock('vscode', () => ({
   EventEmitter: jest.fn().mockImplementation(() => ({
-    event: jest.fn(), fire: jest.fn(), dispose: jest.fn(),
+    event: jest.fn(),
+    fire: jest.fn(),
+    dispose: jest.fn(),
   })),
-  Disposable: jest.fn().mockImplementation((dispose: () => void) => ({ dispose })),
+  Disposable: jest
+    .fn()
+    .mockImplementation((dispose: () => void) => ({ dispose })),
 }));
 
 const backendRoot = resolve(__dirname, '../../..');
-const requestType = /MESSAGE_TYPES\.(PERMISSION_REQUEST|AGENT_MONITOR_PERMISSION_REQUEST|ASK_USER_QUESTION_REQUEST)\b/g;
+const requestType =
+  /MESSAGE_TYPES\.(PERMISSION_REQUEST|AGENT_MONITOR_PERMISSION_REQUEST|ASK_USER_QUESTION_REQUEST)\b/g;
 
 function sourceFiles(directory: string): string[] {
   return readdirSync(directory, { withFileTypes: true }).flatMap((entry) => {
     const path = join(directory, entry.name);
     if (entry.isDirectory()) return sourceFiles(path);
-    return entry.name.endsWith('.ts') && !entry.name.endsWith('.spec.ts') && !entry.name.endsWith('.d.ts')
+    return entry.name.endsWith('.ts') &&
+      !entry.name.endsWith('.spec.ts') &&
+      !entry.name.endsWith('.d.ts')
       ? [path]
       : [];
   });
@@ -29,7 +36,10 @@ function sourceFiles(directory: string): string[] {
 describe('host attention ingress', () => {
   function createManager(): WebviewManager {
     const logger = Object.assign(Object.create(null) as Logger, {
-      debug: jest.fn(), info: jest.fn(), warn: jest.fn(), error: jest.fn(),
+      debug: jest.fn(),
+      info: jest.fn(),
+      warn: jest.fn(),
+      error: jest.fn(),
     });
     return new WebviewManager({} as vscode.ExtensionContext, logger);
   }
@@ -38,37 +48,59 @@ describe('host attention ingress', () => {
     const emissions: string[] = [];
     for (const file of sourceFiles(backendRoot)) {
       if (file.endsWith('host-attention-coordinator.ts')) continue;
+      // The desktop approval guard names these types as lookup keys of the
+      // host-to-renderer messages that are not approvals. It emits nothing.
+      if (
+        file
+          .replaceAll('\\', '/')
+          .endsWith('/vscode-core/src/messaging/desktop-approval-guard.ts')
+      )
+        continue;
       const source = readFileSync(file, 'utf8');
       for (const match of source.matchAll(requestType)) {
-        const prefix = source.slice(Math.max(0, match.index - 220), match.index);
+        const prefix = source.slice(
+          Math.max(0, match.index - 220),
+          match.index,
+        );
         // This is a diagnostic log field; the same request is emitted by sendPermissionRequest.
         if (/messageType:\s*$/.test(prefix)) continue;
         const call = /(?:\.|\b)(sendMessage|broadcastMessage)\s*\(/g;
         const calls = [...prefix.matchAll(call)];
         const lastCall = calls.at(-1);
         expect(lastCall).toBeDefined();
-        expect(prefix.slice(lastCall?.index).includes('MESSAGE_TYPES.BATCH')).toBe(false);
-        expect(prefix.slice(0, lastCall?.index).slice(-80)).toMatch(/webviewManager\s*\.?\s*$/i);
+        expect(
+          prefix.slice(lastCall?.index).includes('MESSAGE_TYPES.BATCH'),
+        ).toBe(false);
+        expect(prefix.slice(0, lastCall?.index).slice(-80)).toMatch(
+          /webviewManager\s*\.?\s*$/i,
+        );
         const emissionPath = relative(backendRoot, file).replaceAll('\\', '/');
         // Each owned producer must release the same host notice after its response or cleanup.
         // MCP approvals carry no owner session, so they stay in-app and never claim a host notice.
-        if (emissionPath !== 'vscode-lm-tools/src/lib/code-execution/mcp-core/approval-prompt.handler.ts') {
-          expect(source).toMatch(/hostAttention\?\.resolve\s*\(\s*attentionRequestKey\s*\(/);
+        if (
+          emissionPath !==
+          'vscode-lm-tools/src/lib/code-execution/mcp-core/approval-prompt.handler.ts'
+        ) {
+          expect(source).toMatch(
+            /hostAttention\?\.resolve\s*\(\s*attentionRequestKey\s*\(/,
+          );
         }
         emissions.push(`${emissionPath}:${match[1]}`);
       }
     }
-    expect(emissions.sort()).toEqual([
-      'agent-sdk/src/lib/permission/ask-user-question.service.ts:ASK_USER_QUESTION_REQUEST',
-      'agent-sdk/src/lib/sdk-permission-handler.ts:AGENT_MONITOR_PERMISSION_REQUEST',
-      'agent-sdk/src/lib/sdk-permission-handler.ts:PERMISSION_REQUEST',
-      'rpc-handlers/src/lib/chat/codex-host/codex-chat-approval-presentation.ts:PERMISSION_REQUEST',
-      // The per-call Ptah gateway connector prompt (#1526).
-      'rpc-handlers/src/lib/chat/codex-host/codex-chat-approval-presentation.ts:PERMISSION_REQUEST',
-      'rpc-handlers/src/lib/chat/provider-session-host/provider-session-approval-presentation.ts:PERMISSION_REQUEST',
-      'vscode-lm-tools/src/lib/code-execution/browser-policy/browser-approval-card.ts:PERMISSION_REQUEST',
-      'vscode-lm-tools/src/lib/code-execution/mcp-core/approval-prompt.handler.ts:PERMISSION_REQUEST',
-    ].sort());
+    expect(emissions.sort()).toEqual(
+      [
+        'agent-sdk/src/lib/permission/ask-user-question.service.ts:ASK_USER_QUESTION_REQUEST',
+        'agent-sdk/src/lib/sdk-permission-handler.ts:AGENT_MONITOR_PERMISSION_REQUEST',
+        'agent-sdk/src/lib/sdk-permission-handler.ts:PERMISSION_REQUEST',
+        'rpc-handlers/src/lib/chat/codex-host/codex-chat-approval-presentation.ts:PERMISSION_REQUEST',
+        // The per-call Ptah gateway connector prompt (#1526).
+        'rpc-handlers/src/lib/chat/codex-host/codex-chat-approval-presentation.ts:PERMISSION_REQUEST',
+        'rpc-handlers/src/lib/chat/provider-session-host/provider-session-approval-presentation.ts:PERMISSION_REQUEST',
+        'vscode-lm-tools/src/lib/code-execution/browser-policy/browser-approval-card.ts:PERMISSION_REQUEST',
+        'vscode-lm-tools/src/lib/code-execution/mcp-core/approval-prompt.handler.ts:PERMISSION_REQUEST',
+      ].sort(),
+    );
   });
 
   it('observes a request even when no view exists', async () => {
@@ -76,9 +108,16 @@ describe('host attention ingress', () => {
     const observer = { observe: jest.fn() };
     manager.setAttentionObserver(observer);
 
-    await expect(manager.sendMessage('ptah.main', MESSAGE_TYPES.PERMISSION_REQUEST, { id: 'one' })).resolves.toBe(false);
+    await expect(
+      manager.sendMessage('ptah.main', MESSAGE_TYPES.PERMISSION_REQUEST, {
+        id: 'one',
+      }),
+    ).resolves.toBe(false);
     expect(observer.observe).toHaveBeenCalledTimes(1);
-    expect(observer.observe).toHaveBeenCalledWith(MESSAGE_TYPES.PERMISSION_REQUEST, { id: 'one' });
+    expect(observer.observe).toHaveBeenCalledWith(
+      MESSAGE_TYPES.PERMISSION_REQUEST,
+      { id: 'one' },
+    );
     manager.dispose();
   });
 
@@ -86,7 +125,10 @@ describe('host attention ingress', () => {
     const manager = createManager();
     const observer = { observe: jest.fn() };
     manager.setAttentionObserver(observer);
-    const posts = [jest.fn().mockResolvedValue(true), jest.fn().mockResolvedValue(true)];
+    const posts = [
+      jest.fn().mockResolvedValue(true),
+      jest.fn().mockResolvedValue(true),
+    ];
     posts.forEach((post, index) => {
       const view = Object.assign(Object.create(null) as vscode.WebviewView, {
         visible: true,
@@ -101,7 +143,10 @@ describe('host attention ingress', () => {
       return Promise.resolve(true);
     });
 
-    await manager.broadcastMessage(MESSAGE_TYPES.AGENT_MONITOR_PERMISSION_REQUEST, { id: 'one' });
+    await manager.broadcastMessage(
+      MESSAGE_TYPES.AGENT_MONITOR_PERMISSION_REQUEST,
+      { id: 'one' },
+    );
 
     expect(observer.observe).toHaveBeenCalledTimes(1);
     expect(posts[0]).toHaveBeenCalledTimes(1);

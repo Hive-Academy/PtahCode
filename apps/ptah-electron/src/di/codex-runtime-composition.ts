@@ -62,6 +62,7 @@ import {
 } from '@ptah-extension/agent-sdk';
 import {
   assertCodexApiExecutableSupported,
+  isCodexSpawnRefusal,
   type CodexApiLaunchCredentialPort,
   type CodexSelection,
   buildCodexAccountProbeProfile,
@@ -806,6 +807,9 @@ export function createElectronCodexHistoryPort(
       }
     } catch (error) {
       if (error instanceof ElectronCodexHistoryError) throw error;
+      // A refusal of the host spawn gate (a desktop grant) keeps its code,
+      // so the caller shows the hold instead of a failed read.
+      if (isCodexSpawnRefusal(error)) throw error;
       if (error instanceof CodexSessionHistoryError) {
         if (error.code === 'threadNotFound')
           throw new ElectronCodexHistoryError('threadNotFound');
@@ -996,7 +1000,12 @@ export function createElectronCodexHomeAuth(container: DependencyContainer) {
         // degradation-audit: reported - Chat open refuses the selected connection without exposing the home probe error.
         if (
           args[3]?.apiCredential ||
-          !(await admit(normalizedHome, providerId).catch(() => false))
+          !(await admit(normalizedHome, providerId).catch((error: unknown) => {
+            // A refusal of the host spawn gate is no answer about the account:
+            // it reaches the caller as it is, and is not a missing sign-in.
+            if (isCodexSpawnRefusal(error)) throw error;
+            return false;
+          }))
         )
           throw new Error(
             'Codex account unavailable for the selected connection.',

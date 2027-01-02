@@ -1348,6 +1348,7 @@ describe('named lane final child init after the first turn (D68)', () => {
       yolo?: boolean;
       /** Holds the binding commit, or the final child's identity proof read. */
       hold?: 'commit' | 'proof';
+      checkLaunch?: () => void;
     } = {},
   ) {
     const launch = certifiedLaunch();
@@ -1488,9 +1489,14 @@ describe('named lane final child init after the first turn (D68)', () => {
     };
     const run = async () => {
       await admission.bootstrap(queryFn, bootstrapOptions);
-      return admission.launch(queryFn, finalOptions, metadata, {
-        message: 'task',
-      });
+      return admission.launch(
+        queryFn,
+        finalOptions,
+        metadata,
+        { message: 'task' },
+        undefined,
+        setup.checkLaunch,
+      );
     };
     return {
       admission,
@@ -1590,6 +1596,26 @@ describe('named lane final child init after the first turn (D68)', () => {
     f.release();
     await expect(running).rejects.toBeDefined();
     expect(f.attachSdkSession).not.toHaveBeenCalled();
+  });
+
+  it('runs the launch check before a later turn and keeps the lane open on its refusal', async () => {
+    let refusal: Error | undefined;
+    const f = fixture({
+      checkLaunch: () => {
+        if (refusal) throw refusal;
+      },
+    });
+    await expect(f.run()).resolves.toBeUndefined();
+    refusal = Object.assign(new Error('Desktop control is active.'), {
+      errorCode: 'DESKTOP_GRANT_ACTIVE',
+    });
+    await expect(f.admission.enqueue({ content: 'steer' })).rejects.toBe(
+      refusal,
+    );
+    refusal = undefined;
+    await expect(
+      f.admission.enqueue({ content: 'later' }),
+    ).resolves.toBeUndefined();
   });
 
   it('releases the first turn after the identity proof and passes on init', async () => {

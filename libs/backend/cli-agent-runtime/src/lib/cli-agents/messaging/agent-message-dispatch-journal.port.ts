@@ -14,6 +14,15 @@ export interface AgentMessageDispatchJournal {
    * other rejection is a storage failure.
    */
   markDispatching(messageId: string): Promise<void>;
+  /**
+   * A desktop grant refused the turn of this message and the lane ran nothing:
+   * the message is queued again, so its envelope goes back to `not-started`.
+   * Applies to a `dispatching` envelope, or to a `started` one whose turn is
+   * `turnSeq`; any other state was decided elsewhere and is left alone. The
+   * store runs it in call order, so a `markDispatching` that the router calls
+   * after it sees `not-started`. Rejects on a storage failure only.
+   */
+  markHeld?(messageId: string, turnSeq?: number): Promise<void>;
 }
 
 /**
@@ -21,7 +30,10 @@ export interface AgentMessageDispatchJournal {
  * decision first. The router drops the parked entry instead of re-queueing it.
  */
 export class AgentMessageDispatchWithdrawnError extends Error {
-  constructor(readonly messageId: string, readonly state: string) {
+  constructor(
+    readonly messageId: string,
+    readonly state: string,
+  ) {
     super(`Message ${messageId} is no longer dispatchable (${state}).`);
     this.name = 'AgentMessageDispatchWithdrawnError';
   }
@@ -32,4 +44,6 @@ export class AgentMessageDispatchWithdrawnError extends Error {
  * `CLI_AGENT_RUNTIME_TOKENS.AGENT_MESSAGE_DISPATCH_JOURNAL`; it is
  * `Symbol.for`, so every reference resolves the one registration.
  */
-export const AGENT_MESSAGE_DISPATCH_JOURNAL = Symbol.for('AgentMessageDispatchJournal');
+export const AGENT_MESSAGE_DISPATCH_JOURNAL = Symbol.for(
+  'AgentMessageDispatchJournal',
+);

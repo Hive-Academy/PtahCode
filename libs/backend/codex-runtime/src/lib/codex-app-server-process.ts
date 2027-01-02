@@ -26,6 +26,10 @@ import type {
   CodexApiLaunchCredentialPort,
   CodexExecutionProfile,
 } from './codex-runtime.types';
+import {
+  assertCodexSpawnAllowed,
+  isCodexSpawnRefusal,
+} from './codex-spawn-gate';
 import { CODEX_API_APP_SERVER_ARGS } from './select-codex-executable';
 import {
   CodexProtocolError,
@@ -424,6 +428,9 @@ export class CodexAppServerProcess {
     request: ProcessSpawnRequest,
     signal?: AbortSignal,
   ): SpawnedProcessHandle {
+    // Every App Server process starts here: lanes, catalog, history, probe,
+    // login client and usage client. The host gate runs before any other step.
+    assertCodexSpawnAllowed();
     if (
       this.profile.providerId !== 'codex-api' ||
       this.apiCredential === 'history'
@@ -919,7 +926,8 @@ export class CodexAppServerProcess {
     this.failure ??=
       cause instanceof CodexApiOpenError ||
       cause instanceof CodexHomeMismatchError ||
-      cause instanceof CodexUnsupportedMethodError
+      cause instanceof CodexUnsupportedMethodError ||
+      isCodexSpawnRefusal(cause)
         ? cause
         : new CodexProcessFailureError(
             message,

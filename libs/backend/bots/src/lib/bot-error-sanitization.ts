@@ -40,6 +40,8 @@ const SAFE_DESCRIPTION_BY_CODE: Readonly<Record<string, string>> = {
   PERSISTENCE_UNAVAILABLE: 'Bot storage is unavailable.',
   UNAUTHORIZED_WORKSPACE: 'Workspace is not authorized.',
   INVALID_PARAMS: 'Invalid bot parameters.',
+  DESKTOP_GRANT_ACTIVE:
+    'Desktop control is active. Bots cannot act until it ends.',
   TURN_IN_FLIGHT: 'Bot conversation already has active or queued work.',
   SESSION_ENDED: 'Bot session ended.',
   PROVIDER_SESSION_UNAVAILABLE: 'Provider session is unavailable.',

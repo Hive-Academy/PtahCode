@@ -1,10 +1,15 @@
 import type { SessionUpdate } from '@agentclientprotocol/sdk';
 import type { ProviderSessionEventBody } from '@ptah-extension/provider-session-contracts';
 import {
+  acpFrameNamesTool,
   antigravityMcpToolName,
   extractAcpMcpArguments,
   isAgentDispatchTool,
   isTaskToolInput,
+  isUnresolvedAcpWrapper,
+  maskAcpDesktopFields,
+  maskAcpWrapperArguments,
+  maskUnresolvedAcpWrapper,
   redactAcpDesktopInput,
 } from '@ptah-extension/shared';
 import {
@@ -38,6 +43,10 @@ interface ToolCallDetails {
   readonly canonicalDesktopToolName?: string;
   /** A label of another tool for a masked call; the card's tool name. */
   readonly conflictingToolName?: string;
+  /** A frame of the call named its tool. */
+  readonly isToolNamed: boolean;
+  /** The shown wrapper arguments are masked until a frame names the tool. */
+  readonly isUnresolvedWrapper: boolean;
 }
 
 interface ToolDiff {
@@ -71,8 +80,14 @@ export interface AcpSessionUpdateMapperOptions {
   readonly classifyAntigravityTaskTool?: boolean;
 }
 
+/** What the approval needs to know about the call of a permission request. */
+export interface AcpPermissionCallIdentity extends AcpDesktopCallIdentity {
+  /** The request has wrapper arguments and no frame of the call named the tool. */
+  readonly isUnresolvedWrapper?: true;
+}
+
 export interface AcpPermissionObservation {
-  readonly identity?: AcpDesktopCallIdentity;
+  readonly identity?: AcpPermissionCallIdentity;
   readonly events: ProviderSessionEventBody[];
 }
 
@@ -218,7 +233,9 @@ function classifyAgyTaskTool(details: {
   return details.kind === 'agent' || details.kind === 'subagent';
 }
 
-function presentTool(details: ToolCallDetails): {
+function presentTool(
+  details: Omit<ToolCallDetails, 'isToolNamed' | 'isUnresolvedWrapper'>,
+): {
   toolName: string;
   input?: Record<string, unknown>;
 } {
@@ -354,6 +371,12 @@ export function createAcpSessionUpdateMapper(
   options: AcpSessionUpdateMapperOptions = {},
 ): AcpSessionUpdateMapper {
   const tools = new Map<string, ToolCallDetails>();
+  /**
+   * Calls whose approval request was masked before any tool card existed. A
+   * grant that ends later does not lift the mask of that call.
+   */
+  const maskedPermissionCalls = new Set<string>();
+  const namedPermissionCalls = new Set<string>();
   /** Shared by updates and permission requests of this session only. */
   const desktopCalls = createAcpDesktopCallIdentities();
   /**
@@ -420,16 +443,6 @@ export function createAcpSessionUpdateMapper(
       (options.classifyAntigravityTaskTool
         ? classifyAgyTaskTool({ name, kind, input: candidateInput, isMcp })
         : undefined);
-    const rawPresentation = presentTool({
-      name,
-      kind,
-      title,
-      output,
-      input: candidateInput,
-      path,
-      diffs,
-      ...(isTaskTool !== undefined ? { isTaskTool } : {}),
-    });
     const observed = desktopCalls.observe(
       toolCallId,
       { title, name, input: candidateInput },
@@ -443,13 +456,60 @@ export function createAcpSessionUpdateMapper(
       desktopCalls.identityOf(toolCallId).conflictingToolName ??
       remembered?.conflictingToolName;
     const isDesktopSecret = desktopIdentity !== undefined;
+    const isToolNamed =
+      remembered?.isToolNamed === true ||
+      namedPermissionCalls.has(toolCallId) ||
+      acpFrameNamesTool({ title, name, input: candidateInput }) ||
+      acpFrameNamesTool({ input: update['rawInput'] });
+    // While a desktop grant is active, wrapper arguments that arrive before
+    // the tool name may be typed text of a desktop tool, and a shown event
+    // cannot be recalled. Their values stay hidden (keys, tool name and the
+    // other fields stay visible) until a frame names the tool; the remembered
+    // input stays as it came. With no grant nothing is masked here.
+    // Once a card was masked it stays masked, also when the grant ends
+    // before a frame names the tool: the first frame was hidden on the
+    // assumption that a later frame may name a desktop tool.
+    const wrapperMask =
+      isDesktopSecret || isToolNamed
+        ? undefined
+        : remembered?.isUnresolvedWrapper ||
+            maskedPermissionCalls.has(toolCallId)
+          ? maskAcpWrapperArguments(candidateInput)
+          : maskUnresolvedAcpWrapper(candidateInput);
+    // Remember the unresolved call independently of the current input shape.
+    const isUnresolvedWrapper =
+      !isDesktopSecret &&
+      !isToolNamed &&
+      (remembered?.isUnresolvedWrapper === true ||
+        maskedPermissionCalls.has(toolCallId) ||
+        wrapperMask !== undefined);
+    const maskedArguments = isUnresolvedWrapper
+      ? (wrapperMask ??
+        maskAcpDesktopFields(
+          'mcp__ptah__ptah_desktop_type_text',
+          extractAcpMcpArguments(candidateInput) ?? candidateInput,
+        ))
+      : undefined;
+    const rawPresentation = presentTool({
+      name,
+      kind,
+      title,
+      output,
+      input: maskedArguments ?? candidateInput,
+      path,
+      diffs,
+      ...(isTaskTool !== undefined ? { isTaskTool } : {}),
+    });
     const safeInput = isDesktopSecret
       ? redactAcpDesktopInput(
           desktopIdentity,
           rawPresentation.input ?? candidateInput ?? {},
         )
       : candidateInput;
-    // A label of another tool names the operation; the input stays masked.
+    // A label of another tool names the operation; the input keeps the full
+    // mask, because the tool-call card goes to the session history. The
+    // approval card is the only place that shows the other tool's input,
+    // with only the desktop typed fields masked (`maskAcpDesktopFields`).
     const presentation = isDesktopSecret
       ? {
           ...rawPresentation,
@@ -470,6 +530,8 @@ export function createAcpSessionUpdateMapper(
       ...(isDesktopSecret && conflictingToolName
         ? { conflictingToolName }
         : {}),
+      isToolNamed,
+      isUnresolvedWrapper,
     };
     const events: ProviderSessionEventBody[] = [];
     if (update['sessionUpdate'] === 'tool_call' && title !== undefined) {
@@ -479,7 +541,9 @@ export function createAcpSessionUpdateMapper(
         toolId: toolCallId,
         toolName: kind === 'edit' || kind === 'delete' ? kind : title,
         kind,
-        input: isDesktopSecret ? safeInput : rawInput,
+        input: isDesktopSecret
+          ? safeInput
+          : rawInput && (maskedArguments ?? rawInput),
         presentation,
       });
     } else if (
@@ -490,7 +554,8 @@ export function createAcpSessionUpdateMapper(
         kind !== remembered.kind ||
         title !== remembered.title ||
         desktopIdentity !== remembered.canonicalDesktopToolName ||
-        details.conflictingToolName !== remembered.conflictingToolName)
+        details.conflictingToolName !== remembered.conflictingToolName ||
+        isUnresolvedWrapper !== remembered.isUnresolvedWrapper)
     ) {
       events.push({
         type: 'toolUpdated',
@@ -506,6 +571,8 @@ export function createAcpSessionUpdateMapper(
     }
     // The final update: its metadata has no further use.
     tools.delete(toolCallId);
+    maskedPermissionCalls.delete(toolCallId);
+    namedPermissionCalls.delete(toolCallId);
     desktopCalls.release(toolCallId);
     const isCommand = status === 'completed' && kind === 'execute';
     // A shell card reads only the command in its input. Put a reported patch
@@ -662,9 +729,36 @@ export function createAcpSessionUpdateMapper(
         const toolCallId = isRecord(call)
           ? stringValue(call['toolCallId'])
           : undefined;
-        if (toolCallId === undefined) return { events: [] };
+        if (!isRecord(call) || toolCallId === undefined) return { events: [] };
+        const labels = {
+          title: stringValue(call['title']),
+          name: stringValue(call['name']),
+          input: call['rawInput'],
+        };
+        const remembered = tools.get(toolCallId);
+        if (acpFrameNamesTool(labels)) {
+          namedPermissionCalls.add(toolCallId);
+          maskedPermissionCalls.delete(toolCallId);
+          if (remembered)
+            tools.set(toolCallId, { ...remembered, isToolNamed: true });
+        }
+        const current = tools.get(toolCallId);
+        const identity = desktopCalls.identityOf(toolCallId);
+        // A card that was masked stays masked, also when the grant has
+        // ended since: the approval must not show what the card hid.
+        const isUnresolvedWrapper =
+          identity.desktopToolName === undefined &&
+          !current?.isToolNamed &&
+          !namedPermissionCalls.has(toolCallId) &&
+          !acpFrameNamesTool(labels) &&
+          (current?.isUnresolvedWrapper === true ||
+            maskedPermissionCalls.has(toolCallId) ||
+            isUnresolvedAcpWrapper(labels));
+        if (isUnresolvedWrapper) maskedPermissionCalls.add(toolCallId);
         return {
-          identity: desktopCalls.identityOf(toolCallId),
+          identity: isUnresolvedWrapper
+            ? { ...identity, isUnresolvedWrapper }
+            : identity,
           // An empty update re-renders a shown card with what is known now.
           events: tools.has(toolCallId)
             ? trackTool(
@@ -682,6 +776,8 @@ export function createAcpSessionUpdateMapper(
     },
     releaseTools() {
       tools.clear();
+      maskedPermissionCalls.clear();
+      namedPermissionCalls.clear();
       desktopCalls.clear();
     },
   };

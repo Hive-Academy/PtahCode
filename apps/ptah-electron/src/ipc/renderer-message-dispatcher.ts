@@ -13,6 +13,8 @@ import {
 import { SDK_TOKENS } from '@ptah-extension/agent-sdk';
 import type { PermissionPromptService } from '@ptah-extension/vscode-lm-tools';
 import {
+  desktopApprovalGuard,
+  RpcUserError,
   TOKENS,
   type RpcHandler,
   type RpcResponse,
@@ -80,7 +82,9 @@ export class RendererMessageDispatcher {
     private readonly rpcHandler: Pick<RpcHandler, 'handleMessage'>,
     private readonly sendToRenderer: (message: unknown) => boolean,
     private readonly logger: PromptAnswerLog = console,
-  ) {}
+  ) {
+    desktopApprovalGuard.registerSite('renderer-dispatcher');
+  }
 
   private answer(
     kind: 'agent' | 'question' | 'closure' | 'permission',
@@ -112,12 +116,30 @@ export class RendererMessageDispatcher {
   }
 
   async dispatchRpc(
-    call: RpcCall,
+    received: RpcCall,
     {
       source,
       diagnostics,
     }: { source: MessageSource; diagnostics: 'default' | 'redacted' },
   ): Promise<RpcResponse> {
+    let call = received;
+    try {
+      // During a grant a plain deny comes back rebuilt to its minimal shape,
+      // so no text or input of the caller reaches the agent.
+      const params = desktopApprovalGuard.guardRpcParams(
+        received.method,
+        received.params,
+      );
+      if (params !== received.params) call = { ...received, params };
+    } catch (error: unknown) {
+      if (!(error instanceof RpcUserError)) throw error;
+      return {
+        success: false,
+        error: error.message,
+        errorCode: error.errorCode,
+        correlationId: received.correlationId,
+      };
+    }
     const response =
       diagnostics === 'redacted'
         ? await this.rpcHandler.handleMessage(call, { diagnostics })
@@ -142,9 +164,65 @@ export class RendererMessageDispatcher {
 
   async dispatchFireAndForget(
     type: string,
-    msg: Record<string, unknown>,
+    received: Record<string, unknown>,
     source: MessageSource,
   ): Promise<void> {
+    // The renderer already removed the card. During a grant a refused
+    // approval therefore goes on as a deny of the same request, and a refused
+    // question answer declines the question, so the request settles. A plain
+    // deny is rebuilt to its minimal shape; a closure passes unchanged. Only
+    // a type without a deny shape is dropped.
+    const responseField =
+      type === MESSAGE_TYPES.SDK_PERMISSION_RESPONSE &&
+      received['response'] != null
+        ? 'response'
+        : 'payload';
+    const guarded = desktopApprovalGuard.guardAnswer(
+      type,
+      received[responseField],
+    );
+    if (guarded.outcome === 'drop') {
+      this.logger.warn(
+        '[IpcBridge] Prompt answer refused: an agent controls the desktop',
+        { type },
+      );
+      return;
+    }
+    if (guarded.outcome === 'decline') {
+      let declined = false;
+      try {
+        if (this.container.isRegistered(SDK_PERMISSION_HANDLER)) {
+          declined =
+            this.container
+              .resolve<ISdkPermissionHandler>(SDK_PERMISSION_HANDLER)
+              .declineQuestion?.(guarded.id) === true;
+        }
+      } catch {
+        // degradation-audit: reported - the error line below names the
+        // failure; the question stays pending until its timer declines it.
+        this.logger.error(
+          '[IpcBridge] Declining a refused question answer failed',
+        );
+      }
+      this.logger.warn(
+        declined
+          ? '[IpcBridge] Prompt answer refused: an agent controls the desktop; declined the question'
+          : '[IpcBridge] Prompt answer refused: an agent controls the desktop; no question waited',
+        { type },
+      );
+      this.answer('question', guarded.id, source, declined);
+      return;
+    }
+    let msg = received;
+    if (guarded.outcome === 'deny') {
+      if (guarded.refused) {
+        this.logger.warn(
+          '[IpcBridge] Prompt answer refused: an agent controls the desktop; sent a deny',
+          { type },
+        );
+      }
+      msg = { [responseField]: guarded.answer };
+    }
     try {
       switch (type) {
         case MESSAGE_TYPES.SDK_PERMISSION_CLOSE:

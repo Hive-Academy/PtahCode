@@ -5,6 +5,8 @@ import type {
   SdkSessionLivenessLookup,
 } from './di/tokens';
 import {
+  assertNoAgentApprovalWhileDesktopGrant,
+  desktopApprovalGuard,
   Logger,
   TOKENS,
   type SubagentRegistryService,
@@ -435,6 +437,7 @@ export class SdkPermissionHandler implements ISdkPermissionHandler {
     @inject(SDK_TOKENS.CALLER_CAP_PROVIDER, { isOptional: true })
     private readonly callerCapProvider?: CallerCapProvider,
   ) {
+    desktopApprovalGuard.registerSite('sdk-permission');
     this.ruleStore = new PermissionRuleStore(this.logger);
 
     this.questionRegistry = new PendingResponseRegistry<
@@ -1986,9 +1989,23 @@ export class SdkPermissionHandler implements ISdkPermissionHandler {
    */
   handleResponse(
     requestId: string,
-    response: PermissionResponse,
+    received: PermissionResponse,
     source?: PromptAnswerSource,
   ): boolean {
+    // A plain deny passes the guard, so the request settles during a grant.
+    assertNoAgentApprovalWhileDesktopGrant(
+      'agent:permissionResponse',
+      received,
+    );
+    // During a grant the deny is rebuilt from its id alone, so no reason or
+    // input of the caller reaches the agent; the reason is the host text.
+    const response: PermissionResponse = desktopApprovalGuard.isGrantActive()
+      ? {
+          id: received.id,
+          decision: 'deny',
+          reason: desktopApprovalGuard.refusalText(),
+        }
+      : received;
     const pending = this.pendingRequests.get(requestId);
     if (!pending) {
       this.logger.warn(
@@ -2143,6 +2160,10 @@ export class SdkPermissionHandler implements ISdkPermissionHandler {
       this.referenceId?.(response.id),
       source,
     );
+  }
+
+  declineQuestion(id: string): boolean {
+    return this.askUserQuestion.declineQuestion(id);
   }
 
   /**

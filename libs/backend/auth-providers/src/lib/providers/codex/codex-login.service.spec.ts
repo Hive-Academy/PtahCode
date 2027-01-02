@@ -5,6 +5,7 @@ import type {
   ProcessSpawnRequest,
   SpawnedProcessHandle,
 } from '@ptah-extension/platform-core';
+import { bindCodexSpawnGate } from '@ptah-extension/codex-runtime';
 import type { CodexLoginState } from '@ptah-extension/shared';
 import {
   CODEX_LOGIN_KILL_TIMEOUT_MS,
@@ -102,6 +103,33 @@ describe('CodexLoginService', () => {
     expect(requests[0].env['ANTHROPIC_API_KEY']).toBeUndefined();
     expect(requests[0].env['CODEX_HOME']).toBe('/test/home');
     await login.dispose();
+  });
+
+  it('never spawns while the host spawn gate refuses', async () => {
+    const release = bindCodexSpawnGate(() => {
+      throw new Error('desktop grant active');
+    });
+    try {
+      const state = await login.start({}, (next) => states.push(next));
+      expect(state.status).toBe('failed');
+      // The refusal keeps its own text, not the generic start failure.
+      expect(state.error).toBe('desktop grant active');
+      expect(requests).toHaveLength(0);
+    } finally {
+      release();
+      await login.dispose();
+    }
+  });
+
+  it('spawns when the host spawn gate passes', async () => {
+    const release = bindCodexSpawnGate(() => undefined);
+    try {
+      await login.start({}, (state) => states.push(state));
+      expect(requests).toHaveLength(1);
+    } finally {
+      release();
+      await login.dispose();
+    }
   });
 
   it.each(['browser', 'device'] as const)(
@@ -374,7 +402,14 @@ describe('CodexLoginService API-key sign-in', () => {
       platform: 'linux',
       ...(withClient && { apiKeyLogin }),
     });
-    return { service, clearCache, onSignedIn, apiKeyLogin, logger, spawnProcess };
+    return {
+      service,
+      clearCache,
+      onSignedIn,
+      apiKeyLogin,
+      logger,
+      spawnProcess,
+    };
   }
 
   it('refuses blank credentials and activation after disposal before dispatch', async () => {
@@ -392,7 +427,10 @@ describe('CodexLoginService API-key sign-in', () => {
 
     const result = await h.service.loginWithApiKey(home, apiKey);
 
-    expect(result).toEqual({ success: false, error: 'Codex rejected the request.' });
+    expect(result).toEqual({
+      success: false,
+      error: 'Codex rejected the request.',
+    });
     expect(JSON.stringify(result)).not.toContain(apiKey);
     expect(h.logger.info).not.toHaveBeenCalled();
     expect(h.logger.warn).not.toHaveBeenCalled();
@@ -445,7 +483,10 @@ describe('CodexLoginService API-key sign-in', () => {
 
   it.each([
     ['start', 'Could not start the Codex App Server to send the key.'],
-    ['home', 'The Codex App Server opened a different Codex home than requested.'],
+    [
+      'home',
+      'The Codex App Server opened a different Codex home than requested.',
+    ],
     ['request', 'Codex rejected the request.'],
   ] as const)(
     'maps the %s failure stage to fixed copy for login and logout',

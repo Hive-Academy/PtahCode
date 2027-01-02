@@ -2,7 +2,10 @@ import { randomUUID } from 'node:crypto';
 import { lstatSync, realpathSync, statSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname } from 'node:path';
-import { buildCodexExecutionProfile, type CodexExecutionProfileInput } from './codex-execution-profile';
+import {
+  buildCodexExecutionProfile,
+  type CodexExecutionProfileInput,
+} from './codex-execution-profile';
 import type { CodexHomeAuthEvent } from './codex-home-auth-reader';
 import { usageResult } from './codex-account-usage-client';
 import type { CodexAccountUsageResult } from './codex-account-usage.types';
@@ -12,6 +15,7 @@ import {
   type CodexAppServerHandlers,
 } from './codex-app-server-process';
 import { normalizeCodexHomeKey } from './codex-home-path';
+import { isCodexSpawnRefusal } from './codex-spawn-gate';
 import { CodexExecutableUnavailableError } from './select-codex-executable';
 import type { CodexRequestResult } from './codex-protocol-validator';
 import type {
@@ -41,6 +45,11 @@ type CodexAccountProbeBody =
       readonly status: 'unavailable';
       readonly stage: 'start' | 'home' | 'request';
       readonly missingExecutable?: true;
+      /**
+       * `stage: 'start'` only: the host spawn gate refused the process. This is
+       * the error it threw, so the caller can keep its code.
+       */
+      readonly refusal?: Error;
       /**
        * `stage: 'home'` only: the Codex home directory itself does not exist
        * (first run, nothing configured yet) rather than existing but failing
@@ -108,7 +117,10 @@ export class CodexAccountProbe {
   private readonly homes = new Map<string, HomeState>();
   private readonly active = new Set<Promise<CodexAccountProbeResult>>();
   private closed = false;
-  private readonly listeners = new Map<string, Set<(event: CodexHomeAuthEvent) => void>>();
+  private readonly listeners = new Map<
+    string,
+    Set<(event: CodexHomeAuthEvent) => void>
+  >();
   private generation = 0;
 
   watch(home: string, listener: (event: CodexHomeAuthEvent) => void) {
@@ -128,7 +140,11 @@ export class CodexAccountProbe {
   accountUpdated(home: string): void {
     const key = normalizeCodexHomeKey(home, process.platform);
     this.clearCache(key);
-    const event: CodexHomeAuthEvent = { home: key, generation: ++this.generation, kind: 'changed' };
+    const event: CodexHomeAuthEvent = {
+      home: key,
+      generation: ++this.generation,
+      kind: 'changed',
+    };
     for (const listener of this.listeners.get(key) ?? []) {
       try {
         listener(event);
@@ -351,6 +367,7 @@ export class CodexAccountProbe {
     return this.result({
       status: 'unavailable',
       stage: homeMismatch ? 'home' : 'start',
+      ...(isCodexSpawnRefusal(error) ? { refusal: error } : {}),
       ...(error instanceof CodexExecutableUnavailableError ||
       (error instanceof Error && 'code' in error && error.code === 'ENOENT')
         ? { missingExecutable: true as const }
@@ -491,7 +508,9 @@ function pathEntry(
   }
 }
 
-export function buildCodexAccountProbeProfile(home: string): CodexExecutionProfile {
+export function buildCodexAccountProbeProfile(
+  home: string,
+): CodexExecutionProfile {
   const cwd = realPath(tmpdir());
   const paths: CodexExecutionProfileInput['paths'] = {
     platform: process.platform === 'win32' ? 'win32' : 'posix',

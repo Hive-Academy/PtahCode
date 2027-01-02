@@ -614,6 +614,48 @@ describe('OpencodeCliAdapter', () => {
     });
   });
 
+  describe('runSdk() — launch check', () => {
+    const baseOptions = { task: 'Do the thing', workingDirectory: '/proj' };
+
+    it('spawns no child when the grant starts during setup', async () => {
+      const grant = { active: false };
+      const refusal = new Error('desktop grant active');
+      const checkLaunch = jest.fn(() => {
+        if (grant.active) throw refusal;
+      });
+      // The stored key read is one of the setup awaits before the spawn.
+      const getProviderKey = jest.fn<Promise<string | undefined>, [string]>(
+        async () => {
+          grant.active = true;
+          return undefined;
+        },
+      );
+      const withSecrets = new OpencodeCliAdapter(
+        undefined,
+        undefined,
+        undefined,
+        { getProviderKey },
+      );
+
+      await expect(
+        withSecrets.runSdk({ ...baseOptions, checkLaunch }),
+      ).rejects.toBe(refusal);
+      expect(getProviderKey).toHaveBeenCalled();
+      expect(checkLaunch).toHaveBeenCalledTimes(1);
+      expect(mockSpawnCli).not.toHaveBeenCalled();
+    });
+
+    it('spawns the first turn when no grant is active at launch', async () => {
+      const checkLaunch = jest.fn();
+      const handle = await adapter.runSdk({ ...baseOptions, checkLaunch });
+      collect(handle);
+      expect(checkLaunch).toHaveBeenCalledTimes(1);
+      expect(mockSpawnCli).toHaveBeenCalledTimes(1);
+      currentChild?.emitClose(0);
+      await handle.done;
+    });
+  });
+
   describe('runSdk() — argument construction', () => {
     const baseOptions = { task: 'Do the thing', workingDirectory: '/proj' };
 
@@ -1909,6 +1951,23 @@ describe('OpencodeCliAdapter', () => {
       ];
       return { args, spawnOptions };
     }
+
+    it('spawns no later turn when a grant is active at the continuation', async () => {
+      const grant = { active: false };
+      const refusal = new Error('desktop grant active');
+      const checkLaunch = jest.fn(() => {
+        if (grant.active) throw refusal;
+      });
+      const { handle } = await finishedFirstTurn('ses_abc', { checkLaunch });
+      expect(mockSpawnCli).toHaveBeenCalledTimes(1);
+
+      grant.active = true;
+      await expect(
+        Promise.resolve().then(() => handle.continue?.('Also fix the tests')),
+      ).rejects.toBe(refusal);
+      expect(mockSpawnCli).toHaveBeenCalledTimes(1);
+      expect(checkLaunch).toHaveBeenCalledTimes(2);
+    });
 
     it('spawns run --session <captured id> with the same flags, env and cwd', async () => {
       const { handle } = await finishedFirstTurn('ses_abc');

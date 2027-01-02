@@ -680,6 +680,107 @@ describe('SdkPermissionHandler — bot run policy gate', () => {
     expect(ordinaryHarness.permissionRequests()).toHaveLength(0);
   });
 
+  it.each<[PermissionLevel, Partial<BotRunPolicySnapshot>]>([
+    ['ask', { mode: 'ask', initialLevel: 'ask' }],
+    ['auto-edit', { mode: 'auto', initialLevel: 'ask' }],
+    ['yolo', { mode: 'auto', initialLevel: 'yolo' }],
+  ])(
+    'denies Ptah desktop tools at level %s over an allow list, for subagents, and at the PreToolUse seam',
+    async (level, overrides) => {
+      const desktopTools = [
+        'mcp__ptah__ptah_desktop_capture_screen',
+        'mcp__ptah__ptah_desktop_click',
+        'mcp__ptah__ptah_desktop_type_text',
+        'ptah_desktop_press_keys',
+        'mcp__ptah__ptah_desktop_future_tool',
+        'ptah_desktop_future_tool',
+      ];
+      const policy = makePolicy({
+        ...overrides,
+        allow: [...desktopTools, 'Write'],
+        deny: [],
+        hostDeny: [],
+      });
+      const h = makeHarness({
+        lookup: (ids) =>
+          ids.routingId === BOT_TAB
+            ? { kind: 'active', botId: 'bot-1', runId: 'run-1', policy }
+            : { kind: 'none' },
+      });
+      handlers.push(h.handler);
+
+      const cb = h.callbackFor(BOT_TAB, {
+        levelResolver: () => level,
+        isBotSession: true,
+      });
+      const gate = createBotRunPolicyGate({
+        provider: h.provider,
+        getIds: () => ({ routingId: BOT_TAB }),
+        next: cb,
+      });
+      const hook = gate.hookMatcher.hooks[0] as HookCallback;
+      const signal = new AbortController().signal;
+
+      for (const toolName of desktopTools) {
+        await expect(
+          hook(
+            {
+              hook_event_name: 'PreToolUse',
+              tool_name: toolName,
+              tool_input: {},
+              tool_use_id: `tu-${toolName}`,
+              session_id: 'sdk-1',
+            } as unknown as HookInput,
+            `tu-${toolName}`,
+            { signal },
+          ),
+        ).resolves.toEqual({
+          hookSpecificOutput: {
+            hookEventName: 'PreToolUse',
+            permissionDecision: 'deny',
+            permissionDecisionReason: expect.stringContaining('host policy'),
+          },
+        });
+        await expect(invoke(cb, toolName, {})).resolves.toMatchObject({
+          behavior: 'deny',
+        });
+        await expect(
+          invoke(gate.canUseTool, toolName, {}, { agentID: 'sub-agent-1' }),
+        ).resolves.toMatchObject({ behavior: 'deny' });
+      }
+
+      // A tool on the same allow list that is not host-denied stays allowed.
+      await expect(
+        invoke(cb, 'Write', { file_path: '/tmp/a.ts' }),
+      ).resolves.toMatchObject({ behavior: 'allow' });
+      expect(h.permissionRequests()).toHaveLength(0);
+    },
+  );
+
+  it('leaves third-party MCP tools named like desktop tools to the normal path', async () => {
+    const policy = makePolicy({
+      mode: 'auto',
+      initialLevel: 'yolo',
+      allow: ['mcp__other__ptah_desktop_click'],
+      deny: [],
+      hostDeny: [],
+    });
+    const h = makeHarness({
+      lookup: (ids) =>
+        ids.routingId === BOT_TAB
+          ? { kind: 'active', botId: 'bot-1', runId: 'run-1', policy }
+          : { kind: 'none' },
+    });
+    handlers.push(h.handler);
+    const cb = h.callbackFor(BOT_TAB, {
+      levelResolver: () => 'yolo',
+      isBotSession: true,
+    });
+    await expect(
+      invoke(cb, 'mcp__other__ptah_desktop_click', {}),
+    ).resolves.toMatchObject({ behavior: 'allow' });
+  });
+
   it('denies Monitor and background Bash/PowerShell in canUseTool while preserving plain Bash', async () => {
     const h = makeHarness({
       lookup: () => ({

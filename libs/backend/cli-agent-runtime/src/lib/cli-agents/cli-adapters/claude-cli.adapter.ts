@@ -275,6 +275,18 @@ export class ClaudeCliAdapter implements ClaudeCliAdapterContract {
       | 'launch'
       | 'enqueue'
       | 'runner' = 'executable';
+    // A launch refusal keeps its own error, also on a named lane. A named
+    // lane runs the check inside `bootstrap` and `launch`, right before each
+    // child starts and before the task prompt is released.
+    let launchRefusal: unknown;
+    const checkLaunch = (): void => {
+      try {
+        input.checkLaunch?.();
+      } catch (error: unknown) {
+        launchRefusal = error;
+        throw error;
+      }
+    };
     try {
       const executable = await this.deps.loader.getCliJsPath();
       if (!executable) throw new Error('Claude executable is unavailable');
@@ -289,6 +301,7 @@ export class ClaudeCliAdapter implements ClaudeCliAdapterContract {
             new AbortController(),
             this.deps.processSpawner,
           ),
+          checkLaunch,
         );
       hostStep = 'assembly';
       const defaults = this.deps.defaults();
@@ -447,6 +460,7 @@ export class ClaudeCliAdapter implements ClaudeCliAdapterContract {
           },
           { message: input.task, sessionId: input.resumeSessionId },
           input.onAccountBinding,
+          checkLaunch,
         );
       }
       hostStep = 'runner';
@@ -470,6 +484,10 @@ export class ClaudeCliAdapter implements ClaudeCliAdapterContract {
       };
       const lanePlanLimits = this.deps.planLimits();
       try {
+        // An ambient lane starts its query here. A named lane already started
+        // its query and released its task prompt inside `launch` above, so
+        // for it this check is only a backstop.
+        checkLaunch();
         const handle = this.deps.runner.run({
           queryFn,
           named,
@@ -539,6 +557,7 @@ export class ClaudeCliAdapter implements ClaudeCliAdapterContract {
         // the sub-stage the run stopped in, not the teardown.
         const diagnostic = named.launchDiagnostic;
         await named.dispose();
+        if (launchRefusal !== undefined && error === launchRefusal) throw error;
         const code = claudeLaneRefusalCode(error);
         const errorClass = claudeLaneForeignErrorClass(error);
         this.logRefusal('launch', code, {

@@ -14,6 +14,9 @@
  *   9. namespace shape — exactly build/list/rebuild/prime; no query/delete/reprime/get
  */
 
+// The builder imports `@ptah-extension/vscode-core`, whose barrel loads tsyringe.
+import 'reflect-metadata';
+import { desktopApprovalGuard } from '@ptah-extension/vscode-core';
 import type {
   IKnowledgeAgent,
   CorpusRef,
@@ -477,5 +480,38 @@ describe('buildCorpusNamespace — prime', () => {
     expect(result && 'error' in result && result.error).toBe(
       'Corpus not found',
     );
+  });
+});
+
+describe('buildCorpusNamespace — while an agent controls the desktop', () => {
+  it('refuses prime during a grant and still builds and rebuilds', async () => {
+    let active = true;
+    const release = desktopApprovalGuard.bindGrantActivity(() => active);
+    try {
+      // The corpus belongs to the open folder, so only the grant refuses.
+      const agent = makeAgent({
+        listCorpora: jest.fn().mockReturnValue([makeCorpusRef()]),
+      });
+      const ns = buildCorpusNamespace(
+        makeDeps({ getKnowledgeAgent: () => agent }),
+      );
+
+      const refused = await ns.prime('Auth System');
+      expect(refused).toEqual({
+        error: expect.stringContaining('An agent controls the desktop'),
+      });
+      expect(agent.primeCorpus).not.toHaveBeenCalled();
+      await ns.build('Auth System');
+      await ns.rebuild('Auth System');
+      expect(agent.buildCorpus).toHaveBeenCalledTimes(1);
+      expect(agent.rebuildCorpus).toHaveBeenCalledTimes(1);
+
+      active = false;
+      await expect(ns.prime('Auth System')).resolves.toEqual({
+        sessionId: 'session-1',
+      });
+    } finally {
+      release();
+    }
   });
 });

@@ -25,6 +25,7 @@ import {
   CODEX_RUNTIME_TOKENS,
   CodexRuntime,
   assertCodexApiExecutableSupported,
+  isCodexSpawnRefusal,
   buildCodexExecutionProfile,
   ownCodexContext,
   type ApprovalSink,
@@ -385,7 +386,12 @@ export function registerElectronCodexLaneFactory(
       if (
         options?.apiCredential ||
         !(await admitChatDispatch(normalizedHome, providerId).catch(
-          () => false,
+          (error: unknown) => {
+            // A refusal of the host spawn gate is no answer about the account:
+            // it reaches the caller as it is, and is not a missing sign-in.
+            if (isCodexSpawnRefusal(error)) throw error;
+            return false;
+          },
         ))
       )
         throw new Error(
@@ -472,9 +478,14 @@ export function registerElectronCodexLaneFactory(
                     ? 'fresh'
                     : 'missing';
                 if (result.status === 'signed-out') return 'missing';
+                // The host gate refused the probe: keep the refusal for the
+                // adapter instead of calling the account unreadable.
+                if (result.status === 'unavailable' && result.refusal)
+                  throw result.refusal;
                 return 'unreadable';
               } catch (error: unknown) {
                 // degradation-audit: reported - a probe that cannot run is an unknown sign-in, not a missing install.
+                if (isCodexSpawnRefusal(error)) throw error;
                 logger.warn(
                   '[CodexLaneComposition] Codex account probe failed',
                   {

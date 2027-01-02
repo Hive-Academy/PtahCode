@@ -42,7 +42,11 @@ class FakeStorage implements AgentMessagePersistence {
       this.failIndexWrites -= 1;
       throw new Error('index write failed');
     }
-    if (key.startsWith(AGENT_MESSAGE_BODY_PREFIX) && value !== undefined && this.failBodyWrites > 0) {
+    if (
+      key.startsWith(AGENT_MESSAGE_BODY_PREFIX) &&
+      value !== undefined &&
+      this.failBodyWrites > 0
+    ) {
       this.failBodyWrites -= 1;
       throw new Error('body write failed');
     }
@@ -133,7 +137,10 @@ async function settle(
   body: string,
   targetAgentId: AgentId = AgentId.create(),
 ): Promise<AgentMessageEnvelope> {
-  const created = await store.put(input({ targetAgentId, laneLineageId: targetAgentId }), body);
+  const created = await store.put(
+    input({ targetAgentId, laneLineageId: targetAgentId }),
+    body,
+  );
   await store.markDispatching(created.envelope.id);
   await store.transition(created.envelope.id, { state: 'started', turnSeq: 1 });
   const settled = await store.transition(created.envelope.id, {
@@ -163,10 +170,14 @@ describe('AgentMessageEnvelopeStore', () => {
     const { envelope } = await envelopes.put(input(), 'hello body');
 
     expect(envelope.bodyBytes).toBe('hello body'.length);
-    expect(JSON.stringify(storage.get(AGENT_MESSAGE_ENVELOPE_INDEX_KEY)))
-      .not.toContain('hello body');
-    expect(storage.get<AgentMessageBody>(`${AGENT_MESSAGE_BODY_PREFIX}${envelope.id}`))
-      .toMatchObject({ text: 'hello body', envelopeId: envelope.id });
+    expect(
+      JSON.stringify(storage.get(AGENT_MESSAGE_ENVELOPE_INDEX_KEY)),
+    ).not.toContain('hello body');
+    expect(
+      storage.get<AgentMessageBody>(
+        `${AGENT_MESSAGE_BODY_PREFIX}${envelope.id}`,
+      ),
+    ).toMatchObject({ text: 'hello body', envelopeId: envelope.id });
     await expect(envelopes.getBody(envelope.id)).resolves.toBe('hello body');
   });
 
@@ -192,16 +203,22 @@ describe('AgentMessageEnvelopeStore', () => {
   it('scopes an idempotency key to its sender', async () => {
     const envelopes = store();
 
-    const user = await envelopes.put(input({
-      sender: { kind: 'user' },
-      senderKey: 'user',
-      idempotencyKey: 'shared-key',
-    }), 'user body');
-    const parent = await envelopes.put(input({
-      sender: { kind: 'parent', sessionId: 'parent-2' },
-      senderKey: 'parent:parent-2',
-      idempotencyKey: 'shared-key',
-    }), 'parent body');
+    const user = await envelopes.put(
+      input({
+        sender: { kind: 'user' },
+        senderKey: 'user',
+        idempotencyKey: 'shared-key',
+      }),
+      'user body',
+    );
+    const parent = await envelopes.put(
+      input({
+        sender: { kind: 'parent', sessionId: 'parent-2' },
+        senderKey: 'parent:parent-2',
+        idempotencyKey: 'shared-key',
+      }),
+      'parent body',
+    );
 
     expect(user.deduplicated).toBe(false);
     expect(parent.deduplicated).toBe(false);
@@ -214,21 +231,30 @@ describe('AgentMessageEnvelopeStore', () => {
     const addressedId = AgentId.create();
     const resumedId = AgentId.create();
 
-    const first = await envelopes.put(input({
-      targetAgentId: addressedId,
-      laneLineageId: addressedId,
-      idempotencyKey: 'resume-key',
-    }), 'body');
-    const retriedToAddressed = await envelopes.put(input({
-      targetAgentId: addressedId,
-      laneLineageId: addressedId,
-      idempotencyKey: 'resume-key',
-    }), 'body');
-    const retriedToResumed = await envelopes.put(input({
-      targetAgentId: resumedId,
-      laneLineageId: addressedId,
-      idempotencyKey: 'resume-key',
-    }), 'body');
+    const first = await envelopes.put(
+      input({
+        targetAgentId: addressedId,
+        laneLineageId: addressedId,
+        idempotencyKey: 'resume-key',
+      }),
+      'body',
+    );
+    const retriedToAddressed = await envelopes.put(
+      input({
+        targetAgentId: addressedId,
+        laneLineageId: addressedId,
+        idempotencyKey: 'resume-key',
+      }),
+      'body',
+    );
+    const retriedToResumed = await envelopes.put(
+      input({
+        targetAgentId: resumedId,
+        laneLineageId: addressedId,
+        idempotencyKey: 'resume-key',
+      }),
+      'body',
+    );
 
     expect(retriedToAddressed.envelope.id).toBe(first.envelope.id);
     expect(retriedToResumed.envelope.id).toBe(first.envelope.id);
@@ -245,48 +271,83 @@ describe('AgentMessageEnvelopeStore', () => {
       idempotencyKey: 'anonymous-key',
     });
 
-    const error = await envelopes.put(anonymous, 'body').catch((caught: unknown) => caught);
+    const error = await envelopes
+      .put(anonymous, 'body')
+      .catch((caught: unknown) => caught);
     expect(error).toBeInstanceOf(AgentMessageValidationError);
-    if (!(error instanceof AgentMessageValidationError)) throw new Error('Expected validation error');
+    if (!(error instanceof AgentMessageValidationError))
+      throw new Error('Expected validation error');
     expect(error.code).toBe('idempotency-key-requires-identity');
     await expect(envelopes.list({})).resolves.toHaveLength(0);
 
-    await expect(envelopes.put(input({
-      sender: { kind: 'parent' },
-      senderKey: 'parent:anonymous',
-    }), 'body')).resolves.toMatchObject({ deduplicated: false });
+    await expect(
+      envelopes.put(
+        input({
+          sender: { kind: 'parent' },
+          senderKey: 'parent:anonymous',
+        }),
+        'body',
+      ),
+    ).resolves.toMatchObject({ deduplicated: false });
   });
 
   it('enforces the sender-specific body caps', async () => {
     const envelopes = store();
     const lane = AgentId.create();
 
-    await expect(envelopes.put(input({
-      sender: { kind: 'user' },
-      senderKey: 'user',
-    }), 'a'.repeat(AGENT_MESSAGE_MAX_CHARS))).resolves.toBeDefined();
-    await expect(envelopes.put(input(), 'b'.repeat(AGENT_MESSAGE_MAX_CHARS + 1)))
-      .rejects.toMatchObject({ code: 'body-too-large' });
-    await expect(envelopes.put(input({
-      sender: { kind: 'lane', agentId: lane, verified: true },
-      senderKey: `lane:${lane}`,
-    }), 'c'.repeat(AGENT_LANE_MESSAGE_MAX_CHARS))).resolves.toBeDefined();
-    await expect(envelopes.put(input({
-      sender: { kind: 'lane', agentId: lane, verified: true },
-      senderKey: `lane:${lane}`,
-    }), 'd'.repeat(AGENT_LANE_MESSAGE_MAX_CHARS + 1)))
-      .rejects.toMatchObject({ code: 'body-too-large' });
+    await expect(
+      envelopes.put(
+        input({
+          sender: { kind: 'user' },
+          senderKey: 'user',
+        }),
+        'a'.repeat(AGENT_MESSAGE_MAX_CHARS),
+      ),
+    ).resolves.toBeDefined();
+    await expect(
+      envelopes.put(input(), 'b'.repeat(AGENT_MESSAGE_MAX_CHARS + 1)),
+    ).rejects.toMatchObject({ code: 'body-too-large' });
+    await expect(
+      envelopes.put(
+        input({
+          sender: { kind: 'lane', agentId: lane, verified: true },
+          senderKey: `lane:${lane}`,
+        }),
+        'c'.repeat(AGENT_LANE_MESSAGE_MAX_CHARS),
+      ),
+    ).resolves.toBeDefined();
+    await expect(
+      envelopes.put(
+        input({
+          sender: { kind: 'lane', agentId: lane, verified: true },
+          senderKey: `lane:${lane}`,
+        }),
+        'd'.repeat(AGENT_LANE_MESSAGE_MAX_CHARS + 1),
+      ),
+    ).rejects.toMatchObject({ code: 'body-too-large' });
   });
 
   it('recovers interrupted states after a restart', async () => {
     const first = store();
-    const notStarted = await first.put(input({ state: 'not-started' }), 'not-started body');
-    const dispatching = await first.put(input({ state: 'dispatching' }), 'dispatching body');
-    const started = await first.put(input({ state: 'started', turnSeq: 1 }), 'started body');
-    const blocked = await first.put(input({
-      state: 'blocked-retryable',
-      reason: 'lane-at-limit',
-    }), 'blocked body');
+    const notStarted = await first.put(
+      input({ state: 'not-started' }),
+      'not-started body',
+    );
+    const dispatching = await first.put(
+      input({ state: 'dispatching' }),
+      'dispatching body',
+    );
+    const started = await first.put(
+      input({ state: 'started', turnSeq: 1 }),
+      'started body',
+    );
+    const blocked = await first.put(
+      input({
+        state: 'blocked-retryable',
+        reason: 'lane-at-limit',
+      }),
+      'blocked body',
+    );
 
     const restored = store();
 
@@ -306,33 +367,51 @@ describe('AgentMessageEnvelopeStore', () => {
       state: 'blocked-retryable',
       reason: 'lane-at-limit',
     });
-    await expect(restored.getBody(blocked.envelope.id)).resolves.toBe('blocked body');
+    await expect(restored.getBody(blocked.envelope.id)).resolves.toBe(
+      'blocked body',
+    );
   });
 
   it('expires a settled body after seven days but keeps failed and expired bodies', async () => {
     const envelopes = store();
     const settled = await settle(envelopes, 'settled body');
-    const failed = await envelopes.put(input({
-      state: 'failed',
-      reason: 'delivery-failed',
-    }), 'failed body');
-    const expired = await envelopes.put(input({
-      state: 'expired',
-      reason: 'not_found',
-    }), 'expired body');
+    const failed = await envelopes.put(
+      input({
+        state: 'failed',
+        reason: 'delivery-failed',
+      }),
+      'failed body',
+    );
+    const expired = await envelopes.put(
+      input({
+        state: 'expired',
+        reason: 'not_found',
+      }),
+      'expired body',
+    );
 
     now += 7 * DAY;
 
     await expect(envelopes.get(settled.id)).resolves.toBeUndefined();
     await expect(envelopes.getBody(settled.id)).resolves.toBeUndefined();
-    expect(storage.has(`${AGENT_MESSAGE_BODY_PREFIX}${settled.id}`)).toBe(false);
+    expect(storage.has(`${AGENT_MESSAGE_BODY_PREFIX}${settled.id}`)).toBe(
+      false,
+    );
 
     now += 23 * DAY;
 
-    await expect(envelopes.get(failed.envelope.id)).resolves.toMatchObject({ state: 'failed' });
-    await expect(envelopes.getBody(failed.envelope.id)).resolves.toBe('failed body');
-    await expect(envelopes.get(expired.envelope.id)).resolves.toMatchObject({ state: 'expired' });
-    await expect(envelopes.getBody(expired.envelope.id)).resolves.toBe('expired body');
+    await expect(envelopes.get(failed.envelope.id)).resolves.toMatchObject({
+      state: 'failed',
+    });
+    await expect(envelopes.getBody(failed.envelope.id)).resolves.toBe(
+      'failed body',
+    );
+    await expect(envelopes.get(expired.envelope.id)).resolves.toMatchObject({
+      state: 'expired',
+    });
+    await expect(envelopes.getBody(expired.envelope.id)).resolves.toBe(
+      'expired body',
+    );
   });
 
   it('keeps 300 settled bodies across a restart beyond both old caps', async () => {
@@ -352,7 +431,9 @@ describe('AgentMessageEnvelopeStore', () => {
     const records = await restored.list({});
     expect(records).toHaveLength(300);
     for (const record of records)
-      await expect(restored.getBody(record.id)).resolves.toBe(bodies.get(record.id));
+      await expect(restored.getBody(record.id)).resolves.toBe(
+        bodies.get(record.id),
+      );
 
     const firstId = records[0].id;
     now = terminalTimes[0] + 7 * DAY - 1;
@@ -365,15 +446,19 @@ describe('AgentMessageEnvelopeStore', () => {
   });
 
   it('refuses the 2,049th body-bearing message without evicting anything', async () => {
-    const records = Array.from({ length: MAX_BODY_RECORDS }, (_, index) => settledRecord(index));
+    const records = Array.from({ length: MAX_BODY_RECORDS }, (_, index) =>
+      settledRecord(index),
+    );
     storage.seed(AGENT_MESSAGE_ENVELOPE_INDEX_KEY, { version: 1, records });
     const envelopes = store();
 
-    const error = await envelopes.put(input(), 'one body too many')
+    const error = await envelopes
+      .put(input(), 'one body too many')
       .catch((caught: unknown) => caught);
 
     expect(error).toBeInstanceOf(AgentMessageStorageError);
-    if (!(error instanceof AgentMessageStorageError)) throw new Error('Expected storage error');
+    if (!(error instanceof AgentMessageStorageError))
+      throw new Error('Expected storage error');
     expect(error.code).toBe('storage-capacity');
     expect(error.nextCapacityAt).toBe((records[0].terminalAt ?? 0) + 7 * DAY);
 
@@ -386,28 +471,38 @@ describe('AgentMessageEnvelopeStore', () => {
     const envelopes = store();
     const lineage = AgentId.create();
     for (let index = 0; index < MAX_UNDELIVERED_PER_LINEAGE; index += 1)
-      await envelopes.put(input({ targetAgentId: lineage, laneLineageId: lineage }), undefined);
+      await envelopes.put(
+        input({ targetAgentId: lineage, laneLineageId: lineage }),
+        undefined,
+      );
 
-    const error = await envelopes.put(
-      input({ targetAgentId: lineage, laneLineageId: lineage }),
-      undefined,
-    ).catch((caught: unknown) => caught);
+    const error = await envelopes
+      .put(input({ targetAgentId: lineage, laneLineageId: lineage }), undefined)
+      .catch((caught: unknown) => caught);
 
     expect(error).toBeInstanceOf(AgentMessageStorageError);
-    if (!(error instanceof AgentMessageStorageError)) throw new Error('Expected storage error');
+    if (!(error instanceof AgentMessageStorageError))
+      throw new Error('Expected storage error');
     expect(error.code).toBe('queue-full');
-    await expect(envelopes.list({})).resolves.toHaveLength(MAX_UNDELIVERED_PER_LINEAGE);
+    await expect(envelopes.list({})).resolves.toHaveLength(
+      MAX_UNDELIVERED_PER_LINEAGE,
+    );
   });
 
   it('refuses a new message when 512 undelivered envelopes are held', async () => {
-    const records = Array.from({ length: MAX_UNDELIVERED }, (_, index) => undeliveredRecord(index));
+    const records = Array.from({ length: MAX_UNDELIVERED }, (_, index) =>
+      undeliveredRecord(index),
+    );
     storage.seed(AGENT_MESSAGE_ENVELOPE_INDEX_KEY, { version: 1, records });
     const envelopes = store();
 
-    const error = await envelopes.put(input(), undefined).catch((caught: unknown) => caught);
+    const error = await envelopes
+      .put(input(), undefined)
+      .catch((caught: unknown) => caught);
 
     expect(error).toBeInstanceOf(AgentMessageStorageError);
-    if (!(error instanceof AgentMessageStorageError)) throw new Error('Expected storage error');
+    if (!(error instanceof AgentMessageStorageError))
+      throw new Error('Expected storage error');
     expect(error.code).toBe('queue-full');
     await expect(envelopes.list({})).resolves.toHaveLength(MAX_UNDELIVERED);
   });
@@ -418,13 +513,18 @@ describe('AgentMessageEnvelopeStore', () => {
     storage.failIndexWrites = 1;
     const request = input();
 
-    const error = await envelopes.put(request, 'orphan body').catch((caught: unknown) => caught);
+    const error = await envelopes
+      .put(request, 'orphan body')
+      .catch((caught: unknown) => caught);
     expect(error).toBeInstanceOf(AgentMessageStorageError);
-    if (!(error instanceof AgentMessageStorageError)) throw new Error('Expected storage error');
+    if (!(error instanceof AgentMessageStorageError))
+      throw new Error('Expected storage error');
     expect(error.code).toBe('storage-unavailable');
     await expect(envelopes.list({})).resolves.toHaveLength(0);
 
-    const bodyKey = storage.keys().find((key) => key.startsWith(AGENT_MESSAGE_BODY_PREFIX));
+    const bodyKey = storage
+      .keys()
+      .find((key) => key.startsWith(AGENT_MESSAGE_BODY_PREFIX));
     expect(bodyKey).toBeDefined();
     if (!bodyKey) throw new Error('Expected an orphan body key');
     const body = storage.get<AgentMessageBody>(bodyKey);
@@ -437,15 +537,21 @@ describe('AgentMessageEnvelopeStore', () => {
       reason: 'index-lost',
       targetAgentId: request.targetAgentId,
     });
-    await expect(restored.getBody(body.envelopeId)).resolves.toBe('orphan body');
+    await expect(restored.getBody(body.envelopeId)).resolves.toBe(
+      'orphan body',
+    );
   });
 
   it('drops an orphaned image-only body instead of re-indexing a header-only message (CR)', async () => {
     const envelopes = store();
     await envelopes.ready;
     storage.failIndexWrites = 1;
-    await expect(envelopes.put(input({ turn: { imageCount: 1 } }), '')).rejects.toBeInstanceOf(AgentMessageStorageError);
-    const bodyKey = storage.keys().find((key) => key.startsWith(AGENT_MESSAGE_BODY_PREFIX));
+    await expect(
+      envelopes.put(input({ turn: { imageCount: 1 } }), ''),
+    ).rejects.toBeInstanceOf(AgentMessageStorageError);
+    const bodyKey = storage
+      .keys()
+      .find((key) => key.startsWith(AGENT_MESSAGE_BODY_PREFIX));
     if (!bodyKey) throw new Error('Expected an orphan body key');
     const body = storage.get<AgentMessageBody>(bodyKey);
     if (!body) throw new Error('Expected an orphan body record');
@@ -454,8 +560,10 @@ describe('AgentMessageEnvelopeStore', () => {
     const restored = store(logger);
     await expect(restored.get(body.envelopeId)).resolves.toBeUndefined();
     expect(storage.get(bodyKey)).toBeUndefined();
-    expect(logger.warn).toHaveBeenCalledWith('[AgentMessageEnvelopeStore] Dropped an orphaned image-only body',
-      { id: body.envelopeId });
+    expect(logger.warn).toHaveBeenCalledWith(
+      '[AgentMessageEnvelopeStore] Dropped an orphaned image-only body',
+      { id: body.envelopeId },
+    );
   });
 
   it('drops malformed index entries and recovers their bodies', async () => {
@@ -485,10 +593,13 @@ describe('AgentMessageEnvelopeStore', () => {
     const { envelope } = await envelopes.put(input(), 'body');
     storage.failIndexWrites = 1;
 
-    const error = await envelopes.markDispatching(envelope.id).catch((caught: unknown) => caught);
+    const error = await envelopes
+      .markDispatching(envelope.id)
+      .catch((caught: unknown) => caught);
 
     expect(error).toBeInstanceOf(AgentMessageStorageError);
-    if (!(error instanceof AgentMessageStorageError)) throw new Error('Expected storage error');
+    if (!(error instanceof AgentMessageStorageError))
+      throw new Error('Expected storage error');
     expect(error.code).toBe('storage-unavailable');
     await expect(envelopes.get(envelope.id)).resolves.toMatchObject({
       state: 'not-started',
@@ -498,23 +609,38 @@ describe('AgentMessageEnvelopeStore', () => {
 
   it('keeps the empty body of an image-only message as a stored body until it is dropped', async () => {
     const envelopes = store();
-    const { envelope } = await envelopes.put(input({ turn: { imageCount: 1 } }), '');
+    const { envelope } = await envelopes.put(
+      input({ turn: { imageCount: 1 } }),
+      '',
+    );
     expect(envelope).toMatchObject({ bodyBytes: 0, bodyStored: true });
     expect(hasStoredBody(envelope)).toBe(true);
     await expect(envelopes.getBody(envelope.id)).resolves.toBe('');
     // A failed record that keeps its body stays undelivered work, not a body-less terminal.
-    const failed = await envelopes.transition(envelope.id, { state: 'failed', reason: 'delivery-refused' });
+    const failed = await envelopes.transition(envelope.id, {
+      state: 'failed',
+      reason: 'delivery-refused',
+    });
     expect(failed && isBodylessTerminal(failed)).toBe(false);
     // Dropping the body drops the marker with it.
-    const dropped = await envelopes.transition(envelope.id, { bodyBytes: 0, reason: 'body-unavailable' });
+    const dropped = await envelopes.transition(envelope.id, {
+      bodyBytes: 0,
+      reason: 'body-unavailable',
+    });
     expect(dropped?.bodyStored).toBeUndefined();
     await expect(envelopes.getBody(envelope.id)).resolves.toBeUndefined();
   });
 
   it('removes the empty body and its marker when an image-only message is cancelled', async () => {
     const envelopes = store();
-    const { envelope } = await envelopes.put(input({ turn: { imageCount: 1 } }), '');
-    const cancelled = await envelopes.transition(envelope.id, { state: 'cancelled', reason: 'cancelled-by-user' });
+    const { envelope } = await envelopes.put(
+      input({ turn: { imageCount: 1 } }),
+      '',
+    );
+    const cancelled = await envelopes.transition(envelope.id, {
+      state: 'cancelled',
+      reason: 'cancelled-by-user',
+    });
     expect(cancelled).toMatchObject({ state: 'cancelled', bodyBytes: 0 });
     expect(cancelled?.bodyStored).toBeUndefined();
     await expect(envelopes.getBody(envelope.id)).resolves.toBeUndefined();
@@ -523,12 +649,20 @@ describe('AgentMessageEnvelopeStore', () => {
   it('rejects markDispatching as withdrawn when the envelope was decided elsewhere', async () => {
     const envelopes = store();
     const { envelope } = await envelopes.put(input(), 'body');
-    await envelopes.transition(envelope.id, { state: 'cancelled', reason: 'cancelled-by-user' });
+    await envelopes.transition(envelope.id, {
+      state: 'cancelled',
+      reason: 'cancelled-by-user',
+    });
 
-    const error = await envelopes.markDispatching(envelope.id).catch((caught: unknown) => caught);
+    const error = await envelopes
+      .markDispatching(envelope.id)
+      .catch((caught: unknown) => caught);
 
     expect(error).toBeInstanceOf(AgentMessageDispatchWithdrawnError);
-    await expect(envelopes.get(envelope.id)).resolves.toMatchObject({ state: 'cancelled', attemptCount: 0 });
+    await expect(envelopes.get(envelope.id)).resolves.toMatchObject({
+      state: 'cancelled',
+      attemptCount: 0,
+    });
   });
 
   it('rejects markDispatching under the store lock when an envelope was moved to blocked-retryable (lane-at-limit)', async () => {
@@ -543,13 +677,91 @@ describe('AgentMessageEnvelopeStore', () => {
     await expect(envelopes.markDispatching(envelope.id)).rejects.toBeInstanceOf(
       AgentMessageDispatchWithdrawnError,
     );
-    await expect(envelopes.markDispatching(envelope.id, ['not-started'])).rejects.toBeInstanceOf(
-      AgentMessageDispatchWithdrawnError,
-    );
+    await expect(
+      envelopes.markDispatching(envelope.id, ['not-started']),
+    ).rejects.toBeInstanceOf(AgentMessageDispatchWithdrawnError);
     await expect(envelopes.get(envelope.id)).resolves.toMatchObject({
       state: 'blocked-retryable',
       reason: 'lane-at-limit',
       attemptCount: 0,
+    });
+  });
+
+  describe('markHeld', () => {
+    it('returns a dispatching envelope to not-started', async () => {
+      const envelopes = store();
+      const { envelope } = await envelopes.put(input(), 'body');
+      await envelopes.markDispatching(envelope.id);
+
+      await envelopes.markHeld(envelope.id);
+
+      await expect(envelopes.get(envelope.id)).resolves.toMatchObject({
+        state: 'not-started',
+        maybeDelivered: undefined,
+      });
+      // A redelivery journals dispatching again from not-started.
+      await expect(
+        envelopes.markDispatching(envelope.id),
+      ).resolves.toMatchObject({
+        state: 'dispatching',
+        attemptCount: 2,
+      });
+    });
+
+    it('returns a started envelope of the same turn, and leaves another turn alone', async () => {
+      const envelopes = store();
+      const { envelope } = await envelopes.put(input(), 'body');
+      await envelopes.markDispatching(envelope.id);
+      await envelopes.transition(envelope.id, {
+        state: 'started',
+        turnSeq: 2,
+        maybeDelivered: true,
+      });
+
+      await envelopes.markHeld(envelope.id, 1);
+      await expect(envelopes.get(envelope.id)).resolves.toMatchObject({
+        state: 'started',
+        turnSeq: 2,
+      });
+      await envelopes.markHeld(envelope.id);
+      await expect(envelopes.get(envelope.id)).resolves.toMatchObject({
+        state: 'started',
+        turnSeq: 2,
+      });
+
+      await envelopes.markHeld(envelope.id, 2);
+      const held = await envelopes.get(envelope.id);
+      expect(held).toMatchObject({ state: 'not-started' });
+      expect(held?.turnSeq).toBeUndefined();
+    });
+
+    it('leaves a decision made elsewhere alone', async () => {
+      const envelopes = store();
+      const { envelope } = await envelopes.put(input(), 'body');
+      await envelopes.transition(envelope.id, {
+        state: 'cancelled',
+        reason: 'cancelled-by-user',
+      });
+
+      await envelopes.markHeld(envelope.id);
+
+      await expect(envelopes.get(envelope.id)).resolves.toMatchObject({
+        state: 'cancelled',
+      });
+    });
+
+    it('rejects when the write fails and keeps the dispatching envelope', async () => {
+      const envelopes = store();
+      const { envelope } = await envelopes.put(input(), 'body');
+      await envelopes.markDispatching(envelope.id);
+      storage.failIndexWrites = 1;
+
+      await expect(envelopes.markHeld(envelope.id)).rejects.toBeInstanceOf(
+        AgentMessageStorageError,
+      );
+      await expect(envelopes.get(envelope.id)).resolves.toMatchObject({
+        state: 'dispatching',
+      });
     });
   });
 
@@ -571,10 +783,17 @@ describe('AgentMessageEnvelopeStore', () => {
   it('starts empty and keeps accepting messages when restore fails', async () => {
     const logger = createLogger();
     const locked: AgentMessagePersistence = {
-      get: () => { throw new Error('locked'); },
+      get: () => {
+        throw new Error('locked');
+      },
       update: async () => undefined,
     };
-    const envelopes = new AgentMessageEnvelopeStore(locked, undefined, () => now, logger);
+    const envelopes = new AgentMessageEnvelopeStore(
+      locked,
+      undefined,
+      () => now,
+      logger,
+    );
 
     await expect(envelopes.list({})).resolves.toHaveLength(0);
     await expect(envelopes.put(input(), 'body')).resolves.toBeDefined();
@@ -600,14 +819,18 @@ describe('AgentMessageEnvelopeStore', () => {
       state: 'blocked-retryable',
       reason: 'lane-at-limit',
     });
-    await expect(restored.getBody(existing.id)).resolves.toBe('held across transient outage');
+    await expect(restored.getBody(existing.id)).resolves.toBe(
+      'held across transient outage',
+    );
     expect(logger.error).toHaveBeenCalledWith(
       '[AgentMessageEnvelopeStore] Restore failed',
       expect.any(Error),
     );
 
     const { envelope: added } = await restored.put(input(), 'new live message');
-    const persisted = storage.get<PersistedIndex>(AGENT_MESSAGE_ENVELOPE_INDEX_KEY);
+    const persisted = storage.get<PersistedIndex>(
+      AGENT_MESSAGE_ENVELOPE_INDEX_KEY,
+    );
     expect(persisted?.records.map((record) => record.id)).toEqual(
       expect.arrayContaining([existing.id, added.id]),
     );
@@ -657,18 +880,29 @@ describe('AgentMessageEnvelopeStore', () => {
     expect(storage.has(LEGACY_RECEIPT_KEY)).toBe(false);
 
     const restarted = store();
-    await expect(restarted.get(settledId)).resolves.toMatchObject({ state: 'settled' });
+    await expect(restarted.get(settledId)).resolves.toMatchObject({
+      state: 'settled',
+    });
     await expect(restarted.list({})).resolves.toHaveLength(2);
   });
 
   it('cancels undelivered envelopes and deletes their bodies on parent purge', async () => {
     const envelopes = store();
-    const doomed = await envelopes.put(input({ parentSessionId: 'parent-1' }), 'doomed body');
-    const kept = await envelopes.put(input({ parentSessionId: 'parent-2' }), 'kept body');
-    const dispatched = await envelopes.put(input({
-      parentSessionId: 'parent-1',
-      state: 'dispatching',
-    }), 'in flight');
+    const doomed = await envelopes.put(
+      input({ parentSessionId: 'parent-1' }),
+      'doomed body',
+    );
+    const kept = await envelopes.put(
+      input({ parentSessionId: 'parent-2' }),
+      'kept body',
+    );
+    const dispatched = await envelopes.put(
+      input({
+        parentSessionId: 'parent-1',
+        state: 'dispatching',
+      }),
+      'in flight',
+    );
 
     await expect(envelopes.purgeByParent('parent-1')).resolves.toBe(1);
 
@@ -676,9 +910,15 @@ describe('AgentMessageEnvelopeStore', () => {
       state: 'cancelled',
       reason: 'parent-session-deleted',
     });
-    await expect(envelopes.getBody(doomed.envelope.id)).resolves.toBeUndefined();
-    await expect(envelopes.get(kept.envelope.id)).resolves.toMatchObject({ state: 'not-started' });
-    await expect(envelopes.getBody(kept.envelope.id)).resolves.toBe('kept body');
+    await expect(
+      envelopes.getBody(doomed.envelope.id),
+    ).resolves.toBeUndefined();
+    await expect(envelopes.get(kept.envelope.id)).resolves.toMatchObject({
+      state: 'not-started',
+    });
+    await expect(envelopes.getBody(kept.envelope.id)).resolves.toBe(
+      'kept body',
+    );
     await expect(envelopes.get(dispatched.envelope.id)).resolves.toMatchObject({
       state: 'dispatching',
     });
@@ -689,14 +929,19 @@ describe('AgentMessageEnvelopeStore', () => {
     await envelopes.ready;
     storage.failBodyWrites = 1;
 
-    const error = await envelopes.put(input(), 'lost body').catch((caught: unknown) => caught);
+    const error = await envelopes
+      .put(input(), 'lost body')
+      .catch((caught: unknown) => caught);
 
     expect(error).toBeInstanceOf(AgentMessageStorageError);
-    if (!(error instanceof AgentMessageStorageError)) throw new Error('Expected storage error');
+    if (!(error instanceof AgentMessageStorageError))
+      throw new Error('Expected storage error');
     expect(error.code).toBe('storage-unavailable');
     expect(error.cause).toBeInstanceOf(Error);
     await expect(envelopes.list({})).resolves.toHaveLength(0);
-    expect(storage.keys().some((key) => key.startsWith(AGENT_MESSAGE_BODY_PREFIX))).toBe(false);
+    expect(
+      storage.keys().some((key) => key.startsWith(AGENT_MESSAGE_BODY_PREFIX)),
+    ).toBe(false);
     await expect(envelopes.put(input(), 'next body')).resolves.toMatchObject({
       deduplicated: false,
     });
@@ -718,22 +963,32 @@ describe('AgentMessageEnvelopeStore', () => {
     for (let index = 0; index < 40; index += 1)
       await envelopes.put(refusal(lineage), undefined);
 
-    await expect(envelopes.put(
-      input({ targetAgentId: lineage, laneLineageId: lineage }),
-      'accepted body',
-    )).resolves.toMatchObject({ envelope: { state: 'not-started' } });
+    await expect(
+      envelopes.put(
+        input({ targetAgentId: lineage, laneLineageId: lineage }),
+        'accepted body',
+      ),
+    ).resolves.toMatchObject({ envelope: { state: 'not-started' } });
     for (let index = 1; index < MAX_UNDELIVERED_PER_LINEAGE; index += 1)
-      await envelopes.put(input({ targetAgentId: lineage, laneLineageId: lineage }), 'held');
+      await envelopes.put(
+        input({ targetAgentId: lineage, laneLineageId: lineage }),
+        'held',
+      );
 
-    await expect(envelopes.put(refusal(lineage), undefined)).resolves.toMatchObject({
+    await expect(
+      envelopes.put(refusal(lineage), undefined),
+    ).resolves.toMatchObject({
       envelope: { state: 'failed', mode: 'unsupported' },
     });
-    const error = await envelopes.put(
-      input({ targetAgentId: lineage, laneLineageId: lineage }),
-      'one too many',
-    ).catch((caught: unknown) => caught);
+    const error = await envelopes
+      .put(
+        input({ targetAgentId: lineage, laneLineageId: lineage }),
+        'one too many',
+      )
+      .catch((caught: unknown) => caught);
     expect(error).toBeInstanceOf(AgentMessageStorageError);
-    if (!(error instanceof AgentMessageStorageError)) throw new Error('Expected storage error');
+    if (!(error instanceof AgentMessageStorageError))
+      throw new Error('Expected storage error');
     expect(error.code).toBe('queue-full');
   });
 
@@ -748,10 +1003,14 @@ describe('AgentMessageEnvelopeStore', () => {
 
     const kept = await envelopes.list({ targetAgentId: lineage });
     expect(kept).toHaveLength(64);
-    expect(kept.some((envelope) => envelope.id === first.envelope.id)).toBe(false);
+    expect(kept.some((envelope) => envelope.id === first.envelope.id)).toBe(
+      false,
+    );
 
-    const held = await envelopes.put(input({ targetAgentId: lineage, laneLineageId: lineage }),
-      'held body');
+    const held = await envelopes.put(
+      input({ targetAgentId: lineage, laneLineageId: lineage }),
+      'held body',
+    );
     now += 7 * DAY;
 
     await expect(envelopes.list({ targetAgentId: lineage })).resolves.toEqual([
@@ -761,13 +1020,20 @@ describe('AgentMessageEnvelopeStore', () => {
   it('does not hold queue capacity with body-less failed and expired records', async () => {
     const envelopes = store();
     const lineage = AgentId.create();
-    const lane = { targetAgentId: lineage, laneLineageId: lineage, mode: 'steer' as const };
+    const lane = {
+      targetAgentId: lineage,
+      laneLineageId: lineage,
+      mode: 'steer' as const,
+    };
     for (let index = 0; index < MAX_UNDELIVERED_PER_LINEAGE; index += 1) {
       const { envelope } = await envelopes.put(input(lane), 'held');
       // The coordinator's failWithoutBody / reconciler expiry leave no recoverable body.
-      await envelopes.transition(envelope.id, index % 2 === 0
-        ? { state: 'failed', reason: 'body-unavailable', bodyBytes: 0 }
-        : { state: 'expired', reason: 'agent_expired', bodyBytes: 0 });
+      await envelopes.transition(
+        envelope.id,
+        index % 2 === 0
+          ? { state: 'failed', reason: 'body-unavailable', bodyBytes: 0 }
+          : { state: 'expired', reason: 'agent_expired', bodyBytes: 0 },
+      );
     }
 
     await expect(envelopes.put(input(lane), 'fresh')).resolves.toMatchObject({
@@ -778,30 +1044,57 @@ describe('AgentMessageEnvelopeStore', () => {
   it('keeps failed records with a body counted and expires body-less ones at seven days', async () => {
     const envelopes = store();
     const lineage = AgentId.create();
-    const lane = { targetAgentId: lineage, laneLineageId: lineage, mode: 'steer' as const };
-    const withBody = await envelopes.put(input({ ...lane, state: 'failed' }), 'retry me');
+    const lane = {
+      targetAgentId: lineage,
+      laneLineageId: lineage,
+      mode: 'steer' as const,
+    };
+    const withBody = await envelopes.put(
+      input({ ...lane, state: 'failed' }),
+      'retry me',
+    );
     const { envelope } = await envelopes.put(input(lane), 'lost');
-    await envelopes.transition(envelope.id, { state: 'failed', reason: 'body-unavailable', bodyBytes: 0 });
+    await envelopes.transition(envelope.id, {
+      state: 'failed',
+      reason: 'body-unavailable',
+      bodyBytes: 0,
+    });
     now += 7 * DAY;
 
     await expect(envelopes.list({ targetAgentId: lineage })).resolves.toEqual([
       expect.objectContaining({ id: withBody.envelope.id, state: 'failed' }),
     ]);
-    expect(storage.has(`${AGENT_MESSAGE_BODY_PREFIX}${envelope.id}`)).toBe(false);
+    expect(storage.has(`${AGENT_MESSAGE_BODY_PREFIX}${envelope.id}`)).toBe(
+      false,
+    );
   });
 
   it('prunes migrated v1 receipts instead of counting them toward capacity', async () => {
     const lineage = AgentId.create();
-    storage.seed(LEGACY_RECEIPT_KEY, Array.from({ length: MAX_UNDELIVERED_PER_LINEAGE }, () => ({
-      id: randomUUID(), agentId: lineage, state: 'accepted', mode: 'steer', delivery: 'queue',
-      createdAt: now, updatedAt: now,
-    })));
+    storage.seed(
+      LEGACY_RECEIPT_KEY,
+      Array.from({ length: MAX_UNDELIVERED_PER_LINEAGE }, () => ({
+        id: randomUUID(),
+        agentId: lineage,
+        state: 'accepted',
+        mode: 'steer',
+        delivery: 'queue',
+        createdAt: now,
+        updatedAt: now,
+      })),
+    );
     const envelopes = store();
 
-    await expect(envelopes.put(input({ targetAgentId: lineage, laneLineageId: lineage }), 'new'))
-      .resolves.toMatchObject({ envelope: { state: 'not-started' } });
+    await expect(
+      envelopes.put(
+        input({ targetAgentId: lineage, laneLineageId: lineage }),
+        'new',
+      ),
+    ).resolves.toMatchObject({ envelope: { state: 'not-started' } });
     now += 7 * DAY;
-    await expect(envelopes.list({ targetAgentId: lineage })).resolves.toHaveLength(1);
+    await expect(
+      envelopes.list({ targetAgentId: lineage }),
+    ).resolves.toHaveLength(1);
   });
 
   it('keeps reads working while a cancelled body delete keeps failing', async () => {
@@ -811,21 +1104,37 @@ describe('AgentMessageEnvelopeStore', () => {
     const update = storage.update.bind(storage);
     const bodyKey = `${AGENT_MESSAGE_BODY_PREFIX}${envelope.id}`;
     let failDeletes = true;
-    jest.spyOn(storage, 'update').mockImplementation(async (key: string, value: unknown) => {
-      if (failDeletes && key === bodyKey && value === undefined) throw new Error('delete failed');
-      return update(key, value);
+    jest
+      .spyOn(storage, 'update')
+      .mockImplementation(async (key: string, value: unknown) => {
+        if (failDeletes && key === bodyKey && value === undefined)
+          throw new Error('delete failed');
+        return update(key, value);
+      });
+    await envelopes.transition(envelope.id, {
+      state: 'cancelled',
+      reason: 'cancelled-by-user',
     });
-    await envelopes.transition(envelope.id, { state: 'cancelled', reason: 'cancelled-by-user' });
 
     await expect(envelopes.list({})).resolves.toEqual([
-      expect.objectContaining({ id: envelope.id, state: 'cancelled', bodyBytes: 'cancel me'.length }),
+      expect.objectContaining({
+        id: envelope.id,
+        state: 'cancelled',
+        bodyBytes: 'cancel me'.length,
+      }),
     ]);
-    await expect(envelopes.put(input(), 'next')).resolves.toMatchObject({ deduplicated: false });
+    await expect(envelopes.put(input(), 'next')).resolves.toMatchObject({
+      deduplicated: false,
+    });
     expect(logger.error).toHaveBeenCalledWith(
-      '[AgentMessageEnvelopeStore] Retention body delete failed; will retry', expect.any(Error));
+      '[AgentMessageEnvelopeStore] Retention body delete failed; will retry',
+      expect.any(Error),
+    );
 
     failDeletes = false;
-    await expect(envelopes.get(envelope.id)).resolves.toMatchObject({ bodyBytes: 0 });
+    await expect(envelopes.get(envelope.id)).resolves.toMatchObject({
+      bodyBytes: 0,
+    });
     expect(storage.has(bodyKey)).toBe(false);
   });
 
@@ -836,12 +1145,18 @@ describe('AgentMessageEnvelopeStore', () => {
       id: string,
       from: AgentMessageEnvelope['state'],
     ): Promise<AgentMessageEnvelope | undefined> {
-      return envelopes.transition(id, { state: 'not-started', reason: undefined, nextRetryAt: undefined },
-        [from]);
+      return envelopes.transition(
+        id,
+        { state: 'not-started', reason: undefined, nextRetryAt: undefined },
+        [from],
+      );
     }
 
     function idsAndStates(listener: jest.Mock): Array<[string, string]> {
-      return listener.mock.calls.map(([e]: [AgentMessageEnvelope]) => [e.id, e.state]);
+      return listener.mock.calls.map(([e]: [AgentMessageEnvelope]) => [
+        e.id,
+        e.state,
+      ]);
     }
 
     it('delivers every terminal event to each subscriber', async () => {
@@ -853,9 +1168,15 @@ describe('AgentMessageEnvelopeStore', () => {
 
       const settled = await settle(envelopes, 'done');
       const { envelope } = await envelopes.put(input(), 'cancel me');
-      await envelopes.transition(envelope.id, { state: 'cancelled', reason: 'cancelled-by-user' });
+      await envelopes.transition(envelope.id, {
+        state: 'cancelled',
+        reason: 'cancelled-by-user',
+      });
 
-      const expected = [[settled.id, 'settled'], [envelope.id, 'cancelled']];
+      const expected = [
+        [settled.id, 'settled'],
+        [envelope.id, 'cancelled'],
+      ];
       expect(idsAndStates(first)).toEqual(expected);
       expect(idsAndStates(second)).toEqual(expected);
     });
@@ -880,62 +1201,94 @@ describe('AgentMessageEnvelopeStore', () => {
       const logger = createLogger();
       const envelopes = store(logger);
       const after = jest.fn();
-      envelopes.subscribe({ terminal: () => { throw new Error('release failed'); } });
+      envelopes.subscribe({
+        terminal: () => {
+          throw new Error('release failed');
+        },
+      });
       envelopes.subscribe({ terminal: after });
 
       const settled = await settle(envelopes, 'done');
 
-      expect(after).toHaveBeenCalledWith(expect.objectContaining({ id: settled.id }));
+      expect(after).toHaveBeenCalledWith(
+        expect.objectContaining({ id: settled.id }),
+      );
       expect(logger.error).toHaveBeenCalledWith(
-        '[AgentMessageEnvelopeStore] Envelope terminal listener failed', expect.any(Error));
+        '[AgentMessageEnvelopeStore] Envelope terminal listener failed',
+        expect.any(Error),
+      );
     });
 
     it.each(['failed', 'expired'] as const)(
-      'reports a %s envelope reopened by Retry exactly once', async (state) => {
+      'reports a %s envelope reopened by Retry exactly once',
+      async (state) => {
         const envelopes = store();
         const terminal = jest.fn();
         const reopened = jest.fn();
         envelopes.subscribe({ terminal, reopened });
         const { envelope } = await envelopes.put(input(), 'retry me');
-        await envelopes.transition(envelope.id, { state, reason: 'continuation_transient' });
+        await envelopes.transition(envelope.id, {
+          state,
+          reason: 'continuation_transient',
+        });
         expect(reopened).not.toHaveBeenCalled();
 
         await retry(envelopes, envelope.id, state);
         // The reopened envelope moving on through live states is not another reopen.
         await envelopes.markDispatching(envelope.id);
-        await envelopes.transition(envelope.id, { state: 'started', turnSeq: 1 });
+        await envelopes.transition(envelope.id, {
+          state: 'started',
+          turnSeq: 1,
+        });
 
         expect(idsAndStates(reopened)).toEqual([[envelope.id, 'not-started']]);
         expect(idsAndStates(terminal)).toEqual([[envelope.id, state]]);
       },
     );
 
-    it('does not report a reopen for a fresh envelope, live-state changes or a terminal rewrite',
-      async () => {
-        const envelopes = store();
-        const reopened = jest.fn();
-        envelopes.subscribe({ reopened });
-        const { envelope } = await envelopes.put(input(), 'body');
-        await envelopes.transition(envelope.id, { state: 'blocked-retryable', reason: 'continuation_transient' });
-        await envelopes.transition(envelope.id, { state: 'not-started', reason: undefined });
-        await envelopes.markDispatching(envelope.id);
-        await envelopes.transition(envelope.id, { state: 'outcome-unknown' });
-        await envelopes.transition(envelope.id, { state: 'failed', reason: 'continuation_transient' });
-        // A failed envelope that only loses its body stays terminal.
-        await envelopes.transition(envelope.id, { state: 'failed', reason: 'body-unavailable', bodyBytes: 0 });
-
-        expect(reopened).not.toHaveBeenCalled();
+    it('does not report a reopen for a fresh envelope, live-state changes or a terminal rewrite', async () => {
+      const envelopes = store();
+      const reopened = jest.fn();
+      envelopes.subscribe({ reopened });
+      const { envelope } = await envelopes.put(input(), 'body');
+      await envelopes.transition(envelope.id, {
+        state: 'blocked-retryable',
+        reason: 'continuation_transient',
       });
+      await envelopes.transition(envelope.id, {
+        state: 'not-started',
+        reason: undefined,
+      });
+      await envelopes.markDispatching(envelope.id);
+      await envelopes.transition(envelope.id, { state: 'outcome-unknown' });
+      await envelopes.transition(envelope.id, {
+        state: 'failed',
+        reason: 'continuation_transient',
+      });
+      // A failed envelope that only loses its body stays terminal.
+      await envelopes.transition(envelope.id, {
+        state: 'failed',
+        reason: 'body-unavailable',
+        bodyBytes: 0,
+      });
+
+      expect(reopened).not.toHaveBeenCalled();
+    });
 
     it('does not report a reopen when the Retry write rolls back', async () => {
       const envelopes = store(createLogger());
       const reopened = jest.fn();
       envelopes.subscribe({ reopened });
       const { envelope } = await envelopes.put(input(), 'retry me');
-      await envelopes.transition(envelope.id, { state: 'failed', reason: 'continuation_transient' });
+      await envelopes.transition(envelope.id, {
+        state: 'failed',
+        reason: 'continuation_transient',
+      });
       storage.failIndexWrites = 2;
 
-      await expect(retry(envelopes, envelope.id, 'failed')).resolves.toMatchObject({ state: 'failed' });
+      await expect(
+        retry(envelopes, envelope.id, 'failed'),
+      ).resolves.toMatchObject({ state: 'failed' });
 
       expect(reopened).not.toHaveBeenCalled();
     });

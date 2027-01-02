@@ -46,6 +46,28 @@ describe('SessionApprovalRouter', () => {
       router.respond(address, { kind: 'claude', response: permission }),
     ).toBe(false);
   });
+  it('keeps the Claude owner when the handler refuses the answer, so it can be answered again', () => {
+    const { router, claude } = setup();
+    router.register(address, { kind: 'claude' });
+    claude.handleResponse.mockImplementationOnce(() => {
+      throw new Error('An agent controls the desktop.');
+    });
+    expect(() =>
+      router.respond(address, {
+        kind: 'claude',
+        response: { id: '7', decision: 'allow' },
+      }),
+    ).toThrow('An agent controls the desktop.');
+    const deny = { id: '7', decision: 'deny' as const };
+    expect(router.respond(address, { kind: 'claude', response: deny })).toBe(
+      true,
+    );
+    expect(claude.handleResponse).toHaveBeenCalledTimes(2);
+    expect(claude.handleResponse).toHaveBeenLastCalledWith('7', deny);
+    expect(router.respond(address, { kind: 'claude', response: deny })).toBe(
+      false,
+    );
+  });
   it('routes native replies only to the owning sink', () => {
     const { router, claude, sink } = setup();
     router.register(address, { kind: 'codex', sink });

@@ -21,6 +21,7 @@
  */
 
 import { z } from 'zod';
+import { desktopApprovalGuard } from '@ptah-extension/vscode-core';
 import type {
   IKnowledgeAgent,
   BuildCorpusParams,
@@ -211,6 +212,10 @@ export function buildCorpusNamespace(
         };
       }
       try {
+        // Priming opens an agent session, so it is refused while an agent
+        // holds the desktop, as the `corpus:prime` RPC is. The refusal comes
+        // back as `error`.
+        desktopApprovalGuard.assert('corpus:prime', { name: parsedName.data });
         if (!ownsCorpus(agent, parsedName.data)) {
           return { error: 'Corpus not found' };
         }

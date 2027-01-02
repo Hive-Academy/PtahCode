@@ -8,6 +8,8 @@ import {
   CodexRequestRejectedError,
   CodexResumeProfileChangedError,
   CodexTurnTooLargeError,
+  assertCodexSpawnAllowed,
+  bindCodexSpawnGate,
   type ApprovalSink,
   type CodexContext,
   type CodexExecutionProfile,
@@ -1592,6 +1594,186 @@ describe('CodexChatAdapter', () => {
     await expect(h.adapter.resumeSession(id, { tabId })).rejects.toMatchObject({
       code: 'resume-profile-changed',
       cause,
+    });
+  });
+
+  describe('desktop grant spawn refusal', () => {
+    const refusal = Object.assign(new Error('A desktop grant is active.'), {
+      code: 'DESKTOP_GRANT_ACTIVE',
+    });
+    let unbind: () => void;
+    beforeEach(() => {
+      unbind = bindCodexSpawnGate(() => {
+        throw refusal;
+      });
+    });
+    afterEach(() => unbind());
+
+    it.each(['start', 'resume'] as const)(
+      'passes a refusal of the %s open unchanged',
+      async (kind) => {
+        const h = setup();
+        h.open.mockImplementationOnce(async () => {
+          assertCodexSpawnAllowed();
+          return h.context;
+        });
+        const opened =
+          kind === 'start'
+            ? h.adapter.startChatSession({ tabId })
+            : h.adapter.resumeSession(id, { tabId });
+        await expect(opened).rejects.toBe(refusal);
+        expect(h.context.startTurn).not.toHaveBeenCalled();
+        expect(h.dispose).toHaveBeenCalledTimes(1);
+      },
+    );
+
+    it('passes a refusal of the billing check unchanged', async () => {
+      const h = setup();
+      h.ports.resolveBilling = jest.fn(async () => {
+        assertCodexSpawnAllowed();
+        return { billingMode: 'subscription' as const };
+      });
+      await expect(h.adapter.resumeSession(id, { tabId })).rejects.toBe(
+        refusal,
+      );
+      expect(h.context.startTurn).not.toHaveBeenCalled();
+      expect(h.context.close).toHaveBeenCalledTimes(1);
+    });
+
+    it('passes a refusal of the lazy dispatch check unchanged and keeps the session', async () => {
+      const h = setup();
+      const stream = await h.adapter.startChatSession({ tabId });
+      h.ports.resolveBilling = jest.fn(async () => {
+        assertCodexSpawnAllowed();
+        return { billingMode: 'subscription' as const };
+      });
+      const notices: string[] = [];
+      const consume = async () => {
+        for await (const event of stream)
+          if (event.eventType === 'text_delta') notices.push(event.delta);
+      };
+      await expect(consume()).rejects.toBe(refusal);
+      expect(h.context.startTurn).not.toHaveBeenCalled();
+      // Nothing ran, so the session stays open and no runtime failure is logged.
+      expect(h.context.close).not.toHaveBeenCalled();
+      expect(notices.join('')).toContain(refusal.message);
+      expect(
+        jest.mocked(h.ports.logger.error).mock.calls.flat().map(String).join(),
+      ).not.toContain('runtime-failed: turn');
+    });
+
+    it('passes a refusal through safe() unchanged', async () => {
+      const h = setup();
+      await h.adapter.startChatSession({ tabId });
+      h.context.listModels.mockImplementationOnce(async () => {
+        assertCodexSpawnAllowed();
+        return [];
+      });
+      await expect(h.adapter.listSessionModels(id)).rejects.toBe(refusal);
+      await h.adapter.closeSession(id);
+    });
+
+    /** A running turn, so a steer goes to the live turn. */
+    async function busySession() {
+      const h = setup();
+      const release = deferred<void>();
+      h.context.events.mockImplementation(() =>
+        (async function* () {
+          yield {
+            ...identity,
+            turnId: 'turn',
+            sequence: 1,
+            type: 'textDelta' as const,
+            itemId: 'item',
+            delta: 'working',
+          };
+          await release.promise;
+          yield terminal;
+        })(),
+      );
+      const stream = await h.adapter.startChatSession({ tabId });
+      const iterator = stream[Symbol.asyncIterator]();
+      await iterator.next();
+      const finish = async () => {
+        release.resolve();
+        await iterator.return?.();
+        await new Promise<void>((resolve) => setImmediate(resolve));
+        await h.adapter.dispose();
+      };
+      return { h, finish };
+    }
+
+    it('keeps a refused queued follow-up queued and never marks it delivered', async () => {
+      const { h, finish } = await busySession();
+      await h.adapter.sendMessageToSession(id, 'steer me', {
+        clientMessageId: 'steer-refused',
+        queueIntent: 'next-turn',
+      });
+      h.context.steer.mockImplementationOnce(async () => {
+        assertCodexSpawnAllowed();
+        throw new Error('unreachable');
+      });
+      await expect(
+        h.adapter.steerQueuedFollowUp(id, 'steer-refused'),
+      ).rejects.toBe(refusal);
+      expect(h.adapter.listQueuedFollowUps(id)).toEqual([
+        expect.objectContaining({
+          clientMessageId: 'steer-refused',
+          content: 'steer me',
+        }),
+      ]);
+      expect(h.ports.logger.warn).not.toHaveBeenCalledWith(
+        expect.stringContaining('Steer outcome uncertain'),
+        expect.anything(),
+      );
+      await finish();
+    });
+
+    it('passes a refusal of an answer delivery unchanged', async () => {
+      const h = setup();
+      let answerHandler:
+        ((answer: CodexUserInputAnswer) => Promise<void>) | undefined;
+      h.setUserInputAnswerHandler.mockImplementation((handler) => {
+        answerHandler = handler;
+      });
+      const release = deferred<void>();
+      h.context.events.mockImplementationOnce(() =>
+        (async function* () {
+          yield {
+            ...identity,
+            turnId: 'turn',
+            sequence: 1,
+            type: 'textDelta' as const,
+            itemId: 'item',
+            delta: 'waiting',
+          };
+          await release.promise;
+          yield terminal;
+        })(),
+      );
+      h.context.steer.mockImplementationOnce(async () => {
+        assertCodexSpawnAllowed();
+        throw new Error('unreachable');
+      });
+      const stream = await h.adapter.startChatSession({ tabId });
+      const iterator = stream[Symbol.asyncIterator]();
+      await iterator.next();
+      await expect(
+        answerHandler?.({
+          threadId: id,
+          turnId: 'turn',
+          itemId: 'q-refused',
+          text: 'answer',
+        }),
+      ).rejects.toBe(refusal);
+      expect(
+        jest.mocked(h.ports.logger.error).mock.calls.flat().map(String).join(),
+      ).not.toContain('runtime-failed: steer');
+      release.resolve();
+      while (!(await iterator.next()).done) {
+        /* Drain the terminal event. */
+      }
+      await h.adapter.closeSession(id);
     });
   });
 

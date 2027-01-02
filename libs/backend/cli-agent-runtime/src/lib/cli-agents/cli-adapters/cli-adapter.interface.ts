@@ -208,6 +208,24 @@ export interface CliCommandOptions extends LaneAccountBindingFields {
    * Adapters that wait during startup should honor it before the first dispatch.
    */
   readonly startupSignal?: AbortSignal;
+  /**
+   * Launch check from the manager; it throws while the launch is refused
+   * (a desktop grant is active or pending). Adapters call it synchronously,
+   * with no await between the call and the step it guards:
+   * - directly before the first model turn is dispatched (the first prompt
+   *   sent, a gated prompt released, or `turn/start`), and
+   * - directly before the process or SDK session is started, where the
+   *   adapter controls that start. A respawn or fallback open before the
+   *   first turn started counts as a start.
+   * A throw keeps its identity: it is not wrapped as an account, API or
+   * crash error, and it takes the adapter's normal failure cleanup. The
+   * manager's own check runs before its pre-flight awaits, so each adapter
+   * runs this one again after its last await, for EVERY turn that spawns a
+   * child process or sends a turn on a live context (the Pi, OpenCode and
+   * Codex lanes, and a Codex respawn or fallback open). Nothing the grant
+   * must refuse starts between the check and the spawn or send.
+   */
+  readonly checkLaunch?: () => void;
   readonly task: string;
   readonly workingDirectory: string;
   readonly files?: string[];
@@ -377,7 +395,8 @@ export interface SdkHandle extends LaneAccountBindingFields {
   readonly supportsSteer?: () => boolean;
   /**
    * Apply model / reasoning effort for the next turn. Rejects with a
-   * {@link LaneTurnSettingRefusal} when the provider refuses a value.
+   * {@link LaneTurnSettingRefusal} when the provider refuses a value; a
+   * desktop-grant refusal keeps its own code and is not wrapped.
    */
   readonly applyTurnSettings?: (
     settings: LaneTurnSettings,

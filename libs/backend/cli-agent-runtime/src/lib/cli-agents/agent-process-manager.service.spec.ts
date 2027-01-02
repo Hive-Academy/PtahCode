@@ -79,6 +79,14 @@ jest.mock('@ptah-extension/vscode-core', () => ({
   Logger: class {},
   SubagentRegistryService: class {},
   SentryService: class {},
+  // No desktop grant in this suite; `agent-process-manager.desktop-grant.spec.ts`
+  // covers the launch check against the real guard.
+  desktopApprovalGuard: {
+    assert: () => undefined,
+    assertAtLaunch: () => undefined,
+    isGrantActive: () => false,
+    onGrantEnded: () => () => undefined,
+  },
 }));
 
 // Keep platform-core's real path guards while replacing DI tokens used by this
@@ -9297,6 +9305,25 @@ describe('AgentProcessManager - SDK Execution Path', () => {
           turnSeq: before.turnSeq,
           model: before.model,
         });
+        expect(continuableControls.continueCallCount()).toBe(0);
+      });
+
+      it('keeps a grant refusal of a settings change unchanged, so the message can be held', async () => {
+        const agentId = await idleLane();
+        const handle = continuableControls.handle as {
+          -readonly [K in keyof SdkHandle]: SdkHandle[K];
+        };
+        const refusal = Object.assign(new Error('desktop grant active'), {
+          errorCode: 'DESKTOP_GRANT_ACTIVE',
+        });
+        handle.applyTurnSettings = jest.fn(async () => {
+          throw refusal;
+        });
+        await expect(
+          manager.continueConversation(agentId, 'go', undefined, {
+            model: 'gpt-x',
+          }),
+        ).rejects.toBe(refusal);
         expect(continuableControls.continueCallCount()).toBe(0);
       });
 

@@ -906,22 +906,27 @@ export class PiCliAdapter implements CliAdapter {
       });
     };
 
-    const done = runTurn(
-      buildTaskPrompt(
-        {
-          ...promptOptions,
-          mcpToken: undefined,
-          resumeRestoresContext: !!options.resumeSessionId && !!instructionPath,
-          resumeDeliveredPreambles:
-            options.resumeSessionId && instructionPath
-              ? fullPromptPreambles({ ...promptOptions, mcpToken: undefined })
-              : undefined,
-        },
-        this.name,
-      ),
-      options.resumeSessionId,
-      instructionPath,
+    const firstPrompt = buildTaskPrompt(
+      {
+        ...promptOptions,
+        mcpToken: undefined,
+        resumeRestoresContext: !!options.resumeSessionId && !!instructionPath,
+        resumeDeliveredPreambles:
+          options.resumeSessionId && instructionPath
+            ? fullPromptPreambles({ ...promptOptions, mcpToken: undefined })
+            : undefined,
+      },
+      this.name,
     );
+    // No await between this check and the first spawnCli in runTurn. A
+    // refusal leaves no child, so only the abort listener is removed.
+    try {
+      options.checkLaunch?.();
+    } catch (error: unknown) {
+      abortController.signal.removeEventListener('abort', onAbort);
+      throw error;
+    }
+    const done = runTurn(firstPrompt, options.resumeSessionId, instructionPath);
 
     return {
       abort: abortController,
@@ -958,10 +963,18 @@ export class PiCliAdapter implements CliAdapter {
         const turnMessage =
           fileChannel && !turnPath
             ? buildTaskPrompt(
-                { ...options, task: message, files: undefined, mcpToken: undefined },
+                {
+                  ...options,
+                  task: message,
+                  files: undefined,
+                  mcpToken: undefined,
+                },
                 this.name,
               )
             : message;
+        // The instruction write above awaits. A grant that began meanwhile
+        // refuses the turn here; nothing awaits before the child spawns.
+        options.checkLaunch?.();
         return { done: runTurn(turnMessage, capturedSessionId, turnPath) };
       },
       applyTurnSettings: async (

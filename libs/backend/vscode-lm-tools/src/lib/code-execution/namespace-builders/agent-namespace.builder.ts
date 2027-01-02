@@ -16,6 +16,7 @@ import { AsyncLocalStorage } from 'node:async_hooks';
 import { readFileSync } from 'node:fs';
 import { performance } from 'node:perf_hooks';
 import { z } from 'zod';
+import { desktopApprovalGuard } from '@ptah-extension/vscode-core';
 import { resolveWorkspaceSkillPath } from '@ptah-extension/platform-core';
 import {
   parsePhaseDispatch,
@@ -1180,22 +1181,21 @@ export function buildAgentNamespace(
           });
 
         const laneToolGate = agentProcessManager.laneToolGateFor(agentId);
+        // The registry calls this right before the SDK query starts. The
+        // entry check ran before the resume gate and the registry setup
+        // awaited, so the launch asks the desktop grant guard again.
+        const checkSpawnActive = admission
+          ? () => agentProcessManager.assertSpawnActive(admission)
+          : () => desktopApprovalGuard.assertAtLaunch('ptah_agent_spawn');
         markDispatch();
-        const result = await registry.spawnAgent(
-          request.ptahCliId,
-          pi ? prepared.task : ptahCliTask,
-          {
+        const result = await registry
+          .spawnAgent(request.ptahCliId, pi ? prepared.task : ptahCliTask, {
             workingDirectory,
             resumeSessionId: prepared.resumeSessionId,
             ...(prepared.checkResumeOwner
               ? { checkResumeOwner: prepared.checkResumeOwner }
               : {}),
-            ...(admission
-              ? {
-                  checkSpawnActive: () =>
-                    agentProcessManager.assertSpawnActive(admission),
-                }
-              : {}),
+            checkSpawnActive,
             parentSessionId: activeSessionId,
             modelTier: request.modelTier,
             model,
@@ -1207,8 +1207,15 @@ export function buildAgentNamespace(
             parentLevel,
             deliverables: request.deliverables,
             ...(request.phase ? { phase: request.phase } : {}),
-          },
-        );
+          })
+          .catch((error: unknown) => {
+            // Setup can issue a lane token for the reserved id. With an
+            // admission, failSpawn in the catch below revokes it; without
+            // one, the manager revokes it here.
+            if (!admission)
+              agentProcessManager.revokeReservedAgentToken(agentId);
+            throw error;
+          });
         if ('status' in result) {
           throw new Error(
             `Ptah CLI agent spawn failed: ${result.message}. ` +
@@ -1441,9 +1448,14 @@ export function buildAgentNamespace(
     },
     resumeRecord: async (sessionId: string, cli?: SpawnAgentRequest['cli']) =>
       agentProcessManager.resumeRecord(sessionId, cli),
-    spawn: (request, force?: boolean) =>
-      executeNamespaceSpawn(request, undefined, force),
+    // Same guard as the `ptah_agent_spawn` tool: no new agent starts while an
+    // agent holds the desktop.
+    spawn: async (request, force?: boolean) => {
+      desktopApprovalGuard.assert('ptah_agent_spawn', request);
+      return executeNamespaceSpawn(request, undefined, force);
+    },
     beginSpawn: (request) => {
+      desktopApprovalGuard.assert('ptah_agent_spawn', request);
       AgentSpawnEnvironment.rejectPiAuthorityFields(request);
       const {
         accountSelection: _accountSelection,
@@ -1476,6 +1488,7 @@ export function buildAgentNamespace(
     },
     executeSpawn: async (ticket, request, force?: boolean) => {
       try {
+        desktopApprovalGuard.assert('ptah_agent_spawn', request);
         return AgentSpawnEnvironment.withSpawnAdmission(ticket, () =>
           executeNamespaceSpawn(request, ticket, force),
         );
@@ -1508,6 +1521,7 @@ export function buildAgentNamespace(
       allowPartialTurnLoss,
       idempotencyKey,
     ) => {
+      desktopApprovalGuard.assert('ptah_agent_message', { agentId });
       if (!AgentId.validate(agentId))
         throw new AgentMessageError('not_found', 'Agent not found.');
       if (AgentSpawnEnvironment.piCall) {
@@ -1584,6 +1598,9 @@ export function buildAgentNamespace(
         : coordinator.getReceipt(AgentId.from(agentId), messageId);
     },
     control: async (agentId, messageId, action, confirmDuplicateRisk) => {
+      // A retry sends the message again and is refused while an agent holds
+      // the desktop; a cancel passes.
+      desktopApprovalGuard.assert('ptah_agent_message_control', { action });
       if (!AgentId.validate(agentId))
         throw new AgentMessageError('not_found', 'Agent not found.');
       if (AgentSpawnEnvironment.piCall) {

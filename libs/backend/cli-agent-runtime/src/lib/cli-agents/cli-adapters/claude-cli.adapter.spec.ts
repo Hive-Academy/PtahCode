@@ -691,6 +691,23 @@ describe('ClaudeCliAdapter native SDK execution', () => {
     expect(f.registry.get(f.register.mock.calls[0][0])).toBeUndefined();
   });
 
+  it('does not start the runner when the launch check throws', async () => {
+    const f = fixture();
+    const refusal = new Error('launch refused');
+    await expect(
+      f.adapter.runSdk({
+        ...f.input,
+        permission: 'auto-edit',
+        checkLaunch: () => {
+          throw refusal;
+        },
+      }),
+    ).rejects.toBe(refusal);
+    expect(f.run).not.toHaveBeenCalled();
+    expect(f.query).not.toHaveBeenCalled();
+    expect(f.registry.get(f.register.mock.calls[0][0])).toBeUndefined();
+  });
+
   it('releases the policy on abort even while the ambient stream is stalled', async () => {
     const f = fixture();
     const handle = await f.adapter.runSdk({
@@ -1488,6 +1505,107 @@ describe('named Claude lane admission', () => {
     expect(handle.accountBinding).toEqual(f.binding);
     f.finish(0);
     await handle.done;
+  });
+});
+
+describe('named Claude lane launch check', () => {
+  it('starts no bootstrap query when the launch check throws', async () => {
+    const f = namedFixture();
+    const refusal = new Error('launch refused');
+    await expect(
+      f.adapter.runSdk({
+        ...f.input,
+        checkLaunch: () => {
+          throw refusal;
+        },
+      }),
+    ).rejects.toBe(refusal);
+    expect(f.query).not.toHaveBeenCalled();
+    expect(f.run).not.toHaveBeenCalled();
+  });
+
+  it('starts no final query when the launch check throws after bootstrap', async () => {
+    const f = namedFixture();
+    const refusal = new Error('launch refused');
+    let calls = 0;
+    await expect(
+      f.adapter.runSdk({
+        ...f.input,
+        checkLaunch: () => {
+          calls += 1;
+          if (calls > 1) throw refusal;
+        },
+      }),
+    ).rejects.toBe(refusal);
+    // Only the bootstrap query ran; the task query never started.
+    expect(f.query).toHaveBeenCalledTimes(1);
+    expect(f.run).not.toHaveBeenCalled();
+  });
+
+  /** A launch check that refuses once `grant.active` is set. */
+  function grantCheck() {
+    const grant = { active: false };
+    const refusal = new Error('desktop grant active');
+    const checkLaunch = jest.fn(() => {
+      if (grant.active) throw refusal;
+    });
+    return { grant, refusal, checkLaunch };
+  }
+
+  it('starts no bootstrap query when the grant starts during the bootstrap boundary check', async () => {
+    const f = namedFixture();
+    const g = grantCheck();
+    f.persistence.checkLaunchBoundary.mockImplementationOnce(async () => {
+      g.grant.active = true;
+      return { ok: true };
+    });
+    await expect(
+      f.adapter.runSdk({ ...f.input, checkLaunch: g.checkLaunch }),
+    ).rejects.toBe(g.refusal);
+    expect(f.query).not.toHaveBeenCalled();
+    expect(f.run).not.toHaveBeenCalled();
+    expect(f.logger.warn).not.toHaveBeenCalledWith(
+      '[ClaudeCliAdapter] Named lane refused',
+      expect.objectContaining({ stage: 'launch' }),
+    );
+  });
+
+  it('starts no final query when the grant starts during the final boundary check', async () => {
+    const f = namedFixture();
+    const g = grantCheck();
+    f.persistence.checkLaunchBoundary
+      .mockImplementationOnce(async () => ({ ok: true }))
+      .mockImplementationOnce(async () => {
+        g.grant.active = true;
+        return { ok: true };
+      });
+    await expect(
+      f.adapter.runSdk({ ...f.input, checkLaunch: g.checkLaunch }),
+    ).rejects.toBe(g.refusal);
+    // Only the bootstrap query ran; the task query never started.
+    expect(f.query).toHaveBeenCalledTimes(1);
+    expect(f.run).not.toHaveBeenCalled();
+  });
+
+  it('releases no task prompt when the grant starts during the final identity read', async () => {
+    const f = namedFixture();
+    const g = grantCheck();
+    let firstTurn: Promise<IteratorResult<unknown>> | undefined;
+    f.persistence.assertRouteCurrent
+      .mockImplementationOnce(async () => undefined)
+      .mockImplementationOnce(async () => {
+        // The final query is open and waits for its first turn.
+        firstTurn = f.children[1].prompt[Symbol.asyncIterator]().next();
+        g.grant.active = true;
+      });
+    await expect(
+      f.adapter.runSdk({ ...f.input, checkLaunch: g.checkLaunch }),
+    ).rejects.toBe(g.refusal);
+    expect(f.query).toHaveBeenCalledTimes(2);
+    expect(f.run).not.toHaveBeenCalled();
+    // The gate closed without delivering the task prompt.
+    await expect(firstTurn).resolves.toEqual({ done: true, value: undefined });
+    expect(f.children[1].close).toHaveBeenCalled();
   });
 });
 

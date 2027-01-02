@@ -1,4 +1,5 @@
 import { LaneTurnInputRefusal } from '../../cli-adapters/cli-adapter.interface';
+import { isDesktopGrantRefusal } from '../../desktop-grant-refusal';
 import {
   EFFORT_LEVELS,
   type AgentProcessInfo,
@@ -63,6 +64,7 @@ export type PtahCliLaneResumerManager = Pick<
   AgentProcessManager,
   | 'beginSpawn'
   | 'assertSpawnActive'
+  | 'assertSpawnNotStopped'
   | 'failSpawn'
   | 'prepareSdkHandleSpawn'
   | 'laneToolGateFor'
@@ -193,7 +195,9 @@ export class PtahCliLaneResumer implements LaneResumer {
         .catch((error: unknown) => {
           // Setup can issue a lane token after a stop and then fail before its
           // own check. For a stopped lane this revokes the token and throws.
-          this.manager.assertSpawnActive(ticket);
+          // It does not check the desktop grant, so the setup error stays the
+          // one this resume reports.
+          this.manager.assertSpawnNotStopped(ticket);
           throw error;
         });
       if ('status' in spawnResult) {
@@ -248,6 +252,9 @@ export class PtahCliLaneResumer implements LaneResumer {
       return result;
     } catch (error: unknown) {
       if (admission) this.manager.failSpawn(admission, error);
+      // The host refused the start while an agent controls the desktop: keep
+      // the refusal, so the dispatcher can tell it from a failed spawn.
+      if (isDesktopGrantRefusal(error)) throw error;
       if (error instanceof LaneTurnInputRefusal)
         throw new LaneResumeError('turn-input-refused', error.reason);
       if (

@@ -1,5 +1,9 @@
 import { LaneTurnInputRefusal } from '../../cli-adapters/cli-adapter.interface';
-import type { AgentProcessInfo, InlineImageAttachment } from '@ptah-extension/shared';
+import { isDesktopGrantRefusal } from '../../desktop-grant-refusal';
+import type {
+  AgentProcessInfo,
+  InlineImageAttachment,
+} from '@ptah-extension/shared';
 import type { AgentProcessManager } from '../../agent-process-manager.service';
 import type { LimitedParent, ParentLaneLevel } from '../parent-lane-level';
 import { LaneAccountResumeError } from '../../lane-resume-gate';
@@ -17,9 +21,11 @@ export type SystemCliLaneResumerManager = Pick<
 
 /** Resumes a system CLI through the process manager's spawn and resume gate. */
 export class SystemCliLaneResumer implements LaneResumer {
-  constructor(private readonly manager: SystemCliLaneResumerManager,
+  constructor(
+    private readonly manager: SystemCliLaneResumerManager,
     private readonly parentLevel?: ParentLaneLevel,
-    private readonly limitedParent?: LimitedParent) {}
+    private readonly limitedParent?: LimitedParent,
+  ) {}
 
   async resume(
     info: AgentProcessInfo,
@@ -35,7 +41,8 @@ export class SystemCliLaneResumer implements LaneResumer {
     }
     const limited =
       info.limitedByChild === true ||
-      this.limitedParent?.(info.parentSessionId, info.unrestrictedByChild) === true;
+      this.limitedParent?.(info.parentSessionId, info.unrestrictedByChild) ===
+        true;
     // A stored limit with no stored level, or with yolo, resumes at plan.
     const stored = info.effectivePolicy;
     const policy =
@@ -50,7 +57,9 @@ export class SystemCliLaneResumer implements LaneResumer {
         workingDirectory: info.workingDirectory,
         resumeSessionId: info.cliSessionId,
         // Keep the floor exclusion even when resume falls back to current settings.
-        ...(info.routeFacts?.belowFloorModel && { routeFacts: info.routeFacts }),
+        ...(info.routeFacts?.belowFloorModel && {
+          routeFacts: info.routeFacts,
+        }),
         ...(info.model ? { model: info.model } : {}),
         ...(info.reasoningEffort ? { effort: info.reasoningEffort } : {}),
         ...(files && files.length > 0 ? { files: [...files] } : {}),
@@ -59,9 +68,12 @@ export class SystemCliLaneResumer implements LaneResumer {
         // A lane that a limited child started keeps its limit on every resume.
         ...(limited
           ? { limitedByChild: true }
-          : info.unrestrictedByChild ? { unrestrictedByChild: true } : {}),
+          : info.unrestrictedByChild
+            ? { unrestrictedByChild: true }
+            : {}),
         ...(this.parentLevel && info.parentSessionId
-          ? { parentLevel: this.parentLevel(info.parentSessionId) } : {}),
+          ? { parentLevel: this.parentLevel(info.parentSessionId) }
+          : {}),
         ptahCliId: info.ptahCliId,
         resumedFromAgentId: info.agentId,
         permission: policy?.permission,
@@ -69,6 +81,9 @@ export class SystemCliLaneResumer implements LaneResumer {
         resumePolicy: policy,
       });
     } catch (error: unknown) {
+      // The host refused the start while an agent controls the desktop: keep
+      // the refusal, so the dispatcher can tell it from a failed spawn.
+      if (isDesktopGrantRefusal(error)) throw error;
       if (error instanceof LaneTurnInputRefusal)
         throw new LaneResumeError('turn-input-refused', error.reason);
       if (

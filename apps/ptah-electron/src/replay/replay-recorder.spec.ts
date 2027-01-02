@@ -396,6 +396,37 @@ describe('ReplayRecorder and gate (B4)', () => {
       );
     });
 
+    it('records approval cards with an empty tool input, also inside a batch', () => {
+      const recorder = new ReplayRecorder({
+        outputPath: '/tmp/capture.json',
+        writeFile: () => undefined,
+      });
+      const card = {
+        type: MESSAGE_TYPES.PERMISSION_REQUEST,
+        payload: {
+          id: 'card-1',
+          toolName: 'mcp__other__tool',
+          toolInput: {
+            other: 'VISIBLE_IN_WINDOW',
+            Arguments: { text: '[redacted]' },
+          },
+        },
+      };
+      recorder.recordPush(card);
+      recorder.recordPush({
+        type: MESSAGE_TYPES.BATCH,
+        payload: { events: [card] },
+      });
+      recorder.recordPush({ type: MESSAGE_TYPES.PERMISSION_REQUEST });
+      const capture = JSON.stringify(recorder.flush());
+      expect(capture).toContain('card-1');
+      expect(capture).toContain('mcp__other__tool');
+      expect(capture).not.toContain('VISIBLE_IN_WINDOW');
+      expect(capture).not.toContain('Arguments');
+      // The window still gets the card as it was sent.
+      expect(card.payload.toolInput.other).toBe('VISIBLE_IN_WINDOW');
+    });
+
     it.each(['chat:start', 'chat:continue'])(
       'excludes direct %s Space calls and result fallbacks',
       (method) => {

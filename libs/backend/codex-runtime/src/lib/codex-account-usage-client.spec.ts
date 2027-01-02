@@ -8,6 +8,7 @@ import {
   usageResult,
 } from './codex-account-usage-client';
 import { codexAccountIdentityDigest } from './codex-account-identity';
+import { bindCodexSpawnGate } from './codex-spawn-gate';
 import { CodexAppServerProcess } from './codex-app-server-process';
 import type {
   CodexHomeAuthEvent,
@@ -775,8 +776,13 @@ describe('CodexAccountUsageClient', () => {
     };
     const first = client.read(homeA);
     await flush();
-    children[0].send({ method: 'account/updated', params: { authMode: null, planType: null } });
-    await expect(first).resolves.toMatchObject({ status: 'service-unavailable' });
+    children[0].send({
+      method: 'account/updated',
+      params: { authMode: null, planType: null },
+    });
+    await expect(first).resolves.toMatchObject({
+      status: 'service-unavailable',
+    });
     expect(client.currentAccountDigest(homeA)).toBeNull();
 
     configure = () => undefined;
@@ -859,6 +865,23 @@ describe('CodexAccountUsageClient', () => {
     now += 30_001;
     await client.read(homeA);
     expect(children).toHaveLength(3);
+  });
+
+  it('does not cache a refusal of the spawn gate as a miss', async () => {
+    const release = bindCodexSpawnGate(() => {
+      throw new Error('A desktop grant is active.');
+    });
+    try {
+      expect((await client.read(homeA)).status).toBe('service-unavailable');
+    } finally {
+      release();
+    }
+    // The refused child was never spawned; the cleanup checks only spawned ones.
+    expect(children).toHaveLength(1);
+    children.splice(0);
+    // The grant ended: the next read tries again at once, not after the backoff.
+    expect((await client.read(homeA)).status).not.toBe('service-unavailable');
+    expect(children).toHaveLength(1);
   });
 
   it('returns same-home stale data on failure but never after auth invalidation', async () => {

@@ -5,7 +5,13 @@
  * of the former `acp-session-handle.spec.ts`, assertions unchanged; the
  * runtime-only case (SDK load failure) lives in `acp-session-runtime.spec.ts`.
  */
-import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import {
+  mkdirSync,
+  mkdtempSync,
+  rmSync,
+  symlinkSync,
+  writeFileSync,
+} from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import type {
@@ -283,7 +289,13 @@ describe('createProviderSessionLaneHandle — first turn', () => {
             result: {
               stopReason: 'refusal',
               usage: { inputTokens: 12, outputTokens: 4 },
-              _meta: { usage: { model: 'billed-model', cacheReadTokens: 3, costUsd: 0.01 } },
+              _meta: {
+                usage: {
+                  model: 'billed-model',
+                  cacheReadTokens: 3,
+                  costUsd: 0.01,
+                },
+              },
             },
           };
         }),
@@ -291,7 +303,13 @@ describe('createProviderSessionLaneHandle — first turn', () => {
     await expect(h.handle.done).resolves.toBe(1);
     expect(h.segments.filter((item) => item.usage)).toEqual([
       expect.objectContaining({
-        usage: { inputTokens: 12, outputTokens: 4, model: 'billed-model', cacheReadTokens: 3, costUsd: 0.01 },
+        usage: {
+          inputTokens: 12,
+          outputTokens: 4,
+          model: 'billed-model',
+          cacheReadTokens: 3,
+          costUsd: 0.01,
+        },
       }),
     ]);
   });
@@ -309,10 +327,12 @@ describe('createProviderSessionLaneHandle — first turn', () => {
 
     const evidence = jest.fn();
     h.handle.onSessionUsage?.(evidence);
-    expect(evidence).toHaveBeenLastCalledWith(expect.objectContaining({
-      sessionId: SESSION_ID,
-      usage: expect.objectContaining({ contextTokens: 25 }),
-    }));
+    expect(evidence).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        sessionId: SESSION_ID,
+        usage: expect.objectContaining({ contextTokens: 25 }),
+      }),
+    );
 
     h.agent.handle('session/prompt', async (_params, active) => {
       await active.sessionUpdate(SESSION_ID, {
@@ -330,17 +350,23 @@ describe('createProviderSessionLaneHandle — first turn', () => {
     });
     const next = await h.handle.continue?.('Follow up');
     await expect(next?.done).resolves.toBe(0);
-    expect(evidence).toHaveBeenLastCalledWith(expect.objectContaining({
-      sessionId: SESSION_ID,
-      usage: expect.objectContaining({
-        contextTokens: 30,
-        cost: { amount: 2, currency: 'USD' },
-        model: 'observed-model',
+    expect(evidence).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        sessionId: SESSION_ID,
+        usage: expect.objectContaining({
+          contextTokens: 30,
+          cost: { amount: 2, currency: 'USD' },
+          model: 'observed-model',
+        }),
       }),
-    }));
+    );
     expect(h.segments.filter((item) => item.usage)).toEqual([
       expect.objectContaining({
-        usage: { inputTokens: 4, outputTokens: 2, model: 'Copilot CLI/unknown' },
+        usage: {
+          inputTokens: 4,
+          outputTokens: 2,
+          model: 'Copilot CLI/unknown',
+        },
       }),
     ]);
   });
@@ -429,7 +455,10 @@ describe('createProviderSessionLaneHandle — first turn', () => {
         }),
     );
     const waitFor = jest.fn(async () => ({
-      agentId: 'a-1', port: 51820, method: 'initialize' as const, time: Date.now(),
+      agentId: 'a-1',
+      port: 51820,
+      method: 'initialize' as const,
+      time: Date.now(),
     }));
     const h = start({
       options: {
@@ -445,16 +474,29 @@ describe('createProviderSessionLaneHandle — first turn', () => {
     });
     await settle();
     expect(sent(h.agent, 'session/prompt')).toHaveLength(0);
-    expect(waitForCatalog).toHaveBeenCalledWith('a-1', 51820, 15_000, expect.any(AbortSignal));
+    expect(waitForCatalog).toHaveBeenCalledWith(
+      'a-1',
+      51820,
+      15_000,
+      expect.any(AbortSignal),
+    );
     expect(waitFor).not.toHaveBeenCalled();
-    listTools({ agentId: 'a-1', port: 51820, method: 'tools/list', time: Date.now() });
+    listTools({
+      agentId: 'a-1',
+      port: 51820,
+      method: 'tools/list',
+      time: Date.now(),
+    });
     await expect(h.handle.done).resolves.toBe(0);
     expect(sent(h.agent, 'session/prompt')).toHaveLength(1);
   });
 
   it('reports a missing catalog without calling a connected MCP server disconnected', async () => {
     const handshake: McpAttachment = {
-      agentId: 'a-1', port: 51820, method: 'initialize', time: Date.now(),
+      agentId: 'a-1',
+      port: 51820,
+      method: 'initialize',
+      time: Date.now(),
     };
     const h = start({
       options: {
@@ -473,7 +515,9 @@ describe('createProviderSessionLaneHandle — first turn', () => {
     expect(h.infos()).toContain(
       'Ptah MCP connected, but its tool catalog was not confirmed within 15s; retry Ptah tool discovery and report missing tools.',
     );
-    expect(h.infos()).not.toContain('Ptah MCP did not connect within 15s; report in your final message.');
+    expect(h.infos()).not.toContain(
+      'Ptah MCP did not connect within 15s; report in your final message.',
+    );
     expect(h.logger.warn).toHaveBeenCalledWith(
       '[AcpSessionHandle] Ptah MCP catalog was not confirmed before first prompt',
       expect.objectContaining({ cause: 'catalog-timeout' }),
@@ -497,15 +541,24 @@ describe('createProviderSessionLaneHandle — first turn', () => {
     });
 
     await expect(h.handle.done).resolves.toBe(0);
-    expect(sent(h.agent, 'session/new')[0]?.params).toMatchObject({ mcpServers: [MCP_SERVER] });
-    expect(waitFor).toHaveBeenCalledWith('a-1', 51820, 15_000, expect.any(AbortSignal));
+    expect(sent(h.agent, 'session/new')[0]?.params).toMatchObject({
+      mcpServers: [MCP_SERVER],
+    });
+    expect(waitFor).toHaveBeenCalledWith(
+      'a-1',
+      51820,
+      15_000,
+      expect.any(AbortSignal),
+    );
     const prompts = sent(h.agent, 'session/prompt');
     expect(prompts).toHaveLength(1);
     const prompt = promptText(prompts[0]);
     expect(prompt).toContain('## Before you exit');
     expect(prompt).toContain('/workspace/report.md');
     expect(prompt).toContain('the absolute path of each file');
-    expect(prompt).toContain('in your final message; Ptah MCP reporting is unavailable.');
+    expect(prompt).toContain(
+      'in your final message; Ptah MCP reporting is unavailable.',
+    );
     expect(prompt).not.toContain('The host attaches the Ptah MCP server');
     expect(h.infos()).toContain(
       'Ptah MCP did not connect within 15s; report in your final message.',
@@ -1010,7 +1063,10 @@ describe('createProviderSessionLaneHandle — resume', () => {
       mkdirSync(join(cwd, 'sub'));
       mkdirSync(join(cwd, 'sub', 'child'));
       writeFileSync(join(cwd, 'AGENTS.md'), 'GROK-WORKSPACE-GUIDANCE');
-      writeFileSync(join(cwd, 'sub', 'AGENTS.md'), 'GROK-INTERMEDIATE-GUIDANCE');
+      writeFileSync(
+        join(cwd, 'sub', 'AGENTS.md'),
+        'GROK-INTERMEDIATE-GUIDANCE',
+      );
       const h = start({
         profile: { vendor: 'grok' },
         options: { workingDirectory: join(cwd, 'sub', 'child') },
@@ -1031,9 +1087,15 @@ describe('createProviderSessionLaneHandle — resume', () => {
       const skill = join(cwd, '.claude', 'skills', 'reviewing');
       mkdirSync(join(cwd, '.ptah'));
       mkdirSync(skill, { recursive: true });
-      writeFileSync(join(skill, 'SKILL.md'), '---\nname: reviewing\ndescription: SKILL-MARKER\n---\n');
+      writeFileSync(
+        join(skill, 'SKILL.md'),
+        '---\nname: reviewing\ndescription: SKILL-MARKER\n---\n',
+      );
       const promptFor = async (vendor: 'antigravity' | 'grok', extra = {}) => {
-        const h = start({ profile: { vendor }, options: { workingDirectory: cwd, ...extra } });
+        const h = start({
+          profile: { vendor },
+          options: { workingDirectory: cwd, ...extra },
+        });
         await expect(h.handle.done).resolves.toBe(0);
         return promptText(sent(h.agent, 'session/prompt')[0]);
       };
@@ -1062,23 +1124,29 @@ describe('createProviderSessionLaneHandle — resume', () => {
     }
   })();
 
-  (canSymlink ? it : it.skip)('does not follow an AGENTS.md symlink into a file outside the workspace', async () => {
-    const outside = mkdtempSync(join(tmpdir(), 'ptah-grok-outside-'));
-    const cwd = mkdtempSync(join(tmpdir(), 'ptah-grok-guidance-'));
-    try {
-      mkdirSync(join(cwd, '.ptah'));
-      writeFileSync(join(outside, 'secret.md'), 'OUTSIDE-SECRET-MARKER');
-      symlinkSync(join(outside, 'secret.md'), join(cwd, 'AGENTS.md'), 'file');
-      const h = start({ profile: { vendor: 'grok' }, options: { workingDirectory: cwd } });
-      await expect(h.handle.done).resolves.toBe(0);
-      const prompt = promptText(sent(h.agent, 'session/prompt')[0]);
-      expect(prompt).not.toContain('OUTSIDE-SECRET-MARKER');
-      expect(prompt).toContain('PROJECT-GUIDANCE-MARKER');
-    } finally {
-      rmSync(cwd, { recursive: true, force: true });
-      rmSync(outside, { recursive: true, force: true });
-    }
-  });
+  (canSymlink ? it : it.skip)(
+    'does not follow an AGENTS.md symlink into a file outside the workspace',
+    async () => {
+      const outside = mkdtempSync(join(tmpdir(), 'ptah-grok-outside-'));
+      const cwd = mkdtempSync(join(tmpdir(), 'ptah-grok-guidance-'));
+      try {
+        mkdirSync(join(cwd, '.ptah'));
+        writeFileSync(join(outside, 'secret.md'), 'OUTSIDE-SECRET-MARKER');
+        symlinkSync(join(outside, 'secret.md'), join(cwd, 'AGENTS.md'), 'file');
+        const h = start({
+          profile: { vendor: 'grok' },
+          options: { workingDirectory: cwd },
+        });
+        await expect(h.handle.done).resolves.toBe(0);
+        const prompt = promptText(sent(h.agent, 'session/prompt')[0]);
+        expect(prompt).not.toContain('OUTSIDE-SECRET-MARKER');
+        expect(prompt).toContain('PROJECT-GUIDANCE-MARKER');
+      } finally {
+        rmSync(cwd, { recursive: true, force: true });
+        rmSync(outside, { recursive: true, force: true });
+      }
+    },
+  );
 
   it('reads no more than the 16 KiB guidance budget from an oversized AGENTS.md', async () => {
     const cwd = mkdtempSync(join(tmpdir(), 'ptah-grok-guidance-'));
@@ -1088,7 +1156,10 @@ describe('createProviderSessionLaneHandle — resume', () => {
         join(cwd, 'AGENTS.md'),
         `GROK-HEAD-MARKER${'x'.repeat(64 * 1024)}GROK-TAIL-MARKER`,
       );
-      const h = start({ profile: { vendor: 'grok' }, options: { workingDirectory: cwd } });
+      const h = start({
+        profile: { vendor: 'grok' },
+        options: { workingDirectory: cwd },
+      });
       await expect(h.handle.done).resolves.toBe(0);
       const prompt = promptText(sent(h.agent, 'session/prompt')[0]);
       expect(prompt).toContain('GROK-HEAD-MARKER');
@@ -1104,7 +1175,10 @@ describe('createProviderSessionLaneHandle — resume', () => {
     try {
       mkdirSync(join(cwd, '.ptah'));
       mkdirSync(join(cwd, 'pkg'));
-      writeFileSync(join(cwd, 'AGENTS.md'), `GROK-ROOT-HEAD${'r'.repeat(32 * 1024)}`);
+      writeFileSync(
+        join(cwd, 'AGENTS.md'),
+        `GROK-ROOT-HEAD${'r'.repeat(32 * 1024)}`,
+      );
       writeFileSync(join(cwd, 'pkg', 'AGENTS.md'), 'GROK-NEAREST-GUIDANCE');
       const h = start({
         profile: { vendor: 'grok' },
@@ -1115,14 +1189,18 @@ describe('createProviderSessionLaneHandle — resume', () => {
       expect(prompt).toContain('GROK-NEAREST-GUIDANCE');
       expect(prompt).toContain('GROK-ROOT-HEAD');
       // General guidance still comes before the specific one.
-      expect(prompt.indexOf('GROK-ROOT-HEAD')).toBeLessThan(prompt.indexOf('GROK-NEAREST-GUIDANCE'));
+      expect(prompt.indexOf('GROK-ROOT-HEAD')).toBeLessThan(
+        prompt.indexOf('GROK-NEAREST-GUIDANCE'),
+      );
     } finally {
       rmSync(cwd, { recursive: true, force: true });
     }
   });
 
   it('omits project guidance and the role only when agy restored the session (round 4)', async () => {
-    const h = start({ options: { resumeSessionId: 'old-session', role: ROLE } });
+    const h = start({
+      options: { resumeSessionId: 'old-session', role: ROLE },
+    });
     await expect(h.handle.done).resolves.toBe(0);
     expect(sent(h.agent, 'session/resume')).toHaveLength(1);
     const prompt = promptText(sent(h.agent, 'session/prompt')[0]);
@@ -1154,15 +1232,21 @@ describe('createProviderSessionLaneHandle — resume', () => {
       },
     ],
     ['the agent cannot resume', { agent: { agentCapabilities: {} } }],
-  ])('re-sends guidance and the role when %s and a new session starts (round 4)', async (_label, setup) => {
-    const h = start({ options: { resumeSessionId: 'old-session', role: ROLE }, ...setup });
-    await expect(h.handle.done).resolves.toBe(0);
-    expect(sent(h.agent, 'session/new')).toHaveLength(1);
-    const prompt = promptText(sent(h.agent, 'session/prompt')[0]);
-    expect(prompt).toContain('PROJECT-GUIDANCE-MARKER');
-    expect(prompt).toContain('## Role: reviewer');
-    expect(prompt).toContain('ROLE-BODY-MARKER');
-  });
+  ])(
+    're-sends guidance and the role when %s and a new session starts (round 4)',
+    async (_label, setup) => {
+      const h = start({
+        options: { resumeSessionId: 'old-session', role: ROLE },
+        ...setup,
+      });
+      await expect(h.handle.done).resolves.toBe(0);
+      expect(sent(h.agent, 'session/new')).toHaveLength(1);
+      const prompt = promptText(sent(h.agent, 'session/prompt')[0]);
+      expect(prompt).toContain('PROJECT-GUIDANCE-MARKER');
+      expect(prompt).toContain('## Role: reviewer');
+      expect(prompt).toContain('ROLE-BODY-MARKER');
+    },
+  );
 
   it('prefers session/resume when the agent advertises both resume and load', async () => {
     const h = start({ options: { resumeSessionId: 'old-session' } });
@@ -1768,6 +1852,88 @@ describe('createProviderSessionLaneHandle — P2', () => {
   });
 });
 
+describe('createProviderSessionLaneHandle — launch check', () => {
+  it('spawns no child and reports the refusal when the spawn check throws', async () => {
+    const spawnProcess = jest.fn();
+    const checkLaunch = jest.fn(() => {
+      throw new Error('desktop grant active');
+    });
+    const handle = createProviderSessionLaneHandle({
+      profile: createProfile(),
+      options: { task: 't', workingDirectory: process.cwd(), checkLaunch },
+      command: 'test-agent',
+      spawner: { spawnProcess },
+      logger: createMockLogger() as unknown as Logger,
+    });
+    const segments: CliOutputSegment[] = [];
+    handle.onSegment?.((item) => segments.push(item));
+    await expect(handle.done).resolves.toBe(1);
+    expect(checkLaunch).toHaveBeenCalledTimes(1);
+    expect(spawnProcess).not.toHaveBeenCalled();
+    expect(
+      segments.filter((s) => s.type === 'error').map((s) => s.content),
+    ).toEqual(['desktop grant active']);
+  });
+
+  it('sends no task prompt when the grant starts during setup', async () => {
+    const grant = { active: false };
+    const h = start({
+      options: {
+        checkLaunch: () => {
+          if (grant.active) throw new Error('desktop grant active');
+        },
+      },
+    });
+    grant.active = true;
+    await expect(h.handle.done).resolves.toBe(1);
+    await settle();
+    expect(sent(h.agent, 'session/new')).toHaveLength(1);
+    expect(sent(h.agent, 'session/prompt')).toHaveLength(0);
+    expect(h.errors()).toEqual(['desktop grant active']);
+    expect(h.output()).toContain('desktop grant active');
+  });
+});
+
+describe('createProviderSessionLaneHandle — launch check on a later turn', () => {
+  it('sends no later prompt when the grant starts, and rejects done with the refusal', async () => {
+    const grant = { active: false };
+    const refusal = new Error('desktop grant active');
+    let prompts = 0;
+    const h = start({
+      options: {
+        checkLaunch: () => {
+          if (grant.active) throw refusal;
+        },
+      },
+      script: (agent) =>
+        agent.handle('session/prompt', () => {
+          prompts += 1;
+          // The third prompt fails for a reason of its own.
+          return prompts === 3
+            ? { error: { code: -32603, message: 'Internal failure' } }
+            : { result: { stopReason: 'end_turn' } };
+        }),
+    });
+    await expect(h.handle.done).resolves.toBe(0);
+    expect(sent(h.agent, 'session/prompt')).toHaveLength(1);
+
+    grant.active = true;
+    const next = await h.handle.continue?.('Follow up');
+    await expect(next?.done).rejects.toBe(refusal);
+    expect(sent(h.agent, 'session/prompt')).toHaveLength(1);
+    // The lane stays usable once the grant ends.
+    expect(h.handle.supportsContinuation?.()).toBe(true);
+    grant.active = false;
+    const again = await h.handle.continue?.('After the grant');
+    await expect(again?.done).resolves.toBe(0);
+    expect(sent(h.agent, 'session/prompt')).toHaveLength(2);
+    // The refusal is forgotten: a later failure of the lane is still reported.
+    const failing = await h.handle.continue?.('A turn that fails');
+    await expect(failing?.done).resolves.toBe(1);
+    expect(h.errors()).not.toEqual([]);
+  });
+});
+
 describe('createProviderSessionLaneHandle — account binding (PR #1445 review)', () => {
   const binding: ProviderAccountBinding = {
     version: 1,
@@ -1946,13 +2112,17 @@ describe('createProviderSessionLaneHandle — setup failure', () => {
         })),
     });
     await expect(h.handle.done).resolves.toBe(1);
-    expect(h.errors()).toEqual([`${NAME} is not signed in: run \`test login\``]);
+    expect(h.errors()).toEqual([
+      `${NAME} is not signed in: run \`test login\``,
+    ]);
   });
 
   it('a failed setup closes the ACP child', async () => {
     const h = start({
       script: (agent) =>
-        agent.handle('initialize', () => ({ error: { code: -32603, message: 'boom' } })),
+        agent.handle('initialize', () => ({
+          error: { code: -32603, message: 'boom' },
+        })),
     });
     await expect(h.handle.done).resolves.toBe(1);
     expect(h.transport.killCount).toBe(1);
@@ -2008,7 +2178,9 @@ describe('createProviderSessionLaneHandle — MCP credential revoke (round 4)', 
     const h = start({
       options: { onMcpConfigRestored },
       script: (agent) =>
-        agent.handle('initialize', () => ({ error: { code: -32603, message: 'boom' } })),
+        agent.handle('initialize', () => ({
+          error: { code: -32603, message: 'boom' },
+        })),
     });
     await expect(h.handle.done).resolves.toBe(1);
     await h.transport.exited;
@@ -2046,7 +2218,11 @@ describe('createProviderSessionLaneHandle — MCP credential revoke (round 4)', 
     const onMcpConfigRestored = jest.fn();
     const handle = createProviderSessionLaneHandle({
       profile: createProfile(),
-      options: { task: 't', workingDirectory: process.cwd(), onMcpConfigRestored },
+      options: {
+        task: 't',
+        workingDirectory: process.cwd(),
+        onMcpConfigRestored,
+      },
       command: 'test-agent',
     });
     await expect(handle.done).resolves.toBe(1);
@@ -2056,32 +2232,56 @@ describe('createProviderSessionLaneHandle — MCP credential revoke (round 4)', 
 
 describe('createProviderSessionLaneHandle — lane turn input (B8)', () => {
   const PNG = 'iVBORw0KGgo=';
-  const IMAGE_CAPABLE = { loadSession: true, sessionCapabilities: { resume: {} }, promptCapabilities: { image: true } };
+  const IMAGE_CAPABLE = {
+    loadSession: true,
+    sessionCapabilities: { resume: {} },
+    promptCapabilities: { image: true },
+  };
   const EFFORT_OPTION = {
     id: 'reasoning_effort',
     name: 'Effort',
     type: 'select',
     currentValue: 'low',
-    options: [{ value: 'low', name: 'Low' }, { value: 'high', name: 'High' }],
+    options: [
+      { value: 'low', name: 'Low' },
+      { value: 'high', name: 'High' },
+    ],
   };
   const effortProfile: Partial<AcpVendorProfile> = {
     sessionConfig: (options) => [
-      ...(options.model ? [{ configId: 'model', value: options.model, binding: true }] : []),
-      ...(options.reasoningEffort ? [{ configId: 'reasoning_effort', value: options.reasoningEffort }] : []),
+      ...(options.model
+        ? [{ configId: 'model', value: options.model, binding: true }]
+        : []),
+      ...(options.reasoningEffort
+        ? [{ configId: 'reasoning_effort', value: options.reasoningEffort }]
+        : []),
     ],
   };
 
   /** Replays a fixture's `available_commands_update` payloads during the first prompt. */
   function withFixtureCommands(fixture: string) {
     const updates = readAcpFixture(fixture)
-      .filter((envelope) => envelope.dir === 'in' && envelope.msg?.['method'] === 'session/update')
-      .map((envelope) => (envelope.msg?.['params'] as { update?: unknown } | undefined)?.update)
-      .filter((update): update is Record<string, unknown> =>
-        typeof update === 'object' && update !== null &&
-        (update as Record<string, unknown>)['sessionUpdate'] === 'available_commands_update');
+      .filter(
+        (envelope) =>
+          envelope.dir === 'in' &&
+          envelope.msg?.['method'] === 'session/update',
+      )
+      .map(
+        (envelope) =>
+          (envelope.msg?.['params'] as { update?: unknown } | undefined)
+            ?.update,
+      )
+      .filter(
+        (update): update is Record<string, unknown> =>
+          typeof update === 'object' &&
+          update !== null &&
+          (update as Record<string, unknown>)['sessionUpdate'] ===
+            'available_commands_update',
+      );
     return (agent: FakeAcpAgent) =>
       agent.handle('session/prompt', async (params, fake) => {
-        for (const update of updates) await fake.sessionUpdate(String(params['sessionId']), update);
+        for (const update of updates)
+          await fake.sessionUpdate(String(params['sessionId']), update);
         return { result: { stopReason: 'end_turn' } };
       });
   }
@@ -2089,7 +2289,10 @@ describe('createProviderSessionLaneHandle — lane turn input (B8)', () => {
   it('sends images and files as ACP content blocks on a continued turn', async () => {
     const h = start({ agent: { agentCapabilities: IMAGE_CAPABLE } });
     await expect(h.handle.done).resolves.toBe(0);
-    expect(h.handle.turnInputSupport?.().images).toEqual({ state: 'supported', onSteer: false });
+    expect(h.handle.turnInputSupport?.().images).toEqual({
+      state: 'supported',
+      onSteer: false,
+    });
     const next = await h.handle.continue?.('look', {
       images: [{ data: PNG, mediaType: 'image/png' }],
       files: ['/repo/src/a.ts'],
@@ -2103,8 +2306,16 @@ describe('createProviderSessionLaneHandle — lane turn input (B8)', () => {
     ]);
     expect(JSON.stringify(h.logger.info.mock.calls)).not.toContain(PNG);
     // Req 4.3: every turn input item the ACP sections claim has its handle operation.
-    const sections = acpLaneManifestSections(createProfile(), 'No lane prompts.');
-    expect(laneTurnInputContractViolations(h.handle, sections as unknown as CliAdapterManifest)).toEqual([]);
+    const sections = acpLaneManifestSections(
+      createProfile(),
+      'No lane prompts.',
+    );
+    expect(
+      laneTurnInputContractViolations(
+        h.handle,
+        sections as unknown as CliAdapterManifest,
+      ),
+    ).toEqual([]);
   });
 
   it('refuses images the agent did not advertise and sends nothing', async () => {
@@ -2115,43 +2326,79 @@ describe('createProviderSessionLaneHandle — lane turn input (B8)', () => {
       reason: `${NAME} did not advertise image input.`,
     });
     await expect(
-      h.handle.continue?.('look', { images: [{ data: PNG, mediaType: 'image/png' }] }),
+      h.handle.continue?.('look', {
+        images: [{ data: PNG, mediaType: 'image/png' }],
+      }),
     ).rejects.toThrow(`${NAME} did not advertise image input`);
     expect(sent(h.agent, 'session/prompt')).toHaveLength(1);
   });
 
   it('applies model and effort through session/set_config_option for the next turn', async () => {
-    const h = start({ agent: { configOptions: [MODEL_OPTION, EFFORT_OPTION] }, profile: effortProfile });
+    const h = start({
+      agent: { configOptions: [MODEL_OPTION, EFFORT_OPTION] },
+      profile: effortProfile,
+    });
     await expect(h.handle.done).resolves.toBe(0);
     const before = sent(h.agent, 'session/set_config_option').length;
-    await expect(h.handle.applyTurnSettings?.({ model: 'model-b', reasoningEffort: 'high' }))
-      .resolves.toEqual({ model: 'model-b', reasoningEffort: 'high', appliesAt: 'next-turn' });
-    expect(sent(h.agent, 'session/set_config_option').slice(before).map(paramsOf)).toEqual([
+    await expect(
+      h.handle.applyTurnSettings?.({
+        model: 'model-b',
+        reasoningEffort: 'high',
+      }),
+    ).resolves.toEqual({
+      model: 'model-b',
+      reasoningEffort: 'high',
+      appliesAt: 'next-turn',
+    });
+    expect(
+      sent(h.agent, 'session/set_config_option').slice(before).map(paramsOf),
+    ).toEqual([
       { sessionId: SESSION_ID, configId: 'model', value: 'model-b' },
       { sessionId: SESSION_ID, configId: 'reasoning_effort', value: 'high' },
     ]);
   });
 
   it('refuses an effort the profile maps to nothing before the model changes (M2)', async () => {
-    const h = start({ agent: { configOptions: [MODEL_OPTION, EFFORT_OPTION] } });
+    const h = start({
+      agent: { configOptions: [MODEL_OPTION, EFFORT_OPTION] },
+    });
     await expect(h.handle.done).resolves.toBe(0);
     const before = sent(h.agent, 'session/set_config_option').length;
-    await expect(h.handle.applyTurnSettings?.({ model: 'model-b', reasoningEffort: 'high' }))
-      .rejects.toMatchObject({ field: 'reasoningEffort' });
-    expect(sent(h.agent, 'session/set_config_option').slice(before)).toHaveLength(0);
+    await expect(
+      h.handle.applyTurnSettings?.({
+        model: 'model-b',
+        reasoningEffort: 'high',
+      }),
+    ).rejects.toMatchObject({ field: 'reasoningEffort' });
+    expect(
+      sent(h.agent, 'session/set_config_option').slice(before),
+    ).toHaveLength(0);
   });
 
   it('rolls the model back when the agent refuses the effort (M2)', async () => {
-    const h = start({ agent: { configOptions: [MODEL_OPTION, EFFORT_OPTION] }, profile: effortProfile });
+    const h = start({
+      agent: { configOptions: [MODEL_OPTION, EFFORT_OPTION] },
+      profile: effortProfile,
+    });
     await expect(h.handle.done).resolves.toBe(0);
     h.agent.handle('session/set_config_option', (params) =>
       params['configId'] === 'reasoning_effort'
         ? { error: { code: -32602, message: 'Invalid params' } }
-        : { result: { configOptions: [MODEL_OPTION, EFFORT_OPTION] } });
+        : { result: { configOptions: [MODEL_OPTION, EFFORT_OPTION] } },
+    );
     const before = sent(h.agent, 'session/set_config_option').length;
-    await expect(h.handle.applyTurnSettings?.({ model: 'model-b', reasoningEffort: 'high' }))
-      .rejects.toMatchObject({ field: 'reasoningEffort', reason: `${NAME} did not accept the effort level "high".` });
-    expect(sent(h.agent, 'session/set_config_option').slice(before).map(paramsOf)).toEqual([
+    await expect(
+      h.handle.applyTurnSettings?.({
+        model: 'model-b',
+        reasoningEffort: 'high',
+      }),
+    ).rejects.toMatchObject({
+      field: 'reasoningEffort',
+      reason: `${NAME} did not accept the effort level "high".`,
+    });
+    expect(
+      sent(h.agent, 'session/set_config_option').slice(before).map(paramsOf),
+    ).toEqual([
       { sessionId: SESSION_ID, configId: 'model', value: 'model-b' },
       { sessionId: SESSION_ID, configId: 'reasoning_effort', value: 'high' },
       { sessionId: SESSION_ID, configId: 'model', value: 'model-a' },
@@ -2159,12 +2406,17 @@ describe('createProviderSessionLaneHandle — lane turn input (B8)', () => {
   });
 
   it('refuses a model the agent rejects, naming the CLI and the model', async () => {
-    const h = start({ agent: { configOptions: [MODEL_OPTION] }, profile: effortProfile });
+    const h = start({
+      agent: { configOptions: [MODEL_OPTION] },
+      profile: effortProfile,
+    });
     await expect(h.handle.done).resolves.toBe(0);
     h.agent.handle('session/set_config_option', () => ({
       error: { code: -32602, message: 'Invalid params' },
     }));
-    await expect(h.handle.applyTurnSettings?.({ model: 'model-x' })).rejects.toMatchObject({
+    await expect(
+      h.handle.applyTurnSettings?.({ model: 'model-x' }),
+    ).rejects.toMatchObject({
       field: 'model',
       reason: `${NAME} did not accept the model "model-x".`,
     });
@@ -2181,7 +2433,9 @@ describe('createProviderSessionLaneHandle — lane turn input (B8)', () => {
     const names = catalog?.commands.map((command) => command.name) ?? [];
     expect(names).not.toContain('always-approve');
     expect(names).toHaveLength(54);
-    expect(catalog?.commands.filter((command) => command.group === 'skill')).toHaveLength(40);
+    expect(
+      catalog?.commands.filter((command) => command.group === 'skill'),
+    ).toHaveLength(40);
     expect(catalog?.commands[0]).toEqual({
       name: 'compact',
       description: 'Compress conversation history to save context window',
@@ -2193,15 +2447,21 @@ describe('createProviderSessionLaneHandle — lane turn input (B8)', () => {
     ]);
     expect(catalog?.currentModel).toBe('model-a');
     expect(catalog?.efforts).toEqual(['low', 'medium', 'high', 'xhigh', 'max']);
-    expect(h.handle.turnInputSupport?.().skills).toEqual({ state: 'supported' });
+    expect(h.handle.turnInputSupport?.().skills).toEqual({
+      state: 'supported',
+    });
   });
 
   it('reports no skills for the agy fixture', async () => {
-    const h = start({ script: withFixtureCommands('antigravity-p3-ptah-mcp-tool-use.ndjson') });
+    const h = start({
+      script: withFixtureCommands('antigravity-p3-ptah-mcp-tool-use.ndjson'),
+    });
     await expect(h.handle.done).resolves.toBe(0);
     const catalog = await h.handle.listTurnOptions?.();
     expect(catalog?.commands).toHaveLength(13);
-    expect(catalog?.commands.every((command) => command.group === 'command')).toBe(true);
+    expect(
+      catalog?.commands.every((command) => command.group === 'command'),
+    ).toBe(true);
     expect(catalog?.efforts).toEqual([]);
     expect(h.handle.turnInputSupport?.().skills).toEqual({
       state: 'unsupported',
@@ -2221,11 +2481,17 @@ describe('createProviderSessionLaneHandle — lane turn input (B8)', () => {
     // The manager's fold: segment scope ?? handle scope ?? 'turn'.
     expect(failed.usageScope).toBeUndefined();
     const normalizer = new LaneUsageNormalizer();
-    const first = normalizer.accept('lane', h.handle.usageScope ?? 'turn', { inputTokens: 10, outputTokens: 4 });
+    const first = normalizer.accept('lane', h.handle.usageScope ?? 'turn', {
+      inputTokens: 10,
+      outputTokens: 4,
+    });
     expect(first.increment).toEqual({ inputTokens: 10, outputTokens: 4 });
     expect(first.turnTotal).toEqual({ inputTokens: 10, outputTokens: 4 });
     normalizer.settleTurn('lane');
-    const second = normalizer.accept('lane', failed.usageScope ?? 'turn', { inputTokens: 7, outputTokens: 2 });
+    const second = normalizer.accept('lane', failed.usageScope ?? 'turn', {
+      inputTokens: 7,
+      outputTokens: 2,
+    });
     expect(second.increment).toEqual({ inputTokens: 7, outputTokens: 2 });
     expect(second.turnTotal).toEqual({ inputTokens: 7, outputTokens: 2 });
   });
@@ -2234,11 +2500,15 @@ describe('createProviderSessionLaneHandle — lane turn input (B8)', () => {
 describe('createProviderSessionLaneHandle — Grok live usage', () => {
   const P1 = readAcpFixture('grok-p1-ptah-mcp-search-use-tool.ndjson');
   const vendorNotifications = P1.filter(
-    (envelope) => envelope.dir === 'in' && envelope.msg?.['method'] === '_x.ai/session_notification',
+    (envelope) =>
+      envelope.dir === 'in' &&
+      envelope.msg?.['method'] === '_x.ai/session_notification',
   ).map((envelope) => envelope.msg?.['params'] as Record<string, unknown>);
 
   it('declares live usage for Grok and keeps agy at turn end', () => {
-    expect(acpLaneManifestSections(grokAcpProfile, 'x').usage).toEqual({ timing: 'live' });
+    expect(acpLaneManifestSections(grokAcpProfile, 'x').usage).toEqual({
+      timing: 'live',
+    });
     expect(acpLaneManifestSections(antigravityAcpProfile, 'x').usage).toEqual({
       timing: 'turn-end',
       reason: 'Antigravity reports token usage when the turn ends.',
@@ -2262,17 +2532,28 @@ describe('createProviderSessionLaneHandle — Grok live usage', () => {
     await expect(h.handle.done).resolves.toBe(0);
     const usageSegments = h.segments.filter((segment) => segment.usage);
     expect(usageSegments.map((segment) => segment.usageScope)).toEqual([
-      'message', 'message', 'message', undefined,
+      'message',
+      'message',
+      'message',
+      undefined,
     ]);
-    expect(usageSegments.slice(0, 3).some((segment) => segment.turnTelemetry)).toBe(false);
+    expect(
+      usageSegments.slice(0, 3).some((segment) => segment.turnTelemetry),
+    ).toBe(false);
     expect(usageSegments[3]?.turnTelemetry).toBeDefined();
 
     // The manager's fold: segment scope ?? handle scope ?? 'turn'.
     const normalizer = new LaneUsageNormalizer();
     const steps = usageSegments.map((segment) =>
-      normalizer.accept('lane', segment.usageScope ?? h.handle.usageScope ?? 'turn', segment.usage ?? {
-        inputTokens: 0, outputTokens: 0,
-      }));
+      normalizer.accept(
+        'lane',
+        segment.usageScope ?? h.handle.usageScope ?? 'turn',
+        segment.usage ?? {
+          inputTokens: 0,
+          outputTokens: 0,
+        },
+      ),
+    );
     const card = (key: 'inputTokens' | 'outputTokens') =>
       steps.reduce((sum, step) => sum + (step.increment[key] ?? 0), 0);
     expect(steps.slice(0, 3).map((step) => step.turnTotal)).toMatchObject([
@@ -2281,11 +2562,18 @@ describe('createProviderSessionLaneHandle — Grok live usage', () => {
       { inputTokens: 23840, outputTokens: 473 },
     ]);
     // The turn-end total corrects nothing: the per-call sums already equal it.
-    expect(steps[3]?.increment).toMatchObject({ inputTokens: 0, outputTokens: 0 });
+    expect(steps[3]?.increment).toMatchObject({
+      inputTokens: 0,
+      outputTokens: 0,
+    });
     expect(card('inputTokens')).toBe(23840);
     expect(card('outputTokens')).toBe(473);
     expect(steps[3]?.turnTotal).toMatchObject({
-      inputTokens: 23840, outputTokens: 473, cacheReadTokens: 45184, cacheWriteTokens: 0, costUsd: 0.07311,
+      inputTokens: 23840,
+      outputTokens: 473,
+      cacheReadTokens: 45184,
+      cacheWriteTokens: 0,
+      costUsd: 0.07311,
     });
   });
 });
@@ -2312,13 +2600,33 @@ describe('isSameFile (guidance lstat/open swap check)', () => {
 
 describe('acpProfileEfforts (stopped-lane efforts)', () => {
   it('gives Grok every level its mapping accepts, whatever the model', () => {
-    expect(acpProfileEfforts(grokAcpProfile)).toEqual(['low', 'medium', 'high', 'xhigh', 'max']);
-    expect(acpProfileEfforts(grokAcpProfile, 'grok-4.7')).toEqual(['low', 'medium', 'high', 'xhigh', 'max']);
+    expect(acpProfileEfforts(grokAcpProfile)).toEqual([
+      'low',
+      'medium',
+      'high',
+      'xhigh',
+      'max',
+    ]);
+    expect(acpProfileEfforts(grokAcpProfile, 'grok-4.7')).toEqual([
+      'low',
+      'medium',
+      'high',
+      'xhigh',
+      'max',
+    ]);
   });
 
   it('gives agy its thought levels, and none for a model id with an effort suffix', () => {
-    expect(acpProfileEfforts(antigravityAcpProfile, 'gemini-3-pro')).toEqual(['low', 'medium', 'high', 'xhigh', 'max']);
-    expect(acpProfileEfforts(antigravityAcpProfile, 'gemini-3-pro-high')).toEqual([]);
+    expect(acpProfileEfforts(antigravityAcpProfile, 'gemini-3-pro')).toEqual([
+      'low',
+      'medium',
+      'high',
+      'xhigh',
+      'max',
+    ]);
+    expect(
+      acpProfileEfforts(antigravityAcpProfile, 'gemini-3-pro-high'),
+    ).toEqual([]);
   });
 
   it('gives none for a profile without sessionConfig', () => {
@@ -2333,7 +2641,9 @@ describe('acpProfileEfforts (stopped-lane efforts)', () => {
     });
     await expect(h.handle.done).resolves.toBe(0);
     const live = await h.handle.listTurnOptions?.();
-    expect(live?.efforts).toEqual(acpProfileEfforts(antigravityAcpProfile, 'model-a-high'));
+    expect(live?.efforts).toEqual(
+      acpProfileEfforts(antigravityAcpProfile, 'model-a-high'),
+    );
     expect(live?.efforts).toEqual([]);
   });
 });
@@ -2344,13 +2654,17 @@ describe('createProviderSessionLaneHandle — reported session settings', () => 
     name: 'Effort',
     type: 'select',
     currentValue: 'high',
-    options: [{ value: 'future-effort', name: 'Future' }, { value: 'high', name: 'High' }],
+    options: [
+      { value: 'future-effort', name: 'Future' },
+      { value: 'high', name: 'High' },
+    ],
   };
   const profile: Partial<AcpVendorProfile> = {
     effortConfigId: 'reasoning_effort',
-    sessionConfig: ({ reasoningEffort }) => reasoningEffort
-      ? [{ configId: 'reasoning_effort', value: reasoningEffort }]
-      : [],
+    sessionConfig: ({ reasoningEffort }) =>
+      reasoningEffort
+        ? [{ configId: 'reasoning_effort', value: reasoningEffort }]
+        : [],
   };
 
   it('mirrors the native settings and prefers advertised effort values in the composer', async () => {
@@ -2358,20 +2672,27 @@ describe('createProviderSessionLaneHandle — reported session settings', () => 
       profile,
       options: { model: 'requested-model' },
       agent: {
-        configOptions: [{
-          id: 'model',
-          name: 'Model',
-          type: 'select',
-          currentValue: 'native-model',
-          options: [{ value: 'native-model', name: 'Native model' }],
-        }, effortOption],
+        configOptions: [
+          {
+            id: 'model',
+            name: 'Model',
+            type: 'select',
+            currentValue: 'native-model',
+            options: [{ value: 'native-model', name: 'Native model' }],
+          },
+          effortOption,
+        ],
       },
     });
     await expect(h.handle.done).resolves.toBe(0);
     expect(h.handle.reportedSession?.()).toEqual({
       model: 'native-model',
       effort: 'high',
-      efforts: { provenance: 'native', supported: ['future-effort', 'high'], default: null },
+      efforts: {
+        provenance: 'native',
+        supported: ['future-effort', 'high'],
+        default: null,
+      },
     });
     await expect(h.handle.listTurnOptions?.()).resolves.toMatchObject({
       currentModel: 'native-model',
@@ -2383,7 +2704,10 @@ describe('createProviderSessionLaneHandle — reported session settings', () => 
   it('labels profile efforts as fallback when the agent has no list', async () => {
     const h = start({ profile, options: { model: 'requested-model' } });
     await expect(h.handle.done).resolves.toBe(0);
-    const supported = acpProfileEfforts(createProfile(profile), 'requested-model');
+    const supported = acpProfileEfforts(
+      createProfile(profile),
+      'requested-model',
+    );
     expect(supported).toHaveLength(5);
     expect(h.handle.reportedSession?.()).toEqual({
       model: null,
@@ -2400,7 +2724,9 @@ describe('createProviderSessionLaneHandle — reported session settings', () => 
   it('reports unknown effort support when neither the agent nor the profile has values', async () => {
     const h = start({ profile: { ...profile, sessionConfig: undefined } });
     await expect(h.handle.done).resolves.toBe(0);
-    expect(h.handle.reportedSession?.()?.efforts).toEqual({ provenance: 'unknown' });
+    expect(h.handle.reportedSession?.()?.efforts).toEqual({
+      provenance: 'unknown',
+    });
   });
 
   it('reports the session effort after a refused setup hint without overriding spawn delivery', async () => {
@@ -2408,13 +2734,16 @@ describe('createProviderSessionLaneHandle — reported session settings', () => 
       profile,
       options: { reasoningEffort: 'high' },
       agent: { configOptions: [effortOption] },
-      script: (agent) => agent.handle('session/set_config_option', () => ({
-        error: { code: -32602, message: 'Effort refused' },
-      })),
+      script: (agent) =>
+        agent.handle('session/set_config_option', () => ({
+          error: { code: -32602, message: 'Effort refused' },
+        })),
     });
     await expect(h.handle.done).resolves.toBe(0);
     expect(sent(h.agent, 'session/set_config_option')).toHaveLength(1);
-    expect(h.infos().join(' ')).toContain('continuing without the "reasoning_effort" setting');
+    expect(h.infos().join(' ')).toContain(
+      'continuing without the "reasoning_effort" setting',
+    );
     expect(h.handle.reportedSession?.()?.effort).toBe('high');
     expect(h.handle.effortDelivery).toBeUndefined();
   });
@@ -2424,12 +2753,20 @@ describe('createProviderSessionLaneHandle — raw command turns (F9)', () => {
   const COMMANDS = {
     sessionUpdate: 'available_commands_update',
     availableCommands: [
-      { name: 'context', description: 'Show context window usage and session stats' },
+      {
+        name: 'context',
+        description: 'Show context window usage and session stats',
+      },
       { name: 'compact', description: 'Compress conversation history' },
     ],
   };
   /** First turn advertises the commands; later prompts answer with `reply`. */
-  function commandLane(reply: (fake: FakeAcpAgent, sessionId: string) => Promise<void> = async () => undefined) {
+  function commandLane(
+    reply: (
+      fake: FakeAcpAgent,
+      sessionId: string,
+    ) => Promise<void> = async () => undefined,
+  ) {
     let prompts = 0;
     return start({
       script: (agent) =>
@@ -2450,9 +2787,14 @@ describe('createProviderSessionLaneHandle — raw command turns (F9)', () => {
     const next = await h.handle.continue?.('/context');
     await expect(next?.done).resolves.toBe(0);
     expect(promptText(sent(h.agent, 'session/prompt')[1])).toBe('/context');
-    expect(h.segments.filter((segment) => segment.turnTelemetry)).toHaveLength(before);
+    expect(h.segments.filter((segment) => segment.turnTelemetry)).toHaveLength(
+      before,
+    );
     expect(h.segments).toContainEqual({
-      type: 'info', content: `${NAME} ran /context and returned no output.`, hostNotice: true, sentAt: expect.any(Number),
+      type: 'info',
+      content: `${NAME} ran /context and returned no output.`,
+      hostNotice: true,
+      sentAt: expect.any(Number),
     });
   });
 
@@ -2475,7 +2817,9 @@ describe('createProviderSessionLaneHandle — raw command turns (F9)', () => {
     await h.handle.interrupt?.();
     // A Ptah interrupt resolves 0, like a completed turn: the guard reads the terminal status.
     await expect(next?.done).resolves.toBe(0);
-    expect(h.infos().filter((text) => text.includes('returned no output'))).toEqual([]);
+    expect(
+      h.infos().filter((text) => text.includes('returned no output')),
+    ).toEqual([]);
     h.handle.abort.abort();
   }, 20_000);
 
@@ -2489,21 +2833,35 @@ describe('createProviderSessionLaneHandle — raw command turns (F9)', () => {
     await expect(h.handle.done).resolves.toBe(0);
     const next = await h.handle.continue?.('/context');
     await expect(next?.done).resolves.toBe(0);
-    expect(h.segments).toContainEqual({ type: 'text', content: 'Context: 12k of 256k tokens' });
-    expect(h.infos()).not.toContain(`${NAME} ran /context and returned no output.`);
+    expect(h.segments).toContainEqual({
+      type: 'text',
+      content: 'Context: 12k of 256k tokens',
+    });
+    expect(h.infos()).not.toContain(
+      `${NAME} ran /context and returned no output.`,
+    );
   });
 
   it('still reports missing usage for an ordinary turn and for an unadvertised /command', async () => {
     const h = commandLane();
     await expect(h.handle.done).resolves.toBe(0);
-    const before = h.segments.filter((segment) => segment.turnTelemetry?.status === 'unavailable').length;
-    const prose = await h.handle.continue?.('[Ptah message m1 from the user]\n\n/context');
+    const before = h.segments.filter(
+      (segment) => segment.turnTelemetry?.status === 'unavailable',
+    ).length;
+    const prose = await h.handle.continue?.(
+      '[Ptah message m1 from the user]\n\n/context',
+    );
     await expect(prose?.done).resolves.toBe(0);
     await settle();
     const unknown = await h.handle.continue?.('/usr/bin is missing');
     await expect(unknown?.done).resolves.toBe(0);
-    expect(h.segments.filter((segment) => segment.turnTelemetry?.status === 'unavailable'))
-      .toHaveLength(before + 2);
-    expect(h.infos().filter((text) => text.includes('returned no output'))).toEqual([]);
+    expect(
+      h.segments.filter(
+        (segment) => segment.turnTelemetry?.status === 'unavailable',
+      ),
+    ).toHaveLength(before + 2);
+    expect(
+      h.infos().filter((text) => text.includes('returned no output')),
+    ).toEqual([]);
   }, 20_000);
 });

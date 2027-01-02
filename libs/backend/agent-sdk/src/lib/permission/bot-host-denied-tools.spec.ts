@@ -2,6 +2,7 @@ import { existsSync, readdirSync, readFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import {
   BOT_HOST_DENIED_BUILTIN_TOOLS,
+  BOT_HOST_DENIED_DESKTOP_TOOL_BASE_NAMES,
   BOT_HOST_DENIED_MCP_BASE_NAMES,
   BOT_HOST_DENIED_TOOLS,
   isBotHostDeniedTool,
@@ -178,6 +179,7 @@ describe('bot-host-denied-tools', () => {
       'agent_status',
       'agent_read',
       'session_submit',
+      ...BOT_HOST_DENIED_DESKTOP_TOOL_BASE_NAMES,
     ];
     expect([...hostDeniedMcpSet].sort()).toEqual([...expectedMcpNames].sort());
     for (const base of expectedMcpNames) {
@@ -202,6 +204,7 @@ describe('bot-host-denied-tools', () => {
           name,
         ) ||
         name === 'session_submit' ||
+        name.startsWith('ptah_desktop_') ||
         (CRON_MUTATING_TOOL_BASE_NAMES as readonly string[]).includes(name);
 
       if (mustDeny && !hostDeniedMcpSet.has(name)) {
@@ -297,6 +300,41 @@ describe('bot-host-denied-tools', () => {
     expect(isBotHostDeniedTool('mcp__other__ptah_agent_status')).toBe(false);
     expect(isBotHostDeniedTool('mcp__other__ptah_agent_read')).toBe(false);
     expect(isBotHostDeniedTool('mcp__other__ptah_session_read')).toBe(false);
+  });
+
+  it('lists every desktop control tool by full name for disallowedTools', () => {
+    expect([...BOT_HOST_DENIED_DESKTOP_TOOL_BASE_NAMES]).toEqual([
+      'ptah_desktop_capabilities',
+      'ptah_desktop_list_monitors',
+      'ptah_desktop_capture_screen',
+      'ptah_desktop_capture_region',
+      'ptah_desktop_move_pointer',
+      'ptah_desktop_click',
+      'ptah_desktop_scroll',
+      'ptah_desktop_drag',
+      'ptah_desktop_press_keys',
+      'ptah_desktop_type_text',
+    ]);
+    for (const base of BOT_HOST_DENIED_DESKTOP_TOOL_BASE_NAMES) {
+      expect(hostDeniedMcpSet.has(base)).toBe(true);
+      expect(BOT_HOST_DENIED_TOOLS).toContain(`mcp__ptah__${base}`);
+      expect(isBotHostDeniedTool(base)).toBe(true);
+      expect(isBotHostDeniedTool(`mcp__ptah__${base}`)).toBe(true);
+    }
+  });
+
+  it('denies any Ptah desktop tool by name prefix, bare or with the mcp__ptah__ prefix', () => {
+    expect(isBotHostDeniedTool('ptah_desktop_future_tool')).toBe(true);
+    expect(isBotHostDeniedTool('mcp__ptah__ptah_desktop_future_tool')).toBe(
+      true,
+    );
+    expect(isBotHostDeniedTool('mcp__other__ptah_desktop_click')).toBe(false);
+    expect(isBotHostDeniedTool('mcp__other__ptah_desktop_future_tool')).toBe(
+      false,
+    );
+    expect(isBotHostDeniedTool('ptah_desktop')).toBe(false);
+    expect(isBotHostDeniedTool('mcp__ptah__ptah_browser_click')).toBe(false);
+    expect(isBotHostDeniedTool('desktop_click')).toBe(false);
   });
 
   it('matches literal tool names including Bash and Task/Agent equivalence without catalog checks', () => {

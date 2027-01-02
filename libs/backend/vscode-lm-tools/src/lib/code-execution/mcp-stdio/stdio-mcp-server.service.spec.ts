@@ -32,13 +32,17 @@ import * as os from 'os';
 import * as path from 'path';
 
 jest.mock('@ptah-extension/vscode-core', () => ({
+  // The real guard: a spec binds the grant state through it.
+  desktopApprovalGuard: jest.requireActual('@ptah-extension/vscode-core')
+    .desktopApprovalGuard,
+  RpcUserError: jest.requireActual('@ptah-extension/vscode-core').RpcUserError,
   TOKENS: {
     LOGGER: Symbol.for('Logger'),
     PTAH_API_BUILDER: Symbol.for('PtahAPIBuilder'),
   },
 }));
 
-import type { Logger } from '@ptah-extension/vscode-core';
+import { desktopApprovalGuard, type Logger } from '@ptah-extension/vscode-core';
 import { StdioMcpServerService } from './stdio-mcp-server.service';
 import { StdioTransport, type McpStdioNotifier } from './stdio-transport';
 import { MCP_MVP_TOOL_NAMES } from './tool-builders';
@@ -973,6 +977,117 @@ describe('StdioMcpServerService', () => {
       };
       expect(result.isError).toBe(true);
       expect(result.structuredContent.ptah_code).toBe('sdk_init_failed');
+    });
+
+    it('refuses session_submit while an agent controls the desktop', async () => {
+      const { svc } = makeService();
+      const handler: jest.Mocked<ISessionSubmitHandler> = {
+        dispatch: jest.fn().mockResolvedValue({
+          jsonrpc: '2.0',
+          id: 1,
+          result: { content: [{ type: 'text', text: 'done' }] },
+        }),
+        cancel: jest.fn().mockResolvedValue(undefined),
+      };
+      svc.setSessionSubmitHandler(handler);
+      const call = () =>
+        svc.handleToolsCall(
+          makeRequest({
+            params: { name: 'session_submit', arguments: { task: 'go' } },
+          }),
+        );
+      let active = true;
+      const release = desktopApprovalGuard.bindGrantActivity(() => active);
+      try {
+        const refused = await call();
+        const result = refused.result as {
+          isError: boolean;
+          structuredContent: Record<string, unknown>;
+        };
+        expect(result.isError).toBe(true);
+        expect(result.structuredContent).toMatchObject({
+          tool: 'session_submit',
+          error_code: 'DESKTOP_GRANT_ACTIVE',
+        });
+        expect(handler.dispatch).not.toHaveBeenCalled();
+
+        active = false;
+        await call();
+        expect(handler.dispatch).toHaveBeenCalledTimes(1);
+      } finally {
+        release();
+      }
+    });
+
+    it('refuses a mapped refused tool during a grant before it is dispatched, naming one waiting approval', async () => {
+      const { svc, api } = makeService();
+      const waiting: string[] = [];
+      const stopListening = desktopApprovalGuard.onRefused((kind) =>
+        waiting.push(kind),
+      );
+      const release = desktopApprovalGuard.bindGrantActivity(() => true);
+      try {
+        const refused = await svc.handleToolsCall(
+          makeRequest({
+            params: { name: 'agent_spawn', arguments: { task: 'go' } },
+          }),
+        );
+        const result = refused.result as {
+          isError: boolean;
+          structuredContent: Record<string, unknown>;
+        };
+        expect(result.isError).toBe(true);
+        expect(result.structuredContent).toMatchObject({
+          ptah_code: 'mcp_tool_failed',
+          tool: 'agent_spawn',
+          error_code: 'DESKTOP_GRANT_ACTIVE',
+        });
+        expect(api.spawn).not.toHaveBeenCalled();
+        expect(waiting).toEqual(['approval']);
+      } finally {
+        release();
+        stopListening();
+      }
+    });
+
+    it('refuses a tool name without a guard name during a grant', async () => {
+      const { svc } = makeService();
+      const waiting: string[] = [];
+      const stopListening = desktopApprovalGuard.onRefused((kind) =>
+        waiting.push(kind),
+      );
+      let active = true;
+      const release = desktopApprovalGuard.bindGrantActivity(() => active);
+      try {
+        for (const name of ['not_a_tool', 'toString', '__proto__']) {
+          const refused = await svc.handleToolsCall(
+            makeRequest({ params: { name, arguments: {} } }),
+          );
+          const result = refused.result as {
+            isError: boolean;
+            structuredContent: Record<string, unknown>;
+          };
+          expect(result.isError).toBe(true);
+          expect(result.structuredContent).toMatchObject({
+            ptah_code: 'mcp_tool_failed',
+            tool: name,
+            error_code: 'DESKTOP_GRANT_ACTIVE',
+          });
+        }
+        expect(waiting).toEqual(['approval', 'approval', 'approval']);
+
+        active = false;
+        const unknown = await svc.handleToolsCall(
+          makeRequest({ params: { name: 'not_a_tool', arguments: {} } }),
+        );
+        expect(
+          (unknown.result as { structuredContent: Record<string, unknown> })
+            .structuredContent,
+        ).toMatchObject({ ptah_code: 'mcp_tool_not_found' });
+      } finally {
+        release();
+        stopListening();
+      }
     });
 
     it('delegates to the registered handler when present', async () => {

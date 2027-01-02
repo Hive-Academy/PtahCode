@@ -14,6 +14,7 @@ import { PassThrough, Writable } from 'node:stream';
 import { resolve } from 'node:path';
 import { createMockLogger } from '@ptah-extension/shared/testing';
 import {
+  bindCodexSpawnGate,
   CODEX_INITIALIZE_TIMEOUT_MS,
   CodexAccountUsageClient,
   codexAccountIdentityDigest,
@@ -231,7 +232,8 @@ function harness(
     handles,
     auth,
     releaseInitialize: () => releaseInitialize?.(),
-    authChanged: (providerId = 'openai-codex') => authListener?.({ providerId }),
+    authChanged: (providerId = 'openai-codex') =>
+      authListener?.({ providerId }),
     logger,
     syntheticHome,
     scenario,
@@ -1007,6 +1009,55 @@ describe('CodexAccountUsageService', () => {
     expect(h.service.currentOwnerKey()).toBeNull();
   });
 
+  describe('host spawn gate', () => {
+    let release: () => void = () => undefined;
+    afterEach(() => release());
+
+    it('never spawns while the check refuses, and spawns once it passes', async () => {
+      release = bindCodexSpawnGate(() => {
+        throw new Error('refused');
+      });
+      const h = harness();
+      // The CLI is fine; the gate stopped the read. It is not a missing CLI.
+      await expect(h.service.getAccountUsage()).resolves.toMatchObject({
+        status: 'service-unavailable',
+      });
+      expect(h.requests).toHaveLength(0);
+      release();
+      release = bindCodexSpawnGate(() => undefined);
+      // No refused miss is cached: a plain read after the grant spawns.
+      await h.service.getAccountUsage();
+      expect(h.requests).toHaveLength(1);
+    });
+
+    it('never spawns when the grant starts during the selection of the binary', async () => {
+      let refusing = false;
+      release = bindCodexSpawnGate(() => {
+        if (refusing) throw new Error('refused');
+      });
+      const h = harness();
+      const selected = {
+        path: '/installed/codex',
+        version: '0.166.0',
+        source: 'installed' as const,
+        reason: 'Supported installed Codex',
+      };
+      h.service.setSelectionSnapshot({
+        selectForOpen: async () => {
+          refusing = true;
+          return { selected };
+        },
+        current: () => selected,
+        markUnsupported: jest.fn(),
+        activateFallback: async () => {
+          throw new Error('Unexpected fallback');
+        },
+      });
+      await h.service.getAccountUsage();
+      expect(h.requests).toHaveLength(0);
+    });
+  });
+
   it('reports an unavailable packaged CLI without exposing the spawn failure', async () => {
     const h = harness({ spawnThrows: true });
     await expect(h.service.getAccountUsage()).resolves.toMatchObject({
@@ -1349,19 +1400,21 @@ describe('CodexAccountUsageService', () => {
       expect(h.service.currentOwnerKey()).toBeNull();
     });
 
-    it.each([{ type: 'apiKey' }, { type: 'amazonBedrock' }, null, { type: 'unknown' }])(
-      'never requests plan quota for %j',
-      async (account) => {
-        const h = harness({ account });
-        const result = await h.service.getAccountUsage();
-        expect(result.status).not.toBe('available');
-        expect(h.service.currentOwnerKey()).toBeNull();
-        const methods = h.messages.map((message) => message['method']);
-        expect(methods).toContain('account/read');
-        expect(methods).not.toContain('account/rateLimits/read');
-        expect(methods).not.toContain('account/usage/read');
-      },
-    );
+    it.each([
+      { type: 'apiKey' },
+      { type: 'amazonBedrock' },
+      null,
+      { type: 'unknown' },
+    ])('never requests plan quota for %j', async (account) => {
+      const h = harness({ account });
+      const result = await h.service.getAccountUsage();
+      expect(result.status).not.toBe('available');
+      expect(h.service.currentOwnerKey()).toBeNull();
+      const methods = h.messages.map((message) => message['method']);
+      expect(methods).toContain('account/read');
+      expect(methods).not.toContain('account/rateLimits/read');
+      expect(methods).not.toContain('account/usage/read');
+    });
 
     it('drops cached ChatGPT usage when the API connection changes the home', async () => {
       const h = harness();
@@ -1371,11 +1424,14 @@ describe('CodexAccountUsageService', () => {
       h.authChanged('codex-api');
       expect(h.service.currentOwnerKey()).toBeNull();
       await expect(h.service.getAccountUsage()).resolves.toEqual({
-        status: 'unsupported-auth', providerId: 'openai-codex',
+        status: 'unsupported-auth',
+        providerId: 'openai-codex',
       });
-      expect(h.messages.filter((message) =>
-        message['method'] === 'account/rateLimits/read',
-      )).toHaveLength(1);
+      expect(
+        h.messages.filter(
+          (message) => message['method'] === 'account/rateLimits/read',
+        ),
+      ).toHaveLength(1);
     });
 
     it('an API-key home has no account owner', async () => {

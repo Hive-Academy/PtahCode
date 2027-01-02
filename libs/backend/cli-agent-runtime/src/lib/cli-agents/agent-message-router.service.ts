@@ -20,7 +20,11 @@
  */
 import { inject, injectable } from 'tsyringe';
 import { randomUUID } from 'node:crypto';
-import { TOKENS, Logger } from '@ptah-extension/vscode-core';
+import {
+  TOKENS,
+  Logger,
+  desktopApprovalGuard,
+} from '@ptah-extension/vscode-core';
 import {
   formatBudgetPauseNotice,
   type AgentMessageOutcome,
@@ -32,6 +36,7 @@ import {
   type LaneTurnRequest,
 } from '@ptah-extension/shared';
 import { CliDetectionService } from './cli-detection.service';
+import { isDesktopGrantRefusal } from './desktop-grant-refusal';
 import {
   currentLaneNotice,
   isLanePaused,
@@ -66,12 +71,16 @@ import { resolveEffectiveLaneCapabilities } from './messaging/agent-effective-ca
  */
 export const MAX_PENDING_MESSAGES = 8;
 
+export type { AgentMessageOutcome } from '@ptah-extension/shared';
+
 /**
  * The queued outcome's detail when `delivery:'now'` asked for an interrupt on
  * a lane that still owes a declared deliverable.
  */
 export const DELIVERABLE_REPORT_QUEUE_DETAIL =
   'Queued: this lane is writing a deliverable report; interrupting would discard it.';
+
+export { isDesktopGrantRefusal } from './desktop-grant-refusal';
 
 /** Record states that no messaging mechanism can serve. */
 export type AgentMessageErrorCode = 'not_found' | 'restored' | 'not_running';
@@ -127,6 +136,8 @@ export interface MessageRoutableAgent {
 }
 
 export interface PendingAgentMessage {
+  /** This entry was refused by a desktop grant and must end on Stop. */
+  readonly heldByGrant?: boolean;
   readonly messageId: string;
   readonly cliSessionId: string;
   readonly text: string;
@@ -135,8 +146,19 @@ export interface PendingAgentMessage {
    * journals it before dispatch. A router-generated id has no envelope.
    */
   readonly journaled?: boolean;
-  /** A paused dispatch retains its existing durable dispatch reservation. */
+  /**
+   * A paused dispatch retains its existing durable dispatch reservation: its
+   * envelope is still `dispatching`. A grant-held entry never has it.
+   */
   readonly dispatchReserved?: boolean;
+  /**
+   * The durable write that returned a grant-held entry's envelope to
+   * `not-started`. The next dispatch awaits it, then journals `dispatching`
+   * again, so a cancel that won in between suppresses the send.
+   */
+  readonly heldWrite?: Promise<void>;
+  /** The started turn that `heldWrite` returned to `not-started`; a retry of a failed write names it again. */
+  readonly heldTurnSeq?: number;
   /** Settings and attachments of the turn this message starts. */
   readonly turn?: LaneTurnRequest;
   /**
@@ -305,6 +327,15 @@ const TURN_SETTLE_TICKS = 20;
 @injectable()
 export class AgentMessageRouter {
   private readonly terminal = new Map<string, AgentMessageStatus>();
+  /** The queued entry of the last delivery per agent, kept in case its turn is refused. */
+  private readonly lastDelivered = new Map<string, PendingAgentMessage>();
+  /** Direct continuations remain independently recoverable while awaiting preflight. */
+  private readonly pendingDirect = new Map<
+    string,
+    Map<string, PendingAgentMessage>
+  >();
+  /** A direct attempt can be held and redispatched before its caller returns. */
+  private readonly heldDirect = new Set<string>();
   private readonly flushing = new Set<string>();
   private readonly inFlight = new Map<string, string>();
   private readonly interrupting = new Set<string>();
@@ -548,6 +579,17 @@ export class AgentMessageRouter {
         };
       }
     }
+    // The entry check ran before the awaits above. A grant that started in
+    // them must stop here, before the running turn is interrupted.
+    try {
+      desktopApprovalGuard.assertAtLaunch('ptah_agent_message');
+    } catch (error: unknown) {
+      return {
+        mode: 'unsupported',
+        reasonCode: 'delivery-refused',
+        detail: `${describeError(error)} Nothing was delivered and the turn was left running.`,
+      };
+    }
     this.interrupting.add(agentId);
     try {
       await tracked.sdkHandle?.interrupt?.();
@@ -564,21 +606,56 @@ export class AgentMessageRouter {
     }
 
     let resubmitted = false;
+    let held = false;
+    let sentId: string | undefined;
     try {
       await this.awaitTurnSettled(tracked);
       const sentAt = Date.now();
-      await continueWith(dispatcher, agentId, message, undefined, input);
+      sentId = this.rememberDirect(agentId, tracked, message, messageId, input);
+      await continueWith(dispatcher, agentId, message, sentId, input);
       resubmitted = true;
+      // The manager held the message after it accepted it: not delivered.
+      held = this.heldDirect.delete(`${agentId}:${sentId}`);
+      if (held) {
+        const outcome = this.heldByManager(tracked, sentId);
+        return {
+          ...outcome,
+          partialTurnLost: true,
+          detail: `The ${tracked.info.cli} turn was interrupted; its partial work was discarded. ${outcome.detail}`,
+        };
+      }
       echoDelivered(dispatcher, agentId, input, sentAt);
     } catch (error: unknown) {
-      if (error instanceof AgentLanePausedError)
-        return this.hold(agentId, tracked, message, messageId, input);
+      if (
+        error instanceof AgentLanePausedError ||
+        isDesktopGrantRefusal(error)
+      ) {
+        const outcome =
+          error instanceof AgentLanePausedError
+            ? this.hold(agentId, tracked, message, messageId, input)
+            : this.holdForGrant(
+                agentId,
+                tracked,
+                message,
+                messageId,
+                input,
+                error,
+              );
+        return {
+          ...outcome,
+          partialTurnLost: true,
+          detail: `The ${tracked.info.cli} turn was interrupted; its partial work was discarded. ${outcome.detail}`,
+        };
+      }
       throw new AgentInterruptedDeliveryError(
         `The ${tracked.info.cli} turn was interrupted but the message could not be re-submitted: ${describeError(error)}.`,
       );
     } finally {
+      if (sentId !== undefined) this.settleDirect(agentId, sentId, resubmitted);
       this.interrupting.delete(agentId);
-      if (!resubmitted) await this.flushPending(agentId, tracked, dispatcher);
+      if (sentId !== undefined) this.heldDirect.delete(`${agentId}:${sentId}`);
+      if (!resubmitted || (held && !desktopApprovalGuard.isGrantActive()))
+        await this.flushPending(agentId, tracked, dispatcher);
     }
 
     return {
@@ -588,6 +665,53 @@ export class AgentMessageRouter {
         `same session. The aborted turn's partial work is DISCARDED — only ` +
         `what it had already written to disk survives.`,
     };
+  }
+
+  /**
+   * Remember a message that goes straight to the lane, so a grant that
+   * refuses its turn after the start can put it back in the queue. Returns the
+   * id to send: the receipt id, or one made here.
+   */
+  private rememberDirect(
+    agentId: string,
+    tracked: MessageRoutableAgent,
+    message: string,
+    receiptId: string | undefined,
+    input: RouteTurnInput,
+  ): string {
+    const messageId = receiptId ?? randomUUID();
+    const cliSessionId = tracked.info.cliSessionId;
+    if (cliSessionId) {
+      let pending = this.pendingDirect.get(agentId);
+      if (!pending) {
+        pending = new Map();
+        this.pendingDirect.set(agentId, pending);
+      }
+      pending.set(messageId, {
+        messageId,
+        cliSessionId,
+        text: message,
+        ...(receiptId !== undefined ? { journaled: true } : {}),
+        ...(input.turn !== undefined ? { turn: input.turn } : {}),
+        ...(input.rawBody !== undefined ? { rawBody: input.rawBody } : {}),
+        ...(input.echo !== undefined ? { echo: input.echo } : {}),
+      });
+    }
+    return messageId;
+  }
+
+  /** Retain only the last accepted turn once a direct dispatch settles. */
+  private settleDirect(
+    agentId: string,
+    messageId: string,
+    accepted: boolean,
+  ): void {
+    const pending = this.pendingDirect.get(agentId);
+    const entry = pending?.get(messageId);
+    if (!entry) return; // Already held, stopped, or expired; never resurrect it.
+    pending?.delete(messageId);
+    if (pending?.size === 0) this.pendingDirect.delete(agentId);
+    if (accepted) this.lastDelivered.set(agentId, entry);
   }
 
   /** Hold the message until the current turn ends, or refuse if the queue is full. */
@@ -679,6 +803,54 @@ export class AgentMessageRouter {
     };
   }
 
+  /**
+   * Queue a direct message that a grant refused before the lane ran anything.
+   * The outcome keeps the refusal text; the envelope returns to `not-started`
+   * in a write that starts here, and the flush journals it again once the
+   * grant ends.
+   */
+  private holdForGrant(
+    agentId: string,
+    tracked: MessageRoutableAgent,
+    message: string,
+    messageId: string | undefined,
+    input: RouteTurnInput,
+    error: unknown,
+  ): AgentMessageOutcome {
+    const outcome = this.park(tracked, message, messageId, input);
+    if (outcome.mode !== 'queue-next-turn') return outcome;
+    // The envelope goes back to `not-started` now, in call order, so a grant
+    // that ends and drains the queue first cannot find it still `dispatching`.
+    const last = tracked.pendingMessages.length - 1;
+    const queued = tracked.pendingMessages[last];
+    if (queued?.messageId === outcome.messageId)
+      tracked.pendingMessages[last] = this.heldEntry(queued);
+    this.logger.info('[AgentMessageRouter] Message held by a desktop grant', {
+      agentId,
+      messageId: outcome.messageId,
+    });
+    return {
+      ...outcome,
+      // The refusal is fixed host text, so it is safe to show.
+      detail: `${error instanceof Error ? error.message : 'A desktop grant is active.'} ${outcome.detail} ${desktopApprovalGuard.isGrantActive() ? 'It dispatches once the agent stops controlling the desktop.' : 'The grant has ended; the message is being offered again now.'}`,
+    };
+  }
+
+  /** The outcome of a message that the manager put back in the queue after a grant refused its turn. */
+  private heldByManager(
+    tracked: MessageRoutableAgent,
+    messageId: string,
+  ): AgentMessageOutcome {
+    const index = tracked.pendingMessages.findIndex(
+      (entry) => entry.messageId === messageId,
+    );
+    return {
+      mode: 'queue-next-turn',
+      messageId,
+      detail: `A desktop grant refused the turn. Message ${messageId} ${index < 0 || !desktopApprovalGuard.isGrantActive() ? 'is being offered again now' : `is pending at position ${index + 1} and dispatches once the agent stops controlling the desktop`}.`,
+    };
+  }
+
   /** The agent finished its turn but is still alive — start a new one now. */
   private async startNewTurn(
     agentId: string,
@@ -689,11 +861,35 @@ export class AgentMessageRouter {
     input: RouteTurnInput = {},
   ): Promise<AgentMessageOutcome> {
     const sentAt = Date.now();
+    let sentId = '';
     try {
-      await continueWith(dispatcher, agentId, message, undefined, input);
+      sentId = this.rememberDirect(agentId, tracked, message, messageId, input);
+      await continueWith(dispatcher, agentId, message, sentId, input);
+      this.settleDirect(agentId, sentId, true);
     } catch (error: unknown) {
+      this.settleDirect(agentId, sentId, false);
+      this.heldDirect.delete(`${agentId}:${sentId}`);
       if (error instanceof AgentLanePausedError)
         return this.hold(agentId, tracked, message, messageId, input);
+      // A grant that began after the routing check refused the turn before
+      // the lane ran anything: the message waits in the queue, with the
+      // refusal text.
+      if (isDesktopGrantRefusal(error)) {
+        const outcome = this.holdForGrant(
+          agentId,
+          tracked,
+          message,
+          messageId,
+          input,
+          error,
+        );
+        if (
+          outcome.mode === 'queue-next-turn' &&
+          !desktopApprovalGuard.isGrantActive()
+        )
+          void this.flushPending(agentId, tracked, dispatcher);
+        return outcome;
+      }
       // A settings refusal carries fixed text from the adapter, safe to show.
       const refused = classifyContinuationFailureDetail(error);
       if (refused.reasonCode && refused.lastError)
@@ -709,6 +905,10 @@ export class AgentMessageRouter {
       };
     }
 
+    // The manager held the message after it accepted it (a grant refused the
+    // turn): it is pending again, so it is not delivered and not echoed.
+    if (this.heldDirect.delete(`${agentId}:${sentId}`))
+      return this.heldByManager(tracked, sentId);
     echoDelivered(dispatcher, agentId, input, sentAt);
     return {
       mode: 'start-turn',
@@ -739,6 +939,10 @@ export class AgentMessageRouter {
       return;
     // Held while paused; the manager releases the queue when the pause clears.
     if (isLanePaused(tracked)) return;
+    // Held while an agent controls the desktop: nothing is taken from the
+    // queue, so each message stays pending with its body. The manager drains
+    // it when the grant ends.
+    if (desktopApprovalGuard.isGrantActive()) return;
 
     if (tracked.subprocessReleased) {
       const dropped = tracked.pendingMessages.length;
@@ -800,6 +1004,9 @@ export class AgentMessageRouter {
           return;
         }
         const sentAt = Date.now();
+        // Set before the call: a turn that is refused at once can reach
+        // `holdRefusedTurn` before the call returns.
+        this.lastDelivered.set(agentId, next);
         await continueWith(
           dispatcher,
           agentId,
@@ -807,7 +1014,9 @@ export class AgentMessageRouter {
           next.messageId,
           next,
         );
+        // A turn that a grant refused at once was already put back.
         if (
+          this.lastDelivered.get(agentId) === next &&
           this.terminal.get(`${agentId}:${next.messageId}`)?.status !== 'failed'
         ) {
           this.setTerminal(agentId, next.messageId, { status: 'delivered' });
@@ -820,13 +1029,24 @@ export class AgentMessageRouter {
         });
       }
     } catch (error: unknown) {
-      if (error instanceof AgentLanePausedError) {
+      if (
+        error instanceof AgentLanePausedError ||
+        isDesktopGrantRefusal(error)
+      ) {
+        // A pause keeps the entry's durable reservation. A grant that started
+        // after the check above puts it back like a refused turn: its envelope
+        // returns to `not-started`, and the next dispatch journals it again.
         if (
           this.terminal.get(`${agentId}:${next.messageId}`)?.status !== 'failed'
         ) {
-          tracked.pendingMessages.unshift({ ...next, dispatchReserved: true });
+          tracked.pendingMessages.unshift(
+            error instanceof AgentLanePausedError
+              ? { ...next, dispatchReserved: true }
+              : this.heldEntry(next),
+          );
           // Settings can release the hold before the continuation's rejection reaches us.
-          offerNext = !isLanePaused(tracked);
+          offerNext =
+            !isLanePaused(tracked) && !desktopApprovalGuard.isGrantActive();
         }
       } else {
         const detail = classifyContinuationFailureDetail(error);
@@ -875,7 +1095,22 @@ export class AgentMessageRouter {
   ): Promise<JournalResult> {
     if (!this.journal || !entry.journaled || entry.dispatchReserved)
       return 'ok';
+    // The entry to queue again when the write fails. A failed `markHeld` write
+    // gets a new one, so the next flush retries it and the lane does not stay
+    // blocked behind a promise that already rejected.
+    let requeued = entry;
     try {
+      // A grant-held entry: its envelope is back at `not-started` first, then
+      // `dispatching` is written again. A cancel that won in between throws
+      // `AgentMessageDispatchWithdrawnError` below, so nothing is sent.
+      if (entry.heldWrite) {
+        try {
+          await entry.heldWrite;
+        } catch (error: unknown) {
+          requeued = this.heldEntry(entry, entry.heldTurnSeq);
+          throw error;
+        }
+      }
       await this.journal.markDispatching(entry.messageId);
       return 'ok';
     } catch (error: unknown) {
@@ -894,7 +1129,7 @@ export class AgentMessageRouter {
       if (
         this.terminal.get(`${agentId}:${entry.messageId}`)?.status !== 'failed'
       ) {
-        tracked.pendingMessages.unshift(entry);
+        tracked.pendingMessages.unshift(requeued);
         this.setTerminal(agentId, entry.messageId, {
           status: 'failed',
           reason: 'storage-unavailable',
@@ -914,6 +1149,8 @@ export class AgentMessageRouter {
 
   /** Forget anything still queued for a record that can no longer receive it. */
   discardPending(agentId: string, tracked: MessageRoutableAgent): number {
+    this.pendingDirect.delete(agentId);
+    this.lastDelivered.delete(agentId);
     const activeId = this.inFlight.get(agentId);
     if (activeId)
       this.setTerminal(agentId, activeId, {
@@ -964,8 +1201,68 @@ export class AgentMessageRouter {
     return true;
   }
 
+  /**
+   * The lane refused a pending direct or last accepted continuation
+   * after the start because a grant began. That message goes back to
+   * the head of the queue, undelivered and with its body. False when
+   * `messageId` is no longer recoverable for this agent.
+   */
+  holdRefusedTurn(
+    agentId: string,
+    tracked: MessageRoutableAgent,
+    messageId: string,
+    turnSeq?: number,
+  ): boolean {
+    const pending = this.pendingDirect.get(agentId);
+    const last = this.lastDelivered.get(agentId);
+    const entry =
+      pending?.get(messageId) ??
+      (last?.messageId === messageId ? last : undefined);
+    if (entry === undefined) return false;
+    if (pending?.has(messageId)) this.heldDirect.add(`${agentId}:${messageId}`);
+    pending?.delete(messageId);
+    if (pending?.size === 0) this.pendingDirect.delete(agentId);
+    if (last === entry) this.lastDelivered.delete(agentId);
+    this.terminal.delete(`${agentId}:${messageId}`);
+    tracked.pendingMessages.unshift(this.heldEntry(entry, turnSeq));
+    return true;
+  }
+
+  /**
+   * The queue entry of a message that a grant refused. Its envelope goes back
+   * to `not-started` in a write that starts now, so it runs before the
+   * `dispatching` write of any later dispatch of this entry (the store keeps
+   * call order). `turnSeq` names the started turn that ran nothing.
+   */
+  private heldEntry(
+    entry: PendingAgentMessage,
+    turnSeq?: number,
+  ): PendingAgentMessage {
+    const write =
+      entry.journaled && this.journal?.markHeld
+        ? this.journal.markHeld(entry.messageId, turnSeq)
+        : undefined;
+    // Awaited by the next dispatch, which reports a failure; this only keeps
+    // an unawaited rejection from surfacing.
+    write?.catch(() => {
+      // degradation-audit: reported - the next dispatch awaits this write and
+      // refuses the entry with `storage-unavailable`.
+    });
+    return {
+      ...entry,
+      dispatchReserved: false,
+      heldByGrant: true,
+      heldWrite: write,
+      heldTurnSeq: turnSeq,
+    };
+  }
+
   /** Release per-agent routing state when the manager expires its record. */
   forgetAgent(agentId: string): void {
+    this.pendingDirect.delete(agentId);
+    this.lastDelivered.delete(agentId);
+    for (const key of this.heldDirect)
+      if (key.startsWith(`${agentId}:`)) this.heldDirect.delete(key);
     for (const key of this.terminal.keys())
       if (key.startsWith(`${agentId}:`)) this.terminal.delete(key);
     this.inFlight.delete(agentId);
