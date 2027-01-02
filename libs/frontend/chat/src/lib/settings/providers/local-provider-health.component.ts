@@ -127,7 +127,7 @@ export function localHealthMessage(
   host: { class: 'block min-w-0' },
   template: `
     <section
-      class="flex flex-col gap-2 rounded-md border border-base-300 p-3"
+      class="flex flex-col gap-[var(--ptah-gap-controls)] rounded-md border border-base-300 p-[var(--ptah-space-3)]"
       [attr.aria-labelledby]="headingId()"
       data-testid="local-health"
     >
@@ -136,7 +136,7 @@ export function localHealthMessage(
       </h3>
       @if (wizard()) {
         <ol
-          class="list-decimal space-y-1 ps-5 text-xs text-base-content"
+          class="list-decimal space-y-[var(--ptah-gap-label)] ps-[calc(var(--ptah-space-4)+var(--ptah-space-1))] text-xs text-base-content"
           data-testid="local-health-setup"
         >
           <li>Start {{ name() }} on this computer.</li>
@@ -163,7 +163,7 @@ export function localHealthMessage(
         </p>
       }
       <div
-        class="flex flex-wrap items-center gap-2"
+        class="flex flex-wrap items-center gap-[var(--ptah-gap-controls)]"
         role="status"
         aria-live="polite"
         data-testid="local-health-status"
@@ -206,7 +206,7 @@ export function localHealthMessage(
       </div>
       @if (!checking() && loadedModels().length) {
         <ul
-          class="space-y-1 text-xs text-base-content-muted"
+          class="space-y-[var(--ptah-gap-label)] text-xs text-base-content-muted"
           [attr.aria-label]="modelsLabel()"
           data-testid="local-health-models"
         >

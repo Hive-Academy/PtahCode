@@ -83,7 +83,7 @@ describe('LocalProviderHealthComponent', () => {
     expect(text('local-health-models')).toBe('qwen3');
     expect(
       root.querySelector('[data-testid="local-health-models"]')?.className,
-    ).toContain('space-y-1');
+    ).toContain('space-y-[var(--ptah-gap-label)]');
     expect(root.querySelector('[role="status"]')).not.toBeNull();
     expect(root.querySelector('[data-testid="local-health-setup"]')).toBeNull();
   });

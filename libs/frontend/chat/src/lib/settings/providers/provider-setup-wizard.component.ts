@@ -943,7 +943,7 @@ function hostnameOf(baseUrl: string | null, fallback: string): string {
                         >
                           @if (localHealthProviderId(); as healthId) {
                             <ptah-local-provider-health
-                              class="mb-3"
+                              class="mb-[var(--ptah-space-3)]"
                               [providerId]="healthId"
                               [wizard]="true"
                               [keyField]="
