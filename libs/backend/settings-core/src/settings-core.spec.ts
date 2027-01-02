@@ -802,7 +802,10 @@ describe('TC-18: Isolation guarantee — zero unauthorized consumers', () => {
       /apps[\\/]ptah-electron[\\/]src[\\/]di[\\/]bots-composition\.spec\.ts$/,
       // Electron composition root for provider-session chat reads the per-provider
       // model and reasoning-effort setting definitions it binds for those sessions.
-      /apps[\\/]ptah-electron[\\/]src[\\/]di[\\/]provider-session-composition\.ts$/,
+      /apps[\\/]ptah-electron[\\/]src[\\/]di[\\/]provider-session-composition(\.spec)?\.ts$/,
+      // The custom ACP agent composition reads the agent store for the live
+      // background-use switch, the command check and the launch port.
+      /apps[\\/]ptah-electron[\\/]src[\\/]di[\\/]custom-acp-composition\.ts$/,
       // The Electron Pi host reads the settings store and the custom provider
       // entries for its connections and saved selection.
       /apps[\\/]ptah-electron[\\/]src[\\/]di[\\/]pi[\\/]pi-(composition|connection|settings)(\.spec)?\.ts$/,

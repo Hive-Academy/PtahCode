@@ -43,6 +43,13 @@ const INTENTIONAL_CROSS_LIB_MIRRORS = new Set<string>([
   // rail whenever it is configured only as the decision model — the exact
   // regression this token was introduced to fix.
   'LaneRoutingDecisionModelConfig',
+  // The background-use port of a private session. `agent-sdk` owns it;
+  // `memory-curator` and `task-end-hook` declare the same symbol so they can read
+  // it without importing `agent-sdk` (a `memory-curator → agent-sdk` import breaks
+  // their module boundaries). Each injects it `{ isOptional: true }`, so a
+  // mismatch resolves `undefined` and the gate silently stops: renaming either
+  // side is NOT the fix.
+  'PtahSessionBackgroundUse',
 ]);
 
 function findTokensFiles(root: string): string[] {
