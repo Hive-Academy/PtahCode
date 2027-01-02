@@ -353,6 +353,15 @@ Backend only. No UI, no RPC.
   a durable deny-list of custom session ids.
 - A restored tab with no stored `providerId` falls back to the active provider in the
   renderer gate (logic re-review M-e).
+- Known P1 residuals (final re-review, `.ptah/tmp/rereview-p1-roundE.md`; none is
+  Blocking or Serious): the peer messenger decides "custom sender" from the stored
+  record only (F1: use `isBackgroundUseOff`); `ptah_cron_update` and `ptah_agent_spawn`
+  refusals need an attributed caller session id (F2); a throw from the live-switch
+  port fails the turn, which is fail-closed but unmapped (F3); the env denylist is not
+  fully coherent with the base-env allow-list (F6); a stored agent that uses a newly
+  denied env name is dropped on read (F7); `provider.custom.entries` is still writable
+  through `settings:import` (F12). Fix them in the first P2/P3 change that touches
+  those files.
 - A changed secret applies only when the agent process next opens; say so in the form.
 - Proxy, CA, `DISPLAY` and D-Bus variables are not inherited by a custom agent
   (minimal base env); the form should tell the user to set them in the entry.

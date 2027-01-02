@@ -256,11 +256,6 @@ import { ElectronSetupWizardService } from '../services/electron-setup-wizard.se
 import { ElectronSkillRepropagation } from '../activation/skill-repropagation';
 import { createUserLayerRefresher } from '../activation/plugin-activation';
 import { registerClaudeNamedAccountBindings } from './claude-named-account-bindings';
-import { createCustomAcpBackgroundUse } from './custom-acp-composition';
-import {
-  SETTINGS_TOKENS,
-  type CustomAcpAgentStore,
-} from '@ptah-extension/settings-core';
 import { registerElectronCodexLaneFactory } from './codex-lane-composition';
 
 /**
@@ -481,17 +476,6 @@ export function registerPhase2Libraries(
   container.register(SDK_TOKENS.SDK_CODE_OUTLINER, {
     useFactory: (c) =>
       new TreeSitterCodeOutliner(c.resolve(TOKENS.TREE_SITTER_PARSER_SERVICE)),
-  });
-  // MUST precede registerSdkServices: the session metadata store injects it. The
-  // settings store behind it is registered later, so it is looked up per call.
-  container.register(SDK_TOKENS.CUSTOM_ACP_BACKGROUND_USE, {
-    useValue: createCustomAcpBackgroundUse(() =>
-      container.isRegistered(SETTINGS_TOKENS.CUSTOM_ACP_AGENT_STORE, true)
-        ? container.resolve<CustomAcpAgentStore>(
-            SETTINGS_TOKENS.CUSTOM_ACP_AGENT_STORE,
-          )
-        : undefined,
-    ),
   });
   registerSdkServices(container, logger, {
     // Unpackaged builds only (`npm run dev`); packaged apps ignore PTAH_DEV_* overrides.

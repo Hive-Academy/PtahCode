@@ -24,6 +24,7 @@ import { RepositoryIdentityBackfillService } from '@ptah-extension/usage-analyti
 import { registerPhase0Platform } from './phase-0-platform';
 import { registerPhase1Infra } from './phase-1-infra';
 import { registerPhase2Libraries } from './phase-2-libraries';
+import { registerCustomAcpBackgroundUse } from './custom-acp-composition';
 import { registerPhase3Storage } from './phase-3-storage';
 import { registerPhase4Handlers } from './phase-4-handlers';
 import { repositoryBackfillAvailable } from './repository-backfill-availability';
@@ -43,6 +44,7 @@ export class ElectronDIContainer {
     root.register(PLATFORM_TOKENS.DI_CONTAINER, { useValue: root });
     const { logger } = registerPhase0Platform(root, options);
     registerPhase1Infra(root, options, logger);
+    registerCustomAcpBackgroundUse(root);
     registerPhase2Libraries(root, logger);
     registerPhase3Storage(root, logger);
     registerPhase4Handlers(root, logger);

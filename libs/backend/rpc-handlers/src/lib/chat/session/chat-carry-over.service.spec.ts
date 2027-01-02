@@ -199,6 +199,8 @@ function makeHarness(opts: HarnessOptions = {}) {
       get: (_target, key: string | symbol) => {
         if (key === 'get') return metadataGet;
         if (key === 'getForWorkspace') return getForWorkspace;
+        // A read of the live switch, never a write.
+        if (key === 'isBackgroundUseOff') return async () => false;
         if (typeof key !== 'string' || key === 'then') return undefined;
         return () => {
           metadataWrites.push(key);

@@ -88,11 +88,11 @@ describe('custom ACP agent background-use switch', () => {
     ).toThrow();
   });
 
-  it('is bound before the SDK services', () => {
-    const phase = readFileSync(join(__dirname, 'phase-2-libraries.ts'), 'utf8');
-    const at = phase.indexOf('SDK_TOKENS.CUSTOM_ACP_BACKGROUND_USE');
+  it('is bound before the phase that registers the SDK services', () => {
+    const container = readFileSync(join(__dirname, 'container.ts'), 'utf8');
+    const at = container.indexOf('registerCustomAcpBackgroundUse(root)');
     expect(at).toBeGreaterThan(-1);
-    expect(at).toBeLessThan(phase.indexOf('registerSdkServices(container'));
+    expect(at).toBeLessThan(container.indexOf('registerPhase2Libraries(root'));
   });
 });
 

@@ -6,9 +6,16 @@
 import { posix, win32 } from 'node:path';
 import which from 'which';
 import type { AcpCommandPreparer } from '@ptah-extension/acp-runtime';
-import type { CustomAcpAgentStore } from '@ptah-extension/settings-core';
+import type { DependencyContainer } from 'tsyringe';
+import {
+  SETTINGS_TOKENS,
+  type CustomAcpAgentStore,
+} from '@ptah-extension/settings-core';
 import type { CustomAcpAgentsPort } from '@ptah-extension/rpc-handlers';
-import type { CustomAcpBackgroundUse } from '@ptah-extension/agent-sdk';
+import {
+  SDK_TOKENS,
+  type CustomAcpBackgroundUse,
+} from '@ptah-extension/agent-sdk';
 import { parseCustomAcpProviderId } from '@ptah-extension/shared';
 import type { Logger } from '@ptah-extension/vscode-core';
 
@@ -101,6 +108,26 @@ export function createCustomAcpBackgroundUse(
       ? 'on'
       : 'off';
   };
+}
+
+/**
+ * Binds the live switch of a custom agent for the SDK services. It MUST run
+ * before the SDK services are registered: the session metadata store injects
+ * it. The settings store behind it is registered later, so it is looked up on
+ * each call.
+ */
+export function registerCustomAcpBackgroundUse(
+  container: DependencyContainer,
+): void {
+  container.register(SDK_TOKENS.CUSTOM_ACP_BACKGROUND_USE, {
+    useValue: createCustomAcpBackgroundUse(() =>
+      container.isRegistered(SETTINGS_TOKENS.CUSTOM_ACP_AGENT_STORE, true)
+        ? container.resolve<CustomAcpAgentStore>(
+            SETTINGS_TOKENS.CUSTOM_ACP_AGENT_STORE,
+          )
+        : undefined,
+    ),
+  });
 }
 
 export function createElectronCustomAcpAgentsPort(
