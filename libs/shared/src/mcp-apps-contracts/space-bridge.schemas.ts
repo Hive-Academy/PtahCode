@@ -16,7 +16,7 @@ export const SPACE_BRIDGE_MAX_MESSAGE_BYTES = 256 * 1024;
 
 /** Announced in `hostCapabilities.experimental` of the `ui/initialize` result. */
 export const SPACE_HOST_EXTENSION = {
-  'ptah.live/space': { version: 1 },
+  'ptah.live/space': { version: 1, prompt: true },
 } as const;
 
 export const SPACE_BRIDGE_ERROR = {
@@ -25,6 +25,7 @@ export const SPACE_BRIDGE_ERROR = {
   invalidParams: -32602,
   internalError: -32603,
   rateLimited: -32000,
+  chatUnavailable: -32002,
   superseded: -32003,
 } as const;
 
@@ -42,6 +43,15 @@ export const SPACE_SELECTION_LIMITS = {
   idMax: 200,
   titleMax: 200,
 } as const;
+
+export const SPACE_PROMPT_LIMITS = {
+  promptMax: 4000,
+  itemsMax: 50,
+  /** Most characters of the Space composer draft after an app adds text; the dock refuses to add beyond it. */
+  draftMax: 8000,
+} as const;
+
+const UI_MESSAGE_BLOCKS_MAX = 20;
 
 const EmptyParamsSchema = z.looseObject({}).optional();
 
@@ -103,13 +113,71 @@ const SizeChangedParamsSchema = z.looseObject({
 
 const LogMessageParamsSchema = z.looseObject({});
 
-/** App to Ptah requests in milestone 1. */
+const PromptTextSchema = z
+  .string()
+  .min(1)
+  .max(SPACE_PROMPT_LIMITS.promptMax)
+  .refine((value) => value.trim().length > 0, {
+    message: 'Prompt must not be only whitespace',
+  });
+
+export const SpaceSubmitPromptParamsSchema = z.looseObject({
+  prompt: PromptTextSchema,
+  path: SpacePathSchema.optional(),
+  items: z
+    .array(SpaceSelectionItemSchema)
+    .max(SPACE_PROMPT_LIMITS.itemsMax)
+    .optional(),
+});
+
+const TextContentBlockSchema = z.looseObject({
+  type: z.literal('text'),
+  text: z.string(),
+});
+
+const OtherContentBlockSchema = z.looseObject({
+  type: z.string().refine((value) => value !== 'text'),
+});
+
+const ContentBlockSchema = z.union([
+  TextContentBlockSchema,
+  OtherContentBlockSchema,
+]);
+
+export const SpaceUiMessageParamsSchema = z
+  .looseObject({
+    role: z.literal('user'),
+    content: z.union([
+      TextContentBlockSchema,
+      z.array(ContentBlockSchema).max(UI_MESSAGE_BLOCKS_MAX),
+    ]),
+  })
+  .transform(({ content }) => {
+    const blocks = Array.isArray(content) ? content : [content];
+    const prompt = blocks
+      .filter(
+        (block): block is z.infer<typeof TextContentBlockSchema> =>
+          block.type === 'text',
+      )
+      .map((block) => block.text)
+      .join('\n');
+    return { prompt };
+  })
+  .pipe(
+    z.object({
+      prompt: PromptTextSchema,
+    }),
+  );
+
+/** App to Ptah requests. */
 const REQUEST_PARAMS: Readonly<Record<string, z.ZodType>> = {
   'ui/initialize': InitializeParamsSchema,
   ping: EmptyParamsSchema,
   'tools/call': ToolsCallParamsSchema,
   'resources/read': ResourcesReadParamsSchema,
   'ui/open-link': OpenLinkParamsSchema,
+  'ui/message': SpaceUiMessageParamsSchema,
+  'ptah/space/submit-prompt': SpaceSubmitPromptParamsSchema,
 };
 
 /** App to Ptah notifications in milestone 1. */
@@ -148,6 +216,11 @@ export type SpaceLocationChangedParams = z.infer<
   typeof SpaceLocationChangedParamsSchema
 >;
 export type SpaceSelectionItem = z.infer<typeof SpaceSelectionItemSchema>;
+export type SpacePromptRequest = {
+  readonly prompt: string;
+  readonly path?: string;
+  readonly items?: readonly { type: string; id: string; label: string }[];
+};
 export type SpaceNavigateParams = z.infer<typeof SpaceNavigateParamsSchema>;
 export type SpaceNavigateResult = z.infer<typeof SpaceNavigateResultSchema>;
 
