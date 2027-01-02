@@ -1928,24 +1928,48 @@ describe('FollowUpQueueService', () => {
       expect(tab().status).toBe('streaming');
     });
 
-    it('an answered bot retry (settled, no queueState) adds no bubble or boundary', async () => {
+    const answeredRetryReply = (): void => {
       // The bot router's reply: `continueResult` plus `settled`.
       submit.mockResolvedValueOnce({
         success: true,
         data: { success: true, sessionId: S1, settled: true },
       });
-      patchTab('tab-1', { status: 'loaded' });
+    };
+    const shownMessages = (): ExecutionChatMessage[] =>
+      [
+        { id: 'first-try', role: 'user', rawContent: 'retry', timestamp: 1 },
+        { id: 'reply', role: 'assistant', timestamp: 2 },
+      ] as ExecutionChatMessage[];
+
+    it('an answered bot retry whose bubble is shown adds nothing', async () => {
+      answeredRetryReply();
+      patchTab('tab-1', { status: 'loaded', messages: shownMessages() });
       const ref = service.enqueue('tab-1', 'retry');
       if (!ref) throw new Error('expected the message to be queued');
       await flush();
 
       expect(store.isPending(ref.clientMessageId)).toBe(false);
       expect(store.entries()).toEqual([]);
-      expect(tab().messages).toEqual([]);
+      expect(tab().messages.map((m) => m.id)).toEqual(['first-try', 'reply']);
       expect(recordBoundary).not.toHaveBeenCalled();
       expect(tab().status).toBe('loaded');
     });
 
+    it('an answered bot retry with no bubble appends one without a boundary', async () => {
+      answeredRetryReply();
+      patchTab('tab-1', { status: 'loaded' });
+      const ref = service.enqueue('tab-1', 'retry');
+      if (!ref) throw new Error('expected the message to be queued');
+      await flush();
+
+      expect(store.entries()).toEqual([]);
+      expect(tab().messages.map((m) => m.id)).toEqual([ref.clientMessageId]);
+      expect(recordBoundary).not.toHaveBeenCalled();
+      expect(tab().status).toBe('loaded');
+    });
+
+    // A resumed idle thread records `delivered` without a state push, so the
+    // entry is still pending when this reply arrives.
     it('an admitted turn that already ended (settled) keeps its bubble', async () => {
       submit.mockResolvedValueOnce({
         success: true,

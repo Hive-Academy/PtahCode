@@ -2115,9 +2115,14 @@ export class FollowUpQueueService {
         }
         if (answeredRetry) {
           // The earlier attempt's reply is already in the tab and no turn
-          // will consume a boundary: a bubble would land after that reply.
+          // will consume a boundary. A direct first attempt kept its bubble,
+          // so add nothing. If no bubble shows the prompt, append one without
+          // a boundary: which reply answered it is unknown, so it cannot be
+          // placed above that reply.
           this.cancelReceiptCheck(clientMessageId);
-          this.settleEntry(clientMessageId, admittedOutcome);
+          const answered = this.settleEntry(clientMessageId, admittedOutcome);
+          if (answered && !this.showsPrompt(answered))
+            this.appendDeliveredBubble(answered, undefined, false);
         } else {
           this.deliver(clientMessageId, admittedOutcome);
         }
@@ -2637,6 +2642,19 @@ export class FollowUpQueueService {
     );
   }
 
+  /** Whether the tab's latest user bubble is this entry's prompt. */
+  private showsPrompt(
+    entry: Pick<QueuedFollowUpEntry, 'tabId' | 'clientMessageId' | 'content'>,
+  ): boolean {
+    const messages = this.findTab(entry.tabId)?.messages ?? [];
+    const lastUser = [...messages].reverse().find((m) => m.role === 'user');
+    return (
+      !!lastUser &&
+      (lastUser.id === entry.clientMessageId ||
+        lastUser.rawContent === entry.content)
+    );
+  }
+
   /** The user bubble, once a turn took the item, on the tab still showing its session. */
   private appendDeliveredBubble(
     entry: Pick<
@@ -2644,6 +2662,7 @@ export class FollowUpQueueService {
       'tabId' | 'sessionId' | 'clientMessageId' | 'content' | 'options'
     >,
     consumedAt?: number,
+    recordBoundary = consumedAt === undefined,
   ): void {
     const tab = this.findTab(entry.tabId);
     if (!tab) return;
@@ -2664,7 +2683,7 @@ export class FollowUpQueueService {
       ...(sessionId ? { sessionId } : {}),
     });
     this.tabManager.setMessages(tab.id, [...tab.messages, message]);
-    if (consumedAt === undefined)
+    if (recordBoundary)
       this.streamingHandler.recordUserPromptBoundary(tab.id, message);
   }
 
