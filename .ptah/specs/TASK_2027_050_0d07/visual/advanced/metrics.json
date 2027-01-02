@@ -1,0 +1,56 @@
+[
+  {
+    "theme": "dark",
+    "width": 1824,
+    "pageWidth": 1824,
+    "mcpPortWidth": 749.2291870117188,
+    "fineTuningNumberWidth": null,
+    "captureHeight": 2882,
+    "capped": false
+  },
+  {
+    "theme": "dark",
+    "width": 1168,
+    "pageWidth": 1168,
+    "mcpPortWidth": 313.22918701171875,
+    "fineTuningNumberWidth": null,
+    "captureHeight": 3405,
+    "capped": false
+  },
+  {
+    "theme": "dark",
+    "width": 784,
+    "pageWidth": 784,
+    "mcpPortWidth": 281.22918701171875,
+    "fineTuningNumberWidth": null,
+    "captureHeight": 4358,
+    "capped": false
+  },
+  {
+    "theme": "light",
+    "width": 1824,
+    "pageWidth": 1824,
+    "mcpPortWidth": 749.2291870117188,
+    "fineTuningNumberWidth": null,
+    "captureHeight": 2882,
+    "capped": false
+  },
+  {
+    "theme": "light",
+    "width": 1168,
+    "pageWidth": 1168,
+    "mcpPortWidth": 313.22918701171875,
+    "fineTuningNumberWidth": null,
+    "captureHeight": 3405,
+    "capped": false
+  },
+  {
+    "theme": "light",
+    "width": 784,
+    "pageWidth": 784,
+    "mcpPortWidth": 281.22918701171875,
+    "fineTuningNumberWidth": null,
+    "captureHeight": 4358,
+    "capped": false
+  }
+]

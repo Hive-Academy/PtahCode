@@ -15,10 +15,12 @@ import {
   PtahInputDirective,
   PtahRichSelectComponent,
 } from '@ptah-extension/ui';
+import { VSCodeService } from '@ptah-extension/core';
 import {
   EmbeddingSettingsService,
   providerNames,
 } from './embedding-settings.service';
+import { EmbeddingKeyComponent } from './embedding-key.component';
 import { MemoryIndexProgressComponent } from './memory-index-progress.component';
 
 type Provider = EmbeddingConfigWire['providerId'];
@@ -50,21 +52,25 @@ const defaults: Record<Provider, EmbeddingConfigWire> = {
   },
 };
 
-const reasons = {
-  'missing-key': 'Add an API key in Providers.',
-  'consent-required':
-    'Review the destination and allow sharing to use this provider.',
-  'rate-limited': 'The provider reached its request limit.',
-  'invalid-response': 'The provider returned an invalid response.',
-  timeout: 'The provider took too long to respond.',
-  offline: 'The provider is offline.',
-  unavailable: 'The provider is unavailable.',
-  failed: 'The provider request failed.',
-  busy: 'The provider is busy.',
-  'low-disk': 'Free disk space to resume indexing.',
-  'checkpoint-pressure': 'Waiting for the database to finish writing.',
-  'revision-conflict': 'The settings changed. Review the current provider.',
-} satisfies Record<NonNullable<EmbedderSettingsResult['reasonCode']>, string>;
+function reasons(keyAvailable: boolean) {
+  return {
+    'missing-key': keyAvailable
+      ? 'Add an API key below.'
+      : 'This device cannot change the API key.',
+    'consent-required':
+      'Review the destination and allow sharing to use this provider.',
+    'rate-limited': 'The provider reached its request limit.',
+    'invalid-response': 'The provider returned an invalid response.',
+    timeout: 'The provider took too long to respond.',
+    offline: 'The provider is offline.',
+    unavailable: 'The provider is unavailable.',
+    failed: 'The provider request failed.',
+    busy: 'The provider is busy.',
+    'low-disk': 'Free disk space to resume indexing.',
+    'checkpoint-pressure': 'Waiting for the database to finish writing.',
+    'revision-conflict': 'The settings changed. Review the current provider.',
+  } satisfies Record<NonNullable<EmbedderSettingsResult['reasonCode']>, string>;
+}
 
 // Preview the exact compatible URL. Only main can authorize an endpoint or verify DNS.
 function destination(config: EmbeddingConfigWire) {
@@ -107,6 +113,7 @@ function destination(config: EmbeddingConfigWire) {
   changeDetection: ChangeDetectionStrategy.OnPush,
   providers: [EmbeddingSettingsService],
   imports: [
+    EmbeddingKeyComponent,
     MemoryIndexProgressComponent,
     PtahButtonDirective,
     PtahCheckboxDirective,
@@ -115,19 +122,20 @@ function destination(config: EmbeddingConfigWire) {
   ],
   template: `
     <section
-      aria-label="Embedding provider"
+      aria-label="Embedding model"
       class="mb-[var(--ptah-gap-controls)] flex min-w-0 flex-col gap-[var(--ptah-gap-controls)] text-sm text-base-content [overflow-wrap:anywhere]"
     >
       <div
         class="flex flex-wrap items-baseline justify-between gap-[var(--ptah-gap-group)]"
       >
-        <h4 class="font-medium">Memory and code search</h4>
-        @if (state.settings(); as saved) {
-          <span role="status"
-            >Active provider · {{ names[saved.effectiveProvider] }}</span
+        <h4 class="font-medium">Embedding model</h4>
+        @if (inUse(); as model) {
+          <span role="status" data-testid="embedding-model-in-use"
+            >In use · {{ model }}</span
           >
         }
       </div>
+      <p class="text-base-content-muted">Used for memory and code search.</p>
       @if (!state.workspace()) {
         <p>Open a workspace to choose a provider.</p>
       } @else if (state.readFailed()) {
@@ -154,13 +162,13 @@ function destination(config: EmbeddingConfigWire) {
           </p>
         }
         @if (saved.reasonCode; as reason) {
-          <p role="status">{{ reasons[reason] }}</p>
+          <p role="status">{{ reasons()[reason] }}</p>
         } @else if (
           saved.config.providerId !== 'local' &&
           saved.consentRequired &&
           !saved.hasKey
         ) {
-          <p role="status">Add an API key in Providers.</p>
+          <p role="status">{{ reasons()['missing-key'] }}</p>
         }
         <fieldset
           [disabled]="state.saving()"
@@ -200,7 +208,7 @@ function destination(config: EmbeddingConfigWire) {
             }
             <div class="flex flex-wrap gap-[var(--ptah-gap-controls)]">
               <label class="min-w-0 grow basis-40"
-                >Embedding model
+                >Model name
                 <input
                   ptahInput
                   #model
@@ -317,6 +325,9 @@ function destination(config: EmbeddingConfigWire) {
             }
           </div>
         </fieldset>
+        @if (keyAvailable()) {
+          <ptah-embedding-key />
+        }
         @if (state.message()) {
           <p role="alert" class="text-error">{{ state.message() }}</p>
         }
@@ -329,11 +340,26 @@ function destination(config: EmbeddingConfigWire) {
 })
 export class EmbeddingProviderComponent {
   protected readonly state = inject(EmbeddingSettingsService);
+  private readonly vscode = inject(VSCodeService);
+  /** The host decides whether a paired device may store an embedding key. */
+  protected readonly keyAvailable = computed(() =>
+    this.vscode.isAvailableRemotely('embedder:key'),
+  );
   protected readonly names = providerNames;
-  protected readonly reasons = reasons;
+  protected readonly reasons = computed(() => reasons(this.keyAvailable()));
   protected readonly options = (Object.keys(providerNames) as Provider[]).map(
     (value) => ({ value, label: providerNames[value] }),
   );
+  /** The model memory and code search use now: the built-in model, or the saved provider and its model once active. */
+  protected readonly inUse = computed(() => {
+    const saved = this.state.settings();
+    if (!saved) return null;
+    const provider = saved.effectiveProvider;
+    const name = providerNames[provider];
+    return provider !== 'local' && saved.config.providerId === provider
+      ? `${name} · ${saved.config.model}`
+      : name;
+  });
   protected readonly draft = linkedSignal(
     () => this.state.selection()?.config ?? defaults.local,
   );

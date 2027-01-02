@@ -125,6 +125,42 @@ describe('LanesTableDetailComponent', () => {
     ).toBeNull();
   });
 
+  it('shows the Antigravity run payer with its explanation only in the Antigravity details', () => {
+    const agy = {
+      ...row(),
+      id: 'antigravity',
+      cli: 'antigravity',
+      name: 'Antigravity',
+    } as unknown as SystemCliMatrixRow;
+    const { host } = mount(agy);
+    const payer = host.querySelector('[data-testid="lane-detail-run-payer"]');
+    expect(payer?.textContent).toContain('The account that pays for one run');
+    expect(
+      payer?.querySelector('[aria-label^="Copy arguments for"]')?.textContent,
+    ).toContain('Copy arguments');
+    expect(
+      mount().host.querySelector('[data-testid="lane-detail-run-payer"]'),
+    ).toBeNull();
+  });
+
+  it('reattaches the run payer popover when the lane row changes', () => {
+    const agy = {
+      ...row(),
+      id: 'antigravity',
+      cli: 'antigravity',
+      name: 'Antigravity',
+    } as unknown as SystemCliMatrixRow;
+    const { fixture } = mount(agy);
+    const popover = fixture.debugElement
+      .query(By.css('ptah-agy-run-payer'))
+      .query(By.directive(NativePopoverComponent))
+      .injector.get(NativePopoverComponent);
+    const reattach = jest.spyOn(popover, 'reattach');
+    fixture.componentRef.setInput('row', { ...agy });
+    fixture.detectChanges();
+    expect(reattach).toHaveBeenCalled();
+  });
+
   it('never clamps a short native behavior that has no More (P-43: it wraps instead)', () => {
     const { host } = mount({
       ...row(),
