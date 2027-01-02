@@ -424,6 +424,21 @@ it('refuses an unverified effort before input', async () => {
   await until(() => w.stopped.length === 1);
   expect(w.submitted).toEqual([]);
 });
+it('refuses no effort for a model with effort tiers before spawn', async () => {
+  const w = await boot();
+  const peer = await w.pair(w.a);
+  expect(
+    await peer.call('session.start', {
+      ...turn(w.a, 'no-effort'),
+      settings: { ...settings, effort: null },
+    }),
+  ).toMatchObject({
+    ok: true,
+    result: { state: 'refused', error: { code: 'SETTINGS_REFUSED' } },
+  });
+  expect(w.prepared).toEqual([]);
+  expect(w.submitted).toEqual([]);
+});
 it.each(['tree', 'systemd', 'windows-job'] as const)(
   'recovers %s ownership before listening and fences only the unresolved session',
   async (form) => {

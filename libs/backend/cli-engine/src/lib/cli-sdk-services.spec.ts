@@ -92,6 +92,52 @@ describe('CLI Windows job binary path', () => {
     ).toBe(native);
   });
 
+  it('finds the extra resource beside app.asar in a packaged desktop install', () => {
+    const asar = resolve('/install/resources/app.asar');
+    const packed = join(
+      resolve('/install/resources'),
+      'windows-job',
+      'windows_job.node',
+    );
+    expect(
+      resolveCliWindowsJobBinaryPath(
+        asar,
+        asar,
+        (file) => file === packed,
+        undefined,
+      ),
+    ).toBe(packed);
+  });
+
+  it('finds the extra resource under the Electron resources path', () => {
+    const resources = resolve('/install/resources');
+    const packed = join(resources, 'windows-job', 'windows_job.node');
+    expect(
+      resolveCliWindowsJobBinaryPath(
+        bundle,
+        bundle,
+        (file) => file === packed,
+        resources,
+      ),
+    ).toBe(packed);
+  });
+
+  it('does not look beside appPath when it is not an archive', () => {
+    const sibling = join(
+      resolve('/repo/dist/apps'),
+      'windows-job',
+      'windows_job.node',
+    );
+    expect(
+      resolveCliWindowsJobBinaryPath(
+        bundle,
+        bundle,
+        (file) => file === sibling,
+        undefined,
+      ),
+    ).toBe(native);
+  });
+
   it('prefers the packaged binary over a repository build', () => {
     expect(resolveCliWindowsJobBinaryPath(bundle, source, () => true)).toBe(
       join(bundle, 'windows-job', 'windows_job.node'),

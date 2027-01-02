@@ -1,6 +1,6 @@
 import { existsSync } from 'node:fs';
 import { createRequire } from 'node:module';
-import { join, resolve } from 'node:path';
+import { dirname, join, resolve } from 'node:path';
 import type { DependencyContainer } from 'tsyringe';
 import { registerSdkServices } from '@ptah-extension/agent-sdk';
 import {
@@ -10,14 +10,36 @@ import {
 import type { Logger } from '@ptah-extension/vscode-core';
 import { NativeWindowsJobAssigner } from '@ptah-extension/windows-job-native';
 
-/** Packaged CLI resource, repository bundle, or direct source execution. */
+/** Electron sets it, also under ELECTRON_RUN_AS_NODE; plain Node does not. */
+function electronResourcesPath(): string | undefined {
+  return 'resourcesPath' in process && typeof process.resourcesPath === 'string'
+    ? process.resourcesPath
+    : undefined;
+}
+
+/**
+ * Packaged resource, repository bundle, or direct source execution.
+ *
+ * In a packaged desktop install worker-host.mjs runs from
+ * `resources/app.asar`, so appPath is the archive. electron-builder places
+ * the binary beside it as `resources/windows-job/windows_job.node`
+ * (electron-builder.yml `win.extraResources`).
+ */
 export function resolveCliWindowsJobBinaryPath(
   appPath: string,
   bundleDir = __dirname,
   exists: (file: string) => boolean = existsSync,
+  resourcesPath: string | undefined = electronResourcesPath(),
 ): string {
-  const packed = join(appPath, 'windows-job', 'windows_job.node');
-  if (exists(packed)) return packed;
+  const resourceDirs = [
+    appPath,
+    ...(appPath.endsWith('.asar') ? [dirname(appPath)] : []),
+    ...(resourcesPath ? [resourcesPath] : []),
+  ];
+  for (const dir of resourceDirs) {
+    const packed = join(dir, 'windows-job', 'windows_job.node');
+    if (exists(packed)) return packed;
+  }
   const source = resolve(
     bundleDir,
     '../../../windows-job-native/build/Release/windows_job.node',

@@ -420,10 +420,14 @@ function admissionChecks(
     const catalog = await options.catalog(turn.workspaceId);
     const { model, effort, catalogRevision } = turn.settings;
     const choice = catalog.models.find((m) => m.id === model);
+    // `null` means "no effort tier", valid only for a model without tiers:
+    // the engine proves the applied effort and would end such a turn later.
     if (
       !choice ||
       catalog.revision !== catalogRevision ||
-      (effort !== null && !choice.efforts.includes(effort))
+      (effort === null
+        ? choice.efforts.length > 0
+        : !choice.efforts.includes(effort))
     )
       return {
         code: 'SETTINGS_REFUSED',
