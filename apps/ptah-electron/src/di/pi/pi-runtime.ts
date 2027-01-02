@@ -175,7 +175,7 @@ export interface PiRuntimePorts {
       expansion?: PiPromptExpansion,
     ): void;
     toolCompleted(runId: string, event: PiToolHookEvent): void;
-    turnEnded(runId: string, event: PiTurnEndHookEvent): void;
+    turnEnded(runId: string, event: PiTurnEndHookEvent): string | void;
     compactionStarted(runId: string, event: PiCompactionHookEvent): void;
   };
 }
@@ -1237,6 +1237,20 @@ export class PiLiveSession implements ProviderSession {
     if (turn.admitted && turn.kind === 'prompt') {
       const error =
         status === 'failed' ? turn.terminalError(broken, code) : undefined;
+      this.hook((h) => {
+        const notice = h.turnEnded(this.request.runId, {
+          status,
+          lastAssistantMessage: turn.lastAssistantText || null,
+          effortLevel: turn.effort ?? null,
+          hasBackgroundWork: false,
+        });
+        if (notice)
+          this.event({
+            type: 'textDelta',
+            itemId: 'pi-codex-gate/' + turn.id,
+            delta: notice,
+          });
+      });
       this.event({
         ...(usageOnTerminal && usage ? { usage } : {}),
         type: 'terminal',
@@ -1244,14 +1258,6 @@ export class PiLiveSession implements ProviderSession {
         disposition: broken ? 'broken' : 'reusable',
         ...(error ? { error } : {}),
       });
-      this.hook((h) =>
-        h.turnEnded(this.request.runId, {
-          status,
-          lastAssistantMessage: turn.lastAssistantText || null,
-          effortLevel: turn.effort ?? null,
-          hasBackgroundWork: false,
-        }),
-      );
     } else if (!turn.admitted) turn.admission.reject(failure(code));
     if (status === 'completed') turn.completion.resolve();
     else

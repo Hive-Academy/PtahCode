@@ -1,3 +1,4 @@
+import { expandPiCodexCommand, type PiCodexGate } from './pi-codex-commands';
 import { RpcUserError } from '@ptah-extension/vscode-core';
 import { ProviderSessionChatAdapterError } from '@ptah-extension/agent-sdk';
 import type { CommandDiscoveryService } from '@ptah-extension/workspace-intelligence';
@@ -18,10 +19,22 @@ export async function expandPiCommand(
   discover: PiDiscoverCommands,
   skills: NativeToolSession['skills'],
   signal: AbortSignal,
+  codexGate?: PiCodexGate,
 ): Promise<string> {
   const typed = parsePiCommand(text);
-  if (!typed) return text;
+  if (!typed) {
+    if (text.trim().startsWith('/codex:'))
+      return expandPiCodexCommand('codex:', '', workspaceRoot);
+    return text;
+  }
   const { name, args } = typed;
+  signal.throwIfAborted();
+  if (name.startsWith('codex:')) {
+    const expanded = expandPiCodexCommand(name, args, workspaceRoot, codexGate);
+    if (name === 'codex:gate' && codexGate && args.trim() !== 'status')
+      codexGate.enabled = args.trim() === 'on';
+    return expanded;
+  }
   const result = await discover(workspaceRoot);
   signal.throwIfAborted();
   if (!result.success)

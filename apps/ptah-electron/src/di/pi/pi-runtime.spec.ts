@@ -2761,6 +2761,30 @@ describe('Pi runtime hooks', () => {
     };
   }
 
+  it('emits a host gate notice before the terminal event', async () => {
+    const child = new Child();
+    const { runtime, ports } = fixture(child);
+    ports.hooks = {
+      ...makeHooks(),
+      turnEnded: jest.fn(() => 'Run /codex:review'),
+    };
+    const session = await runtime.open(request());
+    const events = session.events(new AbortController().signal);
+    const { turnId } = await session.prompt({ text: 'change files' });
+    child.send({ type: 'settled', turnId, status: 'completed' });
+    await tick();
+    const seen = [];
+    for await (const event of events) {
+      seen.push(event);
+      if (event.type === 'terminal') break;
+    }
+    expect(seen.at(-2)).toMatchObject({
+      type: 'textDelta',
+      delta: 'Run /codex:review',
+    });
+    expect(seen.at(-1)).toMatchObject({ type: 'terminal' });
+    await runtime.dispose();
+  });
   it('notifies hooks for a succeeded tool, a failed tool, and a denied tool', async () => {
     const child = new Child();
     const { runtime, ports, gate } = fixture(child);

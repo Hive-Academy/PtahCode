@@ -1103,6 +1103,17 @@ describe('Pi Electron host', () => {
       live.child.messages.filter((m) => m.type === 'prompt').map((m) => m.text),
     ).toEqual(['hello', 'Task one']);
   });
+  it('wires reserved codex commands and the chat gate without discovery', async () => {
+    const services = f.services();
+    f.services.mockReturnValue(services);
+    const live = await f.open();
+    await live.finish();
+    await live.session.prompt({ text: '/codex:gate on', userTypedSlash: true });
+    expect(
+      live.child.messages.filter((m) => m.type === 'prompt').at(-1),
+    ).toMatchObject({ text: expect.stringContaining('gate is on') });
+    expect(services.discoverCommands).not.toHaveBeenCalled();
+  });
   it('is inert until a model is saved', async () => {
     await f.settings.writeGlobal(saved, undefined);
     expect(f.host.generation()).toBeUndefined();

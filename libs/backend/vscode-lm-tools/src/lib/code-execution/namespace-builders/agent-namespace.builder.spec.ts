@@ -2357,6 +2357,20 @@ describe('buildAgentNamespace — thin delegates', () => {
     ).rejects.toThrow(/Agent reporting is unavailable/);
   });
 
+  it('refuses foreign Pi lane cancellation before stopping the process', async () => {
+    const { deps, mocks } = makeDeps();
+    mocks.processManager.getStatus.mockImplementation(() => {
+      throw new Error('Unknown Pi lane');
+    });
+    await expect(
+      AgentSpawnEnvironment.withPiCall(
+        { ownerId: 'chat', chatMode: 'ask', check: () => undefined },
+        () => buildAgentNamespace(deps).stop('foreign'),
+      ),
+    ).rejects.toThrow('Unknown Pi lane');
+    expect(mocks.processManager.getStatus).toHaveBeenCalledWith('foreign');
+    expect(mocks.processManager.stop).not.toHaveBeenCalled();
+  });
   it('stop() awaits and returns the manager result', async () => {
     const { deps, mocks } = makeDeps();
     mocks.processManager.stop.mockResolvedValue({

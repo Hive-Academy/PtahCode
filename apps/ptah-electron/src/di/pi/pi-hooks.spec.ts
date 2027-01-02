@@ -686,3 +686,31 @@ describe('pi-hooks', () => {
     expect(failures[0].error).toBe('Permission denied');
   });
 });
+
+it('shows a gate reminder only for enabled chats with file changes, without blocking failures', () => {
+  const enabled = jest.fn((id: string) => id === 'on');
+  const logger = makeLogger();
+  const hooks = createPiHooks({
+    registries: {},
+    redact: (text) => text,
+    logger,
+    codexGateEnabled: enabled,
+  });
+  const event = {
+    sessionId: 'on',
+    workspaceRoot: '/',
+    status: 'completed' as const,
+    filesChanged: true,
+  };
+  expect(hooks.turnEnded(event)).toContain('/codex:review');
+  expect(hooks.turnEnded({ ...event, sessionId: 'off' })).toBeUndefined();
+  expect(hooks.turnEnded({ ...event, filesChanged: false })).toBeUndefined();
+  expect(hooks.turnEnded({ ...event, status: 'interrupted' })).toContain(
+    '/codex:review',
+  );
+  enabled.mockImplementation(() => {
+    throw new Error('private');
+  });
+  expect(hooks.turnEnded(event)).toContain('unavailable');
+  expect(logger.warn).toHaveBeenCalledWith('PI_CODEX_GATE_FAILED');
+});

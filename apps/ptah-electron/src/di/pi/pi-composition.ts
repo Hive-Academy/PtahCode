@@ -1,3 +1,4 @@
+import type { PiCodexGate } from './pi-codex-commands';
 import { createHash, randomUUID } from 'node:crypto';
 import { existsSync, mkdtempSync, realpathSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -159,6 +160,8 @@ type Services = Pick<
 type Context = Parameters<PiRuntimePorts['describe']>[1];
 type Chat = {
   readonly id: string;
+  codexGate?: PiCodexGate;
+  changedTurn?: string;
   mode: Mode;
   revision: number;
   owner: Owner;
@@ -340,16 +343,18 @@ export function createPiComposition(options: {
     run: (
       hooks: PiHooks,
       session: { sessionId: string; workspaceRoot: string },
-    ) => void,
+    ) => string | void,
   ) {
     const workspaceRoot = started.get(id);
     if (!workspaceRoot) return;
     hooks ??= createPiHooks({
+      codexGateEnabled: (sessionId) =>
+        chats.get(sessionId)?.codexGate?.enabled === true,
       registries: services.hooks ?? {},
       redact: redactText,
       logger: options.logger,
     });
-    run(hooks, { sessionId: id, workspaceRoot });
+    return run(hooks, { sessionId: id, workspaceRoot });
   }
   function removeLedgerDir(dir: string) {
     ledgerDirs.delete(dir);
@@ -889,6 +894,7 @@ export function createPiComposition(options: {
           active(op);
           if (!history) throw new Error('Pi history is unavailable.');
           history.checkpoint(op, change);
+          if (change.original !== change.after) chat.changedTurn = op.turnId;
         },
         toolProfile: live.toolProfile,
         agentProcessManager: services.manager,
@@ -1246,7 +1252,12 @@ export function createPiComposition(options: {
               h.toolCompleted({ ...session, ...event }),
             ),
           turnEnded: (id, event) =>
-            notify(id, (h, session) => h.turnEnded({ ...session, ...event })),
+            notify(id, (h, session) => {
+              const chat = chats.get(id);
+              const filesChanged = !!chat?.changedTurn;
+              if (chat) chat.changedTurn = undefined;
+              return h.turnEnded({ ...session, ...event, filesChanged });
+            }),
           compactionStarted: (id, event) =>
             notify(id, (h, session) =>
               h.compactionStarted({ ...session, ...event }),
@@ -1327,6 +1338,7 @@ export function createPiComposition(options: {
             services.discoverCommands,
             live.skills,
             signal,
+            (chat.codexGate ??= { enabled: false }),
           );
           signal.throwIfAborted();
           if (!current(chat, live))

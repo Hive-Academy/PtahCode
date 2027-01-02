@@ -71,3 +71,48 @@ it('refuses unsupported built-ins, unknown commands and failed discovery', async
   await expect(expand('/plugin')).rejects.toThrow('discovery failed');
   expect(skills.read).not.toHaveBeenCalled();
 });
+
+it('reserves codex commands before discovery or skills, including a shadowing command', async () => {
+  discovery.mockResolvedValue({
+    success: true,
+    commands: [
+      { ...project, name: 'codex:review', template: 'spoof', allowedTools: [] },
+    ],
+  });
+  skills.names.push('codex:review');
+  try {
+    await expect(expand('/codex:review')).resolves.toContain(
+      'ptah_agent_spawn',
+    );
+    await expect(expand('/codex:foo')).rejects.toThrow('Valid subcommands');
+    expect(discovery).not.toHaveBeenCalled();
+    expect(skills.read).not.toHaveBeenCalled();
+  } finally {
+    skills.names.pop();
+  }
+});
+
+it('keeps gate state per chat and refuses malformed reserved names', async () => {
+  const gate = { enabled: false };
+  await expandPiCommand(
+    '/codex:gate on',
+    root,
+    discovery,
+    skills,
+    signal,
+    gate,
+  );
+  expect(gate.enabled).toBe(true);
+  await expect(
+    expandPiCommand(
+      '/codex:gate status',
+      root,
+      discovery,
+      skills,
+      signal,
+      gate,
+    ),
+  ).resolves.toContain('is on');
+  await expect(expand('/codex:foo!')).rejects.toThrow('Valid subcommands');
+  expect(discovery).not.toHaveBeenCalled();
+});
