@@ -55,7 +55,11 @@ jest.mock('ngx-markdown', () => {
   };
 });
 
-import { DeferBlockBehavior, TestBed, type ComponentFixture } from '@angular/core/testing';
+import {
+  DeferBlockBehavior,
+  TestBed,
+  type ComponentFixture,
+} from '@angular/core/testing';
 import { By } from '@angular/platform-browser';
 import type { ExecutionChatMessage } from '@ptah-extension/shared';
 import {
@@ -67,15 +71,30 @@ import {
   MODEL_REFRESH_CONTROL,
   type ModelRefreshControl,
 } from '@ptah-extension/chat-state';
-import { AgentMonitorStore, ExecutionTreeBuilderService, type MonitoredAgent } from '@ptah-extension/chat-streaming';
-import { SURFACE_ACTIVE, VSCodeService, AppStateManager, AuthStateService, ClaudeRpcService, PlanLimitsStore, ElectronLayoutService } from '@ptah-extension/core';
+import {
+  AgentMonitorStore,
+  ExecutionTreeBuilderService,
+  type MonitoredAgent,
+} from '@ptah-extension/chat-streaming';
+import {
+  SURFACE_ACTIVE,
+  VSCodeService,
+  AppStateManager,
+  AuthStateService,
+  ClaudeRpcService,
+  PlanLimitsStore,
+  ElectronLayoutService,
+} from '@ptah-extension/core';
 import { provideSurfaceActiveTesting } from '@ptah-extension/core/testing';
 import { SidebarTabComponent } from '@ptah-extension/chat-ui';
 import { ChatTranscriptComponent } from '../organisms/transcript/chat-transcript.component';
 import { MessageBubbleComponent } from '../organisms/message-bubble.component';
 import { ChatEmptyStateComponent } from '../molecules/setup-plugins/chat-empty-state.component';
 import { TranscriptRetentionService } from '../../services/transcript-retention.service';
-import { RAIL_TRANSCRIPT_RETENTION, SESSION_CONTEXT } from '../../tokens/session-context.token';
+import {
+  RAIL_TRANSCRIPT_RETENTION,
+  SESSION_CONTEXT,
+} from '../../tokens/session-context.token';
 import { ChatViewComponent } from './chat-view.component';
 import { RailTranscriptRetentionCoordinator } from '../../services/rail-transcript-retention-coordinator.service';
 import { ChatStore } from '../../services/chat.store';
@@ -86,7 +105,10 @@ import { HistoryPagingService } from '../../services/chat-store/history-paging.s
 import { ChangeSetActionsService } from '../../services/change-set/change-set-actions.service';
 import { ArtifactStore } from '../../services/artifact.store';
 import { DisplayWindowSync } from '../../services/display-window/display-window-sync.service';
-import { SESSION_CARD_ACTIONS, SESSION_VISIBLE } from '../../tokens/session-context.token';
+import {
+  SESSION_CARD_ACTIONS,
+  SESSION_VISIBLE,
+} from '../../tokens/session-context.token';
 
 @Component({
   selector: 'ptah-message-bubble',
@@ -99,6 +121,7 @@ class MessageBubbleStub {
   @Input() isStreaming = false;
   @Input() isFinalizing = false;
   @Input() isSessionActive = false;
+  @Input() historyActions = true;
   // The transcript renders bubbles in sub-agent tile mode (R9n).
   @Input() agentTileMode = false;
   // Mirrors MessageBubbleComponent's ptah-ui inputs (TASK_2026_610 B7/C2a).
@@ -261,14 +284,18 @@ describe('ChatViewComponent keep-alive — workspace-switch transcript survival'
 
   it('Rail host retains by SESSION_CONTEXT tab id and per-tab dock state survives a tab change', () => {
     const contextTabId = signal<string | null>(null);
-    TestBed.overrideProvider(SESSION_CONTEXT, { useValue: contextTabId.asReadonly() });
+    TestBed.overrideProvider(SESSION_CONTEXT, {
+      useValue: contextTabId.asReadonly(),
+    });
     TestBed.overrideProvider(RAIL_TRANSCRIPT_RETENTION, { useValue: true });
     const tabManager = TestBed.inject(TabManagerService);
     tabManager.switchWorkspace(WS_A);
     const tabA = tabManager.createTab('A');
     const tabB = tabManager.createTab('B');
     const fixture = TestBed.createComponent(KeepAliveHostComponent);
-    const retention = fixture.debugElement.injector.get(TranscriptRetentionService);
+    const retention = fixture.debugElement.injector.get(
+      TranscriptRetentionService,
+    );
     contextTabId.set(tabA);
     TestBed.tick();
     fixture.detectChanges();
@@ -281,7 +308,6 @@ describe('ChatViewComponent keep-alive — workspace-switch transcript survival'
     fixture.detectChanges();
     fixture.destroy();
   });
-
 });
 
 @Component({
@@ -313,12 +339,13 @@ const otherPaneTab = signal<string | null>('tab-2');
 })
 class OtherRailPaneComponent {}
 
-
 interface RailHarness {
   fixture: ComponentFixture<ChatViewComponent>;
   agents: ReturnType<typeof signal<MonitoredAgent[]>>;
   activeTabId: ReturnType<typeof signal<string | null>>;
-  openTabs: ReturnType<typeof signal<{ id: string; claudeSessionId?: string }[]>>;
+  openTabs: ReturnType<
+    typeof signal<{ id: string; claudeSessionId?: string }[]>
+  >;
   contextTabId: ReturnType<typeof signal<string | null>>;
   closeTab(tabId: string): void;
   panelOpenRequest: ReturnType<
@@ -346,8 +373,12 @@ function mountRail(
   const agents = signal<MonitoredAgent[]>([]);
   const activeTabId = signal<string | null>('tab-1');
   const contextTabId = signal<string | null>('tab-1');
-  const openTabs = signal<{ id: string; claudeSessionId?: string }[]>(contextual ? [{ id: 'tab-1', claudeSessionId: 'session-1' }] : []);
-  const closedTabListeners = new Set<(event: { tabId: string; kind: string }) => void>();
+  const openTabs = signal<{ id: string; claudeSessionId?: string }[]>(
+    contextual ? [{ id: 'tab-1', claudeSessionId: 'session-1' }] : [],
+  );
+  const closedTabListeners = new Set<
+    (event: { tabId: string; kind: string }) => void
+  >();
   const panelOpenRequest = signal<{ seq: number; tabId: string | null }>({
     seq: 0,
     tabId: null,
@@ -357,7 +388,11 @@ function mountRail(
     .fn()
     .mockImplementation((callback: ResizeObserverCallback) => {
       resizeCallbacks.push(callback);
-      return { observe: jest.fn(), unobserve: jest.fn(), disconnect: jest.fn() };
+      return {
+        observe: jest.fn(),
+        unobserve: jest.fn(),
+        disconnect: jest.fn(),
+      };
     }) as unknown as typeof ResizeObserver;
 
   const tabManager = {
@@ -373,10 +408,12 @@ function mountRail(
     tabs: openTabs.asReadonly(),
     streamingTabIds: signal<Set<string>>(new Set()).asReadonly(),
     closedTab: signal(null).asReadonly(),
-    onTabClosed: jest.fn((listener: (event: { tabId: string; kind: string }) => void) => {
-      closedTabListeners.add(listener);
-      return () => closedTabListeners.delete(listener);
-    }),
+    onTabClosed: jest.fn(
+      (listener: (event: { tabId: string; kind: string }) => void) => {
+        closedTabListeners.add(listener);
+        return () => closedTabListeners.delete(listener);
+      },
+    ),
     removedWorkspace$: signal(null).asReadonly(),
     findTabByIdAcrossWorkspaces: jest.fn((id: string) => {
       const tab = openTabs().find((candidate) => candidate.id === id);
@@ -559,23 +596,27 @@ function mountRail(
         provide: ChangeSetActionsService,
         useValue: { openFile: jest.fn(), review: jest.fn() },
       },
-      { provide: SESSION_CONTEXT, useValue: contextual ? contextTabId.asReadonly() : null },
+      {
+        provide: SESSION_CONTEXT,
+        useValue: contextual ? contextTabId.asReadonly() : null,
+      },
       { provide: RAIL_TRANSCRIPT_RETENTION, useValue: railRetention },
-      { provide: SESSION_CARD_ACTIONS, useValue: cardActions ? { openLane: jest.fn(), openSession: jest.fn() } : null },
+      {
+        provide: SESSION_CARD_ACTIONS,
+        useValue: cardActions
+          ? { openLane: jest.fn(), openSession: jest.fn() }
+          : null,
+      },
       { provide: SESSION_VISIBLE, useValue: null },
       RailTranscriptRetentionCoordinator,
     ],
   });
   TestBed.overrideComponent(ChatViewComponent, {
     set: {
-      imports: [
-        SidebarTabComponent,
-        StubAgentMonitorPanelComponent,
-      ],
+      imports: [SidebarTabComponent, StubAgentMonitorPanelComponent],
       schemas: [NO_ERRORS_SCHEMA],
     },
   });
-
 
   const fixture = TestBed.createComponent(ChatViewComponent);
   fixture.detectChanges();
@@ -587,7 +628,8 @@ function mountRail(
     contextTabId,
     closeTab(tabId: string): void {
       openTabs.update((tabs) => tabs.filter((tab) => tab.id !== tabId));
-      for (const listener of closedTabListeners) listener({ tabId, kind: 'close' });
+      for (const listener of closedTabListeners)
+        listener({ tabId, kind: 'close' });
     },
     panelOpenRequest,
     emitHostWidth(width: number): void {
@@ -622,8 +664,12 @@ describe('Rail ChatView per-pane display dock', () => {
     ]);
     const other = TestBed.createComponent(OtherRailPaneComponent);
     const countX = () =>
-      h.fixture.nativeElement.querySelectorAll('ptah-chat-transcript[data-tab-id="tab-1"]').length +
-      other.nativeElement.querySelectorAll('ptah-chat-transcript[data-tab-id="tab-1"]').length;
+      h.fixture.nativeElement.querySelectorAll(
+        'ptah-chat-transcript[data-tab-id="tab-1"]',
+      ).length +
+      other.nativeElement.querySelectorAll(
+        'ptah-chat-transcript[data-tab-id="tab-1"]',
+      ).length;
     const detectBoth = () => {
       TestBed.tick();
       h.fixture.detectChanges();
@@ -635,15 +681,24 @@ describe('Rail ChatView per-pane display dock', () => {
       detectBoth();
       h.contextTabId.set('tab-2');
       otherPaneTab.set('tab-1');
-      expect((h.fixture.componentInstance as unknown as { transcriptTabIds: () => readonly string[] })
-        .transcriptTabIds()).not.toContain('tab-1');
+      expect(
+        (
+          h.fixture.componentInstance as unknown as {
+            transcriptTabIds: () => readonly string[];
+          }
+        ).transcriptTabIds(),
+      ).not.toContain('tab-1');
       detectBoth();
       h.contextTabId.set('tab-1');
       otherPaneTab.set('tab-2');
-      const otherView = other.debugElement.query(By.directive(ChatViewComponent)).componentInstance as
-        ChatViewComponent;
-      expect((otherView as unknown as { transcriptTabIds: () => readonly string[] })
-        .transcriptTabIds()).not.toContain('tab-1');
+      const otherView = other.debugElement.query(
+        By.directive(ChatViewComponent),
+      ).componentInstance as ChatViewComponent;
+      expect(
+        (
+          otherView as unknown as { transcriptTabIds: () => readonly string[] }
+        ).transcriptTabIds(),
+      ).not.toContain('tab-1');
       detectBoth();
     } finally {
       other.destroy();

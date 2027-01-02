@@ -68,6 +68,9 @@ import {
   ChatAttentionHostMessageHandler,
   NotificationFocusCoordinator,
   AgentSessionAdoptionService,
+  BotConversationFeed,
+  BotTabHistoryService,
+  BotTabSyncService,
   ChatTabRouteSync,
   AgentMonitorMessageHandler,
   ChatStore,
@@ -145,8 +148,6 @@ import { TaskSessionLinksService } from '@ptah-extension/tasks-ui/services';
 import { TasksChangedFeed } from '@ptah-extension/tasks-ui/presentation';
 // Component-free entry: the Machines view itself loads through `loadComponent`.
 import { MachinesFeed } from '@ptah-extension/machines-ui/services';
-// Component-free entry: the Bots page itself loads through `loadComponent`.
-import { BotChangesFeed } from '@ptah-extension/bots-ui/services';
 import {
   KnowledgeStateService,
   VecEmbedderRecoveryService,
@@ -322,6 +323,11 @@ export const appConfig: ApplicationConfig = {
     // on every workspace switch for the children this panel missed. `start()`
     // installs one root effect and returns; the RPC itself is detached.
     provideAppInitializer(() => inject(AgentSessionAdoptionService).start()),
+    // Restored bot tabs ask the host for their current session and state, once
+    // per tab. `start()` installs one root effect; the RPCs are detached.
+    provideAppInitializer(() => inject(BotTabSyncService).start()),
+    // The transcript of a bot tab loads when the tab is first shown.
+    provideAppInitializer(() => inject(BotTabHistoryService).start()),
     // `/chat/:tabId` follows the active tab, and a settled `/chat/<id>` selects
     // it (TASK_2026_524 Batch 4c). One `NavigationEnd` subscription and one
     // root effect; `TabManagerService` stays the owner of the active tab.
@@ -402,8 +408,12 @@ export const appConfig: ApplicationConfig = {
     // `machines:event` / `machines:state` pushes. Registered on every host like
     // the tasks feed; only Electron main ever sends them (TASK_2026_858).
     { provide: MESSAGE_HANDLERS, useExisting: MachinesFeed, multi: true },
-    // `bots:bot-changed` pushes for the conversation store of the Bots page.
-    { provide: MESSAGE_HANDLERS, useExisting: BotChangesFeed, multi: true },
+    // `bots:conversation-changed` and `bots:bot-changed` for the bot tabs.
+    {
+      provide: MESSAGE_HANDLERS,
+      useExisting: BotConversationFeed,
+      multi: true,
+    },
     ...provideModelRefreshControl(),
     ...provideCommandCenterOriginStamp(),
     ...provideWizardInternalState(),

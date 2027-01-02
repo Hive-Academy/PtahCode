@@ -20,6 +20,7 @@ import type {
   BotDraftView,
   ExecutionNode,
 } from '@ptah-extension/shared';
+import { BotTabLauncherService } from '../../../services/bot-tab-launcher.service';
 import { BotDraftClient } from '../../../services/bot-draft/bot-draft.client';
 import { ExecutionNodeComponent } from '../../organisms/execution/execution-node.component';
 import { BotDraftCardComponent } from './bot-draft-card.component';
@@ -2384,8 +2385,9 @@ describe('BotDraftCardComponent', () => {
     expect(desktop).not.toMatch(/--ptah-touch-target|44px/);
   });
 
-  it('renders BotDraftCardComponent inside ExecutionNodeComponent for ptah_bot_propose and opens the Bots page', async () => {
+  it('renders BotDraftCardComponent inside ExecutionNodeComponent for ptah_bot_propose and opens the bot tab or the Bots page', async () => {
     const navigateToSurface = jest.fn(async () => 'navigated');
+    const openFromChat = jest.fn(async () => undefined);
     currentDraft = makeDraft({
       status: 'created',
       result: { botId: BOT_ID, revision: 1, enabled: true },
@@ -2399,6 +2401,7 @@ describe('BotDraftCardComponent', () => {
         { provide: FILE_LINK_OPENER, useValue: { open: jest.fn() } },
         { provide: ClaudeRpcService, useValue: rpcMock },
         { provide: SurfaceRouterService, useValue: { navigateToSurface } },
+        { provide: BotTabLauncherService, useValue: { openFromChat } },
         {
           provide: VSCodeService,
           useValue: {
@@ -2443,9 +2446,8 @@ describe('BotDraftCardComponent', () => {
         .find((button) => button.textContent?.includes(text))
         ?.click();
     press('Talk to bot');
-    expect(navigateToSurface).toHaveBeenLastCalledWith('bots', [], {
-      queryParams: { botId: BOT_ID, mode: 'talk' },
-    });
+    expect(openFromChat).toHaveBeenCalledWith(BOT_ID);
+    expect(navigateToSurface).not.toHaveBeenCalled();
     press('Open in Bots');
     expect(navigateToSurface).toHaveBeenLastCalledWith('bots', [], {
       queryParams: { botId: BOT_ID },

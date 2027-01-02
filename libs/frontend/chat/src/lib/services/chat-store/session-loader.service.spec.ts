@@ -59,6 +59,7 @@ import {
 } from '@ptah-extension/chat-state';
 import {
   createEmptyStreamingState,
+  type BotTabBinding,
   type StreamingState,
 } from '@ptah-extension/chat-types';
 import {
@@ -1926,8 +1927,7 @@ describe('SessionLoaderService', () => {
     });
   });
 
-  describe('removeWorkspaceCache', () => {
-      });
+  describe('removeWorkspaceCache', () => {});
 
   describe('EH-001 — switchSession failure paths throw', () => {
     function makeRichService(): SessionLoaderService {
@@ -3153,9 +3153,11 @@ describe('SessionLoaderService', () => {
     }
 
     function makeChunkedService() {
-      let tabs: Array<{ id: string; claudeSessionId: string | null }> = [
-        { id: TAB, claudeSessionId: SESSION },
-      ];
+      let tabs: Array<{
+        id: string;
+        claudeSessionId: string | null;
+        bot?: BotTabBinding;
+      }> = [{ id: TAB, claudeSessionId: SESSION }];
       const tabsVersion = signal(0);
       const processStreamEvent = jest.fn();
       const finalizeSessionHistory = jest.fn();
@@ -3217,6 +3219,8 @@ describe('SessionLoaderService', () => {
             provide: SessionManager,
             useValue: {
               setStatus,
+              status: () => 'resuming',
+              sessionId: () => SESSION,
               setSessionId: jest.fn(),
               setNodeMaps: jest.fn(),
             },
@@ -3714,6 +3718,129 @@ describe('SessionLoaderService', () => {
           activationError,
         )}`,
       );
+    });
+
+    describe('targeted bot history', () => {
+      function loadBot(waitFor: 'session:load' | 'chat:resume') {
+        const harness = makeChunkedService();
+        harness.setTabs([
+          {
+            id: TAB,
+            claudeSessionId: SESSION,
+            bot: {
+              botId: 'helper',
+              botName: 'Helper',
+              workspaceRoot: 'D:/repo',
+              conversationId: 'conversation-1',
+            },
+          },
+        ]);
+        const replayer = TestBed.inject(SessionHistoryReplayer);
+        const order: string[] = [];
+        let finish: (() => void) | undefined;
+        rpcCall.mockImplementation((method: string) => {
+          const reply = {
+            success: true,
+            data: method === 'chat:resume' ? { events: historyEvents(1) } : {},
+          };
+          if (method !== waitFor) return Promise.resolve(reply);
+          return new Promise((resolve) => {
+            finish = () => resolve(reply);
+          });
+        });
+        harness.processStreamEvent.mockImplementation((event: { id: string }) =>
+          order.push(event.id),
+        );
+        const pending = harness.service.switchSession(SESSION, {
+          targetTabId: TAB,
+        });
+        const resume = async () => {
+          await until(() => finish !== undefined);
+          finish?.();
+          return pending;
+        };
+        return {
+          harness,
+          replayer,
+          order,
+          resume,
+          waiting: () => finish !== undefined,
+        };
+      }
+
+      it('delivers the first live reply after history even if it arrives during session:load', async () => {
+        const { replayer, order, resume } = loadBot('session:load');
+        const reply = {
+          sessionId: SESSION,
+          messageId: 'live',
+          source: 'stream',
+        } as const;
+        const events: FlatStreamEventUnion[] = [
+          {
+            ...reply,
+            id: 'start',
+            eventType: 'message_start',
+            timestamp: 1,
+            role: 'assistant',
+          },
+          {
+            ...reply,
+            id: 'text',
+            eventType: 'text_delta',
+            timestamp: 2,
+            blockIndex: 0,
+            delta: 'The draft is ready.',
+          },
+          { ...reply, id: 'end', eventType: 'message_complete', timestamp: 3 },
+        ];
+        for (const event of events) {
+          expect(
+            replayer.deferLiveEvent(event, TAB, SESSION, () =>
+              order.push(event.eventType),
+            ),
+          ).toBe(true);
+        }
+        expect(order).toEqual([]);
+        await expect(resume()).resolves.toMatchObject({ replayed: true });
+        expect(order).toEqual([
+          'e0',
+          'message_start',
+          'text_delta',
+          'message_complete',
+        ]);
+      });
+
+      it.each(['session:load', 'chat:resume'] as const)(
+        'preserves live chunks and requests one resync on overflow during %s',
+        async (method) => {
+          requestStreamResyncMock.mockClear();
+          const { harness, replayer, resume, waiting } = loadBot(method);
+          await until(waiting);
+          const overflow = jest
+            .spyOn(replayer, 'overflowedDuring')
+            .mockReturnValue(true);
+          try {
+            await expect(resume()).resolves.toMatchObject({ replayed: false });
+            if (method === 'session:load') {
+              expect(harness.applyResumingSession).not.toHaveBeenCalled();
+            }
+            expect(harness.applyResumeFailure).not.toHaveBeenCalled();
+            expect(harness.processStreamEvent).not.toHaveBeenCalled();
+            expect(requestStreamResyncMock).toHaveBeenCalledTimes(1);
+            expect(requestStreamResyncMock).toHaveBeenCalledWith(TAB);
+          } finally {
+            overflow.mockRestore();
+          }
+        },
+      );
+
+      it('does not wipe a tab that changed ownership during session:load', async () => {
+        const { harness, resume } = loadBot('session:load');
+        harness.setTabs([{ id: TAB, claudeSessionId: 'another-session' }]);
+        await expect(resume()).resolves.toMatchObject({ replayed: false });
+        expect(harness.applyResumingSession).not.toHaveBeenCalled();
+        expect(harness.processStreamEvent).not.toHaveBeenCalled();
+      });
     });
 
     it('claims a resync before session:load and releases history, seed, then buffered live events', async () => {
@@ -4992,8 +5119,7 @@ describe('SessionLoaderService', () => {
     });
   });
 
-  describe('loadSessions debouncing', () => {
-      });
+  describe('loadSessions debouncing', () => {});
 
   describe('loadSessions single-flight (TASK_2026_383 Batch 10.3)', () => {
     it('re-reads once for callers whose debounce fires while a read is in flight', async () => {

@@ -20,6 +20,7 @@ import {
   LoggingService,
 } from '@ptah-extension/core';
 import {
+  BotTabStateStore,
   CommandCenterSendLockService,
   QueuedFollowUpStore,
   TabManagerService,
@@ -31,6 +32,8 @@ import {
   type TabState,
 } from '@ptah-extension/chat-types';
 import type {
+  BotConversation,
+  BotRun,
   ExecutionChatMessage,
   InlineImageAttachment,
 } from '@ptah-extension/shared';
@@ -40,6 +43,7 @@ import { MessageSenderService } from '../message-sender.service';
 import { CARRY_OVER_BUSY_TEXT } from '../provider-carry-over.service';
 import { StreamViewportController } from '../stream-viewport-controller.service';
 import {
+  abortWithFollowUps,
   FollowUpQueueService,
   takePendingManualWrapUpNotice,
 } from './follow-up-queue.service';
@@ -258,7 +262,12 @@ describe('FollowUpQueueService', () => {
         { provide: ClaudeRpcService, useValue: { call: rpcCall } },
         {
           provide: MessageSenderService,
-          useValue: { submitQueuedFollowUp: submit, send, sendBudgetAdvisory },
+          useValue: {
+            submitQueuedFollowUp: submit,
+            send,
+            sendBudgetAdvisory,
+            botRetryId: jest.fn(),
+          },
         },
         {
           provide: StreamingHandlerService,
@@ -1915,7 +1924,72 @@ describe('FollowUpQueueService', () => {
 
       expect(store.isPending(ref.clientMessageId)).toBe(false);
       expect(tab().messages.map((m) => m.id)).toEqual([ref.clientMessageId]);
+      expect(recordBoundary).toHaveBeenCalledTimes(1);
       expect(tab().status).toBe('streaming');
+    });
+
+    const answeredRetryReply = (): void => {
+      // The bot router's reply: `continueResult` plus `settled`.
+      submit.mockResolvedValueOnce({
+        success: true,
+        data: { success: true, sessionId: S1, settled: true },
+      });
+    };
+    const shownMessages = (): ExecutionChatMessage[] =>
+      [
+        { id: 'first-try', role: 'user', rawContent: 'retry', timestamp: 1 },
+        { id: 'reply', role: 'assistant', timestamp: 2 },
+      ] as ExecutionChatMessage[];
+
+    it('an answered bot retry whose bubble is shown adds nothing', async () => {
+      answeredRetryReply();
+      patchTab('tab-1', { status: 'loaded', messages: shownMessages() });
+      const ref = service.enqueue('tab-1', 'retry');
+      if (!ref) throw new Error('expected the message to be queued');
+      await flush();
+
+      expect(store.isPending(ref.clientMessageId)).toBe(false);
+      expect(store.entries()).toEqual([]);
+      expect(tab().messages.map((m) => m.id)).toEqual(['first-try', 'reply']);
+      expect(recordBoundary).not.toHaveBeenCalled();
+      expect(tab().status).toBe('loaded');
+    });
+
+    it('an answered bot retry with no bubble appends one without a boundary', async () => {
+      answeredRetryReply();
+      patchTab('tab-1', { status: 'loaded' });
+      const ref = service.enqueue('tab-1', 'retry');
+      if (!ref) throw new Error('expected the message to be queued');
+      await flush();
+
+      expect(store.entries()).toEqual([]);
+      expect(tab().messages.map((m) => m.id)).toEqual([ref.clientMessageId]);
+      expect(recordBoundary).not.toHaveBeenCalled();
+      expect(tab().status).toBe('loaded');
+    });
+
+    // A resumed idle thread records `delivered` without a state push, so the
+    // entry is still pending when this reply arrives.
+    it('an admitted turn that already ended (settled) keeps its bubble', async () => {
+      submit.mockResolvedValueOnce({
+        success: true,
+        data: {
+          success: true,
+          sessionId: S1,
+          settled: true,
+          queueState: 'admitted',
+        },
+      });
+      patchTab('tab-1', { status: 'loaded' });
+      const ref = service.enqueue('tab-1', 'fast');
+      if (!ref) throw new Error('expected the message to be queued');
+      await flush();
+
+      expect(store.isPending(ref.clientMessageId)).toBe(false);
+      expect(tab().messages.map((m) => m.id)).toEqual([ref.clientMessageId]);
+      expect(recordBoundary).toHaveBeenCalledTimes(1);
+      expect(recordBoundary).toHaveBeenCalledWith('tab-1', tab().messages[0]);
+      expect(tab().status).toBe('loaded');
     });
   });
 
@@ -3664,6 +3738,552 @@ describe('FollowUpQueueService', () => {
       );
       expect(restore.consume('tab-1')).toBe('unknown msg');
       expect(store.get(ref2.clientMessageId)).toBeNull();
+    });
+  });
+
+  describe('bot tabs', () => {
+    const TAB = '44444444-4444-4444-8444-444444444444';
+    const RUN = '55555555-5555-4555-8555-555555555555';
+    const run = (over: Partial<BotRun> = {}): BotRun =>
+      ({ id: RUN, state: 'queued', prompt: 'next', ...over }) as BotRun;
+    const snapshot = (over: Partial<BotConversation> = {}): void => {
+      TestBed.inject(BotTabStateStore).set({
+        id: 'conversation-1',
+        activeRun: null,
+        queued: [],
+        ...over,
+      } as BotConversation);
+      TestBed.tick();
+    };
+    const openBot = (claudeSessionId: string | null = null): void =>
+      tabs.set([
+        makeTab({
+          id: TAB as TabState['id'],
+          claudeSessionId: claudeSessionId as TabState['claudeSessionId'],
+          status: 'loaded',
+          bot: {
+            botId: 'helper',
+            botName: 'Helper',
+            workspaceRoot: '/ws',
+            conversationId: 'conversation-1',
+          },
+        }),
+      ]);
+    const queue = async (): Promise<string> => {
+      submit.mockResolvedValue({
+        success: true,
+        data: { success: true, queueState: 'queued', queuedMessageId: RUN },
+      });
+      const ref = service.enqueue(TAB, 'next', { voice: true });
+      await flush();
+      return ref?.clientMessageId ?? '';
+    };
+
+    it.each([true, false])(
+      'takes no budget advisory for a bot tab (automatic: %s)',
+      async (automatic) => {
+        openBot(S1);
+        const onSettled = jest.fn();
+        const ref = service.enqueueBudgetAdvisory({
+          content: `${HANDOFF_ADVISORY_PREFIX} when this session reached 50M tokens.`,
+          tabId: TAB,
+          sessionId: S1,
+          automatic,
+          isBlocked: () => false,
+          onSettled,
+        });
+        await flush();
+
+        expect(ref).toBeNull();
+        expect(submit).not.toHaveBeenCalled();
+        expect(sendBudgetAdvisory).not.toHaveBeenCalled();
+      },
+    );
+
+    it('submits under the tab id before the first turn and keeps the voice flag', async () => {
+      openBot();
+      const id = await queue();
+
+      expect(submit).toHaveBeenCalledWith(
+        expect.objectContaining({
+          sessionId: TAB,
+          tabId: TAB,
+          clientMessageId: id,
+          options: { voice: true },
+        }),
+      );
+      // Visible before and after the tab gets its session.
+      expect(store.forView(TAB, null)).toHaveLength(1);
+      expect(store.forView(TAB, S1)).toHaveLength(1);
+      expect(service.canSendNow(TAB)).toBe(true);
+      expect(service.isClaudeSession(TAB)).toBe(true);
+    });
+
+    it('uses the direct retry id for submit, receipt lookup, send now and withdrawal', async () => {
+      openBot(S1);
+      const id = '66666666-6666-4666-8666-666666666666';
+      jest
+        .mocked(TestBed.inject(MessageSenderService).botRetryId)
+        .mockReturnValue(id);
+      submit.mockResolvedValueOnce({
+        success: false,
+        error: 'RPC timeout: chat:continue',
+      });
+      rpcCall.mockResolvedValueOnce({
+        success: true,
+        data: { items: [], receipt: 'queued' },
+      });
+      const ref = service.enqueue(TAB, 'next')!;
+      await flush();
+      expect(ref.clientMessageId).toBe(id);
+      expect(submit).toHaveBeenCalledWith(
+        expect.objectContaining({ clientMessageId: id }),
+      );
+      expect(rpcCall).toHaveBeenCalledWith(
+        'chat:queued-list',
+        expect.objectContaining({ clientMessageId: id }),
+      );
+      expect(store.get(id)?.phase).toBe('queued');
+
+      rpcCall.mockResolvedValueOnce({ success: true, data: { ok: false } });
+      await service.sendNow(ref);
+      expect(rpcCall).toHaveBeenLastCalledWith(
+        'chat:queued-steer',
+        expect.objectContaining({ clientMessageId: id }),
+      );
+      rpcCall.mockResolvedValueOnce({
+        success: true,
+        data: { withdrawn: true },
+      });
+      expect(await service.withdraw(ref, { restore: false })).toBe(true);
+      expect(rpcCall).toHaveBeenLastCalledWith(
+        'chat:queued-withdraw',
+        expect.objectContaining({ clientMessageId: id }),
+      );
+    });
+
+    it('keeps a second matching message separate while a direct retry is held', () => {
+      openBot(S1);
+      const sender = TestBed.inject(MessageSenderService);
+      Object.assign(sender, { isDirectContinueInFlight: () => true });
+      jest.mocked(sender.botRetryId).mockReturnValue(RUN);
+      const first = service.enqueue(TAB, 'next')!;
+      const next = service.enqueue(TAB, 'next')!;
+      expect(first.clientMessageId).toBe(RUN);
+      expect(next.clientMessageId).not.toBe(RUN);
+      expect(store.forTab(TAB)).toHaveLength(2);
+      expect(submit).not.toHaveBeenCalled();
+    });
+
+    it.each([null, S1])(
+      'names session %s or the tab id in withdraw, send now and list',
+      async (session) => {
+        const key = session ?? TAB;
+        openBot(session);
+        const id = await queue();
+        const ref = { clientMessageId: id, tabId: TAB, sessionId: session };
+        rpcCall.mockResolvedValue({ success: true, data: { ok: false } });
+        await service.sendNow(ref);
+        expect(rpcCall).toHaveBeenLastCalledWith('chat:queued-steer', {
+          sessionId: key,
+          tabId: TAB,
+          clientMessageId: id,
+        });
+
+        rpcCall.mockResolvedValue({
+          success: true,
+          data: { items: [{ clientMessageId: RUN, content: 'next' }] },
+        });
+        await service.reconcile(TAB, key);
+        expect(rpcCall).toHaveBeenLastCalledWith('chat:queued-list', {
+          sessionId: key,
+          tabId: TAB,
+        });
+        // The listed run is the message this tab queued.
+        expect(store.forTab(TAB)).toHaveLength(1);
+
+        rpcCall.mockResolvedValue({ success: true, data: { withdrawn: true } });
+        expect(await service.withdraw(ref, { restore: false })).toBe(true);
+        expect(rpcCall).toHaveBeenLastCalledWith('chat:queued-withdraw', {
+          sessionId: key,
+          tabId: TAB,
+          clientMessageId: id,
+        });
+        expect(store.forTab(TAB)).toEqual([]);
+      },
+    );
+
+    it('keeps a listed run of an unbound tab open to its first session', async () => {
+      openBot();
+      rpcCall.mockResolvedValue({
+        success: true,
+        data: { items: [{ clientMessageId: RUN, content: 'next' }] },
+      });
+      await service.reconcile(TAB, TAB);
+      expect(store.get(RUN)?.sessionId).toBeNull();
+    });
+
+    it('delivers the message once its run runs, and once only', async () => {
+      openBot();
+      const id = await queue();
+      snapshot({ queued: [run({ clientMessageId: id })] });
+      patchTab(TAB, { claudeSessionId: S1 as TabState['claudeSessionId'] });
+
+      snapshot({ activeRun: run({ state: 'starting' }) });
+      expect(store.get(id)).not.toBeNull();
+      snapshot({ activeRun: run({ state: 'running' }) });
+
+      expect(store.forTab(TAB)).toEqual([]);
+      expect(tab(TAB).messages.map((m) => m.id)).toEqual([id]);
+      // The stream names the same message by its run id.
+      service.handleConsumedPrompt(S1, RUN, 'steered', 5, {
+        steeredText: 'next',
+      });
+      expect(tab(TAB).messages).toHaveLength(1);
+    });
+
+    it('delivers from the stream when that names the run first', async () => {
+      openBot(S1);
+      const id = await queue();
+      service.handleConsumedPrompt(S1, RUN, 'delivered', 500);
+      expect(store.forTab(TAB)).toEqual([]);
+      expect(tab(TAB).messages.map((m) => m.id)).toEqual([id]);
+    });
+
+    it('ignores a snapshot older than the message', async () => {
+      openBot(S1);
+      const id = await queue();
+      snapshot();
+      expect(store.get(id)?.phase).toBe('queued');
+    });
+
+    it('returns a message that left the queue without running to the composer', async () => {
+      const restored = jest.spyOn(restore, 'restore');
+      openBot(S1);
+      const id = await queue();
+      snapshot({ queued: [run({ clientMessageId: id })] });
+      snapshot();
+      expect(store.forTab(TAB)).toEqual([]);
+      expect(restored).toHaveBeenCalledWith(TAB, ['next']);
+      expect(showError).toHaveBeenCalledTimes(1);
+    });
+
+    it('keeps a queued message that only a bots:open reply no longer lists', async () => {
+      openBot(S1);
+      const id = await queue();
+      snapshot({ queued: [run({ clientMessageId: id })] });
+      const states = TestBed.inject(BotTabStateStore);
+      states.setFromReply(
+        { id: 'conversation-1', activeRun: null, queued: [] } as never,
+        states.beginRequest(),
+      );
+      TestBed.tick();
+      expect(store.get(id)?.phase).toBe('queued');
+      expect(showError).not.toHaveBeenCalled();
+
+      snapshot();
+      expect(store.get(id)).toBeNull();
+    });
+
+    describe('replaced by a rollover', () => {
+      const NEXT = '66666666-6666-4666-8666-666666666666';
+      const rollOver = (from = TAB, to = NEXT): void => {
+        const { bot } = tab(from);
+        tabs.update((all) => [
+          ...all.filter((t) => t.id !== from),
+          makeTab({
+            id: to as TabState['id'],
+            claudeSessionId: null,
+            status: 'loaded',
+            bot,
+          }),
+        ]);
+        for (const listener of closedListeners)
+          listener({
+            tabId: from,
+            sessionId: S1,
+            kind: 'forceClose',
+            replacedByTabId: to,
+          });
+      };
+
+      it('returns held input to the new composer and moves a queued message', async () => {
+        openBot(S1);
+        const sent = await queue();
+        patchTab(TAB, { status: 'streaming' });
+        store.add({
+          clientMessageId: 'held-1',
+          tabId: TAB,
+          sessionId: S1,
+          content: 'not sent yet',
+          isCommand: false,
+          phase: 'held',
+        });
+        restore.restore(TAB, ['waiting text']);
+        rollOver();
+
+        expect(restore.consume(NEXT)).toBe('waiting text\nnot sent yet');
+        expect(store.forTab(TAB)).toEqual([]);
+        expect(store.forTab(NEXT)).toEqual([
+          expect.objectContaining({
+            clientMessageId: sent,
+            sessionId: null,
+            content: 'next',
+            phase: 'queued',
+          }),
+        ]);
+      });
+
+      it('delivers a moved message in the new tab', async () => {
+        openBot(S1);
+        const id = await queue();
+        rollOver();
+        patchTab(NEXT, { claudeSessionId: S2 as TabState['claudeSessionId'] });
+        // Only the run id names the message, so the run has to move with it.
+        snapshot({ queued: [run()] });
+        expect(store.forView(NEXT, S2)).toHaveLength(1);
+        snapshot({ activeRun: run({ state: 'running' }) });
+
+        expect(store.get(id)).toBeNull();
+        expect(tab(NEXT).messages.map((m) => [m.id, m.rawContent])).toEqual([
+          [id, 'next'],
+        ]);
+        expect(showError).not.toHaveBeenCalled();
+      });
+
+      it('returns a moved message that never ran to the new composer', async () => {
+        openBot(S1);
+        const id = await queue();
+        snapshot({ queued: [run()] });
+        rollOver();
+        // The old session already showed it in the queue.
+        snapshot();
+
+        expect(store.get(id)).toBeNull();
+        expect(restore.consume(NEXT)).toBe('next');
+        expect(showError).toHaveBeenCalledWith(expect.any(String), NEXT);
+      });
+
+      it('fails a message in the new tab when its request is refused after the move', async () => {
+        openBot(S1);
+        const reply = deferred<unknown>();
+        submit.mockReturnValue(reply.promise);
+        const id = service.enqueue(TAB, 'next')?.clientMessageId ?? '';
+        await flush();
+        rollOver();
+        expect(store.get(id)).toMatchObject({
+          tabId: NEXT,
+          phase: 'submitting',
+        });
+        reply.resolve({ success: true, data: { success: false } });
+        await flush();
+
+        expect(store.get(id)).toBeNull();
+        expect(restore.consume(NEXT)).toBe('next');
+        expect(showError).toHaveBeenCalledWith(expect.any(String), NEXT);
+      });
+
+      it('delivers a message whose request is accepted after the move', async () => {
+        openBot(S1);
+        const reply = deferred<unknown>();
+        submit.mockReturnValue(reply.promise);
+        const id = service.enqueue(TAB, 'next')?.clientMessageId ?? '';
+        await flush();
+        rollOver();
+        reply.resolve({
+          success: true,
+          data: { success: true, queueState: 'queued', queuedMessageId: RUN },
+        });
+        await flush();
+        expect(store.get(id)?.phase).toBe('queued');
+        snapshot({ activeRun: run({ state: 'running' }) });
+
+        expect(tab(NEXT).messages.map((m) => m.id)).toEqual([id]);
+      });
+
+      it('looks up the receipt of an unconfirmed message under the new tab', async () => {
+        jest.useFakeTimers();
+        openBot(S1);
+        submit.mockRejectedValue(new Error('RPC timeout: chat:continue'));
+        rpcCall.mockResolvedValue({ success: true, data: { items: [] } });
+        const id = service.enqueue(TAB, 'next')?.clientMessageId ?? '';
+        await jest.advanceTimersByTimeAsync(0);
+        rollOver();
+        rpcCall.mockClear();
+        rpcCall.mockResolvedValue({
+          success: true,
+          data: { items: [], receipt: 'queued' },
+        });
+        await jest.advanceTimersByTimeAsync(60_000);
+
+        expect(rpcCall).toHaveBeenCalledTimes(1);
+        expect(rpcCall).toHaveBeenCalledWith('chat:queued-list', {
+          sessionId: NEXT,
+          tabId: NEXT,
+          clientMessageId: id,
+        });
+        expect(store.get(id)?.phase).toBe('queued');
+        jest.useRealTimers();
+      });
+
+      it('warns when a moved message carries an owner token', async () => {
+        openBot(S1);
+        const id = 'owned-1';
+        store.add({
+          clientMessageId: id,
+          tabId: TAB,
+          sessionId: S1,
+          content: 'next',
+          ownerToken: 'cc-owner',
+          isCommand: false,
+          phase: 'queued',
+        });
+        rollOver();
+
+        expect(store.get(id)?.tabId).toBe(NEXT);
+        expect(logWarn).toHaveBeenCalledWith(
+          expect.any(String),
+          'moved an owned follow-up to a replacement tab',
+          { clientMessageId: id, tabId: NEXT },
+        );
+      });
+
+      it('returns input taken by a Stop in flight to the new composer', async () => {
+        openBot(S1);
+        const sent = await queue();
+        store.add({
+          clientMessageId: 'held-1',
+          tabId: TAB,
+          sessionId: S1,
+          content: 'not sent yet',
+          options: { files: ['/ws/notes.md'] },
+          isCommand: false,
+          phase: 'held',
+        });
+        const reply = deferred<unknown>();
+        rpcCall.mockReturnValue(reply.promise);
+        const done = abortWithFollowUps(
+          service,
+          TestBed.inject(ClaudeRpcService),
+          TAB,
+          S1 as never,
+          'stop-button',
+        );
+        rollOver();
+        expect(restore.consume(NEXT)).toBeNull();
+        reply.resolve({
+          success: true,
+          data: {
+            withdrawn: [{ clientMessageId: sent, tabId: TAB, content: 'next' }],
+          },
+        });
+        await done;
+
+        expect(restore.consume(NEXT)).toBe('next\nnot sent yet');
+        expect(
+          restore.consumeAttachments(NEXT)?.files.map((file) => file.path),
+        ).toEqual(['/ws/notes.md']);
+        expect(store.forTab(NEXT)).toEqual([]);
+      });
+
+      it('returns input of a Stop to the last tab of two rollovers', async () => {
+        const LAST = '77777777-7777-4777-8777-777777777777';
+        openBot(S1);
+        const sent = await queue();
+        store.add({
+          clientMessageId: 'held-1',
+          tabId: TAB,
+          sessionId: S1,
+          content: 'not sent yet',
+          isCommand: false,
+          phase: 'held',
+        });
+        const reply = deferred<unknown>();
+        rpcCall.mockReturnValue(reply.promise);
+        const done = abortWithFollowUps(
+          service,
+          TestBed.inject(ClaudeRpcService),
+          TAB,
+          S1 as never,
+          'stop-button',
+        );
+        rollOver();
+        rollOver(NEXT, LAST);
+        reply.resolve({
+          success: true,
+          data: {
+            withdrawn: [{ clientMessageId: sent, tabId: TAB, content: 'next' }],
+          },
+        });
+        await done;
+
+        expect(restore.consume(LAST)).toBe('next\nnot sent yet');
+        expect(restore.consume(NEXT)).toBeNull();
+        expect(restore.consume(TAB)).toBeNull();
+      });
+
+      it('forgets the replacement tab when the restore after a Stop throws', () => {
+        openBot(S1);
+        service.beginStop(S1);
+        rollOver();
+        service.endStop(S1);
+        jest.spyOn(restore, 'restore').mockImplementationOnce(() => {
+          throw new Error('restore failed');
+        });
+        expect(() => service.restoreAfterStop(TAB, [], ['first'])).toThrow(
+          'restore failed',
+        );
+
+        openBot(S1);
+        service.restoreAfterStop(TAB, [], ['second']);
+        expect(restore.consume(TAB)).toBe('second');
+      });
+
+      it('returns a message withdrawn during the move to the new composer', async () => {
+        openBot(S1);
+        const id = await queue();
+        const reply = deferred<unknown>();
+        rpcCall.mockReturnValue(reply.promise);
+        const done = service.withdraw(
+          { clientMessageId: id, tabId: TAB, sessionId: S1 },
+          { restore: true },
+        );
+        rollOver();
+        reply.resolve({ success: true, data: { withdrawn: true } });
+
+        expect(await done).toBe(true);
+        expect(restore.consume(NEXT)).toBe('next');
+      });
+    });
+
+    it('returns the text without an error after Stop', async () => {
+      const restored = jest.spyOn(restore, 'restore');
+      openBot(S1);
+      const id = await queue();
+      snapshot({ queued: [run({ clientMessageId: id })] });
+      patchTab(TAB, { lastTerminalReason: 'aborted_streaming' });
+      snapshot();
+      expect(restored).toHaveBeenCalledWith(TAB, ['next']);
+      expect(showError).not.toHaveBeenCalled();
+    });
+
+    it('does not restore twice when the snapshot arrives before the withdraw reply', async () => {
+      const restored = jest.spyOn(restore, 'restore');
+      openBot(S1);
+      const id = await queue();
+      snapshot({ queued: [run({ clientMessageId: id })] });
+      const reply = deferred<unknown>();
+      rpcCall.mockReturnValue(reply.promise);
+      const done = service.withdraw(
+        { clientMessageId: id, tabId: TAB, sessionId: S1 },
+        { restore: true },
+      );
+      snapshot();
+      expect(store.get(id)).not.toBeNull();
+      reply.resolve({ success: true, data: { withdrawn: true } });
+      expect(await done).toBe(true);
+      expect(restored).toHaveBeenCalledTimes(1);
+      expect(showError).not.toHaveBeenCalled();
     });
   });
 });

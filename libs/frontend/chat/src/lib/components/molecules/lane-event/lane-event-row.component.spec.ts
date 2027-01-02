@@ -355,6 +355,18 @@ describe('LaneEventRowComponent', () => {
     expect(toggle.disabled).toBe(false);
   });
 
+  it('hides branch and rewind without history actions', () => {
+    const fixture = TestBed.createComponent(LaneEventRowComponent);
+    fixture.componentRef.setInput('row', row);
+    fixture.componentRef.setInput('historyActions', false);
+    fixture.detectChanges();
+    expect(
+      (fixture.nativeElement as HTMLElement).querySelector(
+        '[data-testid="lane-event-branch"], [data-testid="lane-event-rewind"]',
+      ),
+    ).toBeNull();
+  });
+
   it('has no Open lane action even when the host can open lanes', () => {
     const fixture = TestBed.createComponent(LaneEventRowComponent);
     fixture.componentRef.setInput('row', row);

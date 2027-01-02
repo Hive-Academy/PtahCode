@@ -69,6 +69,10 @@ import {
   BindingId,
 } from '@ptah-extension/messaging-gateway';
 import {
+  BOT_SESSION_OWNERSHIP_GUARD_TOKEN,
+  type BotSessionOwnershipGuard,
+} from '../bots/bot-session-ownership.guard';
+import {
   extractGatewayOrigin,
   GatewayAttachSessionParamsSchema,
   GatewayDetachSessionParamsSchema,
@@ -105,6 +109,12 @@ export class GatewayRpcHandlers {
     private readonly webviewManager: {
       broadcastMessage(type: string, payload: unknown): Promise<void>;
     },
+    // Required: without the guard no attach can run unguarded.
+    @inject(BOT_SESSION_OWNERSHIP_GUARD_TOKEN)
+    private readonly botOwnershipGuard: Pick<
+      BotSessionOwnershipGuard,
+      'assertNotBotOwned'
+    >,
   ) {}
 
   register(): void {
@@ -374,6 +384,11 @@ export class GatewayRpcHandlers {
       GatewayAttachSessionResult
     >('gateway:attachSession', async (params) => {
       const parsed = GatewayAttachSessionParamsSchema.parse(params);
+      // The gateway bridge refuses every inbound message of a bot session, so
+      // an attach would only make its tab read-only on both sides.
+      await this.botOwnershipGuard.assertNotBotOwned({
+        sessionId: parsed.sessionUuid,
+      });
       const result = await this.gateway.attachSession(
         BindingId.create(parsed.bindingId),
         parsed.sessionUuid,

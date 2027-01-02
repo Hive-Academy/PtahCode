@@ -17,11 +17,14 @@ import {
 import { type EffortLevel } from '@ptah-extension/shared';
 import { EffortStateService } from '@ptah-extension/core';
 import {
+  BotTabStateStore,
   TabManagerService,
   resolveTabEffort,
 } from '@ptah-extension/chat-state';
 import { SESSION_CONTEXT } from '../../../tokens/session-context.token';
+import { BOT_MANAGED_SETTING_REASON } from '../bot-tab-banner/bot-tab-labels';
 import {
+  COMPOSER_EFFORT_OPTIONS,
   ComposerEffortPickerComponent,
   type ComposerEffortOption,
 } from '../composer-controls/composer-effort-picker.component';
@@ -33,6 +36,7 @@ import {
     @if (effortAvailable()) {
       <ptah-composer-effort-picker
         [selectedId]="effectiveEffort()"
+        [disabledReason]="managedReason()"
         (selected)="selectEffort($event)"
       />
     }
@@ -42,6 +46,7 @@ import {
 export class EffortSelectorComponent {
   private readonly effortState = inject(EffortStateService);
   private readonly tabManager = inject(TabManagerService);
+  private readonly botTabState = inject(BotTabStateStore);
   private readonly _sessionContext = inject(SESSION_CONTEXT, {
     optional: true,
   });
@@ -56,6 +61,11 @@ export class EffortSelectorComponent {
       ? this.tabManager.tabs().find((t) => t.id === contextTabId)
       : this.tabManager.activeTab();
   });
+
+  /** Set for a bot tab: its effort comes from the bot, not from this picker. */
+  protected readonly managedReason = computed(() =>
+    this.contextTab()?.bot ? BOT_MANAGED_SETTING_REASON : null,
+  );
 
   readonly effortAvailable = computed(() => {
     const tab = this.contextTab();
@@ -75,12 +85,19 @@ export class EffortSelectorComponent {
    * then the global selection.
    * Three-state semantics on TabState:
    *   undefined = not set (follow session or global), null = explicitly SDK default, EffortLevel = override
+   * A bot tab shows the effort of the bot's active run, never the global one.
    */
   readonly effectiveEffort = computed((): EffortLevel | '' => {
-    return (
-      resolveTabEffort(this.contextTab(), this.effortState.currentEffort())
-        .effort ?? ''
-    );
+    const tab = this.contextTab();
+    if (tab?.bot) {
+      const effort =
+        this.botTabState.snapshotForTab(tab)?.activeRun?.config?.effort;
+      return (
+        COMPOSER_EFFORT_OPTIONS.find((option) => option.value === effort)
+          ?.value ?? ''
+      );
+    }
+    return resolveTabEffort(tab, this.effortState.currentEffort()).effort ?? '';
   });
 
   readonly effortChanged = output<EffortLevel | undefined>();

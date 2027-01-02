@@ -37,7 +37,8 @@ export function registerBotsComposition(
   // bots RPC (also for a remote client) and the accept step of a bot draft.
   const onBotChanged = createBotChangedBroadcaster(container);
   // Each conversation change is pushed to the host renderer
-  // (`bots:conversation-changed`); the bot panel no longer polls.
+  // (`bots:conversation-changed`). The bot tabs of the chat consume this push
+  // and the bot push above; they do not poll.
   registerBotsServices(container, {
     onConversationChanged: createBotConversationChangedBroadcaster(container),
   });
