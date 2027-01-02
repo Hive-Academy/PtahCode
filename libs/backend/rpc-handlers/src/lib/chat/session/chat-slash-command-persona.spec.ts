@@ -62,7 +62,7 @@ function harness(live: boolean, stored?: { questionCards?: string }) {
       logger,
       webviewManager,
       modelSettings: {
-        selectedModel: { get: jest.fn().mockReturnValue('default') },
+        selectedModelForPath: jest.fn().mockReturnValue('default'),
       },
       sdkAdapter,
       metadata: { get: jest.fn().mockResolvedValue(stored) },

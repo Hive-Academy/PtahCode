@@ -446,8 +446,14 @@ export class ChatSlashCommandRouterService {
         // Read after the last await before prepare(), so the model and the
         // provider profile see the same provider.
         const modelIsStored = !params.model;
+        // A child session runs in a worktree: its provider and stored model
+        // belong to the workspace it is stored under.
+        const authWorkspace =
+          metadata?.workspaceId?.trim() || (workspacePath ?? '');
         const requestedModel =
-          params.model || this.modelSettings.selectedModel.get() || 'default';
+          params.model ||
+          this.modelSettings.selectedModelForPath(authWorkspace) ||
+          'default';
         const config: AgentSessionResumeConfig = {
           model: requestedModel,
           projectPath: workspacePath,
@@ -469,7 +475,7 @@ export class ChatSlashCommandRouterService {
           ? await this.runtimeProfile.prepare(config, identity, modelIsStored)
           : await resolveClaudeExecution(
               this.workspaceProviderProfileResolver,
-              workspacePath ?? '',
+              authWorkspace,
               requestedModel,
               modelIsStored,
             );

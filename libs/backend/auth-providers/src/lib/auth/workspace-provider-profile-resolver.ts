@@ -85,7 +85,7 @@ import type { AuthManager } from './auth-manager';
 import type { ModelResolver } from './model-resolver';
 import { NativeApiKeyAccess } from './native-api-key-access';
 import type { ProviderProxyPool } from './provider-proxy-pool';
-import { isStoredModelOffered } from './stored-model-offer';
+import { isClaudeModel, isStoredModelOffered } from './stored-model-offer';
 import {
   providerSessionTargetOf,
   resolveProviderSessionExecution,
@@ -898,6 +898,31 @@ export class WorkspaceProviderProfileResolver {
       { storedModel: model, providerId, workspacePath },
     );
     return 'default';
+  }
+
+  /**
+   * Whether `model` can run on `providerId`, a provider with a native runtime
+   * (Codex or a provider session), which has no Claude SDK profile to list.
+   * Reads the cached catalogue only. With no catalogue on hand only a Claude
+   * model is refused; the native runtime checks every other id.
+   */
+  admitNativeRuntimeModel(
+    providerId: string,
+    model: string,
+  ): {
+    readonly admitted: boolean;
+    readonly model: string;
+    readonly catalog: readonly string[] | null;
+  } {
+    const resolved = isCodexConnectionId(providerId)
+      ? resolveCodexModel(model)
+      : model.trim();
+    const catalog = this.providerModels.getCachedModelIds(providerId);
+    return {
+      admitted: catalog ? catalog.includes(resolved) : !isClaudeModel(resolved),
+      model: resolved,
+      catalog,
+    };
   }
 
   /** User-facing name of a resolved non-API-key provider for error messages. */

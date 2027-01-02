@@ -145,6 +145,8 @@ import {
   hasConsistentPiSessionPair,
   selectHistoryPage,
   providerRuntimeFor,
+  connectionDisplayName,
+  getAnthropicProvider,
   VOICE_AGENT_PREFERENCES_KEY,
   voiceAgentPreferences,
   CHAT_DELEGATE_FIRST_PERSONA,
@@ -2350,20 +2352,52 @@ export class ChatSessionService {
     }
   }
 
+  /**
+   * The workspace whose provider, account and models a child of
+   * `parentSessionId` uses: the workspace the parent belongs to. The spawner
+   * names the folder the parent RUNS in, which can be a worktree with no
+   * provider setting of its own.
+   */
+  private async childAuthRoot(
+    parentSessionId: string | undefined,
+    workspaceRoot: string,
+  ): Promise<string> {
+    if (!parentSessionId) return workspaceRoot;
+    const live =
+      this.handoffLifecycle?.find(parentSessionId)?.config?.workspaceId;
+    if (live?.trim()) return live;
+    const stored = await this.sessionMetadataStore.get(parentSessionId);
+    return stored?.workspaceId?.trim() || workspaceRoot;
+  }
+
+  /** The workspace provider, as a model refusal names it. */
+  private childProviderLabel(providerId: string | undefined): string {
+    if (!providerId) return '(not resolved)';
+    return (
+      connectionDisplayName(providerId) ??
+      getAnthropicProvider(providerId)?.name ??
+      providerId
+    );
+  }
+
   async listAgentChildModels(input: {
     readonly workspaceRoot: string;
     readonly parentSessionId: string;
   }): Promise<readonly string[]> {
     try {
+      const authRoot = await this.childAuthRoot(
+        input.parentSessionId,
+        input.workspaceRoot,
+      );
       const account = await this.gateAccount({
-        workspacePath: input.workspaceRoot,
+        workspacePath: authRoot,
         sessionId: input.parentSessionId,
         inheritedSource: true,
       });
       if (account || !this.childModelCatalog) return [];
       const profile =
         await this.workspaceProviderProfileResolver.resolveProviderProfileForWorkspace(
-          input.workspaceRoot,
+          authRoot,
           '',
         );
       return await childModelIds(this.childModelCatalog, profile);
@@ -2393,7 +2427,10 @@ export class ChatSessionService {
   }): Promise<boolean> {
     try {
       const account = await this.gateAccount({
-        workspacePath: input.workspaceRoot,
+        workspacePath: await this.childAuthRoot(
+          input.parentSessionId,
+          input.workspaceRoot,
+        ),
         sessionId: input.parentSessionId,
         inheritedSource: true,
       });
@@ -2406,7 +2443,11 @@ export class ChatSessionService {
     }
   }
 
-  /** Resolve an explicit child model before its branch or registry record exists. */
+  /**
+   * Resolve an explicit child model before its branch or registry record
+   * exists. The model never selects the provider: it must belong to the
+   * provider of the workspace, and a refusal names both.
+   */
   async resolveAgentChildModel(input: {
     readonly model: string;
     readonly workspaceRoot: string;
@@ -2425,9 +2466,20 @@ export class ChatSessionService {
     let profileProbe = false;
     // Set once the profile is known to be the native Claude login.
     let native = false;
+    let providerId: string | undefined;
+    const uncheckable = (reason: string) =>
+      `model "${input.model}" cannot be checked for the workspace provider ${this.childProviderLabel(providerId)}: ${reason}`;
+    const unavailable = () =>
+      `model "${input.model}" is not available for the workspace provider ${this.childProviderLabel(providerId)}. The model does not select the provider: use a model of this provider, or change the provider of the workspace.`;
     try {
+      const authRoot = await this.childAuthRoot(
+        input.parentSessionId,
+        input.workspaceRoot,
+      );
+      providerId =
+        this.activeProvider?.resolveActiveAuthForPath(authRoot).providerId;
       const account = await this.gateAccount({
-        workspacePath: input.workspaceRoot,
+        workspacePath: authRoot,
         sessionId: input.parentSessionId,
         inheritedSource: true,
       });
@@ -2438,9 +2490,27 @@ export class ChatSessionService {
         return {
           accepted: false,
           code: 'model-catalog-unavailable',
-          message:
+          message: uncheckable(
             'the model catalog of a named account cannot be read without a launch; omit model to start the child with the account default (effort is still accepted)',
+          ),
         };
+      }
+      if (providerId && providerRuntimeFor(providerId) !== 'claude-sdk') {
+        const admission =
+          this.workspaceProviderProfileResolver.admitNativeRuntimeModel(
+            providerId,
+            input.model,
+          );
+        return admission.admitted
+          ? { accepted: true, resolvedModel: admission.model }
+          : {
+              accepted: false,
+              code: 'invalid-model',
+              message: unavailable(),
+              ...(admission.catalog
+                ? { acceptedModels: admission.catalog }
+                : {}),
+            };
       }
       if (!this.childModelCatalog) {
         this.logger.warn(
@@ -2449,14 +2519,15 @@ export class ChatSessionService {
         return {
           accepted: false,
           code: 'model-catalog-unavailable',
-          message: 'the host has no model catalog service',
+          message: uncheckable('the host has no model catalog service'),
         };
       }
       const profile =
         await this.workspaceProviderProfileResolver.resolveProviderProfileForWorkspace(
-          input.workspaceRoot,
+          authRoot,
           input.model,
         );
+      providerId = profile?.providerId ?? providerId;
       native = isNativeChildModelProfile(profile);
       profileProbe = Boolean(profile) && !native;
       const acceptedModels = await childModelIds(
@@ -2473,7 +2544,7 @@ export class ChatSessionService {
         return {
           accepted: false,
           code: 'model-catalog-unavailable',
-          message: 'the provider returned an empty model catalog',
+          message: uncheckable('the provider returned an empty model catalog'),
         };
       }
       const resolvedModel = native
@@ -2487,7 +2558,7 @@ export class ChatSessionService {
         return {
           accepted: false,
           code: 'invalid-model',
-          message: `model "${input.model}" is unavailable for this provider.`,
+          message: unavailable(),
           acceptedModels,
         };
       }
@@ -2506,7 +2577,7 @@ export class ChatSessionService {
         return {
           accepted: false,
           code: 'model-catalog-unavailable',
-          message: 'the model catalog of the workspace provider is unavailable',
+          message: uncheckable('the model catalog is unavailable'),
         };
       }
       this.logger.error(
@@ -2516,7 +2587,9 @@ export class ChatSessionService {
       return {
         accepted: false,
         code: 'model-catalog-unavailable',
-        message: error instanceof Error ? error.message : String(error),
+        message: uncheckable(
+          error instanceof Error ? error.message : String(error),
+        ),
       };
     }
   }
@@ -2658,7 +2731,7 @@ export class ChatSessionService {
     const model =
       input.model ||
       consent?.model ||
-      this.modelSettings.selectedModel.get() ||
+      this.modelSettings.selectedModelForPath(workspaceId) ||
       'default';
     const execution = await this.prepareExecution(
       {
@@ -2682,8 +2755,9 @@ export class ChatSessionService {
    * (TASK_2026_584). Called only by `ChildChatSessionHostAdapter`.
    *
    * Same SDK launch as `chat:start`, with three differences that make it a
-   * child: the metadata identity is the parent's `workspaceRoot` (so the child
-   * lists under the parent's workspace) while the session runs in its own
+   * child: the metadata identity is the workspace of the parent (so the child
+   * lists there and uses its provider, see {@link childAuthRoot}) while the
+   * session runs in its own
    * `worktreePath`; it starts at the parent's permission level (see
    * {@link childPermissionLevel}); and MCP availability is the
    * server's own state — the active root's `.mcp.json` outcome does not
@@ -2717,8 +2791,12 @@ export class ChatSessionService {
         { logLabel: 'agent child session', cwdNoun: 'worktree path' },
       );
       if (refused) return refused;
+      const authRoot = await this.childAuthRoot(
+        params.sourceSessionId,
+        workspaceRoot,
+      );
       const preparationProviderId =
-        this.activeProvider?.resolveActiveAuthForPath(workspaceRoot).providerId;
+        this.activeProvider?.resolveActiveAuthForPath(authRoot).providerId;
       const piConsent =
         preparationProviderId === 'ptah-pi'
           ? this.savedPiChildConsent(worktreePath)
@@ -2726,7 +2804,7 @@ export class ChatSessionService {
       const accountSelection = piConsent
         ? undefined
         : await this.gateAccount({
-            workspacePath: workspaceRoot,
+            workspacePath: authRoot,
             sessionId: params.sourceSessionId,
             inheritedSource: true,
             accountSelection: params.accountSelection,
@@ -2754,7 +2832,7 @@ export class ChatSessionService {
         checkBeforeDispatch,
         phase: params.phase,
         tabId,
-        workspaceId: workspaceRoot,
+        workspaceId: authRoot,
         projectPath: worktreePath,
         pluginConfigAncestorRoots,
         prompt,
@@ -3938,7 +4016,7 @@ export class ChatSessionService {
           const currentModel =
             options?.model ||
             input.piConsent?.model ||
-            this.modelSettings.selectedModel.get() ||
+            this.modelSettings.selectedModelForPath(workspaceId) ||
             'default';
           const config: AgentSessionStartConfig = {
             tabId,
@@ -6925,6 +7003,10 @@ export class ChatSessionService {
             const metadata = await this.sessionMetadataStore.get(sessionId);
             const providerWorkspace =
               pi && metadata ? metadata.workspaceId : workspacePath;
+            // A child session runs in a worktree: its provider and stored
+            // model belong to the workspace it is stored under.
+            const authWorkspace =
+              metadata?.workspaceId?.trim() || workspacePath;
             const knownSessionChild = this.isDelegateFirstChildSession(
               sessionId,
               tabId,
@@ -6966,7 +7048,7 @@ export class ChatSessionService {
             const modelIsStored = !params.model;
             const currentModel =
               params.model ||
-              this.modelSettings.selectedModel.get() ||
+              this.modelSettings.selectedModelForPath(authWorkspace) ||
               'default';
 
             const config: AgentSessionResumeConfig = {
@@ -7010,7 +7092,7 @@ export class ChatSessionService {
                 )
               : await resolveClaudeExecution(
                   this.workspaceProviderProfileResolver,
-                  workspacePath,
+                  authWorkspace,
                   currentModel,
                   modelIsStored,
                 );
@@ -7026,7 +7108,7 @@ export class ChatSessionService {
       this.assertPreparationProvider(
         params.preparationProviderId,
         execution,
-        workspacePath,
+        metadata?.workspaceId?.trim() || workspacePath,
         true,
       );
       if (params.botId && execution.runtime !== 'claude-sdk') {

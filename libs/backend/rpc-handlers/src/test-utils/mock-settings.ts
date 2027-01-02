@@ -21,6 +21,7 @@ interface MockSettingHandle {
 
 export interface MockModelSettings {
   selectedModel: MockSettingHandle;
+  selectedModelForPath: jest.Mock<string, [string]>;
 }
 
 export interface MockReasoningSettings {
@@ -31,15 +32,18 @@ export interface MockReasoningSettings {
  * Minimal stub for {@link ModelSettings}.
  *
  * `selectedModel.get` returns `''` by default (no model selected).
+ * `selectedModelForPath` answers the same value for every path.
  * Override per-test: `mockModelSettings.selectedModel.get.mockReturnValue('claude-opus-4-7')`.
  */
 export function createMockModelSettings(): MockModelSettings & ModelSettings {
+  const selectedModel = {
+    get: jest.fn().mockReturnValue(''),
+    set: jest.fn().mockResolvedValue(undefined),
+    watch: jest.fn().mockReturnValue({ dispose: jest.fn() }),
+  };
   return {
-    selectedModel: {
-      get: jest.fn().mockReturnValue(''),
-      set: jest.fn().mockResolvedValue(undefined),
-      watch: jest.fn().mockReturnValue({ dispose: jest.fn() }),
-    },
+    selectedModel,
+    selectedModelForPath: jest.fn(() => selectedModel.get()),
   } as unknown as MockModelSettings & ModelSettings;
 }
 

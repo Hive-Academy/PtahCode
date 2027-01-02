@@ -168,7 +168,7 @@ function harness(
           selectedStyleName: null,
         }),
       },
-      modelSettings: { selectedModel: { get: () => 'default' } },
+      modelSettings: { selectedModelForPath: () => 'default' },
       workspaceProvider: createMockWorkspaceProvider({
         folders: [OPEN_FOLDER],
       }),
