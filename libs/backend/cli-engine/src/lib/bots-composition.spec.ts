@@ -660,8 +660,8 @@ describe('CLI bots composition', () => {
         expect(attendance.constructor.name).toBe('BotRunAttendanceRegistry');
         // The bot providers register after registerSdkServices. The handler
         // injects them once, when its singleton is built, so composition must
-        // not build it early (the governor's foreground source used to, on
-        // subscription): a bot-lane prompt would then deny every run.
+        // not build it early: that handler would deny the prompts of every
+        // bot run.
         const handler = result.container.resolve<SdkPermissionHandler>(
           SDK_TOKENS.SDK_PERMISSION_HANDLER,
         );

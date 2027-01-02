@@ -108,9 +108,9 @@ export class TurnStateForegroundSource implements ForegroundActivitySource {
     private readonly clock: ForegroundSourceClock = REAL_CLOCK,
     private readonly staleCeilingMs: number = STALE_GENERATING_CEILING_MS,
     /**
-     * Resolved lazily, on the first read while a session generates (see the
-     * file header), so a host whose permission handler cannot be built still
-     * gets the plain turn signal.
+     * Resolved on a read while a session generates (see the file header). If
+     * it throws, the source warns once, keeps the plain turn signal and
+     * retries on the next such read.
      */
     private readonly promptWaits?: () => PromptWaitSource | undefined,
   ) {}
@@ -140,14 +140,9 @@ export class TurnStateForegroundSource implements ForegroundActivitySource {
   }
   private warnedPromptSource = false;
 
-  /**
-   * Subscribes to prompt changes with an already resolved source. Only a read
-   * while a session generates resolves it (see the file header); a failed
-   * resolution is retried by the next such read.
-   */
-  private ensurePromptSubscription(
-    prompts: PromptWaitSource | undefined,
-  ): void {
+  /** Subscribes to prompt changes once the source is resolved. */
+  private ensurePromptSubscription(): void {
+    const prompts = this.resolvedPrompts;
     if (
       prompts === undefined ||
       this.unsubscribePrompts !== undefined ||
@@ -169,12 +164,10 @@ export class TurnStateForegroundSource implements ForegroundActivitySource {
     const current = new Set<string>();
     let nextStaleAt = Number.POSITIVE_INFINITY;
     const generating = this.registry.generatingSessions();
-    // The source only matters while a session generates. An idle read must
-    // not resolve it: during host composition that builds the permission
-    // handler before the bot providers it injects are registered.
+    // Resolve only while a session generates (see the file header).
     const prompts =
       generating.length === 0 ? undefined : this.resolvePromptWaits();
-    this.ensurePromptSubscription(prompts);
+    this.ensurePromptSubscription();
     for (const { sessionId, since } of generating) {
       const staleAt = since + this.staleCeilingMs;
       if (now < staleAt) {
@@ -216,7 +209,7 @@ export class TurnStateForegroundSource implements ForegroundActivitySource {
       });
     }
     // Re-subscribe only to a source a previous read already resolved.
-    this.ensurePromptSubscription(this.resolvedPrompts);
+    this.ensurePromptSubscription();
     return () => {
       this.listeners.delete(listener);
       if (this.listeners.size > 0) return;

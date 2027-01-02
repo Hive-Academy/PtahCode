@@ -320,7 +320,20 @@ describe('TurnStateForegroundSource — prompt waits', () => {
     expect(logger.warn).not.toHaveBeenCalled();
 
     registry.set([{ sessionId: 's1', since: 10_000 }]);
-    expect(provider).toHaveBeenCalled();
+    expect(provider).toHaveBeenCalledTimes(1);
+  });
+
+  it('re-attaches a new listener to the cached source on subscription, without a read', () => {
+    const { registry, source, promptListeners } = setupWithPrompts();
+    const off = source.onForegroundChange(() => source.isForegroundBusy());
+    registry.set([{ sessionId: 's1', since: 10_000 }]);
+    expect(promptListeners.size).toBe(1);
+
+    off();
+    expect(promptListeners.size).toBe(0);
+
+    source.onForegroundChange(() => undefined);
+    expect(promptListeners.size).toBe(1);
   });
 
   it('subscribes on a later read when the first generating read could not resolve the source', () => {
